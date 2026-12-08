@@ -1,0 +1,103 @@
+import type { CoursePackManifest } from '@yq-edu/shared';
+
+/**
+ * 表 6-1　课程包目录（含全部可售包名称与简介，CL-03 / CL-04）
+ * 开通状态严格以校内服务器导入的 Ed25519 签名授权文件为准。
+ */
+export const COURSE_PACK_CATALOG: CoursePackManifest[] = [
+  {
+    pack_id: 'PACK-BASE-1.0',
+    name: '基础课程库',
+    type: 'base',
+    description: '随科创教室授权提供，含仓储分拣、家庭客厅、小区巡检、校园巡检 4 个标准场景与 24 个配套单元，支持四足机器人与桌面机械臂。',
+    tiers: ['maker_classroom', 'vocational_lab', 'university_lab'],
+    modes: ['guided'],
+    version: '1.0.0',
+    min_runtime_version: '1.0.0',
+    published_at: '2026-12-07',
+    scene_ids: [
+      'SCN-WAREHOUSE-01',
+      'SCN-WAREHOUSE-ARM-01',
+      'SCN-LIVING-01',
+      'SCN-LIVING-ARM-01',
+      'SCN-XIAOQU-01',
+      'SCN-CAMPUS-01',
+    ],
+    robot_ids: ['QUAD-GO2', 'ARM-SO101'],
+    unit_count: 24,
+  },
+  {
+    pack_id: 'PACK-SCN-PARK-1.0',
+    name: '公园巡检场景课程包',
+    type: 'scene',
+    description: '首个扩展场景课程包，含生态公园环湖步道场景及 8 个配套巡检、气象读取与补给运送单元、教案与课件。',
+    tiers: ['maker_classroom'],
+    modes: ['guided'],
+    version: '1.0.0',
+    min_runtime_version: '1.0.0',
+    published_at: '2027-01-15',
+    scene_ids: ['SCN-PARK-01'],
+    robot_ids: ['QUAD-GO2'],
+    unit_count: 8,
+  },
+  {
+    pack_id: 'PACK-BOT-MICRODUCK-1.0',
+    name: 'YQ MicroDuck 机型课程包',
+    type: 'robot',
+    description: 'P1 增项双足机器人模型、点头/拍翼/打招呼动作积木与 8 个客厅/校园互动巡视单元。',
+    tiers: ['maker_classroom'],
+    modes: ['guided'],
+    version: '1.0.0',
+    min_runtime_version: '1.0.0',
+    published_at: '2027-02-01',
+    scene_ids: [],
+    robot_ids: ['BIPED-MICRODUCK'],
+    unit_count: 8,
+  },
+  {
+    pack_id: 'PACK-BOT-FENGHUOLUN-1.0',
+    name: 'YQ 风火轮机器人机型课程包',
+    type: 'robot',
+    description: 'P1 增项双轮平衡机器人模型、原地旋转/警示灯/巡航动作积木与 8 个仓储/巡检机动单元。',
+    tiers: ['maker_classroom'],
+    modes: ['guided'],
+    version: '1.0.0',
+    min_runtime_version: '1.0.0',
+    published_at: '2027-02-01',
+    scene_ids: [],
+    robot_ids: ['WHEEL-FHL'],
+    unit_count: 8,
+  },
+  {
+    pack_id: 'PACK-CAMPUS-CUSTOM-1.0',
+    name: '校园专属场景包（香洲实验小学）',
+    type: 'campus_custom',
+    description: 'P1 本校三维重建专属校园中庭，标好同名语义点位后可在课堂计划中将已开通巡检单元一键切换到本校场景。',
+    tiers: ['maker_classroom'],
+    modes: ['guided'],
+    version: '1.0.0',
+    min_runtime_version: '1.0.0',
+    published_at: '2027-03-01',
+    scene_ids: ['SCN-CAMPUS-CUSTOM-01'],
+    robot_ids: [],
+    unit_count: 0,
+  },
+  {
+    pack_id: 'PACK-COMP-2027',
+    name: '具身智能科创竞赛包（二期预告）',
+    type: 'competition',
+    description: '赛项仿真环境与训练题库，对应竞赛训练支持（二期开放）。',
+    tiers: ['maker_classroom', 'vocational_lab'],
+    modes: ['guided', 'experiment'],
+    version: '2.0.0',
+    min_runtime_version: '2.0.0',
+    published_at: '2027-09-01',
+    scene_ids: [],
+    robot_ids: [],
+    unit_count: 0,
+  },
+];
+
+export function getPackManifest(packId: string): CoursePackManifest | undefined {
+  return COURSE_PACK_CATALOG.find((p) => p.pack_id === packId);
+}

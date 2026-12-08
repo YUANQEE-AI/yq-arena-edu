@@ -1,0 +1,15 @@
+{
+  "name": "@yq-edu/desktop",
+  "version": "1.0.3",
+  "description": "YQ Arena OS 教育版 Windows/macOS 统一桌面客户端封装（支持机房静默安装与还原卡外置缓存）",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win nsis --x64",
+    "dist:mac": "electron-builder --mac dmg"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  }
+}

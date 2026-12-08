@@ -1,0 +1,131 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Square, Volume2, Wifi, WifiOff, ArrowLeft } from 'lucide-react';
+import { speakOffline, stopSpeaking } from '../utils/tts';
+
+const LOGO_URL = `${import.meta.env.BASE_URL}logo.png`;
+
+export const AppTopBar: React.FC<{
+  roleLabel: string;
+  subtitle?: string;
+  connected?: boolean;
+  onGoHome?: () => void;
+  rightSlot?: React.ReactNode;
+}> = ({ roleLabel, subtitle, connected = true, onGoHome, rightSlot }) => {
+  return (
+    <header className="no-print flex h-12 shrink-0 items-center justify-between bg-[#252C34] px-4 text-white shadow-xs">
+      <div className="flex items-center gap-3 min-w-0">
+        {onGoHome && (
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+            title="切换身份 / 返回入口"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        )}
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="flex h-7 shrink-0 items-center justify-center rounded-md bg-white px-1.5 py-0.5">
+            <img src={LOGO_URL} alt="元企科技" className="h-4.5 w-auto object-contain" />
+          </span>
+          <span className="truncate text-[15px] font-bold tracking-wide">
+            YQ Arena OS 教育版 · {roleLabel}
+          </span>
+          {subtitle && (
+            <span className="hidden md:inline-block truncate text-xs text-slate-300 border-l border-white/20 pl-2.5">
+              {subtitle}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+        {rightSlot}
+        <span
+          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${
+            connected ? 'bg-emerald-500/20 text-emerald-200' : 'bg-amber-500/25 text-amber-200'
+          }`}
+        >
+          {connected ? <Wifi className="h-3.5 w-3.5 shrink-0" /> : <WifiOff className="h-3.5 w-3.5 shrink-0" />}
+          <span className="hidden lg:inline">{connected ? '校内局域网已连' : '离线暂存模式'}</span>
+          <span className="lg:hidden">{connected ? '局域网已连' : '离线暂存'}</span>
+        </span>
+      </div>
+    </header>
+  );
+};
+
+export const SpeakButton: React.FC<{
+  text: string;
+  label?: string;
+  audioUrl?: string | null;
+  size?: 'sm' | 'md';
+  className?: string;
+}> = ({ text, label = '点读', audioUrl, size = 'md', className = '' }) => {
+  const [speaking, setSpeaking] = useState(false);
+  const speakingRef = useRef(false);
+
+  useEffect(() => {
+    speakingRef.current = speaking;
+  }, [speaking]);
+
+  useEffect(() => {
+    return () => {
+      if (speakingRef.current) stopSpeaking();
+    };
+  }, []);
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (speaking) {
+          stopSpeaking();
+          setSpeaking(false);
+          return;
+        }
+        speakOffline(text, {
+          audioUrl,
+          onStart: () => setSpeaking(true),
+          onEnd: () => setSpeaking(false),
+        });
+      }}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border font-semibold transition cursor-pointer ${
+        speaking
+          ? 'border-[#0E3386] bg-[#EAF0FB] text-[#0E3386]'
+          : 'border-[#DCD9CF] bg-white text-[#1B222A] hover:border-[#0E3386] hover:bg-[#EAF0FB]/60'
+      } ${size === 'sm' ? 'min-h-[38px] px-3 text-sm' : 'min-h-[48px] px-4 text-base'} ${className}`}
+      aria-label={speaking ? '停止朗读' : `朗读：${text}`}
+      title={speaking ? '点击停止朗读' : '点击自然人声朗读'}
+    >
+      {speaking ? (
+        <Square className="h-3.5 w-3.5 fill-current text-[#E65A1C]" />
+      ) : (
+        <Volume2 className="h-4 w-4 text-[#0E3386]" />
+      )}
+      <span>{speaking ? '正在读…' : label}</span>
+    </button>
+  );
+};
+
+/** 状态标签（表 4-2 / WCAG：不只用颜色区分，永远配文字与圆点/图标） */
+export const StatusPill: React.FC<{
+  tone: 'neutral' | 'blue' | 'green' | 'orange' | 'red' | 'dark';
+  children: React.ReactNode;
+  className?: string;
+}> = ({ tone, children, className = '' }) => {
+  const styles: Record<string, string> = {
+    neutral: 'bg-[#EFECE5] text-[#334155] border-[#DCD9CF]',
+    blue: 'bg-[#EAF0FB] text-[#0E3386] border-[#C5D6F5]',
+    green: 'bg-[#E9F5EE] text-[#1D5C3B] border-[#B6DFC7]',
+    orange: 'bg-[#FDF0E9] text-[#B83E0A] border-[#F4C4AC]',
+    red: 'bg-[#FEECEB] text-[#B91C1C] border-[#F5BDBD]',
+    dark: 'bg-[#252C34] text-white border-[#252C34]',
+  };
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap ${styles[tone]} ${className}`}
+    >
+      {children}
+    </span>
+  );
+};

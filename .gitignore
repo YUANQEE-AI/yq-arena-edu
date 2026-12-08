@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+**/node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+**/dist/
+out/
+release/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Runtime server data, databases, encrypted backups & vendor signing keys (auto-bootstrapped on first start)
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.yqbak
+*.pem
+*.key
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python tool caches
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.idea/
+.vscode/*
+!.vscode/extensions.json

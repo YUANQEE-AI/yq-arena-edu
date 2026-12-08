@@ -1,0 +1,28 @@
+appId: ai.yuanqee.arena.edu
+productName: YQ Arena OS 教育版
+copyright: Copyright © 2026 珠海元企科技有限公司
+directories:
+  output: dist-installers
+files:
+  - src/**/*
+  - from: ../client/dist
+    to: client-dist
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: YQ Arena OS 教育版
+  # 支持机房镜像静默安装：YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe /S
+  artifactName: YQ-Arena-OS-Edu-Setup-${version}-x64.${ext}
+mac:
+  category: public.app-category.education
+  target:
+    - dmg

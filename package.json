@@ -1,0 +1,32 @@
+{
+  "name": "yq-arena-os-edu",
+  "version": "1.0.0",
+  "private": true,
+  "description": "YQ Arena OS 教育版一期（V1.0）— 科创教室引导模式、教师端、课程库、轻量仿真运行环境与校内预装服务器",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n SERVER,CLIENT -c blue,green \"pnpm --filter @yq-edu/server dev\" \"pnpm --filter @yq-edu/client dev\"",
+    "dev:server": "pnpm --filter @yq-edu/server dev",
+    "dev:server:fresh": "FRESH_INSTALL=1 pnpm --filter @yq-edu/server dev",
+    "dev:client": "pnpm --filter @yq-edu/client dev",
+    "build": "pnpm --filter @yq-edu/shared build && pnpm --filter @yq-edu/sim-engine build && pnpm --filter @yq-edu/curriculum build && pnpm --filter @yq-edu/server build && pnpm --filter @yq-edu/client build && pnpm --filter @yq-edu/tools build",
+    "start": "pnpm --filter @yq-edu/server start",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "tools:validate-units": "pnpm --filter @yq-edu/tools exec tsx src/unit-tool.ts validate-all",
+    "tools:consistency": "pnpm --filter @yq-edu/tools exec tsx src/unit-tool.ts consistency-all",
+    "tools:issue-samples": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts generate-samples",
+    "typecheck": "pnpm -r exec tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  },
+  "engines": {
+    "node": ">=22.13.0",
+    "pnpm": ">=9.0.0"
+  }
+}

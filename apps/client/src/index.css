@@ -1,0 +1,214 @@
+@import "tailwindcss";
+
+:root {
+  --yq-bg: #F5F4F0;
+  --yq-surface: #FFFFFF;
+  --yq-surface-muted: #EFECE5;
+  --yq-border: #DCD9CF;
+  --yq-chrome: #252C34;
+  --yq-ink: #1B222A;
+  --yq-ink-muted: #52606D;
+  --yq-blue: #0E3386;
+  --yq-blue-hover: #0A2666;
+  --yq-blue-tint: #EAF0FB;
+  --yq-orange: #E65A1C;
+  --yq-orange-text: #C2450E;
+  --yq-orange-tint: #FDF0E9;
+  --yq-green: #236B46;
+  --yq-green-tint: #E9F5EE;
+  --yq-red: #B91C1C;
+  --yq-red-tint: #FEECEB;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* 保证深色与浅色按钮/顶栏在文本被选中时依然保持高对比度 */
+::selection {
+  background-color: #3B82F6;
+  color: #FFFFFF;
+}
+
+button, input[type="range"] {
+  user-select: none;
+}
+
+/* 表 4-2 低龄设计规范：学生端按钮 ≥ 48×48px，字号 ≥ 18px */
+.student-btn {
+  min-height: 48px;
+  min-width: 48px;
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+/* Google Blockly 教育版视觉定制（大字号、圆角、护眼底色、高亮运行光晕） */
+.blocklySvg {
+  background-color: #FAF9F6 !important;
+  font-family: "PingFang SC", "Microsoft YaHei", sans-serif !important;
+}
+
+.blocklyText {
+  font-family: "PingFang SC", "Microsoft YaHei", sans-serif !important;
+  font-weight: 600;
+}
+
+.blocklyDropdownText {
+  font-weight: 600;
+}
+
+.blocklyToolboxDiv {
+  background-color: #EFECE5 !important;
+  border-right: 1px solid #DCD9CF !important;
+  padding: 8px 6px !important;
+}
+
+.blocklyTreeRow {
+  height: 48px !important;
+  line-height: 48px !important;
+  margin-bottom: 6px !important;
+  border-radius: 10px !important;
+  padding-left: 10px !important;
+  padding-right: 12px !important;
+  cursor: pointer !important;
+  transition: background-color 0.15s ease;
+}
+
+.blocklyTreeRow:hover {
+  background-color: #E3DFD5 !important;
+}
+
+.blocklyTreeLabel {
+  font-family: "PingFang SC", "Microsoft YaHei", sans-serif !important;
+  font-size: 16px !important;
+  font-weight: 600 !important;
+  color: #1B222A !important;
+}
+
+.blocklyFlyoutBackground {
+  fill: #F5F4F0 !important;
+  fill-opacity: 0.98 !important;
+}
+
+.blocklySelected > .blocklyPath {
+  stroke: #0E3386 !important;
+  stroke-width: 3px !important;
+}
+
+.blocklyHighlightedConnectionPath,
+g.yq-running-block > .blocklyPath {
+  stroke: #E65A1C !important;
+  stroke-width: 4.5px !important;
+  filter: drop-shadow(0 0 8px rgba(230, 90, 28, 0.65));
+}
+
+/* 滑块美观与触控友好（≥ 26px 把手） */
+input[type="range"].yq-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 10px;
+  border-radius: 999px;
+  background: #DCD9CF;
+  outline: none;
+}
+
+input[type="range"].yq-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 3px solid #0E3386;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+
+input[type="range"].yq-slider::-moz-range-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 3px solid #0E3386;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+
+@keyframes pulseBeacon {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(230, 90, 28, 0.55); }
+  50% { transform: scale(1.08); box-shadow: 0 0 0 8px rgba(230, 90, 28, 0); }
+}
+
+.help-beacon {
+  animation: pulseBeacon 1.6s infinite;
+}
+
+@keyframes yqFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes yqScaleIn {
+  from { opacity: 0; transform: scale(0.95) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes yqToastIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes yqPopBurst {
+  0% { transform: scale(0.5); opacity: 0; }
+  55% { transform: scale(1.12); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.yq-fade-in { animation: yqFadeIn 0.16s ease-out both; }
+.yq-scale-in { animation: yqScaleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.yq-toast-in { animation: yqToastIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.yq-pop-burst { animation: yqPopBurst 0.38s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+/* 细优雅滚动条 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #CCC8BC;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #ABA698;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yq-fade-in, .yq-scale-in, .yq-toast-in, .yq-pop-burst, .help-beacon {
+    animation: none !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  html, body, #root {
+    background: #FFFFFF !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .h-screen, .overflow-hidden, .overflow-y-auto, .overflow-auto {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+}

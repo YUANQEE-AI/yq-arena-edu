@@ -1,0 +1,3190 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BLOCK_CATALOG,
+  BLOCK_CATEGORIES,
+  getRobotSpec,
+  LEVEL_LABELS,
+  maxOpenParamsForLevel,
+  tGrade,
+  tOutcome,
+  tWorkStatus,
+  type BlockCategory,
+  type BlockType,
+  type DifficultyLevel,
+  type HelpRecord,
+  type LessonPlanUnitConfig,
+  type RubricGrade,
+  type RunRecord,
+  type SeatDashboardItem,
+  type TaskDescription,
+} from '@yq-edu/shared';
+import { LightweightKinematicBackend, type SceneDefinition } from '@yq-edu/sim-engine';
+import type { TrainedReplayData } from '@yq-edu/curriculum';
+import {
+  Users,
+  Library,
+  ClipboardList,
+  MonitorPlay,
+  FileText,
+  Compass,
+  Settings,
+  Upload,
+  Download,
+  Printer,
+  Plus,
+  Copy,
+  Play,
+  Pause,
+  RotateCcw,
+  Trash2,
+  Maximize2,
+  X,
+  CheckCircle2,
+  Lock,
+  BookOpen,
+  Presentation,
+  Undo2,
+  UserPlus,
+  Archive,
+  Hand,
+  AlertTriangle,
+  Sparkles,
+  LogOut,
+  Eye,
+  Clock,
+  Sliders,
+  Search,
+  RefreshCw,
+} from 'lucide-react';
+import { AppTopBar, StatusPill } from '../../components/AppChrome';
+import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
+import { SceneIllustration } from '../../components/SceneIllustration';
+import { SimViewport3D } from '../../sim3d/SimViewport3D';
+import { StudentFlow, type StudentPreviewInput } from '../student/StudentFlow';
+import {
+  ApiError,
+  apiRequest,
+  buildDownloadUrl,
+  getAuthToken,
+  openClassroomWebSocket,
+  setAuthToken,
+} from '../../api/client';
+
+type TeacherTab = 'classes' | 'library' | 'prep' | 'classroom' | 'portfolio' | 'batch' | 'settings';
+
+interface ClassItem {
+  class_id: string;
+  name: string;
+  grade: string;
+  teacher_name: string;
+  display_mode: 'name' | 'student_no';
+  semester: string;
+  archived: boolean;
+  is_batch: boolean;
+  student_count: number;
+}
+
+interface StudentRow {
+  student_no: string;
+  name: string;
+  class_id: string;
+  status: string;
+}
+
+interface CatalogUnit {
+  unit_id: string;
+  title: string;
+  pack_id: string;
+  pack_name: string;
+  pack_type: string;
+  authorized: boolean;
+  scene_id: string;
+  scene_name: string;
+  model_id: string;
+  levels: { min: DifficultyLevel; max: DifficultyLevel; default: DifficultyLevel };
+  grades: string;
+  duration_min: number;
+  domain: string;
+  summary: string;
+  objectives?: string[];
+  safety?: string;
+  whitelist?: string[];
+  params?: TaskDescription['params'];
+  rubric?: TaskDescription['rubric'];
+  anchors?: TaskDescription['scene']['anchors'];
+  teacher_guide_md?: string;
+  slide_outline?: string[];
+}
+
+interface PlanRow {
+  plan_id: string;
+  class_id: string;
+  title: string;
+  units: LessonPlanUnitConfig[];
+  prep_duration_s: number;
+  updated_at: string;
+}
+
+interface ActiveSessionInfo {
+  session_id: string;
+  class_id: string;
+  plan_id: string;
+  class_code: string;
+  active_unit_index: number;
+  paused: boolean;
+  status: string;
+  started_at: string;
+  class_name: string;
+  plan_title: string;
+  is_batch: boolean;
+  units: Array<{ unit_id: string; title: string; level: DifficultyLevel }>;
+  active_unit_id: string;
+  active_unit_title: string;
+  absent_nos: string[];
+}
+
+interface ReplayPayload {
+  seat_no: number;
+  display_names: string[];
+  task: TaskDescription;
+  scene: SceneDefinition;
+  runs: RunRecord[];
+  selected_run: RunRecord | null;
+  work: { status: string; auto_submitted?: boolean } | null;
+  snapshots: Array<{ snapshot_id: string; reason: string; created_at: string }>;
+}
+
+interface PortfolioData {
+  school_name: string;
+  student_no: string;
+  name: string;
+  class_id: string;
+  class_name: string;
+  semester: string;
+  archived: boolean;
+  completed_units: number;
+  total_runs: number;
+  total_helps: number;
+  units: Array<{
+    unit_id: string;
+    title: string;
+    scene_name: string;
+    run_count: number;
+    help_count: number;
+    best_outcome: string | null;
+    best_duration_s: number | null;
+    auto_score_ref: number | null;
+    teacher_grade: RubricGrade | null;
+    comment: string;
+    rubric_scores: Array<{ item: string; weight: number; grade: RubricGrade }>;
+    rubric_template: Array<{ item: string; weight: number }>;
+  }>;
+  timeline: Array<{
+    kind: 'run' | 'help';
+    id: string;
+    unit_id: string;
+    unit_title: string;
+    t: string;
+    seat_no: number;
+    outcome: string;
+    duration_s: number;
+    auto_score: number;
+  }>;
+}
+
+const CAT_ORDER: BlockCategory[] = ['task', 'motion', 'manipulation', 'transport', 'perception', 'control', 'robot_action'];
+
+export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) => {
+  const [authed, setAuthed] = useState(Boolean(getAuthToken('teacher')));
+  const [teacherName, setTeacherName] = useState(sessionStorage.getItem('yq_teacher_name') || '陈老师');
+  const [loginUser, setLoginUser] = useState('teacher');
+  const [loginPass, setLoginPass] = useState('teacher123');
+  const [loginErr, setLoginErr] = useState<string | null>(null);
+  const [tab, setTab] = useState<TeacherTab>('classroom');
+  const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'warn' | 'info' } | null>(null);
+  const [previewInput, setPreviewInput] = useState<StudentPreviewInput | null>(null);
+
+  // 班级与座次（W07）
+  const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState<string>('cls_3_2');
+  const [classSubTab, setClassSubTab] = useState<'seating' | 'roster'>('seating');
+  const [students, setStudents] = useState<StudentRow[]>([]);
+  const [seatMap, setSeatMap] = useState<Record<number, string[]>>({});
+  const [seatCap, setSeatCap] = useState(20);
+  const [displayMode, setDisplayMode] = useState<'name' | 'student_no'>('name');
+  const [draggingStudentNo, setDraggingStudentNo] = useState<string | null>(null);
+  const [dragOverSeat, setDragOverSeat] = useState<number | null>(null);
+  const [onlyUnlocked, setOnlyUnlocked] = useState(false);
+  const [seatFilter, setSeatFilter] = useState<'all' | 'help' | 'completed' | 'submitted' | 'editing' | 'not_started'>('all');
+  const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null>(null);
+  const [newClassModal, setNewClassModal] = useState(false);
+  const [newClassName, setNewClassName] = useState('');
+  const [newClassGrade, setNewClassGrade] = useState('四年级');
+  const [addStudNo, setAddStudNo] = useState('');
+  const [addStudName, setAddStudName] = useState('');
+  const [importErrors, setImportErrors] = useState<Array<{ row: number; message: string }>>([]);
+  const rosterFileRef = useRef<HTMLInputElement | null>(null);
+
+  // 课程库（W08 筛选结果 + 未筛选全集供 W09 备课与选择器稳定查询）
+  const [catalogUnits, setCatalogUnits] = useState<CatalogUnit[]>([]);
+  const [allCatalogUnits, setAllCatalogUnits] = useState<CatalogUnit[]>([]);
+  const [customScenes, setCustomScenes] = useState<Array<{ scene_id: string; name: string; authorized: boolean }>>([]);
+  const [filters, setFilters] = useState({ level: 'all', grade: 'all', scene: 'all', robot: 'all', domain: 'all', duration: 'all', search: '' });
+  const [selectedUnitId, setSelectedUnitId] = useState<string>('BASE-XQ-03');
+  const [docModal, setDocModal] = useState<{ title: string; content: string } | null>(null);
+
+  // 备课（W09）
+  const [plans, setPlans] = useState<PlanRow[]>([]);
+  const [editingPlanId, setEditingPlanId] = useState<string | undefined>(undefined);
+  const [planTitle, setPlanTitle] = useState('新课堂计划');
+  const [planUnits, setPlanUnits] = useState<LessonPlanUnitConfig[]>([]);
+  const [activePlanUnitIdx, setActivePlanUnitIdx] = useState(0);
+  const [copyTargetClassId, setCopyTargetClassId] = useState('');
+  const [showCopyModal, setShowCopyModal] = useState(false);
+  const [showAddUnitPicker, setShowAddUnitPicker] = useState(false);
+  const prepStartRef = useRef<number>(Date.now());
+  const [prepElapsedS, setPrepElapsedS] = useState(0);
+
+  // 实时课堂看板与投屏（W10）
+  const [activeSession, setActiveSession] = useState<ActiveSessionInfo | null>(null);
+  const [dashSeats, setDashSeats] = useState<SeatDashboardItem[]>([]);
+  const [helpQueue, setHelpQueue] = useState<HelpRecord[]>([]);
+  const [selectedSeatNo, setSelectedSeatNo] = useState<number>(7);
+  const [replayData, setReplayData] = useState<ReplayPayload | null>(null);
+  const [replayRunId, setReplayRunId] = useState<string>('');
+  const [replayT, setReplayT] = useState(0);
+  const [replayPlaying, setReplayPlaying] = useState(true);
+  const [fullscreenReplay, setFullscreenReplay] = useState(false);
+  const [showClearAllModal, setShowClearAllModal] = useState(false);
+  const [showTempSeatModal, setShowTempSeatModal] = useState(false);
+  const [tempSeatStudents, setTempSeatStudents] = useState<StudentRow[]>([]);
+  const [showStartClassModal, setShowStartClassModal] = useState(false);
+  const [modalPlans, setModalPlans] = useState<PlanRow[]>([]);
+  const [startClassId, setStartClassId] = useState('cls_3_2');
+  const [startPlanId, setStartPlanId] = useState('');
+  const replaySeqRef = useRef(0);
+  const [wsConnected, setWsConnected] = useState(true);
+  const [elapsedText, setElapsedText] = useState('00:00');
+
+  // 档案与评价（W11）
+  const [pfStudentNo, setPfStudentNo] = useState<string>('20230207');
+  const [portfolio, setPortfolio] = useState<PortfolioData | null>(null);
+  const [evalUnitId, setEvalUnitId] = useState<string>('BASE-XQ-03');
+  const [rubricScores, setRubricScores] = useState<Array<{ item: string; weight: number; grade: RubricGrade }>>([]);
+  const [evalComment, setEvalComment] = useState('');
+
+  // 研学批次（P1）
+  const [batchName, setBatchName] = useState('');
+
+  // 设置与授权状态
+  const [licStatus, setLicStatus] = useState<Record<string, unknown> | null>(null);
+  const [oldPwd, setOldPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+
+  const notify = useCallback((text: string, tone: 'ok' | 'warn' | 'info' = 'ok') => {
+    setToast({ text, tone });
+    window.setTimeout(() => setToast((p) => (p?.text === text ? null : p)), 3200);
+  }, []);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginErr(null);
+    try {
+      const resp = await apiRequest<{ ok: true; token: string; user: { display_name: string } }>('/api/v1/auth/login', {
+        method: 'POST',
+        body: { username: loginUser, password: loginPass, role: 'teacher' },
+      });
+      setAuthToken('teacher', resp.token);
+      sessionStorage.setItem('yq_teacher_name', resp.user.display_name);
+      setTeacherName(resp.user.display_name);
+      setAuthed(true);
+    } catch (err) {
+      setLoginErr(err instanceof ApiError ? `${err.code ?? ''} ${err.message}` : '登录失败');
+    }
+  };
+
+  const handleTeacherAuthErr = useCallback((err: unknown): boolean => {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      setAuthToken('teacher', null);
+      setAuthed(false);
+      setLoginErr('登录状态已失效，请重新登录教师账号。');
+      return true;
+    }
+    return false;
+  }, []);
+
+  const loadClasses = useCallback(async () => {
+    const r = await apiRequest<{ classes: ClassItem[] }>('/api/v1/classes', { role: 'teacher' });
+    setClasses(r.classes);
+    if (r.classes.length > 0 && !r.classes.some((c) => c.class_id === selectedClassId)) {
+      const firstNormal = r.classes.find((c) => !c.is_batch) ?? r.classes[0];
+      setSelectedClassId(firstNormal.class_id);
+    }
+    return r.classes;
+  }, [selectedClassId]);
+
+  const loadRoster = useCallback(async (cid: string) => {
+    if (!cid) return;
+    const r = await apiRequest<{
+      class: ClassItem;
+      students: StudentRow[];
+      seat_map: Record<number, string[]>;
+      seat_capacity: number;
+    }>(`/api/v1/classes/${cid}/roster`, { role: 'teacher' });
+    setStudents(r.students);
+    setSeatMap(r.seat_map);
+    setSeatCap(r.seat_capacity);
+    setDisplayMode(r.class.display_mode);
+    if (r.students.length === 0) {
+      setPfStudentNo('');
+      setPortfolio(null);
+    } else if (!r.students.some((s) => s.student_no === pfStudentNo)) {
+      setPfStudentNo(r.students[0].student_no);
+    }
+  }, [pfStudentNo]);
+
+  const loadAllCatalog = useCallback(async () => {
+    const r = await apiRequest<{
+      units: CatalogUnit[];
+      custom_scenes: Array<{ scene_id: string; name: string; authorized: boolean }>;
+    }>('/api/v1/curriculum/catalog', { role: 'teacher' });
+    setAllCatalogUnits(r.units);
+    setCustomScenes(r.custom_scenes);
+  }, []);
+
+  const loadCatalog = useCallback(async () => {
+    const qs = new URLSearchParams(filters);
+    const r = await apiRequest<{
+      units: CatalogUnit[];
+      custom_scenes: Array<{ scene_id: string; name: string; authorized: boolean }>;
+    }>(`/api/v1/curriculum/catalog?${qs.toString()}`, { role: 'teacher' });
+    setCatalogUnits(r.units);
+    setCustomScenes(r.custom_scenes);
+  }, [filters]);
+
+  const fetchPlansRaw = useCallback(async (cid?: string) => {
+    const url = cid ? `/api/v1/lesson-plans?class_id=${encodeURIComponent(cid)}` : '/api/v1/lesson-plans';
+    const r = await apiRequest<{ plans: PlanRow[] }>(url, { role: 'teacher' });
+    return r.plans;
+  }, []);
+
+  const loadPlans = useCallback(async (cid?: string) => {
+    const list = await fetchPlansRaw(cid);
+    setPlans(list);
+    return list;
+  }, [fetchPlansRaw]);
+
+  const loadActiveSession = useCallback(async () => {
+    const r = await apiRequest<{
+      session: ActiveSessionInfo | null;
+      seats?: SeatDashboardItem[];
+      help_queue?: HelpRecord[];
+    }>('/api/v1/sessions/active', { role: 'teacher' });
+    setActiveSession(r.session);
+    if (r.seats) setDashSeats(r.seats);
+    setHelpQueue(r.session ? (r.help_queue ?? []) : []);
+  }, []);
+
+  const loadSeatReplay = useCallback(async (sessionId: string, seatNo: number, runId?: string) => {
+    const seq = ++replaySeqRef.current;
+    const qs = new URLSearchParams({ seat_no: String(seatNo) });
+    if (runId) qs.set('run_id', runId);
+    const r = await apiRequest<ReplayPayload & { ok: true }>(`/api/v1/sessions/${sessionId}/replay?${qs.toString()}`, {
+      role: 'teacher',
+    });
+    if (seq !== replaySeqRef.current) return;
+    setReplayData(r);
+    setReplayRunId(r.selected_run?.run_id ?? '');
+    setReplayT(0);
+    setReplayPlaying(true);
+  }, []);
+
+  const loadPortfolio = useCallback(async (sno: string) => {
+    if (!sno) {
+      setPortfolio(null);
+      return;
+    }
+    const r = await apiRequest<{ portfolio: PortfolioData }>(`/api/v1/portfolios/${sno}`, { role: 'teacher' });
+    setPortfolio(r.portfolio);
+    const u = r.portfolio.units.find((x) => x.unit_id === evalUnitId) ?? r.portfolio.units[0];
+    if (u) {
+      setEvalUnitId(u.unit_id);
+      setRubricScores(
+        u.rubric_scores.length > 0
+          ? u.rubric_scores
+          : u.rubric_template.map((rt) => ({ item: rt.item, weight: rt.weight, grade: 'good' as RubricGrade })),
+      );
+      setEvalComment(u.comment);
+    } else {
+      // 无运行记录的空档案：立即重置评价表单，避免残留上一位学生的评语与维度
+      setEvalUnitId('BASE-XQ-03');
+      setRubricScores([
+        { item: '能说清机器人要去哪里', weight: 0.4, grade: 'good' as RubricGrade },
+        { item: '一次只改一个参数再试', weight: 0.3, grade: 'good' as RubricGrade },
+        { item: '碰撞后能找到原因', weight: 0.3, grade: 'good' as RubricGrade },
+      ]);
+      setEvalComment('');
+    }
+  }, [evalUnitId]);
+
+  const allCatalogUnitsRef = useRef(allCatalogUnits);
+  allCatalogUnitsRef.current = allCatalogUnits;
+
+  // 登录后初始化数据 & 建立 WebSocket 看板监听
+  useEffect(() => {
+    if (!authed) return;
+    void loadClasses().catch((e) => { if (!handleTeacherAuthErr(e)) notify('加载班级失败', 'warn'); });
+    void loadAllCatalog().catch((e) => { handleTeacherAuthErr(e); });
+    void loadCatalog().catch((e) => { handleTeacherAuthErr(e); });
+    void loadActiveSession().catch((e) => { handleTeacherAuthErr(e); });
+    void apiRequest<Record<string, unknown>>('/api/v1/license/status', { role: 'teacher' })
+      .then(setLicStatus)
+      .catch((e) => { handleTeacherAuthErr(e); });
+
+    const ws = openClassroomWebSocket({
+      role: 'teacher',
+      onStatusChange: setWsConnected,
+      onMessage: (msg) => {
+        if (msg.event === 'dashboard_refresh') {
+          const ended = msg.status === 'ended';
+          setDashSeats((msg.seats as SeatDashboardItem[]) ?? []);
+          setHelpQueue(ended ? [] : ((msg.help_queue as HelpRecord[]) ?? []));
+          const nextUid = String(msg.active_unit_id ?? '');
+          const unitTitle = allCatalogUnitsRef.current.find((u) => u.unit_id === nextUid)?.title;
+          setActiveSession((prev) =>
+            prev && prev.session_id === msg.session_id
+              ? {
+                  ...prev,
+                  paused: Boolean(msg.paused),
+                  active_unit_index: Number(msg.unit_index),
+                  active_unit_id: nextUid,
+                  active_unit_title: unitTitle ?? prev.active_unit_title,
+                  status: String(msg.status),
+                }
+              : prev,
+          );
+          if (ended) setActiveSession(null);
+        }
+      },
+    });
+    return () => ws.close();
+  }, [authed]);
+
+  // 切换班级时总是同步重置当前编辑中的课堂计划，防止跨班误覆盖原班级计划
+  useEffect(() => {
+    if (!authed || !selectedClassId) return;
+    let cancelled = false;
+    void loadRoster(selectedClassId).catch((e) => { handleTeacherAuthErr(e); });
+    void loadPlans(selectedClassId)
+      .then((list) => {
+        if (cancelled) return;
+        if (list.length > 0) {
+          setEditingPlanId(list[0].plan_id);
+          setPlanTitle(list[0].title);
+          setPlanUnits(list[0].units);
+          setActivePlanUnitIdx(0);
+        } else {
+          setEditingPlanId(undefined);
+          setPlanTitle('第 1 课 · 新课堂计划');
+          setPlanUnits([]);
+          setActivePlanUnitIdx(0);
+        }
+      })
+      .catch((e) => { handleTeacherAuthErr(e); });
+    return () => { cancelled = true; };
+  }, [authed, selectedClassId]);
+
+  // 全屏投影支持按 Esc 键退出
+  useEffect(() => {
+    if (!fullscreenReplay) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setFullscreenReplay(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fullscreenReplay]);
+
+  useEffect(() => {
+    if (authed) void loadCatalog();
+  }, [authed, filters, loadCatalog]);
+
+  useEffect(() => {
+    if (authed && activeSession && tab === 'classroom') {
+      void loadSeatReplay(activeSession.session_id, selectedSeatNo);
+    }
+  }, [authed, activeSession?.session_id, activeSession?.active_unit_id, selectedSeatNo, tab]);
+
+  useEffect(() => {
+    if (authed && tab === 'portfolio' && pfStudentNo) {
+      void loadPortfolio(pfStudentNo);
+    }
+  }, [authed, tab, pfStudentNo]);
+
+  // 备课计时器（表 11-1：备课时长，目标 ≤ 10 分钟）
+  useEffect(() => {
+    if (tab !== 'prep') return;
+    prepStartRef.current = Date.now();
+    const id = window.setInterval(() => {
+      setPrepElapsedS(Math.floor((Date.now() - prepStartRef.current) / 1000));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [tab]);
+
+  // 上课已进行时长计时器
+  useEffect(() => {
+    if (!activeSession) return;
+    const update = () => {
+      const diff = Math.max(0, Math.floor((Date.now() - new Date(activeSession.started_at).getTime()) / 1000));
+      setElapsedText(`${String(Math.floor(diff / 60)).padStart(2, '0')}:${String(diff % 60).padStart(2, '0')}`);
+    };
+    update();
+    const id = window.setInterval(update, 1000);
+    return () => clearInterval(id);
+  }, [activeSession?.session_id, activeSession?.started_at]);
+
+  // 无视频流确定性 3D 投屏重放（TE-14）
+  const projectionSim = useMemo(() => {
+    if (!replayData?.selected_run) return null;
+    const b = new LightweightKinematicBackend();
+    b.loadScene(replayData.scene, replayData.task.scene.anchors);
+    return b.executeProgram(replayData.task, replayData.selected_run.program, replayData.selected_run.params, {
+      seed: replayData.selected_run.seed,
+    });
+  }, [replayData?.selected_run?.run_id, replayData?.scene.sceneId]);
+
+  useEffect(() => {
+    if (!projectionSim || !replayPlaying) return;
+    let last = performance.now();
+    let raf = 0;
+    const dur = Math.max(1, projectionSim.durationS);
+    const loop = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      setReplayT((t) => {
+        const next = t + dt * 3.5;
+        return next >= dur ? 0 : next;
+      });
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [projectionSim, replayPlaying]);
+
+  // 启动学生视角单元预览（TE-07）
+  const openStudentPreview = async (unitId: string, overrideCfg?: LessonPlanUnitConfig) => {
+    try {
+      const qs = overrideCfg?.override_scene_id ? `?scene_id=${encodeURIComponent(overrideCfg.override_scene_id)}` : '';
+      const r = await apiRequest<{
+        task: TaskDescription;
+        scene: SceneDefinition;
+        initial_program: StudentPreviewInput['initialProgram'];
+        reference_program: StudentPreviewInput['referenceProgram'];
+        trained_replay: TrainedReplayData | null;
+      }>(`/api/v1/resources/units/${unitId}${qs}`, { role: 'teacher' });
+      const task: TaskDescription = overrideCfg
+        ? {
+            ...r.task,
+            blocks: { ...r.task.blocks, whitelist: overrideCfg.allowed_blocks },
+            params: overrideCfg.open_params,
+          }
+        : r.task;
+      setPreviewInput({
+        task,
+        scene: r.scene,
+        initialProgram: r.initial_program,
+        referenceProgram: r.reference_program,
+        level: overrideCfg?.level ?? r.task.levels.default,
+        enablePythonView: overrideCfg?.enable_python_view ?? r.task.levels.default >= 3,
+        trainedReplay: r.trained_replay,
+      });
+    } catch {
+      notify('加载单元预览失败', 'warn');
+    }
+  };
+
+  // 全屏学生端预览覆盖层
+  if (previewInput) {
+    return <StudentFlow preview={previewInput} onGoHome={() => setPreviewInput(null)} />;
+  }
+
+  // 教师登录页（TE-01）
+  if (!authed) {
+    return (
+      <div className="flex min-h-screen flex-col bg-[#F5F4F0]">
+        <AppTopBar roleLabel="教师端 · 登录" onGoHome={onGoHome} />
+        <div className="flex flex-1 items-center justify-center p-6">
+          <form
+            onSubmit={(e) => void handleLogin(e)}
+            className="w-full max-w-md rounded-3xl border border-[#DCD9CF] bg-white p-8 shadow-sm"
+          >
+            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-7 object-contain" />
+            <h1 className="mt-4 text-2xl font-black text-[#1B222A]">教师身份登录</h1>
+            <p className="mt-1 text-sm text-[#52606D]">
+              连续输错 5 次将锁定 5 分钟（TE-01）。演示账号：<code className="rounded bg-[#EFECE5] px-1.5 py-0.5">teacher / teacher123</code>
+            </p>
+            <div className="mt-5 space-y-4">
+              <div>
+                <label className="block text-sm font-bold text-[#334155]">教师账号</label>
+                <input
+                  value={loginUser}
+                  onChange={(e) => setLoginUser(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#DCD9CF] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3386]"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-[#334155]">登录密码</label>
+                <input
+                  type="password"
+                  value={loginPass}
+                  onChange={(e) => setLoginPass(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[#DCD9CF] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3386]"
+                  required
+                />
+              </div>
+              {loginErr && (
+                <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-sm font-semibold text-[#B91C1C]">
+                  {loginErr}
+                </div>
+              )}
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-[#0E3386] py-3 text-base font-bold text-white hover:bg-[#0A2666] cursor-pointer"
+              >
+                登录教师端
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const currentClass = classes.find((c) => c.class_id === selectedClassId) ?? classes[0];
+  const studentByNo = new Map(students.map((s) => [s.student_no, s]));
+  const seatedNos = new Set(Object.values(seatMap).flat());
+  const unseatedStudents = students.filter((s) => !seatedNos.has(s.student_no));
+
+  const moveStudentToSeat = async (studentNo: string, targetSeat: number | null) => {
+    if (currentClass?.archived) return;
+    const next: Record<number, string[]> = {};
+    for (let s = 1; s <= seatCap; s++) {
+      next[s] = (seatMap[s] ?? []).filter((n) => n !== studentNo);
+    }
+    if (targetSeat !== null) {
+      if (next[targetSeat].length >= 2) {
+        notify(`第 ${targetSeat} 号座位最多排 2 名学生`, 'warn');
+        return;
+      }
+      next[targetSeat] = [...next[targetSeat], studentNo];
+    }
+    setSeatMap(next);
+    await apiRequest(`/api/v1/classes/${selectedClassId}/seating`, {
+      method: 'PUT',
+      role: 'teacher',
+      body: { seat_map: next },
+    });
+    notify(targetSeat ? `已将 ${studentByNo.get(studentNo)?.name ?? studentNo} 排到 ${String(targetSeat).padStart(2, '0')} 号座` : '已移回未排座列表');
+  };
+
+  const handleUploadRoster = async (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const res = await apiRequest<{ imported_count: number; errors: Array<{ row: number; message: string }> }>(
+        `/api/v1/classes/${selectedClassId}/roster/import`,
+        { method: 'POST', role: 'teacher', body: fd, isFormData: true },
+      );
+      setImportErrors(res.errors);
+      await loadRoster(selectedClassId);
+      await loadClasses();
+      notify(`导入完成：成功 ${res.imported_count} 人${res.errors.length ? `，错误 ${res.errors.length} 行` : ''}`, res.errors.length ? 'warn' : 'ok');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '导入失败', 'warn');
+    }
+  };
+
+  const addUnitToPrep = (u: CatalogUnit) => {
+    if (!u.authorized) {
+      notify('E402：该课程包未开通，可联系元企另购', 'warn');
+      return;
+    }
+    if (planUnits.length >= 2) {
+      notify('一节课最多编排 2 个单元（TE-08）', 'warn');
+      return;
+    }
+    const maxP = maxOpenParamsForLevel(u.levels.default);
+    const cfg: LessonPlanUnitConfig = {
+      unit_id: u.unit_id,
+      level: u.levels.default,
+      allowed_blocks: u.whitelist ? [...u.whitelist] : ['start_task', 'goto'],
+      open_params: (u.params ?? []).slice(0, maxP).map((p) => ({ ...p })),
+      enable_python_view: u.levels.default >= 3,
+      override_scene_id: null,
+      weight_ranges: u.levels.default === 4 ? { 完成: { min: 0.3, max: 0.8, default: 0.6 }, 用时: { min: 0.1, max: 0.5, default: 0.2 }, 无碰撞: { min: 0.1, max: 0.5, default: 0.2 } } : undefined,
+    };
+    setPlanUnits((prev) => [...prev, cfg]);
+    setActivePlanUnitIdx(planUnits.length);
+    setTab('prep');
+    setShowAddUnitPicker(false);
+    notify(`已将「${u.title}」加入备课计划`);
+  };
+
+  const saveCurrentPlan = async () => {
+    if (planUnits.length === 0) {
+      notify('请先添加至少 1 个单元', 'warn');
+      return;
+    }
+    try {
+      const r = await apiRequest<{ plan_id: string }>('/api/v1/lesson-plans', {
+        method: 'POST',
+        role: 'teacher',
+        body: {
+          plan_id: editingPlanId,
+          class_id: selectedClassId,
+          title: planTitle,
+          units: planUnits,
+          prep_duration_s: Math.max(15, prepElapsedS),
+        },
+      });
+      setEditingPlanId(r.plan_id);
+      await loadPlans(selectedClassId);
+      notify('课堂计划已保存');
+      return r.plan_id;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败', 'warn');
+      return null;
+    }
+  };
+
+  const sendControl = async (action: string, extra?: Record<string, unknown>) => {
+    if (!activeSession) return;
+    try {
+      await apiRequest(`/api/v1/sessions/${activeSession.session_id}/control`, {
+        method: 'POST',
+        role: 'teacher',
+        body: { action, ...extra },
+      });
+      await loadActiveSession();
+      if (action === 'end') notify('已下课，所有未提交作品已自动提交并标注');
+      else if (action === 'pause') notify('已暂停全班，学生端显示「请看老师」');
+      else if (action === 'resume') notify('已恢复全班操作');
+      else if (action === 'reset_all') notify('已复位全班场景（保留学生积木）');
+      else if (action === 'clear_all') notify('已清空全班编辑区，清空前作品快照已自动保存');
+      else if (action === 'dispatch_unit') notify('已向全班下发下一单元');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '操作失败', 'warn');
+    }
+  };
+
+  const navItems: Array<{ id: TeacherTab; label: string; Icon: React.ElementType; badge?: number }> = [
+    { id: 'classes', label: '班级', Icon: Users },
+    { id: 'library', label: '课程库', Icon: Library },
+    { id: 'prep', label: '备课', Icon: ClipboardList },
+    { id: 'classroom', label: '课堂', Icon: MonitorPlay, badge: helpQueue.length || undefined },
+    { id: 'portfolio', label: '档案', Icon: FileText },
+    { id: 'batch', label: '研学批次', Icon: Compass },
+    { id: 'settings', label: '设置', Icon: Settings },
+  ];
+
+  const visibleCatalogUnits = onlyUnlocked ? catalogUnits.filter((u) => u.authorized) : catalogUnits;
+  const selectedCatalogUnit =
+    visibleCatalogUnits.find((u) => u.unit_id === selectedUnitId) ?? visibleCatalogUnits[0];
+  const prepCatalogPool = allCatalogUnits.length > 0 ? allCatalogUnits : catalogUnits;
+  const normalClasses = classes.filter((c) => !c.is_batch);
+  const batchClasses = classes.filter((c) => c.is_batch);
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-[#F5F4F0]">
+      <AppTopBar
+        roleLabel="教师端"
+        subtitle={`${teacherName} · 科创教室`}
+        connected={wsConnected}
+        onGoHome={onGoHome}
+        rightSlot={
+          <button
+            type="button"
+            onClick={() => {
+              setAuthToken('teacher', null);
+              setAuthed(false);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/20 cursor-pointer"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            退出登录
+          </button>
+        }
+      />
+
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {/* 左侧竖排导航（精确对应线框图 W07–W11） */}
+        <aside className="no-print flex w-[148px] shrink-0 flex-col gap-1.5 border-r border-[#DCD9CF] bg-[#EFECE5] p-3">
+          {navItems.map(({ id, label, Icon, badge }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`flex items-center justify-between rounded-xl px-3.5 py-2.5 text-[15px] font-bold transition cursor-pointer ${
+                  active
+                    ? 'border-2 border-[#252C34] bg-white text-[#1B222A] shadow-2xs'
+                    : 'border-2 border-transparent text-[#52606D] hover:bg-white/60 hover:text-[#1B222A]'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Icon className="h-4 w-4" />
+                  {label}
+                </span>
+                {badge ? (
+                  <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#E65A1C] px-1 text-[11px] font-black text-white">
+                    {badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+          <div className="mt-auto rounded-xl border border-[#DCD9CF] bg-white/70 p-2.5 text-[11px] text-[#52606D]">
+            <div className="font-bold text-[#1B222A]">隐私保护</div>
+            <div className="mt-0.5 leading-snug">花名册与作品仅存校内预装服务器。</div>
+          </div>
+        </aside>
+
+        {/* 主内容区 */}
+        <main className="flex-1 min-w-0 overflow-y-auto bg-white p-5">
+          {/* ================= W07 班级、花名册与座次表 ================= */}
+          {tab === 'classes' && (
+            <div className="space-y-4">
+              <div className="no-print flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <select
+                    value={selectedClassId}
+                    onChange={(e) => {
+                      setSelectedClassId(e.target.value);
+                      setEditingPlanId(undefined);
+                    }}
+                    className="rounded-xl border-2 border-[#DCD9CF] bg-white px-3.5 py-2 text-lg font-black text-[#1B222A] outline-none focus:border-[#0E3386]"
+                  >
+                    {normalClasses.map((c) => (
+                      <option key={c.class_id} value={c.class_id}>
+                        {c.name}（{c.student_count}人）{c.archived ? ' [已归档]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setNewClassModal(true)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    新建班级
+                  </button>
+                  <div className="flex rounded-full bg-[#EFECE5] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setClassSubTab('roster')}
+                      className={`rounded-full px-4 py-1 text-sm font-bold cursor-pointer ${
+                        classSubTab === 'roster' ? 'bg-[#252C34] text-white' : 'text-[#52606D]'
+                      }`}
+                    >
+                      花名册
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClassSubTab('seating')}
+                      className={`rounded-full px-4 py-1 text-sm font-bold cursor-pointer ${
+                        classSubTab === 'seating' ? 'bg-[#252C34] text-white' : 'text-[#52606D]'
+                      }`}
+                    >
+                      座次表
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={rosterFileRef}
+                    type="file"
+                    accept=".xlsx"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleUploadRoster(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <a
+                    href={buildDownloadUrl(`/api/v1/classes/${selectedClassId}/roster/template`, 'teacher')}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFECE5]"
+                  >
+                    <Download className="h-4 w-4" />
+                    模板
+                  </a>
+                  <button
+                    type="button"
+                    disabled={currentClass?.archived}
+                    onClick={() => rosterFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] px-3.5 py-2 text-sm font-bold text-[#1B222A] hover:bg-[#EFECE5] disabled:opacity-40 cursor-pointer"
+                  >
+                    <Upload className="h-4 w-4" />
+                    导入花名册 (Excel)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={currentClass?.archived}
+                    onClick={async () => {
+                      await apiRequest(`/api/v1/classes/${selectedClassId}/seating`, {
+                        method: 'PUT',
+                        role: 'teacher',
+                        body: { auto_assign: true },
+                      });
+                      await loadRoster(selectedClassId);
+                      notify('已按学号自动排座');
+                    }}
+                    className="rounded-xl border border-[#DCD9CF] px-3.5 py-2 text-sm font-bold hover:bg-[#EFECE5] disabled:opacity-40 cursor-pointer"
+                  >
+                    按学号排座
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] bg-[#FAF9F6] px-3.5 py-2 text-sm font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                  >
+                    <Printer className="h-4 w-4" />
+                    打印
+                  </button>
+                  {!currentClass?.archived && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          title: `归档「${currentClass?.name}」？`,
+                          description: '归档后将为全班学生生成本学期加密学习档案快照，班级与评价将变为只读状态（仍可随时查看与导出）。',
+                          confirmLabel: '确认归档',
+                          tone: 'warn',
+                          onConfirm: async () => {
+                            await apiRequest(`/api/v1/classes/${selectedClassId}`, {
+                              method: 'PATCH',
+                              role: 'teacher',
+                              body: { archived: true },
+                            });
+                            await loadClasses();
+                            await loadRoster(selectedClassId);
+                            setConfirmState(null);
+                            notify('班级已归档并生成学习档案快照');
+                          },
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] px-3 py-2 text-xs font-semibold text-[#52606D] hover:border-[#E65A1C] hover:text-[#B83E0A] cursor-pointer"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      学期归档
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 学生端显示方式切换（TE-04：显示姓名 / 只显示学号） */}
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF9F6] border border-[#E5E2D9] px-4 py-2 text-sm">
+                <span className="text-[#52606D]">
+                  座位号即机位号（由管理员按网卡 MAC 登记），每个座位可拖拽安排 <strong>1 至 2 名</strong>学生。
+                </span>
+                <label className="flex items-center gap-2 font-semibold text-[#1B222A] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={currentClass?.archived}
+                    checked={displayMode === 'student_no'}
+                    onChange={async (e) => {
+                      const mode = e.target.checked ? 'student_no' : 'name';
+                      setDisplayMode(mode);
+                      await apiRequest(`/api/v1/classes/${selectedClassId}/seating`, {
+                        method: 'PUT',
+                        role: 'teacher',
+                        body: { display_mode: mode },
+                      });
+                      notify(mode === 'student_no' ? '学生端将只显示学号' : '学生端将显示学生姓名');
+                    }}
+                  />
+                  学生端只显示学号（保护隐私）
+                </label>
+              </div>
+
+              {importErrors.length > 0 && (
+                <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] p-3 text-sm text-[#B91C1C]">
+                  <div className="flex items-center justify-between font-bold">
+                    <span>花名册导入校验错误（E110）：</span>
+                    <button type="button" onClick={() => setImportErrors([])} className="text-xs underline cursor-pointer">
+                      关闭
+                    </button>
+                  </div>
+                  <ul className="mt-1 list-disc pl-5 text-xs">
+                    {importErrors.map((e, i) => (
+                      <li key={i}>{e.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {classSubTab === 'seating' ? (
+                <div className="grid gap-4 lg:grid-cols-12">
+                  {/* 机位网格（对应线框图 W07：5 列） */}
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 lg:col-span-9">
+                    {Array.from({ length: seatCap }, (_, i) => i + 1).map((sno) => {
+                      const nos = seatMap[sno] ?? [];
+                      return (
+                        <div
+                          key={sno}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            if (dragOverSeat !== sno) setDragOverSeat(sno);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverSeat === sno) setDragOverSeat(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setDragOverSeat(null);
+                            const dropped = e.dataTransfer.getData('text/plain') || draggingStudentNo;
+                            if (dropped) void moveStudentToSeat(dropped, sno);
+                            setDraggingStudentNo(null);
+                          }}
+                          className={`min-h-[96px] rounded-2xl border-2 p-3 transition ${
+                            dragOverSeat === sno
+                              ? 'scale-[1.02] border-[#0E3386] bg-[#EAF0FB]/80 shadow-md ring-2 ring-[#0E3386]/25'
+                              : nos.length > 0
+                                ? 'border-[#DCD9CF] bg-white hover:border-[#0E3386]'
+                                : 'border-dashed border-[#DCD9CF] bg-[#FAF9F6]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-xs font-bold text-[#52606D]">
+                            <span className="font-mono text-sm text-[#1B222A]">{String(sno).padStart(2, '0')}</span>
+                            <span>{nos.length}/2</span>
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {nos.length === 0 ? (
+                              <span className="text-sm text-[#94A3B8]">空</span>
+                            ) : (
+                              nos.map((no) => (
+                                <span
+                                  key={no}
+                                  draggable={!currentClass?.archived}
+                                  onDragStart={(e) => {
+                                    setDraggingStudentNo(no);
+                                    e.dataTransfer.setData('text/plain', no);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#DCD9CF] bg-[#EAF0FB] px-2.5 py-0.5 text-sm font-bold text-[#0E3386] cursor-grab"
+                                >
+                                  {displayMode === 'student_no' ? no : (studentByNo.get(no)?.name ?? no)}
+                                  {!currentClass?.archived && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void moveStudentToSeat(no, null)}
+                                      className="no-print text-[#52606D] hover:text-[#B91C1C] cursor-pointer"
+                                      title="移出座位"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* 右侧未排座学生拖拽池（对应线框图 W07：未排座 2 人） */}
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const dropped = e.dataTransfer.getData('text/plain') || draggingStudentNo;
+                      if (dropped) void moveStudentToSeat(dropped, null);
+                      setDraggingStudentNo(null);
+                    }}
+                    className="no-print rounded-2xl border border-[#DCD9CF] bg-[#EFECE5]/75 p-4 lg:col-span-3"
+                  >
+                    <div className="text-sm font-extrabold text-[#1B222A]">
+                      未排座 {unseatedStudents.length} 人
+                    </div>
+                    <p className="mt-1 text-xs text-[#52606D]">拖到左侧座位卡片，或点击快速填入空座</p>
+                    <div className="mt-3 flex flex-col gap-2">
+                      {unseatedStudents.map((st) => (
+                        <div
+                          key={st.student_no}
+                          draggable={!currentClass?.archived}
+                          onDragStart={(e) => {
+                            setDraggingStudentNo(st.student_no);
+                            e.dataTransfer.setData('text/plain', st.student_no);
+                          }}
+                          className="flex items-center justify-between rounded-full border border-[#DCD9CF] bg-white px-3.5 py-2 text-sm font-bold text-[#1B222A] shadow-2xs cursor-grab hover:border-[#0E3386]"
+                        >
+                          <span>{st.name}</span>
+                          {!currentClass?.archived && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const empty = Array.from({ length: seatCap }, (_, i) => i + 1).find(
+                                  (s) => (seatMap[s]?.length ?? 0) === 0,
+                                ) ?? Array.from({ length: seatCap }, (_, i) => i + 1).find(
+                                  (s) => (seatMap[s]?.length ?? 0) < 2,
+                                );
+                                if (empty) void moveStudentToSeat(st.student_no, empty);
+                              }}
+                              className="text-xs font-semibold text-[#0E3386] hover:underline cursor-pointer"
+                            >
+                              入空座
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {unseatedStudents.length === 0 && (
+                        <div className="rounded-xl bg-white/70 p-4 text-center text-xs text-[#52606D]">
+                          全班同学均已排座
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* 花名册手工增删表（TE-03） */
+                <div className="space-y-4">
+                  {!currentClass?.archived && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#DCD9CF] bg-[#FAF9F6] p-3">
+                      <input
+                        value={addStudNo}
+                        onChange={(e) => setAddStudNo(e.target.value)}
+                        placeholder="学号（本校唯一）"
+                        className="rounded-lg border border-[#DCD9CF] bg-white px-3 py-1.5 text-sm"
+                      />
+                      <input
+                        value={addStudName}
+                        onChange={(e) => setAddStudName(e.target.value)}
+                        placeholder="学生姓名"
+                        className="rounded-lg border border-[#DCD9CF] bg-white px-3 py-1.5 text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await apiRequest(`/api/v1/classes/${selectedClassId}/students`, {
+                              method: 'POST',
+                              role: 'teacher',
+                              body: { student_no: addStudNo, name: addStudName },
+                            });
+                            setAddStudNo('');
+                            setAddStudName('');
+                            await loadRoster(selectedClassId);
+                            await loadClasses();
+                            notify('已添加学生');
+                          } catch (err) {
+                            notify(err instanceof Error ? err.message : '添加失败', 'warn');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#0E3386] px-4 py-1.5 text-sm font-bold text-white cursor-pointer"
+                      >
+                        <UserPlus className="h-4 w-4" />
+                        手工新增
+                      </button>
+                    </div>
+                  )}
+                  <div className="overflow-hidden rounded-2xl border border-[#DCD9CF]">
+                    <table className="w-full text-left text-sm">
+                      <thead className="bg-[#EFECE5] text-[#334155]">
+                        <tr>
+                          <th className="px-4 py-2.5">学号</th>
+                          <th className="px-4 py-2.5">姓名（数据库 AES-256 加密存储）</th>
+                          <th className="px-4 py-2.5">当前座位</th>
+                          <th className="px-4 py-2.5 text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EAE7DF]">
+                        {students.map((s) => {
+                          const seatEntry = Object.entries(seatMap).find(([, arr]) => arr.includes(s.student_no));
+                          return (
+                            <tr key={s.student_no} className="hover:bg-[#FAF9F6]">
+                              <td className="px-4 py-2.5 font-mono">{s.student_no}</td>
+                              <td className="px-4 py-2.5 font-bold">{s.name}</td>
+                              <td className="px-4 py-2.5">
+                                {seatEntry ? `${String(seatEntry[0]).padStart(2, '0')} 号座` : '未排座'}
+                              </td>
+                              <td className="px-4 py-2.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPfStudentNo(s.student_no);
+                                    setTab('portfolio');
+                                  }}
+                                  className="mr-3 text-xs font-bold text-[#0E3386] hover:underline cursor-pointer"
+                                >
+                                  看档案
+                                </button>
+                                {!currentClass?.archived && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await apiRequest(`/api/v1/classes/${selectedClassId}/students/${s.student_no}`, {
+                                        method: 'DELETE',
+                                        role: 'teacher',
+                                      });
+                                      await loadRoster(selectedClassId);
+                                      await loadClasses();
+                                      notify('已从本班移除');
+                                    }}
+                                    className="text-xs font-semibold text-[#B91C1C] hover:underline cursor-pointer"
+                                  >
+                                    移除
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================= W08 课程库（48 单元 + 授权按包解锁） ================= */}
+          {tab === 'library' && (
+            <div className="grid h-full gap-5 lg:grid-cols-12">
+              <div className="flex flex-col gap-4 lg:col-span-8">
+                {/* 搜索与多维筛选胶囊栏（W08） */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-[190px] flex-1 max-w-[260px]">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#616E7C]" />
+                    <input
+                      value={filters.search}
+                      onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
+                      placeholder="搜索单元名、编号或关键词…"
+                      className="w-full rounded-full border border-[#DCD9CF] bg-[#FAF9F6] py-1.5 pr-7 pl-9 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                    />
+                    {filters.search && (
+                      <button
+                        type="button"
+                        onClick={() => setFilters((f) => ({ ...f, search: '' }))}
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#616E7C] hover:text-[#1B222A] cursor-pointer"
+                        aria-label="清除搜索"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <select
+                    value={filters.level}
+                    onChange={(e) => setFilters((f) => ({ ...f, level: e.target.value }))}
+                    className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-3 py-1.5 text-sm font-semibold"
+                  >
+                    <option value="all">难度档 全部</option>
+                    <option value="1">第一档（三四年级）</option>
+                    <option value="2">第二档（五六年级）</option>
+                    <option value="3">第三档（初中）</option>
+                    <option value="4">第四档（高中）</option>
+                  </select>
+                  <select
+                    value={filters.scene}
+                    onChange={(e) => setFilters((f) => ({ ...f, scene: e.target.value }))}
+                    className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-3 py-1.5 text-sm font-semibold"
+                  >
+                    <option value="all">场景 全部</option>
+                    <option value="仓储分拣">仓储分拣</option>
+                    <option value="家庭客厅">家庭客厅</option>
+                    <option value="小区巡检">小区巡检</option>
+                    <option value="校园巡检">校园巡检</option>
+                    <option value="公园巡检">公园巡检（扩展包）</option>
+                  </select>
+                  <select
+                    value={filters.robot}
+                    onChange={(e) => setFilters((f) => ({ ...f, robot: e.target.value }))}
+                    className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-3 py-1.5 text-sm font-semibold"
+                  >
+                    <option value="all">机型 全部</option>
+                    <option value="QUAD-GO2">四足机器人 (Go2)</option>
+                    <option value="ARM-SO101">桌面机械臂 (SO-101)</option>
+                    <option value="BIPED-MICRODUCK">YQ MicroDuck (P1)</option>
+                    <option value="WHEEL-FHL">YQ 风火轮 (P1)</option>
+                  </select>
+                  <select
+                    value={filters.domain}
+                    onChange={(e) => setFilters((f) => ({ ...f, domain: e.target.value }))}
+                    className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-3 py-1.5 text-sm font-semibold"
+                  >
+                    <option value="all">方向 全部</option>
+                    <option value="物业服务">物业服务</option>
+                    <option value="智慧校园">智慧校园</option>
+                    <option value="智能物流">智能物流</option>
+                    <option value="家庭服务">家庭服务</option>
+                    <option value="生态环保">生态环保</option>
+                    <option value="互动陪伴">互动陪伴</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setOnlyUnlocked((v) => !v)}
+                    className={`rounded-full border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      onlyUnlocked
+                        ? 'border-[#0E3386] bg-[#0E3386] text-white'
+                        : 'border-[#DCD9CF] bg-white text-[#334155] hover:bg-[#EFECE5]'
+                    }`}
+                  >
+                    只看已开通
+                  </button>
+                  <span className="ml-auto text-xs font-semibold text-[#52606D]">
+                    显示 {(onlyUnlocked ? catalogUnits.filter((u) => u.authorized) : catalogUnits).length} / {catalogUnits.length} 个（已开通 {catalogUnits.filter((u) => u.authorized).length}）
+                  </span>
+                </div>
+
+                {/* 单元卡片网格 */}
+                <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+                  {(onlyUnlocked ? catalogUnits.filter((u) => u.authorized) : catalogUnits).map((u) => {
+                    const selected = selectedCatalogUnit?.unit_id === u.unit_id;
+                    const bot = getRobotSpec(u.model_id);
+                    return (
+                      <button
+                        key={u.unit_id}
+                        type="button"
+                        onClick={() => setSelectedUnitId(u.unit_id)}
+                        className={`flex flex-col rounded-2xl border-2 p-3 text-left transition cursor-pointer ${
+                          selected
+                            ? 'border-[#0E3386] bg-[#EAF0FB]/35 shadow-sm'
+                            : u.authorized
+                              ? 'border-[#DCD9CF] bg-white hover:border-[#0E3386]/60'
+                              : 'border-[#E5E2D9] bg-[#FAF9F6] opacity-85'
+                        }`}
+                      >
+                        <div className="aspect-[16/10] w-full overflow-hidden rounded-xl">
+                          <SceneIllustration
+                            sceneId={u.scene_id}
+                            modelId={u.model_id}
+                            anchors={u.anchors}
+                            locked={!u.authorized}
+                          />
+                        </div>
+                        <div className="mt-2.5 flex items-center justify-between gap-1">
+                          <span className={`truncate text-base font-extrabold ${u.authorized ? 'text-[#1B222A]' : 'text-[#616E7C]'}`}>
+                            {u.title}
+                          </span>
+                          {!u.authorized && <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />}
+                        </div>
+                        <div className="mt-0.5 text-xs text-[#52606D]">
+                          {u.scene_name} · {bot.shortName}
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+                          <StatusPill tone={u.authorized ? 'neutral' : 'orange'}>
+                            {LEVEL_LABELS[u.levels.default].title}
+                          </StatusPill>
+                          {u.authorized ? (
+                            <span className="text-xs text-[#52606D]">约 {u.duration_min} 分钟</span>
+                          ) : (
+                            <span className="rounded-full border border-[#F4C4AC] bg-[#FDF0E9] px-2 py-0.5 text-[11px] font-bold text-[#B83E0A]">
+                              可另购 · {u.pack_type === 'scene' ? '场景包' : '机型包'}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 右侧单元详情栏（对应线框图 W08） */}
+              <div className="lg:col-span-4">
+                {selectedCatalogUnit && (
+                  <div className="sticky top-0 rounded-2xl border border-[#DCD9CF] bg-[#FAF9F6] p-5">
+                    <div className="text-xs font-mono text-[#52606D]">{selectedCatalogUnit.unit_id}</div>
+                    <h2 className="mt-0.5 text-xl font-black text-[#1B222A]">{selectedCatalogUnit.title}</h2>
+                    <div className="mt-3 aspect-[16/10] w-full overflow-hidden rounded-xl">
+                      <SceneIllustration
+                        sceneId={selectedCatalogUnit.scene_id}
+                        modelId={selectedCatalogUnit.model_id}
+                        anchors={selectedCatalogUnit.anchors}
+                        locked={!selectedCatalogUnit.authorized}
+                      />
+                    </div>
+                    <dl className="mt-4 space-y-2 text-sm">
+                      <div className="flex justify-between gap-2">
+                        <dt className="shrink-0 font-bold text-[#52606D]">目标</dt>
+                        <dd className="text-right text-[#1B222A]">{selectedCatalogUnit.summary}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="font-bold text-[#52606D]">机型</dt>
+                        <dd>{getRobotSpec(selectedCatalogUnit.model_id).name}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="font-bold text-[#52606D]">难度档</dt>
+                        <dd>{LEVEL_LABELS[selectedCatalogUnit.levels.default].title}（{selectedCatalogUnit.grades}）</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="font-bold text-[#52606D]">课时</dt>
+                        <dd>约 {selectedCatalogUnit.duration_min} 分钟</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt className="font-bold text-[#52606D]">所属课程包</dt>
+                        <dd>{selectedCatalogUnit.pack_name}</dd>
+                      </div>
+                    </dl>
+
+                    {selectedCatalogUnit.authorized ? (
+                      <>
+                        <div className="mt-4 flex gap-2 border-t border-[#DCD9CF] pt-4 text-sm">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDocModal({
+                                title: `教案 · ${selectedCatalogUnit.title}`,
+                                content: selectedCatalogUnit.teacher_guide_md ?? '',
+                              })
+                            }
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[#DCD9CF] bg-white py-2 font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                          >
+                            <BookOpen className="h-4 w-4 text-[#0E3386]" />
+                            打开教案
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDocModal({
+                                title: `课件提纲 · ${selectedCatalogUnit.title}`,
+                                content: (selectedCatalogUnit.slide_outline ?? []).map((s, i) => `第 ${i + 1} 页：${s}`).join('\n\n'),
+                              })
+                            }
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[#DCD9CF] bg-white py-2 font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                          >
+                            <Presentation className="h-4 w-4 text-[#E65A1C]" />
+                            打开课件
+                          </button>
+                        </div>
+                        <div className="mt-3 flex gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => void openStudentPreview(selectedCatalogUnit.unit_id)}
+                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white py-2.5 text-sm font-bold text-[#1B222A] hover:bg-[#EFECE5] cursor-pointer"
+                          >
+                            <Eye className="h-4 w-4" />
+                            预览运行
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => addUnitToPrep(selectedCatalogUnit)}
+                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0E3386] py-2.5 text-sm font-bold text-white hover:bg-[#0A2666] cursor-pointer"
+                          >
+                            <Plus className="h-4 w-4" />
+                            加入备课
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="mt-5 rounded-xl border border-[#F4C4AC] bg-[#FDF0E9] p-3.5 text-xs leading-relaxed text-[#9A3412]">
+                        <div className="font-bold">可另购 · 尚未开通（CL-04 / E402）</div>
+                        <p className="mt-1">
+                          请联系元企开通「{selectedCatalogUnit.pack_name}」后，由实验室管理员离线导入重签的授权文件即可立即解锁，无需重装。
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ================= W09 实验编排（备课 TE-08） ================= */}
+          {tab === 'prep' && (
+            <div className="grid gap-5 lg:grid-cols-12">
+              {/* 左栏：课堂计划列表与本节 1-2 个单元 */}
+              <div className="space-y-3 rounded-2xl border border-[#DCD9CF] bg-[#EFECE5]/65 p-4 lg:col-span-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-extrabold text-[#1B222A]">备课 · {currentClass?.name}</span>
+                  <span
+                    className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-mono text-[#0E3386] border border-[#DCD9CF]"
+                    title="本次进入备课页的计时（用于统计平均备课时长指标）"
+                  >
+                    <Clock className="h-3 w-3" />
+                    备课 {Math.floor(prepElapsedS / 60)}:{String(prepElapsedS % 60).padStart(2, '0')}
+                  </span>
+                </div>
+
+                <select
+                  value={editingPlanId ?? '__new__'}
+                  onChange={(e) => {
+                    if (e.target.value === '__new__') {
+                      setEditingPlanId(undefined);
+                      setPlanTitle(`第 ${plans.length + 1} 课 · 新课堂计划`);
+                      setPlanUnits([]);
+                      setActivePlanUnitIdx(0);
+                    } else {
+                      const found = plans.find((p) => p.plan_id === e.target.value);
+                      if (found) {
+                        setEditingPlanId(found.plan_id);
+                        setPlanTitle(found.title);
+                        setPlanUnits(found.units);
+                        setActivePlanUnitIdx(0);
+                      }
+                    }
+                  }}
+                  className="w-full rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-bold"
+                >
+                  {plans.map((p) => (
+                    <option key={p.plan_id} value={p.plan_id}>{p.title}</option>
+                  ))}
+                  <option value="__new__">+ 新建空白课堂计划</option>
+                </select>
+
+                <input
+                  value={planTitle}
+                  onChange={(e) => setPlanTitle(e.target.value)}
+                  className="w-full rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-semibold"
+                  placeholder="课堂计划名称"
+                />
+
+                <div className="space-y-2 pt-1">
+                  <div className="text-xs font-bold text-[#52606D]">本节单元（一般 1 个，最多 2 个）</div>
+                  {planUnits.map((pu, idx) => {
+                    const meta = prepCatalogPool.find((x) => x.unit_id === pu.unit_id);
+                    return (
+                      <div
+                        key={`${pu.unit_id}-${idx}`}
+                        onClick={() => setActivePlanUnitIdx(idx)}
+                        className={`flex items-center justify-between rounded-xl border-2 p-3 cursor-pointer ${
+                          activePlanUnitIdx === idx
+                            ? 'border-[#252C34] bg-white shadow-2xs'
+                            : 'border-[#DCD9CF] bg-white/70 hover:bg-white'
+                        }`}
+                      >
+                        <div>
+                          <div className="text-sm font-extrabold text-[#1B222A]">
+                            {idx === 0 ? '①' : '②'} {meta?.title ?? pu.unit_id}
+                          </div>
+                          <div className="text-xs text-[#52606D]">
+                            第 {pu.level} 档 · 开放 {pu.allowed_blocks.length} 块积木 · {pu.open_params.length} 个参数
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`移除单元 ${meta?.title ?? pu.unit_id}`}
+                          title="从本节计划中移除"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPlanUnits((prev) => prev.filter((_, i) => i !== idx));
+                            setActivePlanUnitIdx(0);
+                          }}
+                          className="text-xs text-[#94A3B8] hover:text-[#B91C1C] cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {planUnits.length < 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddUnitPicker(true)}
+                      className="w-full rounded-xl border-2 border-dashed border-[#B8B4A8] bg-white/50 py-3 text-sm font-bold text-[#52606D] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
+                    >
+                      + 添加单元
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 右栏：选中单元的难度档、开放积木、参数上下限、Python 与校园专属场景（W09） */}
+              <div className="lg:col-span-8">
+                {planUnits[activePlanUnitIdx] ? (
+                  (() => {
+                    const pu = planUnits[activePlanUnitIdx];
+                    const meta = prepCatalogPool.find((x) => x.unit_id === pu.unit_id);
+                    const robotKind = meta ? getRobotSpec(meta.model_id).kind : 'quadruped';
+                    const maxParams = maxOpenParamsForLevel(pu.level);
+
+                    const updatePu = (patch: Partial<LessonPlanUnitConfig>) => {
+                      setPlanUnits((prev) => prev.map((it, i) => (i === activePlanUnitIdx ? { ...it, ...patch } : it)));
+                    };
+
+                    return (
+                      <div className="space-y-6 rounded-2xl border border-[#DCD9CF] bg-white p-6">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h2 className="text-xl font-black text-[#1B222A]">
+                              {meta?.title ?? pu.unit_id}　设置
+                            </h2>
+                            <span className="text-xs text-[#52606D]">
+                              {meta?.scene_name} · {meta ? getRobotSpec(meta.model_id).name : ''}
+                            </span>
+                          </div>
+                          {meta && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const mp = maxOpenParamsForLevel(meta.levels.default);
+                                updatePu({
+                                  level: meta.levels.default,
+                                  allowed_blocks: meta.whitelist ? [...meta.whitelist] : ['start_task', 'goto'],
+                                  open_params: (meta.params ?? []).slice(0, mp).map((p) => ({ ...p })),
+                                  enable_python_view: meta.levels.default >= 3,
+                                  override_scene_id: null,
+                                });
+                                notify('已恢复该单元推荐默认配置', 'info');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#DCD9CF] px-2.5 py-1 text-xs font-semibold text-[#52606D] hover:bg-[#EFECE5] hover:text-[#1B222A] cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              恢复默认
+                            </button>
+                          )}
+                        </div>
+
+                        {/* 难度档 */}
+                        <div>
+                          <div className="mb-2 text-sm font-bold text-[#334155]">难度档</div>
+                          <div className="flex flex-wrap gap-2">
+                            {([1, 2, 3, 4] as const).map((lv) => (
+                              <button
+                                key={lv}
+                                type="button"
+                                onClick={() => {
+                                  const mp = maxOpenParamsForLevel(lv);
+                                  const wl = meta?.whitelist ?? [];
+                                  const filteredBlocks = pu.allowed_blocks.filter((bt) => {
+                                    const def = BLOCK_CATALOG[bt as keyof typeof BLOCK_CATALOG];
+                                    if (!def) return true;
+                                    return def.minLevel <= lv || wl.includes(bt);
+                                  });
+                                  updatePu({
+                                    level: lv,
+                                    allowed_blocks: filteredBlocks,
+                                    open_params: pu.open_params.slice(0, mp),
+                                    enable_python_view: lv >= 3 ? pu.enable_python_view : false,
+                                    weight_ranges:
+                                      lv === 4
+                                        ? { 完成: { min: 0.3, max: 0.8, default: 0.6 }, 用时: { min: 0.1, max: 0.5, default: 0.2 }, 无碰撞: { min: 0.1, max: 0.5, default: 0.2 } }
+                                        : undefined,
+                                  });
+                                }}
+                                className={`rounded-full border px-4 py-1.5 text-sm font-bold transition cursor-pointer ${
+                                  pu.level === lv
+                                    ? 'border-[#252C34] bg-[#252C34] text-white'
+                                    : 'border-[#DCD9CF] bg-[#FAF9F6] text-[#334155] hover:bg-[#EFECE5]'
+                                }`}
+                              >
+                                {LEVEL_LABELS[lv].title}（{LEVEL_LABELS[lv].grades}）
+                              </button>
+                            ))}
+                          </div>
+                          <p className="mt-1.5 text-xs text-[#52606D]">
+                            {LEVEL_LABELS[pu.level].summary}
+                          </p>
+                        </div>
+
+                        {/* 开放的积木（按类别勾选，仅列本机型与单元可用） */}
+                        <div>
+                          <div className="mb-2 text-sm font-bold text-[#334155]">开放的积木</div>
+                          <div className="space-y-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E2D9] p-4">
+                            {CAT_ORDER.map((cat) => {
+                              const items = Object.values(BLOCK_CATALOG).filter(
+                                (b) =>
+                                  b.category === cat &&
+                                  !b.isConditionOnly &&
+                                  (b.robots === 'all' || b.robots.includes(robotKind)) &&
+                                  (b.minLevel <= pu.level || (meta?.whitelist ?? []).includes(b.type)),
+                              );
+                              if (items.length === 0) return null;
+                              return (
+                                <div key={cat} className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                                  <span className="w-12 text-xs font-extrabold text-[#52606D]">
+                                    {BLOCK_CATEGORIES[cat].label}
+                                  </span>
+                                  {items.map((b) => {
+                                    const checked = pu.allowed_blocks.includes(b.type);
+                                    return (
+                                      <label key={b.type} className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1B222A] cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={(e) => {
+                                            const next = e.target.checked
+                                              ? [...pu.allowed_blocks, b.type]
+                                              : pu.allowed_blocks.filter((x) => x !== b.type);
+                                            updatePu({ allowed_blocks: next });
+                                          }}
+                                        />
+                                        {b.label}
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* 参数范围设置（上下限不超单元规定，数量受难度档控制 TE-08） */}
+                        <div>
+                          <div className="mb-2 flex items-center justify-between text-sm font-bold text-[#334155]">
+                            <span className="flex items-center gap-1.5">
+                              <Sliders className="h-4 w-4 text-[#0E3386]" />
+                              开放参数与范围
+                            </span>
+                            <span className="text-xs font-medium text-[#52606D]">
+                              本档最多开放 {maxParams >= 99 ? '不限' : `${maxParams} 个`}（已开 {pu.open_params.length} 个）
+                            </span>
+                          </div>
+                          <div className="space-y-3">
+                            {(meta?.params ?? []).map((orig) => {
+                              const open = pu.open_params.find((x) => x.name === orig.name);
+                              const label = orig.label ?? (orig.name === 'speed' ? '速度' : orig.name === 'safety_distance' ? '安全距离' : orig.name === 'grasp_height_cm' ? '抓取高度' : orig.name);
+                              return (
+                                <div key={orig.name} className="rounded-xl border border-[#DCD9CF] p-3.5">
+                                  <div className="flex items-center justify-between">
+                                    <label className="inline-flex items-center gap-2 text-sm font-bold cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(open)}
+                                        onChange={(e) => {
+                                          if (e.target.checked) {
+                                            if (pu.open_params.length >= maxParams) {
+                                              notify(`第 ${pu.level} 档最多同时开放 ${maxParams} 个参数`, 'warn');
+                                              return;
+                                            }
+                                            updatePu({ open_params: [...pu.open_params, { ...orig }] });
+                                          } else {
+                                            updatePu({ open_params: pu.open_params.filter((x) => x.name !== orig.name) });
+                                          }
+                                        }}
+                                      />
+                                      {label}（单元允许 {orig.min}–{orig.max} {orig.unit}）
+                                    </label>
+                                    {open && (
+                                      <span className="text-sm font-extrabold text-[#0E3386]">
+                                        {open.min} 至 {open.max} {open.unit}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {open && (
+                                    <div className="mt-3 space-y-2.5 text-xs">
+                                      {/* 区间可视化高亮条 */}
+                                      <div className="relative h-2 w-full overflow-hidden rounded-full bg-[#EFECE5]">
+                                        <div
+                                          className="absolute inset-y-0 rounded-full bg-[#0E3386]"
+                                          style={{
+                                            left: `${((open.min - orig.min) / Math.max(0.001, orig.max - orig.min)) * 100}%`,
+                                            right: `${((orig.max - open.max) / Math.max(0.001, orig.max - orig.min)) * 100}%`,
+                                          }}
+                                        />
+                                      </div>
+                                      <div className="grid gap-3 sm:grid-cols-2">
+                                        <div>
+                                          <span className="text-[#52606D]">下限：{open.min} {open.unit}</span>
+                                          <input
+                                            type="range"
+                                            min={orig.min}
+                                            max={open.max}
+                                            step={orig.step}
+                                            value={open.min}
+                                            onChange={(e) => {
+                                              const v = Number(e.target.value);
+                                              updatePu({
+                                                open_params: pu.open_params.map((x) =>
+                                                  x.name === orig.name ? { ...x, min: v, default: Math.max(v, x.default) } : x,
+                                                ),
+                                              });
+                                            }}
+                                            className="yq-slider mt-1 w-full"
+                                          />
+                                        </div>
+                                        <div>
+                                          <span className="text-[#52606D]">上限：{open.max} {open.unit}</span>
+                                          <input
+                                            type="range"
+                                            min={open.min}
+                                            max={orig.max}
+                                            step={orig.step}
+                                            value={open.max}
+                                            onChange={(e) => {
+                                              const v = Number(e.target.value);
+                                              updatePu({
+                                                open_params: pu.open_params.map((x) =>
+                                                  x.name === orig.name ? { ...x, max: v, default: Math.min(v, x.default) } : x,
+                                                ),
+                                              });
+                                            }}
+                                            className="yq-slider mt-1 w-full"
+                                          />
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* P1 增强项：Python 对照视图 + 校园专属场景切换（CL-09） */}
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <label
+                            className={`flex items-center gap-2.5 rounded-xl border border-[#DCD9CF] p-3 text-sm font-semibold ${
+                              pu.level >= 3 ? 'cursor-pointer bg-white' : 'bg-[#FAF9F6] opacity-55'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={pu.level < 3}
+                              checked={Boolean(pu.enable_python_view)}
+                              onChange={(e) => updatePu({ enable_python_view: e.target.checked })}
+                            />
+                            <div>
+                              <div>开启 Python 只读对照（P1）</div>
+                              <div className="text-xs font-normal text-[#52606D]">第三档起可用（ST-15）</div>
+                            </div>
+                          </label>
+
+                          <div className="rounded-xl border border-[#DCD9CF] p-3 text-sm">
+                            <div className="font-semibold flex items-center gap-1">
+                              <Sparkles className="h-3.5 w-3.5 text-[#E65A1C]" />
+                              场景切换（P1 校园专属 CL-09）
+                            </div>
+                            <select
+                              value={pu.override_scene_id ?? ''}
+                              onChange={async (e) => {
+                                const target = e.target.value || null;
+                                if (target) {
+                                  const chk = await apiRequest<{ compatible: boolean; missing: string[] }>(
+                                    `/api/v1/curriculum/check-scene-switch?unit_id=${pu.unit_id}&target_scene_id=${target}`,
+                                    { role: 'teacher' },
+                                  );
+                                  if (!chk.compatible) {
+                                    notify(`无法切换：定制场景缺少点位 ${chk.missing.join('、')}`, 'warn');
+                                    return;
+                                  }
+                                }
+                                updatePu({ override_scene_id: target });
+                                notify(target ? '已切换为本校专属场景（点位校验通过）' : '已恢复标准场景');
+                              }}
+                              className="mt-1.5 w-full rounded-lg border border-[#DCD9CF] px-2.5 py-1 text-xs font-semibold"
+                            >
+                              <option value="">使用标准场景（{meta?.scene_name}）</option>
+                              {customScenes.map((cs) => (
+                                <option key={cs.scene_id} value={cs.scene_id} disabled={!cs.authorized}>
+                                  {cs.name} {cs.authorized ? '' : '（未开通）'}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* 底部操作按钮（对应线框图 W09） */}
+                        <div className="flex flex-wrap items-center gap-3 border-t border-[#EAE7DF] pt-4">
+                          <button
+                            type="button"
+                            onClick={() => void openStudentPreview(pu.unit_id, pu)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] px-5 py-2.5 text-sm font-bold hover:bg-[#EFECE5] cursor-pointer"
+                          >
+                            <Eye className="h-4 w-4" />
+                            预览
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void saveCurrentPlan()}
+                            className="rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#1B222A] cursor-pointer"
+                          >
+                            保存课堂计划
+                          </button>
+                          {editingPlanId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const other = normalClasses.find((c) => c.class_id !== selectedClassId);
+                                setCopyTargetClassId(other?.class_id ?? selectedClassId);
+                                setShowCopyModal(true);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCD9CF] px-4 py-2.5 text-sm font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                            >
+                              <Copy className="h-4 w-4" />
+                              复制到其他班
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const pid = await saveCurrentPlan();
+                              if (!pid) return;
+                              await apiRequest('/api/v1/sessions/start', {
+                                method: 'POST',
+                                role: 'teacher',
+                                body: { class_id: selectedClassId, plan_id: pid },
+                              });
+                              await loadActiveSession();
+                              setTab('classroom');
+                              notify('已开课！学生机将自动出现开始页面');
+                            }}
+                            className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-[#0E3386] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0A2666] cursor-pointer"
+                          >
+                            <Play className="h-4 w-4 fill-current" />
+                            保存并立即开课
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <div className="flex h-64 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#DCD9CF] bg-[#FAF9F6] text-[#52606D]">
+                    <p className="text-base font-bold">当前课堂计划还没有单元</p>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddUnitPicker(true)}
+                      className="mt-3 rounded-xl bg-[#0E3386] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                    >
+                      + 从已开通课程库选择单元
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ================= W10 课堂看板与无视频流投屏重放 ================= */}
+          {tab === 'classroom' && (
+            activeSession ? (
+              <div className="space-y-4">
+                {/* 顶部控制栏（对应线框图 W10） */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE7DF] pb-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h1 className="text-xl font-black text-[#1B222A]">
+                        {activeSession.class_name} · {activeSession.active_unit_title}
+                      </h1>
+                      <StatusPill tone={activeSession.paused ? 'orange' : 'green'}>
+                        {activeSession.paused ? '全班暂停中' : `进行中 ${elapsedText}`}
+                      </StatusPill>
+                      <span className="rounded-lg border border-[#C5D6F5] bg-[#EAF0FB] px-3 py-0.5 font-mono text-sm font-black text-[#0E3386]">
+                        班级码 {activeSession.class_code}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={activeSession.active_unit_index + 1 >= activeSession.units.length}
+                      onClick={() => void sendControl('dispatch_unit')}
+                      className="rounded-xl border-2 border-[#252C34] bg-white px-3.5 py-2 text-sm font-bold hover:bg-[#EFECE5] disabled:opacity-35 cursor-pointer"
+                    >
+                      下发下一单元 ({activeSession.active_unit_index + 1}/{activeSession.units.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void sendControl(activeSession.paused ? 'resume' : 'pause')}
+                      className={`rounded-xl border-2 px-3.5 py-2 text-sm font-bold cursor-pointer ${
+                        activeSession.paused
+                          ? 'border-[#E65A1C] bg-[#E65A1C] text-white'
+                          : 'border-[#252C34] bg-white text-[#1B222A] hover:bg-[#EFECE5]'
+                      }`}
+                    >
+                      {activeSession.paused ? '恢复全班' : '全班暂停'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void sendControl('reset_all')}
+                      className="rounded-xl border border-[#DCD9CF] bg-white px-3.5 py-2 text-sm font-bold hover:bg-[#EFECE5] cursor-pointer"
+                    >
+                      全班复位
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowClearAllModal(true)}
+                      className="rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-semibold text-[#B83E0A] hover:bg-[#FDF0E9] cursor-pointer"
+                    >
+                      清空
+                    </button>
+                    {!activeSession.is_batch && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const r = await apiRequest<{ students: StudentRow[] }>(
+                              `/api/v1/classes/${activeSession.class_id}/roster`,
+                              { role: 'teacher' },
+                            );
+                            setTempSeatStudents(r.students);
+                            setShowTempSeatModal(true);
+                          } catch (err) {
+                            if (!handleTeacherAuthErr(err)) notify('加载本班花名册失败', 'warn');
+                          }
+                        }}
+                        className="rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                      >
+                        调座/缺勤
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const allP = await fetchPlansRaw();
+                          setModalPlans(allP);
+                          const cid = activeSession.class_id;
+                          setStartClassId(cid);
+                          const matching = allP.filter((p) => p.class_id === cid);
+                          setStartPlanId((matching[0] ?? allP[0])?.plan_id ?? '');
+                          setShowStartClassModal(true);
+                        } catch (err) {
+                          if (!handleTeacherAuthErr(err)) notify('加载课堂计划失败', 'warn');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-semibold text-[#0E3386] hover:bg-[#EAF0FB] cursor-pointer"
+                      title="快速切换班级或机型实验（如机械臂/高中第四档）"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      换课
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          title: '确定下课并收作品？',
+                          description: '所有尚未提交的在线座位作品将自动提交，并标注“下课自动提交”；离线座位将记为待补传。',
+                          confirmLabel: '确认下课收作品',
+                          tone: 'primary',
+                          onConfirm: async () => {
+                            setConfirmState(null);
+                            await sendControl('end');
+                          },
+                        })
+                      }
+                      className="rounded-xl bg-[#252C34] px-4 py-2 text-sm font-bold text-white hover:bg-[#1B222A] cursor-pointer"
+                    >
+                      下课收作品
+                    </button>
+                  </div>
+                </div>
+
+                {/* 课堂实时 KPI 进度条 + 状态快捷筛选 */}
+                {(() => {
+                  const occupied = dashSeats.filter((s) => s.display_names.length > 0);
+                  const doneCount = occupied.filter((s) => s.status === 'completed' || s.status === 'submitted').length;
+                  const subCount = occupied.filter((s) => s.status === 'submitted').length;
+                  const onlineCount = dashSeats.filter((s) => s.online).length;
+                  const pct = occupied.length ? Math.round((doneCount / occupied.length) * 100) : 0;
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E2D9] bg-[#FAF9F6] px-4 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <span className="font-bold text-[#1B222A]">
+                          完成率 <strong className="text-sm text-[#1D5C3B]">{pct}%</strong> ({doneCount}/{occupied.length})
+                        </span>
+                        <div className="hidden sm:block h-2 w-28 overflow-hidden rounded-full bg-[#E5E2D9]">
+                          <div className="h-full rounded-full bg-[#236B46] transition-[width] duration-300" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="text-[#52606D]">在线 <strong className="text-[#1B222A]">{onlineCount}</strong> 座</span>
+                        <span className="text-[#52606D]">已提交 <strong className="text-[#1B222A]">{subCount}</strong> 份</span>
+                        <span className={helpQueue.length ? 'font-bold text-[#B83E0A]' : 'text-[#52606D]'}>
+                          待求助 <strong>{helpQueue.length}</strong>
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(
+                          [
+                            ['all', '全部'],
+                            ['help', '求助中'],
+                            ['completed', '已完成'],
+                            ['submitted', '已提交'],
+                            ['editing', '编辑中'],
+                            ['not_started', '未开始'],
+                          ] as const
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setSeatFilter(id)}
+                            className={`rounded-full px-2.5 py-0.5 font-bold transition cursor-pointer ${
+                              seatFilter === id
+                                ? 'bg-[#252C34] text-white'
+                                : 'text-[#52606D] hover:bg-[#EAE7DF]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 求助队列条（按先后排序，一键标记已处理 TE-13） */}
+                {helpQueue.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#F4C4AC] bg-[#FDF0E9] px-4 py-2 text-sm">
+                    <span className="inline-flex items-center gap-1.5 font-extrabold text-[#B83E0A]">
+                      <Hand className="h-4 w-4" />
+                      举手求助队列（按先后）：
+                    </span>
+                    {helpQueue.map((h) => (
+                      <button
+                        key={h.help_id}
+                        type="button"
+                        onClick={async () => {
+                          await apiRequest(`/api/v1/sessions/${activeSession.session_id}/help/${h.seat_no}/resolve`, {
+                            method: 'POST',
+                            role: 'teacher',
+                          });
+                          notify(`已标记 ${String(h.seat_no).padStart(2, '0')} 号座求助已处理`);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#E65A1C] px-3 py-1 text-xs font-bold text-[#B83E0A] hover:bg-[#E65A1C] hover:text-white transition cursor-pointer"
+                        title="点击标记已处理并熄灭求助灯"
+                      >
+                        <span className="h-2 w-2 rounded-full bg-[#E65A1C]" />
+                        {String(h.seat_no).padStart(2, '0')} 号座 · 点此已处理
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* 主体：左 20/40 座位看板 + 右 投屏预览（W10） */}
+                <div className="grid gap-4 lg:grid-cols-12">
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5 lg:col-span-8">
+                    {dashSeats
+                      .filter((s) => {
+                        if (seatFilter === 'all') return true;
+                        if (seatFilter === 'help') return s.help_active;
+                        if (s.display_names.length === 0) return false;
+                        if (seatFilter === 'editing') {
+                          return s.status === 'editing' || s.status === 'running' || s.status === 'returned' || s.status === 'pending_sync';
+                        }
+                        return s.status === seatFilter;
+                      })
+                      .map((s) => {
+                      const isSel = selectedSeatNo === s.seat_no;
+                      const isEmpty = s.display_names.length === 0;
+                      const pillTone =
+                        s.status === 'submitted'
+                          ? 'dark'
+                          : s.status === 'completed'
+                            ? 'green'
+                            : s.status === 'running'
+                              ? 'blue'
+                              : s.status === 'returned' || s.status === 'pending_sync'
+                                ? 'orange'
+                                : 'neutral';
+                      return (
+                        <div
+                          key={s.seat_no}
+                          onClick={() => setSelectedSeatNo(s.seat_no)}
+                          className={`relative flex min-h-[104px] flex-col justify-between rounded-2xl border-2 p-3 transition cursor-pointer ${
+                            isSel
+                              ? 'border-[#252C34] bg-[#FAF9F6] shadow-sm ring-2 ring-[#0E3386]/20'
+                              : isEmpty
+                                ? 'border-[#E5E2D9] bg-[#FAF9F6]/60'
+                                : 'border-[#DCD9CF] bg-white hover:border-[#0E3386]'
+                          }`}
+                        >
+                          {/* 求助灯（点击直接标记已处理 TE-13） */}
+                          {s.help_active && (
+                            <button
+                              type="button"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                await apiRequest(`/api/v1/sessions/${activeSession.session_id}/help/${s.seat_no}/resolve`, {
+                                  method: 'POST',
+                                  role: 'teacher',
+                                });
+                                notify(`已处理 ${String(s.seat_no).padStart(2, '0')} 号座求助`);
+                              }}
+                              title="举手求助中，点击标记已处理"
+                              className="help-beacon absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-[#E65A1C] border-2 border-white cursor-pointer"
+                            />
+                          )}
+
+                          <div>
+                            <div className="flex items-center justify-between">
+                              <span className="font-mono text-xs font-extrabold text-[#52606D]">
+                                {String(s.seat_no).padStart(2, '0')}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {s.version_mismatch && (
+                                  <span title="E501 客户端版本不一致" className="text-[#C2450E]">
+                                    <AlertTriangle className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
+                                <span
+                                  className={`h-2 w-2 rounded-full ${s.online ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                                  title={s.online ? '在线' : '离线/未连'}
+                                />
+                              </div>
+                            </div>
+                            <div className={`mt-1 truncate text-sm font-bold ${isEmpty ? 'text-[#94A3B8]' : 'text-[#1B222A]'}`}>
+                              {isEmpty ? '空' : s.display_names.join(' ')}
+                            </div>
+                          </div>
+
+                          {!isEmpty && (
+                            <div className="mt-2 flex items-center justify-between gap-1">
+                              <StatusPill tone={pillTone}>{tWorkStatus(s.status)}</StatusPill>
+                              <span className="text-xs font-semibold text-[#52606D]">{s.run_count} 次</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* 右侧投屏预览面板（按记录确定性 3D 重放，不传视频流 TE-14） */}
+                  <div className="flex flex-col rounded-2xl border border-[#DCD9CF] bg-[#FAF9F6] p-4 lg:col-span-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-base font-black text-[#1B222A]">
+                        投屏预览　{String(selectedSeatNo).padStart(2, '0')} 号座位
+                      </h2>
+                      <span className="text-[11px] font-semibold text-[#0E3386]">按记录重放 · 无视频流</span>
+                    </div>
+
+                    <div className="mt-3 aspect-[4/3] w-full overflow-hidden rounded-xl">
+                      {replayData && !fullscreenReplay ? (
+                        <SimViewport3D
+                          scene={replayData.scene}
+                          taskAnchors={replayData.task.scene.anchors}
+                          modelId={replayData.task.robot.model_id}
+                          frames={projectionSim?.frames ?? []}
+                          currentTime={replayT}
+                          totalDurationS={projectionSim?.durationS ?? 0}
+                          isPlaying={replayPlaying}
+                          collisionPos={projectionSim?.collisionPos ?? null}
+                          cameraMode="top"
+                          showCameraControls={false}
+                          showFpsBadge={false}
+                          compact
+                        />
+                      ) : (
+                        <div className="flex h-full items-center justify-center bg-[#EAE7DF] text-sm text-[#52606D]">
+                          请选择有记录的座位
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-3 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={!projectionSim}
+                        onClick={() => setFullscreenReplay(true)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#252C34] py-2 text-sm font-bold text-white hover:bg-[#1B222A] disabled:opacity-40 cursor-pointer"
+                      >
+                        <Maximize2 className="h-4 w-4" />
+                        全屏投影
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!projectionSim}
+                        onClick={() => setReplayPlaying((p) => !p)}
+                        aria-label={replayPlaying ? '暂停投屏回放' : '播放投屏回放'}
+                        title={replayPlaying ? '暂停回放' : '播放回放'}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-bold cursor-pointer"
+                      >
+                        {replayPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                      </button>
+                      <select
+                        value={replayRunId}
+                        onChange={(e) => {
+                          setReplayRunId(e.target.value);
+                          void loadSeatReplay(activeSession.session_id, selectedSeatNo, e.target.value);
+                        }}
+                        className="rounded-xl border border-[#DCD9CF] bg-white px-2.5 py-2 text-xs font-bold"
+                      >
+                        {replayData?.runs.length ? (
+                          replayData.runs.map((r, i) => (
+                            <option key={r.run_id} value={r.run_id}>
+                              看第 {i + 1} 次 ({tOutcome(r.outcome)} {r.duration_s}s)
+                            </option>
+                          ))
+                        ) : (
+                          <option value="">暂无运行</option>
+                        )}
+                      </select>
+                    </div>
+
+                    {replayData && (
+                      <div className="mt-4 space-y-2 border-t border-[#DCD9CF] pt-3 text-sm">
+                        <div className="font-extrabold text-[#1B222A]">
+                          {replayData.display_names.length ? replayData.display_names.join('　') : '空座位'}
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 text-xs text-[#52606D]">
+                          <span>运行 {replayData.runs.length} 次</span>
+                          <span>
+                            最好{' '}
+                            {(() => {
+                              const ok = replayData.runs.filter((r) => r.outcome === 'completed');
+                              return ok.length ? `${Math.min(...ok.map((x) => x.duration_s))} 秒` : '未完成';
+                            })()}
+                          </span>
+                          {replayData.selected_run && (
+                            <span>判定：{tOutcome(replayData.selected_run.outcome)}（{replayData.selected_run.error_code}）</span>
+                          )}
+                        </div>
+                        {replayData.work?.status === 'submitted' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiRequest(`/api/v1/sessions/${activeSession.session_id}/works/${selectedSeatNo}/return`, {
+                                method: 'POST',
+                                role: 'teacher',
+                                body: {},
+                              });
+                              await loadSeatReplay(activeSession.session_id, selectedSeatNo);
+                              notify(`已退回 ${String(selectedSeatNo).padStart(2, '0')} 号座作品，学生可继续修改`);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#E65A1C] bg-[#FDF0E9] px-3 py-1.5 text-xs font-bold text-[#B83E0A] hover:bg-[#f9e1d4] cursor-pointer"
+                          >
+                            <Undo2 className="h-3.5 w-3.5" />
+                            退回已提交作品（TE-15）
+                          </button>
+                        )}
+                        {replayData.snapshots.length > 0 && (
+                          <div className="rounded-lg bg-white border border-[#DCD9CF] p-2 text-xs text-[#52606D]">
+                            清空前自动快照：{replayData.snapshots.length} 份可追溯（最近：{replayData.snapshots[0].created_at.slice(11, 19)}）
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* 未开课状态 */
+              <div className="flex h-full min-h-[380px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#DCD9CF] bg-[#FAF9F6] p-8 text-center">
+                <MonitorPlay className="h-12 w-12 text-[#0E3386]" />
+                <h2 className="mt-3 text-xl font-black text-[#1B222A]">当前没有进行中的课堂</h2>
+                <p className="mt-1 text-sm text-[#52606D]">选择班级与课堂计划开课，系统将自动生成 4 位班级码并向各机位推送任务。</p>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const allP = await fetchPlansRaw();
+                      setModalPlans(allP);
+                      const cid = normalClasses[0]?.class_id ?? '';
+                      setStartClassId(cid);
+                      const matching = allP.filter((p) => p.class_id === cid);
+                      setStartPlanId((matching[0] ?? allP[0])?.plan_id ?? '');
+                      setShowStartClassModal(true);
+                    } catch (err) {
+                      if (!handleTeacherAuthErr(err)) notify('加载课堂计划失败', 'warn');
+                    }
+                  }}
+                  className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#0E3386] px-6 py-3 text-sm font-bold text-white hover:bg-[#0A2666] cursor-pointer"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  选择班级并开课
+                </button>
+              </div>
+            )
+          )}
+
+          {/* ================= W11 学习档案与量规评价 ================= */}
+          {tab === 'portfolio' && (
+            <div className="grid gap-5 lg:grid-cols-12">
+              {/* 左侧学生列表 */}
+              <div className="space-y-2 rounded-2xl border border-[#DCD9CF] bg-[#EFECE5]/65 p-3 lg:col-span-3">
+                <select
+                  value={selectedClassId}
+                  onChange={(e) => setSelectedClassId(e.target.value)}
+                  className="w-full rounded-xl border border-[#DCD9CF] bg-white px-2.5 py-2 text-sm font-bold"
+                >
+                  {normalClasses.map((c) => (
+                    <option key={c.class_id} value={c.class_id}>{c.name}{c.archived ? ' [已归档]' : ''}</option>
+                  ))}
+                </select>
+                <div className="max-h-[540px] space-y-1.5 overflow-y-auto pt-1">
+                  {students.map((st) => (
+                    <button
+                      key={st.student_no}
+                      type="button"
+                      onClick={() => setPfStudentNo(st.student_no)}
+                      className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-bold transition cursor-pointer ${
+                        pfStudentNo === st.student_no
+                          ? 'bg-[#252C34] text-white'
+                          : 'bg-white text-[#1B222A] hover:bg-[#EAF0FB]'
+                      }`}
+                    >
+                      <span>{st.name}</span>
+                      <span className={`font-mono text-xs ${pfStudentNo === st.student_no ? 'text-slate-300' : 'text-[#616E7C]'}`}>
+                        {st.student_no.slice(-4)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 右侧单生学习档案 + 量规评价 + 导出（对应线框图 W11） */}
+              <div className="space-y-5 lg:col-span-9">
+                {portfolio && (
+                  <>
+                    <div>
+                      <h1 className="text-2xl font-black text-[#1B222A]">
+                        {portfolio.name} · 学号 {portfolio.student_no} · {portfolio.class_name}
+                      </h1>
+                      <div className="mt-3 flex flex-wrap gap-2.5">
+                        <span className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-4 py-1 text-sm font-bold">
+                          完成单元 {portfolio.completed_units}
+                        </span>
+                        <span className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-4 py-1 text-sm font-bold">
+                          运行 {portfolio.total_runs} 次
+                        </span>
+                        <span className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-4 py-1 text-sm font-bold">
+                          求助 {portfolio.total_helps} 次
+                        </span>
+                        <span className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-4 py-1 text-sm font-semibold text-[#52606D]">
+                          {portfolio.semester}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 单元明细表 */}
+                    <div className="overflow-hidden rounded-2xl border border-[#DCD9CF]">
+                      <table className="w-full text-left text-sm">
+                        <thead className="bg-[#EFECE5] text-[#334155]">
+                          <tr>
+                            <th className="px-4 py-2.5">单元</th>
+                            <th className="px-4 py-2.5">最好结果</th>
+                            <th className="px-4 py-2.5">运行次数</th>
+                            <th className="px-4 py-2.5">自动得分（仅作参考）</th>
+                            <th className="px-4 py-2.5">教师评价</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EAE7DF]">
+                          {portfolio.units.map((u) => (
+                            <tr
+                              key={u.unit_id}
+                              onClick={() => {
+                                setEvalUnitId(u.unit_id);
+                                setRubricScores(
+                                  u.rubric_scores.length > 0
+                                    ? u.rubric_scores
+                                    : u.rubric_template.map((rt) => ({ item: rt.item, weight: rt.weight, grade: 'good' })),
+                                );
+                                setEvalComment(u.comment);
+                              }}
+                              className={`cursor-pointer ${evalUnitId === u.unit_id ? 'bg-[#EAF0FB]/50' : 'hover:bg-[#FAF9F6]'}`}
+                            >
+                              <td className="px-4 py-2.5 font-bold">{u.title}</td>
+                              <td className="px-4 py-2.5">
+                                {u.best_outcome === 'completed' && u.best_duration_s !== null
+                                  ? `完成 ${u.best_duration_s} 秒`
+                                  : u.best_outcome
+                                    ? tOutcome(u.best_outcome)
+                                    : '未完成'}
+                              </td>
+                              <td className="px-4 py-2.5">{u.run_count}</td>
+                              <td className="px-4 py-2.5 text-[#52606D]">{u.auto_score_ref ?? '—'}</td>
+                              <td className="px-4 py-2.5">
+                                <StatusPill tone={u.teacher_grade === 'excellent' ? 'green' : u.teacher_grade === 'good' ? 'blue' : 'neutral'}>
+                                  {u.teacher_grade ? tGrade(u.teacher_grade) : '待评价'}
+                                </StatusPill>
+                              </td>
+                            </tr>
+                          ))}
+                          {portfolio.units.length === 0 && (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-8 text-center text-[#616E7C]">
+                                该生本学期暂无运行记录，仍可直接选择「巡检三个点位」录入评价。
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* 量规评分与评语区（对应线框图 W11） */}
+                    <div className="rounded-2xl border border-[#DCD9CF] bg-[#FAF9F6] p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <h3 className="text-base font-black text-[#1B222A]">
+                            本课评价　{portfolio.units.find((u) => u.unit_id === evalUnitId)?.title ?? '巡检三个点位'}
+                          </h3>
+                          {(() => {
+                            const list = rubricScores.length ? rubricScores : [{ weight: 1, grade: 'good' as RubricGrade }];
+                            const sm = { excellent: 3, good: 2, keep_going: 1 };
+                            const ws = list.reduce((a, b) => a + b.weight, 0);
+                            const avg = ws > 0 ? list.reduce((a, b) => a + sm[b.grade] * b.weight, 0) / ws : 2;
+                            const est = avg >= 2.55 ? 'excellent' : avg >= 1.65 ? 'good' : 'keep_going';
+                            return (
+                              <StatusPill tone={est === 'excellent' ? 'green' : est === 'good' ? 'blue' : 'orange'}>
+                                加权总评：{tGrade(est)}
+                              </StatusPill>
+                            );
+                          })()}
+                        </div>
+                        <span className="text-xs text-[#52606D]">
+                          依据教育部 2025 指南：评价结论由教师给出，不使用 AI 自动替代评价
+                        </span>
+                      </div>
+                      <div className="mt-4 space-y-3">
+                        {(rubricScores.length
+                          ? rubricScores
+                          : [
+                              { item: '能说清机器人要去哪里', weight: 0.4, grade: 'good' as RubricGrade },
+                              { item: '一次只改一个参数再试', weight: 0.3, grade: 'good' as RubricGrade },
+                              { item: '碰撞后能找到原因', weight: 0.3, grade: 'good' as RubricGrade },
+                            ]
+                        ).map((row, idx) => (
+                          <div key={idx} className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 text-sm font-semibold text-[#1B222A]">
+                              <span>{row.item}</span>
+                              <input
+                                type="number"
+                                min={0.1}
+                                max={0.8}
+                                step={0.1}
+                                disabled={portfolio.archived}
+                                value={row.weight}
+                                onChange={(e) => {
+                                  const raw = Number(e.target.value);
+                                  if (!Number.isFinite(raw)) return;
+                                  const w = Math.max(0.1, Math.min(0.8, Math.round(raw * 10) / 10));
+                                  setRubricScores((prev) => {
+                                    const base = prev.length
+                                      ? prev
+                                      : [
+                                          { item: '能说清机器人要去哪里', weight: 0.4, grade: 'good' as RubricGrade },
+                                          { item: '一次只改一个参数再试', weight: 0.3, grade: 'good' as RubricGrade },
+                                          { item: '碰撞后能找到原因', weight: 0.3, grade: 'good' as RubricGrade },
+                                        ];
+                                    return base.map((it, i) => (i === idx ? { ...it, weight: w } : it));
+                                  });
+                                }}
+                                className="w-16 rounded border border-[#DCD9CF] bg-white px-1.5 py-0.5 text-xs text-center"
+                                title="调整该项量规权重"
+                              />
+                            </div>
+                            <div className="flex gap-2">
+                              {(['excellent', 'good', 'keep_going'] as const).map((g) => (
+                                <button
+                                  key={g}
+                                  type="button"
+                                  disabled={portfolio.archived}
+                                  onClick={() =>
+                                    setRubricScores((prev) => {
+                                      const base = prev.length ? prev : [
+                                        { item: '能说清机器人要去哪里', weight: 0.4, grade: 'good' as RubricGrade },
+                                        { item: '一次只改一个参数再试', weight: 0.3, grade: 'good' as RubricGrade },
+                                        { item: '碰撞后能找到原因', weight: 0.3, grade: 'good' as RubricGrade },
+                                      ];
+                                      return base.map((it, i) => (i === idx ? { ...it, grade: g } : it));
+                                    })
+                                  }
+                                  className={`rounded-full border px-4 py-1 text-sm font-bold cursor-pointer ${
+                                    row.grade === g
+                                      ? 'border-[#252C34] bg-[#252C34] text-white'
+                                      : 'border-[#DCD9CF] bg-white text-[#334155] hover:bg-[#EFECE5]'
+                                  }`}
+                                >
+                                  {tGrade(g)}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <textarea
+                        disabled={portfolio.archived}
+                        value={evalComment}
+                        onChange={(e) => setEvalComment(e.target.value)}
+                        rows={2}
+                        placeholder="写下鼓励性的教师评语，例如：会主动比较三次结果，下次试着先预测再运行。"
+                        className="mt-4 w-full rounded-xl border border-[#DCD9CF] bg-white p-3 text-sm outline-none focus:border-[#0E3386]"
+                      />
+                    </div>
+
+                    {/* 保存与导出按钮（对应线框图 W11） */}
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={portfolio.archived}
+                        onClick={async () => {
+                          await apiRequest('/api/v1/evaluations', {
+                            method: 'POST',
+                            role: 'teacher',
+                            body: {
+                              student_no: portfolio.student_no,
+                              class_id: portfolio.class_id,
+                              unit_id: evalUnitId || 'BASE-XQ-03',
+                              rubric_scores: rubricScores,
+                              comment: evalComment,
+                            },
+                          });
+                          await loadPortfolio(portfolio.student_no);
+                          notify('教师评价已保存并同步到学习档案');
+                        }}
+                        className="rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#1B222A] disabled:opacity-40 cursor-pointer"
+                      >
+                        保存评价
+                      </button>
+                      <a
+                        href={buildDownloadUrl(`/api/v1/exports/portfolio/${portfolio.student_no}`, 'teacher')}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white px-5 py-2.5 text-sm font-bold text-[#1B222A] hover:bg-[#EFECE5]"
+                      >
+                        <Printer className="h-4 w-4" />
+                        导出 PDF 档案
+                      </a>
+                      <a
+                        href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${portfolio.class_id}&format=xlsx`, 'teacher')}
+                        className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#0E3386] bg-[#EAF0FB] px-5 py-2.5 text-sm font-bold text-[#0E3386] hover:bg-[#dce7fa]"
+                      >
+                        <Download className="h-4 w-4" />
+                        导出成绩 Excel
+                      </a>
+                      <a
+                        href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${portfolio.class_id}&format=csv`, 'teacher')}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCD9CF] bg-white px-4 py-2.5 text-sm font-semibold text-[#334155] hover:bg-[#EFECE5]"
+                      >
+                        导出 CSV
+                      </a>
+                    </div>
+
+                    {/* 过程记录时间线（TE-15） */}
+                    {portfolio.timeline.length > 0 && (
+                      <div className="rounded-2xl border border-[#DCD9CF] p-4">
+                        <h4 className="text-sm font-extrabold text-[#1B222A]">过程记录时间线（最近 {Math.min(10, portfolio.timeline.length)} 条）</h4>
+                        <div className="mt-2 divide-y divide-[#EFECE5] text-xs">
+                          {portfolio.timeline.slice(0, 10).map((it) => (
+                            <div key={it.id} className="flex items-center justify-between py-2">
+                              <span className="font-semibold text-[#1B222A]">
+                                {it.kind === 'run' ? `▶ 运行「${it.unit_title}」` : '✋ 发起举手求助'} · {String(it.seat_no).padStart(2, '0')} 号座
+                              </span>
+                              <span className="text-[#52606D]">
+                                {it.kind === 'run' ? `${tOutcome(it.outcome)} · ${it.duration_s}s` : it.outcome === 'resolved' ? '已处理' : '待处理'} · {it.t.replace('T', ' ').slice(5, 16)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ================= P1 研学批次（TE-19） ================= */}
+          {tab === 'batch' && (
+            <div className="max-w-3xl space-y-5">
+              <div>
+                <h1 className="text-2xl font-black text-[#1B222A]">研学批次（P1）</h1>
+                <p className="mt-1 text-sm text-[#52606D]">
+                  研学中心临时接待时使用：无需导入花名册，开课生成 4 位班级码，学生选座位进入；活动结束导出记录后一键彻底清理。
+                </p>
+              </div>
+              <div className="flex gap-2 rounded-2xl border border-[#DCD9CF] bg-[#FAF9F6] p-4">
+                <input
+                  value={batchName}
+                  onChange={(e) => setBatchName(e.target.value)}
+                  placeholder="例如：2027-04-12 拱北小学春季研学团"
+                  className="flex-1 rounded-xl border border-[#DCD9CF] bg-white px-3.5 py-2 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!batchName.trim()) return;
+                    const r = await apiRequest<{ class_id: string }>('/api/v1/classes', {
+                      method: 'POST',
+                      role: 'teacher',
+                      body: { name: batchName.trim(), grade: '研学批次', is_batch: true },
+                    });
+                    // 自动复制一个默认体验计划
+                    await apiRequest('/api/v1/lesson-plans', {
+                      method: 'POST',
+                      role: 'teacher',
+                      body: {
+                        class_id: r.class_id,
+                        title: '研学体验 · 巡检三个点位',
+                        units: [
+                          {
+                            unit_id: 'BASE-XQ-03',
+                            level: 2,
+                            allowed_blocks: ['start_task', 'goto', 'guard_obstacle_stop', 'photo', 'repeat', 'back_to_start'],
+                            open_params: [
+                              { name: 'safety_distance', label: '安全距离', block: 'guard_obstacle_stop', min: 0.2, max: 1.5, default: 0.5, step: 0.1, unit: 'm' },
+                              { name: 'speed', label: '速度', block: 'goto', min: 0.2, max: 1.0, default: 0.5, step: 0.1, unit: 'm/s' },
+                            ],
+                          },
+                        ],
+                      },
+                    });
+                    setBatchName('');
+                    await loadClasses();
+                    notify('临时研学批次已创建');
+                  }}
+                  className="rounded-xl bg-[#0E3386] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                >
+                  新建临时批次
+                </button>
+              </div>
+              <div className="space-y-3">
+                {batchClasses.map((b) => (
+                  <div key={b.class_id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCD9CF] bg-white p-4">
+                    <div>
+                      <div className="font-extrabold text-[#1B222A]">{b.name}</div>
+                      <div className="text-xs text-[#52606D]">免花名册 · 临时批次 ID：{b.class_id}</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const ps = await fetchPlansRaw(b.class_id);
+                            if (!ps[0]) {
+                              notify('该研学批次尚未配置课堂计划', 'warn');
+                              return;
+                            }
+                            const sr = await apiRequest<{ class_code: string }>('/api/v1/sessions/start', {
+                              method: 'POST',
+                              role: 'teacher',
+                              body: { class_id: b.class_id, plan_id: ps[0].plan_id },
+                            });
+                            await loadActiveSession();
+                            setTab('classroom');
+                            notify(`研学批次已开课！班级码：${sr.class_code}`);
+                          } catch (err) {
+                            if (!handleTeacherAuthErr(err)) notify(err instanceof Error ? err.message : '开课失败', 'warn');
+                          }
+                        }}
+                        className="rounded-xl bg-[#0E3386] px-3.5 py-1.5 text-xs font-bold text-white cursor-pointer"
+                      >
+                        开课生成班级码
+                      </button>
+                      <a
+                        href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${b.class_id}&format=xlsx`, 'teacher')}
+                        className="rounded-xl border border-[#DCD9CF] px-3 py-1.5 text-xs font-semibold hover:bg-[#EFECE5]"
+                      >
+                        导出记录
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmState({
+                            title: `彻底清理研学批次「${b.name}」？`,
+                            description: '清理后将从数据库永久删除该批次全部作品、运行记录与求助日志（本机加密备份副本将随 30 天保留期滚动删除）。',
+                            confirmLabel: '确认彻底清理',
+                            tone: 'danger',
+                            onConfirm: async () => {
+                              await apiRequest(`/api/v1/batches/${b.class_id}/purge`, { method: 'DELETE', role: 'teacher' });
+                              await loadClasses();
+                              await loadActiveSession();
+                              setConfirmState(null);
+                              notify('研学批次数据已彻底清理');
+                            },
+                          })
+                        }
+                        className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3 py-1.5 text-xs font-bold text-[#B91C1C] cursor-pointer"
+                      >
+                        彻底清理
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {batchClasses.length === 0 && (
+                  <div className="rounded-2xl border border-dashed border-[#DCD9CF] p-8 text-center text-sm text-[#616E7C]">
+                    暂无临时研学批次
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ================= 教师设置（授权只读 + 改本人密码） ================= */}
+          {tab === 'settings' && (
+            <div className="max-w-xl space-y-6">
+              <div className="rounded-2xl border border-[#DCD9CF] p-5">
+                <h2 className="text-lg font-black text-[#1B222A]">当前授权状态（只读）</h2>
+                <div className="mt-3 space-y-1.5 text-sm text-[#334155]">
+                  <div>学校与场地：{String(licStatus?.school_name ?? '')} · {String(licStatus?.venue_name ?? '')}</div>
+                  <div>服务器版本：v{String(licStatus?.server_version ?? '')} · {String(licStatus?.curriculum_version_label ?? '')}</div>
+                  <div>
+                    学生席位：{(licStatus?.license as Record<string, unknown> | undefined)?.student_seats ? `${(licStatus?.license as Record<string, unknown>).student_seats} 个` : '未导入授权'}（当前在线 {String(licStatus?.online_seats ?? 0)} 个）
+                  </div>
+                  <div>
+                    年度服务期限：{(licStatus?.license as Record<string, unknown> | undefined)?.service_start_date ? `${(licStatus?.license as Record<string, unknown>).service_start_date} 至 ${(licStatus?.license as Record<string, unknown>).service_end_date}` : '—'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-[#DCD9CF] p-5">
+                <h2 className="text-lg font-black text-[#1B222A]">修改本人密码（TE-01）</h2>
+                <div className="mt-3 space-y-3">
+                  <input
+                    type="password"
+                    value={oldPwd}
+                    onChange={(e) => setOldPwd(e.target.value)}
+                    placeholder="当前密码"
+                    className="w-full rounded-xl border border-[#DCD9CF] px-3.5 py-2 text-sm"
+                  />
+                  <input
+                    type="password"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="新密码（至少 6 位）"
+                    className="w-full rounded-xl border border-[#DCD9CF] px-3.5 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await apiRequest('/api/v1/auth/change-password', {
+                          method: 'POST',
+                          role: 'teacher',
+                          body: { old_password: oldPwd, new_password: newPwd },
+                        });
+                        setOldPwd('');
+                        setNewPwd('');
+                        notify('密码修改成功');
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : '修改失败', 'warn');
+                      }
+                    }}
+                    className="rounded-xl bg-[#0E3386] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                  >
+                    确认修改
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* 全屏投屏重放弹窗（TE-14） */}
+      {fullscreenReplay && replayData && projectionSim && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-[#1B222A] p-5 text-white">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <span className="rounded-lg bg-[#E65A1C] px-3 py-1 text-sm font-black">
+                {String(replayData.seat_no).padStart(2, '0')} 号座位
+              </span>
+              <span className="text-xl font-black">{replayData.display_names.join('　')}</span>
+              <span className="text-sm text-slate-300">
+                {replayData.task.title} · 判定：{tOutcome(projectionSim.outcome)} · 用时 {projectionSim.durationS} 秒
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFullscreenReplay(false)}
+              className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-4 py-2 text-sm font-bold hover:bg-white/25 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+              退出全屏投影
+            </button>
+          </div>
+          <div className="flex-1 min-h-0">
+            <SimViewport3D
+              scene={replayData.scene}
+              taskAnchors={replayData.task.scene.anchors}
+              modelId={replayData.task.robot.model_id}
+              frames={projectionSim.frames}
+              currentTime={replayT}
+              totalDurationS={projectionSim.durationS}
+              isPlaying={replayPlaying}
+              collisionPos={projectionSim.collisionPos}
+            />
+          </div>
+          <div className="mt-3 flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setReplayPlaying((p) => !p)}
+              className="rounded-xl bg-white px-5 py-2 text-sm font-bold text-[#1B222A] cursor-pointer"
+            >
+              {replayPlaying ? '暂停' : '播放'}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(1, projectionSim.durationS)}
+              step={0.1}
+              value={replayT}
+              onChange={(e) => {
+                setReplayPlaying(false);
+                setReplayT(Number(e.target.value));
+              }}
+              className="yq-slider flex-1"
+            />
+            <span className="font-mono text-sm">
+              {replayT.toFixed(1)}s / {projectionSim.durationS.toFixed(1)}s
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* 全班清空二次确认弹窗（TE-12） */}
+      {showClearAllModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-lg font-black text-[#B83E0A]">确认清空全班编辑区？</h3>
+            <p className="mt-2 text-sm text-[#52606D]">
+              清空前系统会自动为每个座位保存一份作品快照（可在过程记录与投屏栏中追溯找回），然后恢复为单元初始积木。
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setShowClearAllModal(false)} className="rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm font-semibold cursor-pointer">
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowClearAllModal(false);
+                  void sendControl('clear_all', { confirmed: true });
+                }}
+                className="rounded-xl bg-[#E65A1C] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+              >
+                确认自动快照并清空
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 临时调座与缺勤弹窗（TE-05） */}
+      {showTempSeatModal && activeSession && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-black">本节课临时缺勤标记（TE-05）</h3>
+              <button type="button" onClick={() => setShowTempSeatModal(false)} className="cursor-pointer"><X className="h-5 w-5" /></button>
+            </div>
+            <p className="mt-1 text-xs text-[#52606D]">仅影响本节课的作品归档与看板显示，不改动班级固定座次表。</p>
+            <div className="mt-3 max-h-72 space-y-1.5 overflow-y-auto">
+              {(tempSeatStudents.length > 0 ? tempSeatStudents : students).map((st) => {
+                const isAbs = activeSession.absent_nos.includes(st.student_no);
+                return (
+                  <label key={st.student_no} className="flex items-center justify-between rounded-lg border border-[#EAE7DF] px-3 py-2 text-sm cursor-pointer">
+                    <span><strong>{st.name}</strong> <span className="font-mono text-xs text-[#616E7C]">{st.student_no}</span></span>
+                    <span className="flex items-center gap-1.5 text-xs font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={isAbs}
+                        onChange={(e) => void sendControl('toggle_absent', { student_no: st.student_no, absent: e.target.checked })}
+                      />
+                      缺勤
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 新建班级弹窗 */}
+      {newClassModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-lg font-black">新建班级</h3>
+            <div className="mt-3 space-y-3">
+              <input value={newClassName} onChange={(e) => setNewClassName(e.target.value)} placeholder="班级名称（如 四年级（1）班）" className="w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm" />
+              <select value={newClassGrade} onChange={(e) => setNewClassGrade(e.target.value)} className="w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm">
+                {['三年级', '四年级', '五年级', '六年级', '初一', '初二', '高一', '高二'].map((g) => (
+                  <option key={g} value={g}>{g}</option>
+                ))}
+              </select>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setNewClassModal(false)} className="rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm cursor-pointer">取消</button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!newClassName.trim()) return;
+                  const r = await apiRequest<{ class_id: string }>('/api/v1/classes', {
+                    method: 'POST',
+                    role: 'teacher',
+                    body: { name: newClassName.trim(), grade: newClassGrade },
+                  });
+                  setNewClassModal(false);
+                  setNewClassName('');
+                  await loadClasses();
+                  setSelectedClassId(r.class_id);
+                  notify('班级已创建');
+                }}
+                className="rounded-xl bg-[#0E3386] px-4 py-2 text-sm font-bold text-white cursor-pointer"
+              >
+                创建
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 备课添加单元选择器 */}
+      {showAddUnitPicker && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between pb-3 border-b border-[#EAE7DF]">
+              <h3 className="text-lg font-black">选择已开通单元加入备课</h3>
+              <button type="button" onClick={() => setShowAddUnitPicker(false)} className="cursor-pointer"><X className="h-5 w-5" /></button>
+            </div>
+            <div className="mt-3 grid gap-2.5 overflow-y-auto sm:grid-cols-2">
+              {prepCatalogPool.filter((u) => u.authorized).map((u) => (
+                <button
+                  key={u.unit_id}
+                  type="button"
+                  onClick={() => addUnitToPrep(u)}
+                  className="rounded-xl border border-[#DCD9CF] p-3 text-left hover:border-[#0E3386] hover:bg-[#EAF0FB]/40 cursor-pointer"
+                >
+                  <div className="font-bold text-[#1B222A]">{u.title}</div>
+                  <div className="text-xs text-[#52606D]">{u.scene_name} · {getRobotSpec(u.model_id).shortName} · 第 {u.levels.default} 档</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 复制课堂计划到其他班 */}
+      {showCopyModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-lg font-black">复制课堂计划到其他班</h3>
+            <select value={copyTargetClassId} onChange={(e) => setCopyTargetClassId(e.target.value)} className="mt-3 w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm">
+              {normalClasses.map((c) => <option key={c.class_id} value={c.class_id}>{c.name}</option>)}
+            </select>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setShowCopyModal(false)} className="rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm cursor-pointer">取消</button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await apiRequest(`/api/v1/lesson-plans/${editingPlanId}/copy`, {
+                    method: 'POST',
+                    role: 'teacher',
+                    body: { target_class_id: copyTargetClassId },
+                  });
+                  setShowCopyModal(false);
+                  notify('已复制到目标班级');
+                }}
+                className="rounded-xl bg-[#0E3386] px-4 py-2 text-sm font-bold text-white cursor-pointer"
+              >
+                复制
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 选择班级开课弹窗 */}
+      {showStartClassModal && (() => {
+        const classPlans = modalPlans.filter((p) => p.class_id === startClassId);
+        const listForPicker = classPlans.length > 0 ? classPlans : modalPlans;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="开课设置"
+              className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+            >
+              <h3 className="text-lg font-black">开课设置</h3>
+              <div className="mt-3 space-y-3">
+                <div>
+                  <label className="text-xs font-bold text-[#52606D]">选择班级</label>
+                  <select
+                    value={startClassId}
+                    onChange={(e) => {
+                      const nextCid = e.target.value;
+                      setStartClassId(nextCid);
+                      const matched = modalPlans.filter((p) => p.class_id === nextCid);
+                      setStartPlanId((matched[0] ?? modalPlans[0])?.plan_id ?? '');
+                    }}
+                    className="mt-1 w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm"
+                  >
+                    {classes.filter((c) => !c.archived).map((c) => <option key={c.class_id} value={c.class_id}>{c.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-[#52606D]">
+                    选择课堂计划{classPlans.length === 0 && modalPlans.length > 0 ? '（本班暂无专属计划，显示全部可用计划）' : ''}
+                  </label>
+                  <select value={startPlanId} onChange={(e) => setStartPlanId(e.target.value)} className="mt-1 w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm">
+                    {listForPicker.length === 0 && <option value="">暂无可用课堂计划，请先在「备课」中创建</option>}
+                    {listForPicker.map((p) => <option key={p.plan_id} value={p.plan_id}>{p.title}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="mt-5 flex justify-end gap-2">
+                <button type="button" onClick={() => setShowStartClassModal(false)} className="rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm cursor-pointer">取消</button>
+                <button
+                  type="button"
+                  disabled={!startClassId || !startPlanId}
+                  onClick={async () => {
+                    try {
+                      const r = await apiRequest<{ class_code: string }>('/api/v1/sessions/start', {
+                        method: 'POST',
+                        role: 'teacher',
+                        body: { class_id: startClassId, plan_id: startPlanId },
+                      });
+                      setShowStartClassModal(false);
+                      await loadActiveSession();
+                      notify(`开课成功！班级码：${r.class_code}`);
+                    } catch (err) {
+                      if (!handleTeacherAuthErr(err)) notify(err instanceof Error ? err.message : '开课失败', 'warn');
+                    }
+                  }}
+                  className="rounded-xl bg-[#0E3386] px-5 py-2 text-sm font-bold text-white disabled:opacity-40 cursor-pointer"
+                >
+                  立即开课
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 教案 / 课件弹窗（TE-07） */}
+      {docModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div className="flex max-h-[80vh] w-full max-w-xl flex-col rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#EAE7DF] pb-3">
+              <h3 className="text-lg font-black">{docModal.title}</h3>
+              <button type="button" onClick={() => setDocModal(null)} className="cursor-pointer"><X className="h-5 w-5" /></button>
+            </div>
+            <pre className="mt-4 flex-1 overflow-y-auto whitespace-pre-wrap font-sans text-sm leading-relaxed text-[#1B222A]">
+              {docModal.content}
+            </pre>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const blob = new Blob([docModal.content], { type: 'text/markdown;charset=utf-8' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${docModal.title}.md`;
+                  document.body.appendChild(a);
+                  a.click();
+                  document.body.removeChild(a);
+                  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm font-semibold cursor-pointer"
+              >
+                <Download className="h-4 w-4" />
+                导出文件
+              </button>
+              <button type="button" onClick={() => setDocModal(null)} className="rounded-xl bg-[#252C34] px-4 py-2 text-sm font-bold text-white cursor-pointer">
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title ?? ''}
+        description={confirmState?.description ?? ''}
+        confirmLabel={confirmState?.confirmLabel}
+        tone={confirmState?.tone}
+        inputConfig={confirmState?.inputConfig}
+        onConfirm={(v) => confirmState?.onConfirm(v)}
+        onCancel={() => setConfirmState(null)}
+      />
+
+      {toast && (
+        <ToastBanner
+          text={toast.text}
+          tone={toast.tone}
+          onClose={() => setToast(null)}
+        />
+      )}
+    </div>
+  );
+};
