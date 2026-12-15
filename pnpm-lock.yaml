@@ -26,6 +26,9 @@ importers:
 
   apps/client:
     dependencies:
+      '@fontsource/archivo':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@yq-edu/curriculum':
         specifier: workspace:*
         version: link:../../packages/curriculum
@@ -633,6 +636,9 @@ packages:
 
   '@fastify/websocket@11.3.8':
     resolution: {integrity: sha512-S4FhzLUOl0RNz0/sk93TP1DX4vhObG4y9nG3RzTH2O/iyrVhJm1uSxvYbpj8EGI1pCfFOz0BUOBR9I1aOwqy3g==}
+
+  '@fontsource/archivo@5.3.1':
+    resolution: {integrity: sha512-SLs+3vQMMo7NFsXwt+gP+ufJnpuCQHRetBGzPqMyIalxUIkb9s2R6KZXIv8SwON8ujPYT4qBAPh3SO8wKm0ffw==}
 
   '@isaacs/cliui@9.0.0':
     resolution: {integrity: sha512-AokJm4tuBHillT+FpMtxQ60n8ObyXBatq7jD2/JA9dxbDDokKQm8KMht5ibGzLVU9IJDIKK4TPKgMHEYMn3lMg==}
@@ -2946,6 +2952,8 @@ snapshots:
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
+
+  '@fontsource/archivo@5.3.1': {}
 
   '@isaacs/cliui@9.0.0': {}
 

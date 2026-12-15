@@ -36,6 +36,9 @@ import {
 } from './crypto.js';
 
 export const DEFAULT_SERVER_SERIAL = 'YQSRV-24A7-0091';
+export const DEMO_SCHOOL_OPTIONS = ['香洲区暨大未来小学', '金钟小学'] as const;
+export const DEFAULT_DEMO_SCHOOL = DEMO_SCHOOL_OPTIONS[0];
+const LEGACY_DEMO_SCHOOL = '香洲实验小学';
 
 export interface ServerConfigRow {
   server_serial: string;
@@ -92,8 +95,44 @@ export class ArenaDatabase {
     const cfgCount = (this.db.prepare('SELECT COUNT(*) as c FROM server_config').get() as { c: number }).c;
     if (isNew || cfgCount === 0) {
       this.bootstrap(Boolean(options?.freshInstall));
+    } else if (this.getConfig().school_name === LEGACY_DEMO_SCHOOL) {
+      // 平滑迁移旧测试库默认校名至新测试列表首项
+      this.switchDemoSchool(DEFAULT_DEMO_SCHOOL, false);
     }
     this.ensureSamplePackages();
+  }
+
+  /**
+   * 测试模式切换当前学校名称（严格由上层按 DEMO_SCHOOL_OPTIONS 白名单校验）
+   * 同步更新 server_config，若存在开发私钥则重签当前测试授权与示例包，确保 Ed25519 签名保持有效。
+   */
+  public switchDemoSchool(schoolName: string, recordAudit = true): ServerConfigRow {
+    const clean = schoolName.trim();
+    const prev = this.getConfig().school_name;
+    this.db.prepare('UPDATE server_config SET school_name = ? WHERE id = 1').run(clean);
+
+    const licRow = this.db
+      .prepare('SELECT id, signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1')
+      .get() as { id: number; signed_json: string } | undefined;
+    if (licRow && this.vendorPrivateKeyPem) {
+      try {
+        const parsed = JSON.parse(licRow.signed_json) as SignedLicenseFile;
+        const updatedPayload: LicensePayload = {
+          ...parsed.payload,
+          school_name: clean,
+        };
+        const resigned = signLicensePayload(updatedPayload, this.vendorPrivateKeyPem);
+        this.db.prepare('UPDATE licenses SET signed_json = ? WHERE id = ?').run(JSON.stringify(resigned), licRow.id);
+      } catch {
+        // 若历史授权 JSON 异常则保留原记录，仅更新 server_config
+      }
+    }
+
+    if (recordAudit && prev !== clean) {
+      this.logAudit('demo_switch', 'admin', 'switch_demo_school', `切换测试学校：${prev} -> ${clean}`);
+    }
+    this.ensureSamplePackages();
+    return this.getConfig();
   }
 
   private initSchema(): void {
@@ -453,7 +492,7 @@ export class ArenaDatabase {
       .prepare('UPDATE server_config SET last_backup_at = ?, last_backup_status = ? WHERE id = 1')
       .run(created_at, '成功');
 
-    // 30 天滚动清理（同时最多保留 60 份防止演示刷爆磁盘）
+    // 30 天滚动清理（同时最多保留 60 份防止测试刷爆磁盘）
     const cutoff = new Date(Date.now() - 30 * 86400 * 1000).toISOString();
     const expired = this.db
       .prepare('SELECT backup_id, filename FROM backups WHERE created_at < ?')
@@ -539,7 +578,7 @@ export class ArenaDatabase {
       )
       .run(
         DEFAULT_SERVER_SERIAL,
-        freshInstall ? '未设置学校' : '香洲实验小学',
+        freshInstall ? '未设置学校' : DEFAULT_DEMO_SCHOOL,
         freshInstall ? '未设置场地' : '信息科技教室 1',
         'http://127.0.0.1:8780',
         freshInstall ? 0 : 1,
@@ -580,10 +619,10 @@ export class ArenaDatabase {
       return;
     }
 
-    // 演示/出厂就绪模式：签发标准科创教室离线授权（20席位、1教师账号、基础课程库）
+    // 测试/出厂就绪模式：签发标准科创教室离线授权（20席位、1教师账号、基础课程库）
     const licensePayload: LicensePayload = {
       license_id: 'YQEDU-2027-000123',
-      school_name: '香洲实验小学',
+      school_name: DEFAULT_DEMO_SCHOOL,
       venue_name: '信息科技教室 1',
       server_serial: DEFAULT_SERVER_SERIAL,
       tier: 'maker_classroom',
@@ -634,7 +673,7 @@ export class ArenaDatabase {
          VALUES ('cls_5_1', '五年级（1）班', '五年级', 'usr_teacher_1', '陈老师', 'name', '2027 春季学期', 0, 0, ?)`,
       )
       .run(now);
-    // 班级 3：高一（3）班（用于演示第四档评分权重与 Python 对照视图）
+    // 班级 3：高一（3）班（用于测试第四档评分权重与 Python 对照视图）
     this.db
       .prepare(
         `INSERT INTO classes (class_id, name, grade, teacher_uid, teacher_name, display_mode, semester, archived, is_batch, created_at)
@@ -980,7 +1019,7 @@ export class ArenaDatabase {
 
     // 创建初始加密备份记录
     this.createEncryptedBackup('auto');
-    this.logAudit('system', 'admin', 'factory_seed', '预装服务器初始化完成，已加载基础课程库与试点演示班级');
+    this.logAudit('system', 'admin', 'factory_seed', '预装服务器初始化完成，已加载基础课程库与试点测试班级');
   }
 
   /**
@@ -989,12 +1028,14 @@ export class ArenaDatabase {
   public ensureSamplePackages(): void {
     if (!this.vendorPrivateKeyPem) return;
     const priv = this.vendorPrivateKeyPem;
-    const serial = this.getConfig().server_serial;
+    const cfg = this.getConfig();
+    const serial = cfg.server_serial;
+    const school = cfg.school_name === '未设置学校' ? DEFAULT_DEMO_SCHOOL : cfg.school_name;
     const files: Record<string, unknown> = {
       'license_base_20seats.yqlic.json': signLicensePayload(
         {
           license_id: 'YQEDU-2027-000123',
-          school_name: '香洲实验小学',
+          school_name: school,
           venue_name: '信息科技教室 1',
           server_serial: serial,
           tier: 'maker_classroom',
@@ -1012,7 +1053,7 @@ export class ArenaDatabase {
       'license_full_expansion_40seats.yqlic.json': signLicensePayload(
         {
           license_id: 'YQEDU-2027-000999',
-          school_name: '香洲实验小学',
+          school_name: school,
           venue_name: '信息科技教室 1',
           server_serial: serial,
           tier: 'maker_classroom',
@@ -1055,7 +1096,7 @@ export class ArenaDatabase {
         const good = signLicensePayload(
           {
             license_id: 'YQEDU-2027-000123',
-            school_name: '香洲实验小学',
+            school_name: school,
             venue_name: '信息科技教室 1',
             server_serial: serial,
             tier: 'maker_classroom',
@@ -1113,7 +1154,7 @@ export class ArenaDatabase {
       'update_rollback_sim_E404.yqupd.json': signUpdatePack(
         {
           update_id: 'UPD-2027-FAILTEST',
-          name: '升级失败自动回滚测试包（SV-15）',
+          name: '升级异常自动回滚体验包',
           version: '1.0.9',
           curriculum_version_label: '测试版本',
           min_server_version: '1.0.0',
@@ -1414,7 +1455,7 @@ export class ArenaDatabase {
     const avg = (arr: number[]) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 100) / 100 : 0);
 
     return {
-      privacy_note: '本报表已去除全部学生姓名与学号（遵循 PRD SV-17 / 第十一章）',
+      privacy_note: '本运行统计报告已自动隐藏全部学生姓名与学号信息',
       generated_at: new Date().toISOString(),
       total_sessions: sessions.length,
       total_runs: runs.length,

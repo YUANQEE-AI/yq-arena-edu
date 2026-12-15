@@ -433,11 +433,11 @@ export const SCENE_DEFINITIONS: Record<string, SceneDefinition> = {
     },
   },
 
-  // 6. 校园专属场景（P1 CL-09 同名语义点位映射演示）
+  // 6. 校园专属场景（P1 CL-09 同名语义点位映射测试）
   'SCN-CAMPUS-CUSTOM-01': {
     sceneId: 'SCN-CAMPUS-CUSTOM-01',
     version: '1.0.0',
-    name: '香洲实验小学专属中庭',
+    name: '本校专属校园中庭',
     packId: 'PACK-CAMPUS-CUSTOM-1.0',
     mode: 'ground',
     description: '基于本校实景三维重建的专属校园中庭，完整标注同名语义点位，可一键切换运行标准巡检单元。',
@@ -467,7 +467,7 @@ export const SCENE_DEFINITIONS: Record<string, SceneDefinition> = {
       { id: 'sculpture', label: '校徽雕塑', position: [0.05, 0.35, -0.75], size: [0.95, 0.7, 0.95], color: '#0E3386', kind: 'pillar' },
     ],
     props: [
-      { kind: 'building', position: [0, 2.0, 5.0], size: [11.5, 4.0, 1.6], color: '#F3EFEA', accentColor: '#E65A1C', label: '香洲实验小学 · 科创中心' },
+      { kind: 'building', position: [0, 2.0, 5.0], size: [11.5, 4.0, 1.6], color: '#F3EFEA', accentColor: '#E65A1C', label: '本校 · 科创中心' },
       { kind: 'arch', position: [-2.55, 0, -4.5], size: [3.2, 2.4, 0.4], color: '#0E3386', label: '求真笃行' },
       { kind: 'stripe', position: [0, 0.008, 0.2], size: [6.0, 0.01, 6.0], color: '#F5EFE6' },
       { kind: 'tree', position: [-4.7, 0, 3.2], size: [1.0, 2.4, 1.0], color: '#2F7D56' },

@@ -42,6 +42,8 @@ import {
   CheckCircle2,
   Lock,
   BookOpen,
+  Puzzle,
+  Info,
   Presentation,
   Undo2,
   UserPlus,
@@ -52,13 +54,19 @@ import {
   LogOut,
   Eye,
   Clock,
-  Sliders,
   Search,
   RefreshCw,
 } from 'lucide-react';
 import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import { SceneIllustration } from '../../components/SceneIllustration';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { SimViewport3D } from '../../sim3d/SimViewport3D';
 import { StudentFlow, type StudentPreviewInput } from '../student/StudentFlow';
 import {
@@ -610,25 +618,49 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   // 教师登录页（TE-01）
   if (!authed) {
     return (
-      <div className="flex min-h-screen flex-col bg-[#F5F4F0]">
+      <div className="flex min-h-screen flex-col yq-page-canvas">
         <AppTopBar roleLabel="教师端 · 登录" onGoHome={onGoHome} />
-        <div className="flex flex-1 items-center justify-center p-6">
-          <form
-            onSubmit={(e) => void handleLogin(e)}
-            className="w-full max-w-md rounded-3xl border border-[#DCD9CF] bg-white p-8 shadow-sm"
-          >
-            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-7 object-contain" />
-            <h1 className="mt-4 text-2xl font-black text-[#1B222A]">教师身份登录</h1>
-            <p className="mt-1 text-sm text-[#52606D]">
-              连续输错 5 次将锁定 5 分钟（TE-01）。演示账号：<code className="rounded bg-[#EFECE5] px-1.5 py-0.5">teacher / teacher123</code>
-            </p>
-            <div className="mt-5 space-y-4">
+        <div className="flex flex-1 items-center justify-center px-5 py-8 sm:px-8">
+          <div className="grid w-full max-w-5xl overflow-hidden rounded-[34px] border border-[#E2E3DD] bg-white yq-auth-shell md:min-h-[540px] md:grid-cols-[1.06fr_1fr]">
+            {/* 左：品牌语境区（沿用首页天光 + 光斑大气层） */}
+            <div className="yq-login-vista relative hidden flex-col overflow-hidden p-10 md:flex md:border-r md:border-[#E2E3DD]/50 lg:p-12">
+              <img
+                src={`${import.meta.env.BASE_URL}logo.png`}
+                alt="元企科技"
+                className="relative z-10 h-8 w-fit object-contain"
+              />
+              <div className="relative z-10 my-auto py-8">
+                <h1 className="text-[34px] font-black leading-[1.15] tracking-tight text-[#141414] lg:text-[38px]">
+                  教师身份登录
+                </h1>
+                <p className="mt-3.5 max-w-[36ch] text-[13px] leading-relaxed text-[#5B5F63]">
+                  请使用学校分配的教师账号登录（连续输错 5 次将临时锁定 5 分钟）。测试账号：
+                  <code className="rounded-md bg-white/75 px-1.5 py-0.5 font-semibold text-[#141414] ring-1 ring-[#141414]/8">
+                    teacher / teacher123
+                  </code>
+                </p>
+              </div>
+            </div>
+
+            {/* 右：表单区 */}
+            <form
+              onSubmit={(e) => void handleLogin(e)}
+              className="flex flex-col justify-center p-8 sm:p-10"
+            >
+            <div className="mb-6 md:hidden">
+              <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-7 object-contain" />
+              <h1 className="mt-3 text-[26px] font-black tracking-tight text-[#141414]">教师身份登录</h1>
+              <p className="mt-1.5 text-sm leading-relaxed text-[#5B5F63]">
+                请使用学校分配的教师账号登录（连续输错 5 次将临时锁定 5 分钟）。测试账号：<code className="rounded bg-[#F2F3EF] px-1.5 py-0.5">teacher / teacher123</code>
+              </p>
+            </div>
+            <div className="space-y-4">
               <div>
                 <label className="block text-sm font-bold text-[#334155]">教师账号</label>
                 <input
                   value={loginUser}
                   onChange={(e) => setLoginUser(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#DCD9CF] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3386]"
+                  className="mt-1 w-full rounded-xl border border-[#E2E3DD] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3386]"
                   required
                 />
               </div>
@@ -638,7 +670,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   type="password"
                   value={loginPass}
                   onChange={(e) => setLoginPass(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-[#DCD9CF] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3386]"
+                  className="mt-1 w-full rounded-xl border border-[#E2E3DD] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3386]"
                   required
                 />
               </div>
@@ -649,12 +681,13 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               )}
               <button
                 type="submit"
-                className="w-full rounded-xl bg-[#0E3386] py-3 text-base font-bold text-white hover:bg-[#0A2666] cursor-pointer"
+                className="w-full yq-btn-primary py-3 text-base font-bold cursor-pointer"
               >
                 登录教师端
               </button>
             </div>
-          </form>
+            </form>
+          </div>
         </div>
       </div>
     );
@@ -706,11 +739,11 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
   const addUnitToPrep = (u: CatalogUnit) => {
     if (!u.authorized) {
-      notify('E402：该课程包未开通，可联系元企另购', 'warn');
+      notify('该课程包尚未开通，如需使用请联系学校管理员开通', 'warn');
       return;
     }
     if (planUnits.length >= 2) {
-      notify('一节课最多编排 2 个单元（TE-08）', 'warn');
+      notify('一节课最多编排 2 个单元', 'warn');
       return;
     }
     const maxP = maxOpenParamsForLevel(u.levels.default);
@@ -795,7 +828,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   const batchClasses = classes.filter((c) => c.is_batch);
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#F5F4F0]">
+    <div className="flex h-screen flex-col overflow-hidden yq-page-canvas">
       <AppTopBar
         roleLabel="教师端"
         subtitle={`${teacherName} · 科创教室`}
@@ -808,7 +841,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               setAuthToken('teacher', null);
               setAuthed(false);
             }}
-            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/20 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#F2F3EF] px-2.5 py-1 text-xs font-semibold text-[#5B5F63] ring-1 ring-[#E2E3DD] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5" />
             退出登录
@@ -818,7 +851,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* 左侧竖排导航（精确对应线框图 W07–W11） */}
-        <aside className="no-print flex w-[148px] shrink-0 flex-col gap-1.5 border-r border-[#DCD9CF] bg-[#EFECE5] p-3">
+        <aside className="no-print flex w-[172px] shrink-0 flex-col gap-1 border-r border-[#E2E3DD]/60 bg-white/55 p-2.5 backdrop-blur-xl">
           {navItems.map(({ id, label, Icon, badge }) => {
             const active = tab === id;
             return (
@@ -826,10 +859,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`flex items-center justify-between rounded-xl px-3.5 py-2.5 text-[15px] font-bold transition cursor-pointer ${
+                className={`yq-nav-item flex items-center justify-between rounded-xl px-3.5 py-2.5 text-[15px] font-bold cursor-pointer ${
                   active
-                    ? 'border-2 border-[#252C34] bg-white text-[#1B222A] shadow-2xs'
-                    : 'border-2 border-transparent text-[#52606D] hover:bg-white/60 hover:text-[#1B222A]'
+                    ? 'yq-nav-item-active'
+                    : 'text-[#5B5F63] hover:bg-white/70 hover:text-[#141414]'
                 }`}
               >
                 <span className="flex items-center gap-2">
@@ -837,54 +870,61 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   {label}
                 </span>
                 {badge ? (
-                  <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#E65A1C] px-1 text-[11px] font-black text-white">
+                  <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#EA5B18] px-1 text-[11px] font-black text-white">
                     {badge}
                   </span>
                 ) : null}
               </button>
             );
           })}
-          <div className="mt-auto rounded-xl border border-[#DCD9CF] bg-white/70 p-2.5 text-[11px] text-[#52606D]">
-            <div className="font-bold text-[#1B222A]">隐私保护</div>
-            <div className="mt-0.5 leading-snug">花名册与作品仅存校内预装服务器。</div>
+          <div className="mt-auto rounded-xl border border-[#E2E3DD] bg-white/70 p-2.5 text-[11px] text-[#5B5F63]">
+            <div className="font-bold text-[#141414]">隐私保护</div>
+            <div className="mt-0.5 leading-snug">花名册与作品仅存校内，绝不上传外网。</div>
           </div>
         </aside>
 
         {/* 主内容区 */}
-        <main className="flex-1 min-w-0 overflow-y-auto bg-white p-5">
+        <main className="flex-1 min-w-0 overflow-y-auto px-5 py-5 lg:px-8 lg:py-7 [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[1680px]">
           {/* ================= W07 班级、花名册与座次表 ================= */}
           {tab === 'classes' && (
             <div className="space-y-4">
-              <div className="no-print flex flex-wrap items-center justify-between gap-3">
+              <div className="border-b border-[#E2E3DD]/70 pb-3.5">
+                <h1 className="text-[26px] font-black leading-none tracking-tight text-[#141414]">班级</h1>
+              </div>
+              <div className="yq-btn-group no-print flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <select
+                  <Select
                     value={selectedClassId}
-                    onChange={(e) => {
-                      setSelectedClassId(e.target.value);
+                    onValueChange={(next) => {
+                      setSelectedClassId(next);
                       setEditingPlanId(undefined);
                     }}
-                    className="rounded-xl border-2 border-[#DCD9CF] bg-white px-3.5 py-2 text-lg font-black text-[#1B222A] outline-none focus:border-[#0E3386]"
                   >
-                    {normalClasses.map((c) => (
-                      <option key={c.class_id} value={c.class_id}>
-                        {c.name}（{c.student_count}人）{c.archived ? ' [已归档]' : ''}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger className="rounded-xl border-2 border-[#E2E3DD] bg-white pr-3 pl-3.5 py-2 text-lg font-black text-[#141414]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {normalClasses.map((c) => (
+                        <SelectItem key={c.class_id} value={c.class_id}>
+                          {c.name}（{c.student_count}人）{c.archived ? ' [已归档]' : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <button
                     type="button"
                     onClick={() => setNewClassModal(true)}
-                    className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                    className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl border border-[#E2E3DD] px-3 py-2 text-sm font-semibold hover:bg-[#F2F3EF] cursor-pointer"
                   >
                     <Plus className="h-4 w-4" />
                     新建班级
                   </button>
-                  <div className="flex rounded-full bg-[#EFECE5] p-1">
+                  <div className="flex rounded-full bg-[#F2F3EF] p-1">
                     <button
                       type="button"
                       onClick={() => setClassSubTab('roster')}
-                      className={`rounded-full px-4 py-1 text-sm font-bold cursor-pointer ${
-                        classSubTab === 'roster' ? 'bg-[#252C34] text-white' : 'text-[#52606D]'
+                      className={`yq-seg rounded-full px-4 py-1 text-sm font-bold cursor-pointer ${
+                        classSubTab === 'roster' ? 'yq-seg-active bg-[#252C34] text-white' : 'text-[#5B5F63]'
                       }`}
                     >
                       花名册
@@ -892,8 +932,8 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     <button
                       type="button"
                       onClick={() => setClassSubTab('seating')}
-                      className={`rounded-full px-4 py-1 text-sm font-bold cursor-pointer ${
-                        classSubTab === 'seating' ? 'bg-[#252C34] text-white' : 'text-[#52606D]'
+                      className={`yq-seg rounded-full px-4 py-1 text-sm font-bold cursor-pointer ${
+                        classSubTab === 'seating' ? 'yq-seg-active bg-[#252C34] text-white' : 'text-[#5B5F63]'
                       }`}
                     >
                       座次表
@@ -901,7 +941,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="yq-btn-group flex flex-wrap items-center gap-2">
                   <input
                     ref={rosterFileRef}
                     type="file"
@@ -915,7 +955,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   />
                   <a
                     href={buildDownloadUrl(`/api/v1/classes/${selectedClassId}/roster/template`, 'teacher')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFECE5]"
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-[#E2E3DD] px-3 py-2 text-sm font-semibold text-[#334155] hover:bg-[#F2F3EF]"
                   >
                     <Download className="h-4 w-4" />
                     模板
@@ -924,7 +964,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     type="button"
                     disabled={currentClass?.archived}
                     onClick={() => rosterFileRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] px-3.5 py-2 text-sm font-bold text-[#1B222A] hover:bg-[#EFECE5] disabled:opacity-40 cursor-pointer"
+                    className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] px-3.5 py-2 text-sm font-bold text-[#141414] hover:bg-[#F2F3EF] disabled:opacity-40 cursor-pointer"
                   >
                     <Upload className="h-4 w-4" />
                     导入花名册 (Excel)
@@ -941,14 +981,14 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       await loadRoster(selectedClassId);
                       notify('已按学号自动排座');
                     }}
-                    className="rounded-xl border border-[#DCD9CF] px-3.5 py-2 text-sm font-bold hover:bg-[#EFECE5] disabled:opacity-40 cursor-pointer"
+                    className="yq-btn-secondary rounded-xl border border-[#E2E3DD] px-3.5 py-2 text-sm font-bold hover:bg-[#F2F3EF] disabled:opacity-40 cursor-pointer"
                   >
                     按学号排座
                   </button>
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] bg-[#FAF9F6] px-3.5 py-2 text-sm font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                    className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2 text-sm font-semibold hover:bg-[#F2F3EF] cursor-pointer"
                   >
                     <Printer className="h-4 w-4" />
                     打印
@@ -975,7 +1015,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           },
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] px-3 py-2 text-xs font-semibold text-[#52606D] hover:border-[#E65A1C] hover:text-[#B83E0A] cursor-pointer"
+                      className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl border border-[#E2E3DD] px-3 py-2 text-xs font-semibold text-[#5B5F63] hover:border-[#EA5B18] hover:text-[#9A3412] cursor-pointer"
                     >
                       <Archive className="h-3.5 w-3.5" />
                       学期归档
@@ -985,11 +1025,11 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               </div>
 
               {/* 学生端显示方式切换（TE-04：显示姓名 / 只显示学号） */}
-              <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF9F6] border border-[#E5E2D9] px-4 py-2 text-sm">
-                <span className="text-[#52606D]">
-                  座位号即机位号（由管理员按网卡 MAC 登记），每个座位可拖拽安排 <strong>1 至 2 名</strong>学生。
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FBFAF7] border border-[#E5E2D9] px-4 py-2 text-sm">
+                <span className="text-[#5B5F63]">
+                  座位号与机房电脑一一对应，每个座位可拖拽安排 <strong>1 至 2 名</strong>学生。
                 </span>
-                <label className="flex items-center gap-2 font-semibold text-[#1B222A] cursor-pointer">
+                <label className="flex items-center gap-2 font-semibold text-[#141414] cursor-pointer">
                   <input
                     type="checkbox"
                     disabled={currentClass?.archived}
@@ -1012,7 +1052,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               {importErrors.length > 0 && (
                 <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] p-3 text-sm text-[#B91C1C]">
                   <div className="flex items-center justify-between font-bold">
-                    <span>花名册导入校验错误（E110）：</span>
+                    <span>花名册导入有误，请核对以下行：</span>
                     <button type="button" onClick={() => setImportErrors([])} className="text-xs underline cursor-pointer">
                       关闭
                     </button>
@@ -1050,14 +1090,14 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           }}
                           className={`min-h-[96px] rounded-2xl border-2 p-3 transition ${
                             dragOverSeat === sno
-                              ? 'scale-[1.02] border-[#0E3386] bg-[#EAF0FB]/80 shadow-md ring-2 ring-[#0E3386]/25'
+                              ? 'scale-[1.02] border-[#0E3386] bg-[#EAEFFA]/80 shadow-md ring-2 ring-[#0E3386]/25'
                               : nos.length > 0
-                                ? 'border-[#DCD9CF] bg-white hover:border-[#0E3386]'
-                                : 'border-dashed border-[#DCD9CF] bg-[#FAF9F6]'
+                                ? 'border-[#E2E3DD] bg-white hover:border-[#0E3386]'
+                                : 'border-dashed border-[#E2E3DD] bg-[#FBFAF7]'
                           }`}
                         >
-                          <div className="flex items-center justify-between text-xs font-bold text-[#52606D]">
-                            <span className="font-mono text-sm text-[#1B222A]">{String(sno).padStart(2, '0')}</span>
+                          <div className="flex items-center justify-between text-xs font-bold text-[#5B5F63]">
+                            <span className="font-mono text-sm text-[#141414]">{String(sno).padStart(2, '0')}</span>
                             <span>{nos.length}/2</span>
                           </div>
                           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1072,14 +1112,14 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                     setDraggingStudentNo(no);
                                     e.dataTransfer.setData('text/plain', no);
                                   }}
-                                  className="inline-flex items-center gap-1 rounded-full border border-[#DCD9CF] bg-[#EAF0FB] px-2.5 py-0.5 text-sm font-bold text-[#0E3386] cursor-grab"
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#E2E3DD] bg-[#EAEFFA] px-2.5 py-0.5 text-sm font-bold text-[#0E3386] cursor-grab"
                                 >
                                   {displayMode === 'student_no' ? no : (studentByNo.get(no)?.name ?? no)}
                                   {!currentClass?.archived && (
                                     <button
                                       type="button"
                                       onClick={() => void moveStudentToSeat(no, null)}
-                                      className="no-print text-[#52606D] hover:text-[#B91C1C] cursor-pointer"
+                                      className="no-print text-[#5B5F63] hover:text-[#B91C1C] cursor-pointer"
                                       title="移出座位"
                                     >
                                       ×
@@ -1103,12 +1143,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       if (dropped) void moveStudentToSeat(dropped, null);
                       setDraggingStudentNo(null);
                     }}
-                    className="no-print rounded-2xl border border-[#DCD9CF] bg-[#EFECE5]/75 p-4 lg:col-span-3"
+                    className="no-print rounded-2xl border border-[#E2E3DD] bg-[#F2F3EF]/75 p-4 lg:col-span-3"
                   >
-                    <div className="text-sm font-extrabold text-[#1B222A]">
+                    <div className="text-sm font-extrabold text-[#141414]">
                       未排座 {unseatedStudents.length} 人
                     </div>
-                    <p className="mt-1 text-xs text-[#52606D]">拖到左侧座位卡片，或点击快速填入空座</p>
+                    <p className="mt-1 text-xs text-[#5B5F63]">拖到左侧座位卡片，或点击快速填入空座</p>
                     <div className="mt-3 flex flex-col gap-2">
                       {unseatedStudents.map((st) => (
                         <div
@@ -1118,7 +1158,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             setDraggingStudentNo(st.student_no);
                             e.dataTransfer.setData('text/plain', st.student_no);
                           }}
-                          className="flex items-center justify-between rounded-full border border-[#DCD9CF] bg-white px-3.5 py-2 text-sm font-bold text-[#1B222A] shadow-2xs cursor-grab hover:border-[#0E3386]"
+                          className="flex items-center justify-between rounded-full border border-[#E2E3DD] bg-white px-3.5 py-2 text-sm font-bold text-[#141414] shadow-2xs cursor-grab hover:border-[#0E3386]"
                         >
                           <span>{st.name}</span>
                           {!currentClass?.archived && (
@@ -1140,7 +1180,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         </div>
                       ))}
                       {unseatedStudents.length === 0 && (
-                        <div className="rounded-xl bg-white/70 p-4 text-center text-xs text-[#52606D]">
+                        <div className="rounded-xl bg-white/70 p-4 text-center text-xs text-[#5B5F63]">
                           全班同学均已排座
                         </div>
                       )}
@@ -1151,18 +1191,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 /* 花名册手工增删表（TE-03） */
                 <div className="space-y-4">
                   {!currentClass?.archived && (
-                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#DCD9CF] bg-[#FAF9F6] p-3">
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] p-3">
                       <input
                         value={addStudNo}
                         onChange={(e) => setAddStudNo(e.target.value)}
                         placeholder="学号（本校唯一）"
-                        className="rounded-lg border border-[#DCD9CF] bg-white px-3 py-1.5 text-sm"
+                        className="rounded-lg border border-[#E2E3DD] bg-white px-3 py-1.5 text-sm"
                       />
                       <input
                         value={addStudName}
                         onChange={(e) => setAddStudName(e.target.value)}
                         placeholder="学生姓名"
-                        className="rounded-lg border border-[#DCD9CF] bg-white px-3 py-1.5 text-sm"
+                        className="rounded-lg border border-[#E2E3DD] bg-white px-3 py-1.5 text-sm"
                       />
                       <button
                         type="button"
@@ -1182,28 +1222,28 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             notify(err instanceof Error ? err.message : '添加失败', 'warn');
                           }
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#0E3386] px-4 py-1.5 text-sm font-bold text-white cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#EA5B18] px-4 py-1.5 text-sm font-bold text-white cursor-pointer"
                       >
                         <UserPlus className="h-4 w-4" />
                         手工新增
                       </button>
                     </div>
                   )}
-                  <div className="overflow-hidden rounded-2xl border border-[#DCD9CF]">
+                  <div className="overflow-hidden rounded-2xl border border-[#E2E3DD]">
                     <table className="w-full text-left text-sm">
-                      <thead className="bg-[#EFECE5] text-[#334155]">
+                      <thead className="bg-[#F2F3EF] text-[#334155]">
                         <tr>
                           <th className="px-4 py-2.5">学号</th>
-                          <th className="px-4 py-2.5">姓名（数据库 AES-256 加密存储）</th>
+                          <th className="px-4 py-2.5">姓名（加密存储）</th>
                           <th className="px-4 py-2.5">当前座位</th>
                           <th className="px-4 py-2.5 text-right">操作</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#EAE7DF]">
+                      <tbody className="divide-y divide-[#F0F1EC]">
                         {students.map((s) => {
                           const seatEntry = Object.entries(seatMap).find(([, arr]) => arr.includes(s.student_no));
                           return (
-                            <tr key={s.student_no} className="hover:bg-[#FAF9F6]">
+                            <tr key={s.student_no} className="hover:bg-[#FBFAF7]">
                               <td className="px-4 py-2.5 font-mono">{s.student_no}</td>
                               <td className="px-4 py-2.5 font-bold">{s.name}</td>
                               <td className="px-4 py-2.5">
@@ -1216,7 +1256,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                     setPfStudentNo(s.student_no);
                                     setTab('portfolio');
                                   }}
-                                  className="mr-3 text-xs font-bold text-[#0E3386] hover:underline cursor-pointer"
+                                  className="yq-btn-tertiary yq-btn-sm mr-3 text-xs font-bold text-[#0E3386] hover:underline cursor-pointer"
                                 >
                                   看档案
                                 </button>
@@ -1232,7 +1272,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                       await loadClasses();
                                       notify('已从本班移除');
                                     }}
-                                    className="text-xs font-semibold text-[#B91C1C] hover:underline cursor-pointer"
+                                    className="yq-btn-text-danger yq-btn-sm text-xs font-semibold text-[#B91C1C] hover:underline cursor-pointer"
                                   >
                                     移除
                                   </button>
@@ -1252,7 +1292,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
           {/* ================= W08 课程库（48 单元 + 授权按包解锁） ================= */}
           {tab === 'library' && (
             <div className="grid h-full gap-5 lg:grid-cols-12">
-              <div className="flex flex-col gap-4 lg:col-span-8">
+              <div className="flex flex-col gap-4 min-w-0 lg:col-span-8">
                 {/* 搜索与多维筛选胶囊栏（W08） */}
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative min-w-[190px] flex-1 max-w-[260px]">
@@ -1261,84 +1301,100 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       value={filters.search}
                       onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
                       placeholder="搜索单元名、编号或关键词…"
-                      className="w-full rounded-full border border-[#DCD9CF] bg-[#FAF9F6] py-1.5 pr-7 pl-9 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                      className="w-full rounded-full border border-[#E2E3DD] bg-[#FBFAF7] py-1.5 pr-7 pl-9 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
                     />
                     {filters.search && (
                       <button
                         type="button"
                         onClick={() => setFilters((f) => ({ ...f, search: '' }))}
-                        className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#616E7C] hover:text-[#1B222A] cursor-pointer"
+                        className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#616E7C] hover:text-[#141414] cursor-pointer"
                         aria-label="清除搜索"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
-                  <select
+                  <Select
                     value={filters.level}
-                    onChange={(e) => setFilters((f) => ({ ...f, level: e.target.value }))}
-                    className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-3 py-1.5 text-sm font-semibold"
+                    onValueChange={(next) => setFilters((f) => ({ ...f, level: next }))}
                   >
-                    <option value="all">难度档 全部</option>
-                    <option value="1">第一档（三四年级）</option>
-                    <option value="2">第二档（五六年级）</option>
-                    <option value="3">第三档（初中）</option>
-                    <option value="4">第四档（高中）</option>
-                  </select>
-                  <select
+                    <SelectTrigger className="rounded-full border border-[#E2E3DD] bg-[#FBFAF7] px-3 py-1.5 text-sm font-semibold">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">难度档 全部</SelectItem>
+                      <SelectItem value="1">第一档（三四年级）</SelectItem>
+                      <SelectItem value="2">第二档（五六年级）</SelectItem>
+                      <SelectItem value="3">第三档（初中）</SelectItem>
+                      <SelectItem value="4">第四档（高中）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select
                     value={filters.scene}
-                    onChange={(e) => setFilters((f) => ({ ...f, scene: e.target.value }))}
-                    className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-3 py-1.5 text-sm font-semibold"
+                    onValueChange={(next) => setFilters((f) => ({ ...f, scene: next }))}
                   >
-                    <option value="all">场景 全部</option>
-                    <option value="仓储分拣">仓储分拣</option>
-                    <option value="家庭客厅">家庭客厅</option>
-                    <option value="小区巡检">小区巡检</option>
-                    <option value="校园巡检">校园巡检</option>
-                    <option value="公园巡检">公园巡检（扩展包）</option>
-                  </select>
-                  <select
+                    <SelectTrigger className="rounded-full border border-[#E2E3DD] bg-[#FBFAF7] px-3 py-1.5 text-sm font-semibold">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">场景 全部</SelectItem>
+                      <SelectItem value="仓储分拣">仓储分拣</SelectItem>
+                      <SelectItem value="家庭客厅">家庭客厅</SelectItem>
+                      <SelectItem value="小区巡检">小区巡检</SelectItem>
+                      <SelectItem value="校园巡检">校园巡检</SelectItem>
+                      <SelectItem value="公园巡检">公园巡检（扩展包）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select
                     value={filters.robot}
-                    onChange={(e) => setFilters((f) => ({ ...f, robot: e.target.value }))}
-                    className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-3 py-1.5 text-sm font-semibold"
+                    onValueChange={(next) => setFilters((f) => ({ ...f, robot: next }))}
                   >
-                    <option value="all">机型 全部</option>
-                    <option value="QUAD-GO2">四足机器人 (Go2)</option>
-                    <option value="ARM-SO101">桌面机械臂 (SO-101)</option>
-                    <option value="BIPED-MICRODUCK">YQ MicroDuck (P1)</option>
-                    <option value="WHEEL-FHL">YQ 风火轮 (P1)</option>
-                  </select>
-                  <select
+                    <SelectTrigger className="rounded-full border border-[#E2E3DD] bg-[#FBFAF7] px-3 py-1.5 text-sm font-semibold">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">机型 全部</SelectItem>
+                      <SelectItem value="QUAD-GO2">四足机器人 (Go2)</SelectItem>
+                      <SelectItem value="ARM-SO101">桌面机械臂 (SO-101)</SelectItem>
+                      <SelectItem value="BIPED-MICRODUCK">YQ MicroDuck 双足机器人</SelectItem>
+                      <SelectItem value="WHEEL-FHL">YQ 风火轮平衡机器人</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select
                     value={filters.domain}
-                    onChange={(e) => setFilters((f) => ({ ...f, domain: e.target.value }))}
-                    className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-3 py-1.5 text-sm font-semibold"
+                    onValueChange={(next) => setFilters((f) => ({ ...f, domain: next }))}
                   >
-                    <option value="all">方向 全部</option>
-                    <option value="物业服务">物业服务</option>
-                    <option value="智慧校园">智慧校园</option>
-                    <option value="智能物流">智能物流</option>
-                    <option value="家庭服务">家庭服务</option>
-                    <option value="生态环保">生态环保</option>
-                    <option value="互动陪伴">互动陪伴</option>
-                  </select>
+                    <SelectTrigger className="rounded-full border border-[#E2E3DD] bg-[#FBFAF7] px-3 py-1.5 text-sm font-semibold">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">方向 全部</SelectItem>
+                      <SelectItem value="物业服务">物业服务</SelectItem>
+                      <SelectItem value="智慧校园">智慧校园</SelectItem>
+                      <SelectItem value="智能物流">智能物流</SelectItem>
+                      <SelectItem value="家庭服务">家庭服务</SelectItem>
+                      <SelectItem value="生态环保">生态环保</SelectItem>
+                      <SelectItem value="互动陪伴">互动陪伴</SelectItem>
+                    </SelectContent>
+                  </Select>
                   <button
                     type="button"
                     onClick={() => setOnlyUnlocked((v) => !v)}
                     className={`rounded-full border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                       onlyUnlocked
                         ? 'border-[#0E3386] bg-[#0E3386] text-white'
-                        : 'border-[#DCD9CF] bg-white text-[#334155] hover:bg-[#EFECE5]'
+                        : 'border-[#E2E3DD] bg-white text-[#334155] hover:bg-[#F2F3EF]'
                     }`}
                   >
                     只看已开通
                   </button>
-                  <span className="ml-auto text-xs font-semibold text-[#52606D]">
+                  <span className="ml-auto text-xs font-semibold text-[#5B5F63]">
                     显示 {(onlyUnlocked ? catalogUnits.filter((u) => u.authorized) : catalogUnits).length} / {catalogUnits.length} 个（已开通 {catalogUnits.filter((u) => u.authorized).length}）
                   </span>
                 </div>
 
                 {/* 单元卡片网格 */}
-                <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+                <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(258px,1fr))]">
                   {(onlyUnlocked ? catalogUnits.filter((u) => u.authorized) : catalogUnits).map((u) => {
                     const selected = selectedCatalogUnit?.unit_id === u.unit_id;
                     const bot = getRobotSpec(u.model_id);
@@ -1349,10 +1405,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         onClick={() => setSelectedUnitId(u.unit_id)}
                         className={`flex flex-col rounded-2xl border-2 p-3 text-left transition cursor-pointer ${
                           selected
-                            ? 'border-[#0E3386] bg-[#EAF0FB]/35 shadow-sm'
+                            ? 'border-[#0E3386] bg-[#EAEFFA]/35 shadow-sm'
                             : u.authorized
-                              ? 'border-[#DCD9CF] bg-white hover:border-[#0E3386]/60'
-                              : 'border-[#E5E2D9] bg-[#FAF9F6] opacity-85'
+                              ? 'border-[#E2E3DD] bg-white hover:border-[#0E3386]/60'
+                              : 'border-[#E5E2D9] bg-[#FBFAF7] opacity-85'
                         }`}
                       >
                         <div className="aspect-[16/10] w-full overflow-hidden rounded-xl">
@@ -1364,12 +1420,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           />
                         </div>
                         <div className="mt-2.5 flex items-center justify-between gap-1">
-                          <span className={`truncate text-base font-extrabold ${u.authorized ? 'text-[#1B222A]' : 'text-[#616E7C]'}`}>
+                          <span className={`truncate text-base font-extrabold ${u.authorized ? 'text-[#141414]' : 'text-[#616E7C]'}`}>
                             {u.title}
                           </span>
                           {!u.authorized && <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />}
                         </div>
-                        <div className="mt-0.5 text-xs text-[#52606D]">
+                        <div className="mt-0.5 text-xs text-[#5B5F63]">
                           {u.scene_name} · {bot.shortName}
                         </div>
                         <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
@@ -1377,9 +1433,9 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             {LEVEL_LABELS[u.levels.default].title}
                           </StatusPill>
                           {u.authorized ? (
-                            <span className="text-xs text-[#52606D]">约 {u.duration_min} 分钟</span>
+                            <span className="text-xs text-[#5B5F63]">约 {u.duration_min} 分钟</span>
                           ) : (
-                            <span className="rounded-full border border-[#F4C4AC] bg-[#FDF0E9] px-2 py-0.5 text-[11px] font-bold text-[#B83E0A]">
+                            <span className="rounded-full border border-[#F4C4AC] bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
                               可另购 · {u.pack_type === 'scene' ? '场景包' : '机型包'}
                             </span>
                           )}
@@ -1391,11 +1447,11 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               </div>
 
               {/* 右侧单元详情栏（对应线框图 W08） */}
-              <div className="lg:col-span-4">
+              <div className="min-w-0 lg:col-span-4">
                 {selectedCatalogUnit && (
-                  <div className="sticky top-0 rounded-2xl border border-[#DCD9CF] bg-[#FAF9F6] p-5">
-                    <div className="text-xs font-mono text-[#52606D]">{selectedCatalogUnit.unit_id}</div>
-                    <h2 className="mt-0.5 text-xl font-black text-[#1B222A]">{selectedCatalogUnit.title}</h2>
+                  <div className="sticky top-0 rounded-2xl border border-[#E2E3DD] bg-[#FBFAF7] p-5">
+                    <div className="text-xs font-mono text-[#5B5F63]">{selectedCatalogUnit.unit_id}</div>
+                    <h2 className="mt-0.5 text-xl font-black text-[#141414]">{selectedCatalogUnit.title}</h2>
                     <div className="mt-3 aspect-[16/10] w-full overflow-hidden rounded-xl">
                       <SceneIllustration
                         sceneId={selectedCatalogUnit.scene_id}
@@ -1406,30 +1462,30 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     </div>
                     <dl className="mt-4 space-y-2 text-sm">
                       <div className="flex justify-between gap-2">
-                        <dt className="shrink-0 font-bold text-[#52606D]">目标</dt>
-                        <dd className="text-right text-[#1B222A]">{selectedCatalogUnit.summary}</dd>
+                        <dt className="shrink-0 font-bold text-[#5B5F63]">目标</dt>
+                        <dd className="text-right text-[#141414]">{selectedCatalogUnit.summary}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="font-bold text-[#52606D]">机型</dt>
+                        <dt className="font-bold text-[#5B5F63]">机型</dt>
                         <dd>{getRobotSpec(selectedCatalogUnit.model_id).name}</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="font-bold text-[#52606D]">难度档</dt>
+                        <dt className="font-bold text-[#5B5F63]">难度档</dt>
                         <dd>{LEVEL_LABELS[selectedCatalogUnit.levels.default].title}（{selectedCatalogUnit.grades}）</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="font-bold text-[#52606D]">课时</dt>
+                        <dt className="font-bold text-[#5B5F63]">课时</dt>
                         <dd>约 {selectedCatalogUnit.duration_min} 分钟</dd>
                       </div>
                       <div className="flex justify-between">
-                        <dt className="font-bold text-[#52606D]">所属课程包</dt>
+                        <dt className="font-bold text-[#5B5F63]">所属课程包</dt>
                         <dd>{selectedCatalogUnit.pack_name}</dd>
                       </div>
                     </dl>
 
                     {selectedCatalogUnit.authorized ? (
                       <>
-                        <div className="mt-4 flex gap-2 border-t border-[#DCD9CF] pt-4 text-sm">
+                        <div className="mt-4 flex gap-2 border-t border-[#E2E3DD] pt-4 text-sm">
                           <button
                             type="button"
                             onClick={() =>
@@ -1438,7 +1494,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 content: selectedCatalogUnit.teacher_guide_md ?? '',
                               })
                             }
-                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[#DCD9CF] bg-white py-2 font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                            className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1 yq-panel py-2 font-semibold hover:bg-[#F2F3EF] cursor-pointer"
                           >
                             <BookOpen className="h-4 w-4 text-[#0E3386]" />
                             打开教案
@@ -1451,9 +1507,9 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 content: (selectedCatalogUnit.slide_outline ?? []).map((s, i) => `第 ${i + 1} 页：${s}`).join('\n\n'),
                               })
                             }
-                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[#DCD9CF] bg-white py-2 font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                            className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1 yq-panel py-2 font-semibold hover:bg-[#F2F3EF] cursor-pointer"
                           >
-                            <Presentation className="h-4 w-4 text-[#E65A1C]" />
+                            <Presentation className="h-4 w-4 text-[#EA5B18]" />
                             打开课件
                           </button>
                         </div>
@@ -1461,7 +1517,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           <button
                             type="button"
                             onClick={() => void openStudentPreview(selectedCatalogUnit.unit_id)}
-                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white py-2.5 text-sm font-bold text-[#1B222A] hover:bg-[#EFECE5] cursor-pointer"
+                            className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white py-2.5 text-sm font-bold text-[#141414] hover:bg-[#F2F3EF] cursor-pointer"
                           >
                             <Eye className="h-4 w-4" />
                             预览运行
@@ -1469,7 +1525,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           <button
                             type="button"
                             onClick={() => addUnitToPrep(selectedCatalogUnit)}
-                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#0E3386] py-2.5 text-sm font-bold text-white hover:bg-[#0A2666] cursor-pointer"
+                            className="yq-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#EA5B18] py-2.5 text-sm font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
                           >
                             <Plus className="h-4 w-4" />
                             加入备课
@@ -1477,10 +1533,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         </div>
                       </>
                     ) : (
-                      <div className="mt-5 rounded-xl border border-[#F4C4AC] bg-[#FDF0E9] p-3.5 text-xs leading-relaxed text-[#9A3412]">
-                        <div className="font-bold">可另购 · 尚未开通（CL-04 / E402）</div>
+                      <div className="mt-5 rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] p-3.5 text-xs leading-relaxed text-[#9A3412]">
+                        <div className="font-bold">扩展课程包 · 尚未开通</div>
                         <p className="mt-1">
-                          请联系元企开通「{selectedCatalogUnit.pack_name}」后，由实验室管理员离线导入重签的授权文件即可立即解锁，无需重装。
+                          开通「{selectedCatalogUnit.pack_name}」后，由校内管理员导入新的学校授权文件即可直接解锁，无需重装软件。
                         </p>
                       </div>
                     )}
@@ -1492,13 +1548,13 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
           {/* ================= W09 实验编排（备课 TE-08） ================= */}
           {tab === 'prep' && (
-            <div className="grid gap-5 lg:grid-cols-12">
-              {/* 左栏：课堂计划列表与本节 1-2 个单元 */}
-              <div className="space-y-3 rounded-2xl border border-[#DCD9CF] bg-[#EFECE5]/65 p-4 lg:col-span-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-extrabold text-[#1B222A]">备课 · {currentClass?.name}</span>
+            <div className="space-y-5">
+              {/* 顶部横条：课堂计划与本节单元（替代原左栏，消除左侧空白） */}
+              <div className="rounded-2xl border border-[#E2E3DD] bg-[#F2F3EF]/65 p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-sm font-extrabold text-[#141414]">备课 · {currentClass?.name}</span>
                   <span
-                    className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-mono text-[#0E3386] border border-[#DCD9CF]"
+                    className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-mono text-[#0E3386] border border-[#E2E3DD]"
                     title="本次进入备课页的计时（用于统计平均备课时长指标）"
                   >
                     <Clock className="h-3 w-3" />
@@ -1506,16 +1562,19 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   </span>
                 </div>
 
-                <select
+                <div className="grid gap-3 lg:grid-cols-12">
+                  <div className="flex flex-col gap-1 lg:col-span-4">
+                    <label className="text-xs font-bold text-[#5B5F63]">课堂计划</label>
+                <Select
                   value={editingPlanId ?? '__new__'}
-                  onChange={(e) => {
-                    if (e.target.value === '__new__') {
+                  onValueChange={(next) => {
+                    if (next === '__new__') {
                       setEditingPlanId(undefined);
                       setPlanTitle(`第 ${plans.length + 1} 课 · 新课堂计划`);
                       setPlanUnits([]);
                       setActivePlanUnitIdx(0);
                     } else {
-                      const found = plans.find((p) => p.plan_id === e.target.value);
+                      const found = plans.find((p) => p.plan_id === next);
                       if (found) {
                         setEditingPlanId(found.plan_id);
                         setPlanTitle(found.title);
@@ -1524,40 +1583,50 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       }
                     }
                   }}
-                  className="w-full rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-bold"
                 >
-                  {plans.map((p) => (
-                    <option key={p.plan_id} value={p.plan_id}>{p.title}</option>
-                  ))}
-                  <option value="__new__">+ 新建空白课堂计划</option>
-                </select>
+                  <SelectTrigger className="w-full yq-panel px-3 py-2 text-sm font-bold">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {plans.map((p) => (
+                      <SelectItem key={p.plan_id} value={p.plan_id}>{p.title}</SelectItem>
+                    ))}
+                    <SelectItem value="__new__">+ 新建空白课堂计划</SelectItem>
+                  </SelectContent>
+                </Select>
+                  </div>
 
+                  <div className="flex flex-col gap-1 lg:col-span-3">
+                    <label className="text-xs font-bold text-[#5B5F63]">计划名称</label>
                 <input
                   value={planTitle}
                   onChange={(e) => setPlanTitle(e.target.value)}
-                  className="w-full rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-semibold"
+                  className="w-full yq-panel px-3 py-2 text-sm font-semibold"
                   placeholder="课堂计划名称"
                 />
+                  </div>
 
-                <div className="space-y-2 pt-1">
-                  <div className="text-xs font-bold text-[#52606D]">本节单元（一般 1 个，最多 2 个）</div>
+                  <div className="flex flex-col gap-1 lg:col-span-5">
+                    <label className="text-xs font-bold text-[#5B5F63]">本节单元（一般 1 个，最多 2 个）</label>
+                    <div className="flex flex-wrap items-stretch gap-2">
                   {planUnits.map((pu, idx) => {
                     const meta = prepCatalogPool.find((x) => x.unit_id === pu.unit_id);
                     return (
                       <div
                         key={`${pu.unit_id}-${idx}`}
                         onClick={() => setActivePlanUnitIdx(idx)}
-                        className={`flex items-center justify-between rounded-xl border-2 p-3 cursor-pointer ${
+                        className={`flex min-w-[200px] flex-1 items-center justify-between rounded-xl border-2 p-3 cursor-pointer ${
                           activePlanUnitIdx === idx
-                            ? 'border-[#252C34] bg-white shadow-2xs'
-                            : 'border-[#DCD9CF] bg-white/70 hover:bg-white'
+                            ? 'border-[#0E3386] bg-white shadow-sm ring-2 ring-[#0E3386]/15'
+                            : 'border-[#E2E3DD] bg-white/70 hover:bg-white'
                         }`}
                       >
-                        <div>
-                          <div className="text-sm font-extrabold text-[#1B222A]">
-                            {idx === 0 ? '①' : '②'} {meta?.title ?? pu.unit_id}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center text-sm font-extrabold text-[#141414]">
+                            <span className="w-5 shrink-0">{idx === 0 ? '①' : '②'}</span>
+                            <span className="truncate">{meta?.title ?? pu.unit_id}</span>
                           </div>
-                          <div className="text-xs text-[#52606D]">
+                          <div className="mt-0.5 pl-5 text-xs text-[#5B5F63]">
                             第 {pu.level} 档 · 开放 {pu.allowed_blocks.length} 块积木 · {pu.open_params.length} 个参数
                           </div>
                         </div>
@@ -1581,16 +1650,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     <button
                       type="button"
                       onClick={() => setShowAddUnitPicker(true)}
-                      className="w-full rounded-xl border-2 border-dashed border-[#B8B4A8] bg-white/50 py-3 text-sm font-bold text-[#52606D] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
+                      className="min-w-[150px] flex-1 rounded-xl border-2 border-dashed border-[#B8B4A8] bg-white/50 py-3 text-sm font-bold text-[#5B5F63] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
                     >
                       + 添加单元
                     </button>
                   )}
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              {/* 右栏：选中单元的难度档、开放积木、参数上下限、Python 与校园专属场景（W09） */}
-              <div className="lg:col-span-8">
+              {/* 设置区：选中单元的难度档、开放积木、参数上下限、Python 与校园专属场景（W09），全宽 */}
+              <div>
                 {planUnits[activePlanUnitIdx] ? (
                   (() => {
                     const pu = planUnits[activePlanUnitIdx];
@@ -1603,15 +1674,28 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     };
 
                     return (
-                      <div className="space-y-6 rounded-2xl border border-[#DCD9CF] bg-white p-6">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <h2 className="text-xl font-black text-[#1B222A]">
-                              {meta?.title ?? pu.unit_id}　设置
-                            </h2>
-                            <span className="text-xs text-[#52606D]">
-                              {meta?.scene_name} · {meta ? getRobotSpec(meta.model_id).name : ''}
+                      <div className="space-y-6 rounded-2xl border border-[#E2E3DD] bg-white p-6">
+                        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EDEAE2] pb-4">
+                          <div className="flex items-start gap-3">
+                            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EAEFFA] text-[#0E3386]">
+                              <Settings className="h-6 w-6" />
                             </span>
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h2 className="text-xl font-black text-[#141414]">{meta?.title ?? pu.unit_id}</h2>
+                                <span className="rounded-md bg-[#F2F3EF] px-2 py-0.5 text-xs font-bold text-[#5B5F63]">设置</span>
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5B5F63]">
+                                <span className="inline-flex items-center gap-1">
+                                  <Compass className="h-3.5 w-3.5 text-[#94A3B8]" />
+                                  {meta?.scene_name}
+                                </span>
+                                <span className="inline-flex items-center gap-1">
+                                  <Puzzle className="h-3.5 w-3.5 text-[#94A3B8]" />
+                                  {meta ? getRobotSpec(meta.model_id).name : ''}
+                                </span>
+                              </div>
+                            </div>
                           </div>
                           {meta && (
                             <button
@@ -1627,7 +1711,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 });
                                 notify('已恢复该单元推荐默认配置', 'info');
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#DCD9CF] px-2.5 py-1 text-xs font-semibold text-[#52606D] hover:bg-[#EFECE5] hover:text-[#1B222A] cursor-pointer"
+                              className="yq-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer"
                             >
                               <RotateCcw className="h-3 w-3" />
                               恢复默认
@@ -1637,7 +1721,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
                         {/* 难度档 */}
                         <div>
-                          <div className="mb-2 text-sm font-bold text-[#334155]">难度档</div>
+                          <div className="mb-2.5 flex items-center gap-2">
+                            <span className="h-4 w-1 rounded-full bg-[#0E3386]" />
+                            <span className="text-sm font-bold text-[#141414]">难度档</span>
+                          </div>
                           <div className="flex flex-wrap gap-2">
                             {([1, 2, 3, 4] as const).map((lv) => (
                               <button
@@ -1662,25 +1749,29 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                         : undefined,
                                   });
                                 }}
-                                className={`rounded-full border px-4 py-1.5 text-sm font-bold transition cursor-pointer ${
+                                className={`yq-seg rounded-full border px-4 py-1.5 text-sm font-bold transition cursor-pointer ${
                                   pu.level === lv
-                                    ? 'border-[#252C34] bg-[#252C34] text-white'
-                                    : 'border-[#DCD9CF] bg-[#FAF9F6] text-[#334155] hover:bg-[#EFECE5]'
+                                    ? 'yq-seg-active border-[#252C34] bg-[#252C34] text-white'
+                                    : 'border-[#E2E3DD] bg-[#FBFAF7] text-[#334155] hover:bg-[#F2F3EF]'
                                 }`}
                               >
                                 {LEVEL_LABELS[lv].title}（{LEVEL_LABELS[lv].grades}）
                               </button>
                             ))}
                           </div>
-                          <p className="mt-1.5 text-xs text-[#52606D]">
+                          <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-[#F5F8FF] px-2.5 py-1.5 text-xs font-medium text-[#0E3386]">
+                            <Info className="h-3.5 w-3.5 shrink-0" />
                             {LEVEL_LABELS[pu.level].summary}
                           </p>
                         </div>
 
                         {/* 开放的积木（按类别勾选，仅列本机型与单元可用） */}
                         <div>
-                          <div className="mb-2 text-sm font-bold text-[#334155]">开放的积木</div>
-                          <div className="space-y-2.5 rounded-xl bg-[#FAF9F6] border border-[#E5E2D9] p-4">
+                          <div className="mb-2.5 flex items-center gap-2">
+                            <span className="h-4 w-1 rounded-full bg-[#0E3386]" />
+                            <span className="text-sm font-bold text-[#141414]">开放的积木</span>
+                          </div>
+                          <div className="space-y-2.5 rounded-xl bg-[#FBFAF7] border border-[#E5E2D9] p-4">
                             {CAT_ORDER.map((cat) => {
                               const items = Object.values(BLOCK_CATALOG).filter(
                                 (b) =>
@@ -1691,16 +1782,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               );
                               if (items.length === 0) return null;
                               return (
-                                <div key={cat} className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                                  <span className="w-12 text-xs font-extrabold text-[#52606D]">
+                                <div key={cat} className="flex items-start gap-3">
+                                  <span className="mt-0.5 inline-flex w-14 shrink-0 items-center justify-center rounded-md bg-[#EAEFFA] px-1 py-1 text-xs font-extrabold text-[#0E3386]">
                                     {BLOCK_CATEGORIES[cat].label}
                                   </span>
+                                  <div className="flex flex-1 flex-wrap items-center gap-x-4 gap-y-2">
                                   {items.map((b) => {
                                     const checked = pu.allowed_blocks.includes(b.type);
                                     return (
-                                      <label key={b.type} className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1B222A] cursor-pointer">
+                                      <label key={b.type} className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#141414] cursor-pointer">
                                         <input
                                           type="checkbox"
+                                          className="h-4 w-4 accent-[#0E3386]"
                                           checked={checked}
                                           onChange={(e) => {
                                             const next = e.target.checked
@@ -1713,6 +1806,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                       </label>
                                     );
                                   })}
+                                  </div>
                                 </div>
                               );
                             })}
@@ -1721,12 +1815,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
                         {/* 参数范围设置（上下限不超单元规定，数量受难度档控制 TE-08） */}
                         <div>
-                          <div className="mb-2 flex items-center justify-between text-sm font-bold text-[#334155]">
-                            <span className="flex items-center gap-1.5">
-                              <Sliders className="h-4 w-4 text-[#0E3386]" />
-                              开放参数与范围
+                          <div className="mb-2.5 flex items-center justify-between gap-3">
+                            <span className="flex items-center gap-2">
+                              <span className="h-4 w-1 rounded-full bg-[#0E3386]" />
+                              <span className="text-sm font-bold text-[#141414]">开放参数与范围</span>
                             </span>
-                            <span className="text-xs font-medium text-[#52606D]">
+                            <span className="shrink-0 rounded-full bg-[#F2F3EF] px-2.5 py-1 text-xs font-semibold text-[#5B5F63]">
                               本档最多开放 {maxParams >= 99 ? '不限' : `${maxParams} 个`}（已开 {pu.open_params.length} 个）
                             </span>
                           </div>
@@ -1735,11 +1829,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               const open = pu.open_params.find((x) => x.name === orig.name);
                               const label = orig.label ?? (orig.name === 'speed' ? '速度' : orig.name === 'safety_distance' ? '安全距离' : orig.name === 'grasp_height_cm' ? '抓取高度' : orig.name);
                               return (
-                                <div key={orig.name} className="rounded-xl border border-[#DCD9CF] p-3.5">
-                                  <div className="flex items-center justify-between">
-                                    <label className="inline-flex items-center gap-2 text-sm font-bold cursor-pointer">
+                                <div key={orig.name} className="rounded-xl border border-[#E2E3DD] p-3.5">
+                                  <div className="flex items-center justify-between gap-3">
+                                    <label className="inline-flex items-center gap-2 text-sm font-bold text-[#141414] cursor-pointer">
                                       <input
                                         type="checkbox"
+                                        className="h-4 w-4 accent-[#0E3386]"
                                         checked={Boolean(open)}
                                         onChange={(e) => {
                                           if (e.target.checked) {
@@ -1753,10 +1848,13 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                           }
                                         }}
                                       />
-                                      {label}（单元允许 {orig.min}–{orig.max} {orig.unit}）
+                                      {label}
+                                      <span className="text-xs font-medium text-[#94A3B8]">
+                                        单元允许 {orig.min}–{orig.max} {orig.unit}
+                                      </span>
                                     </label>
                                     {open && (
-                                      <span className="text-sm font-extrabold text-[#0E3386]">
+                                      <span className="shrink-0 rounded-md bg-[#EAEFFA] px-2.5 py-1 text-sm font-extrabold text-[#0E3386]">
                                         {open.min} 至 {open.max} {open.unit}
                                       </span>
                                     )}
@@ -1764,7 +1862,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                   {open && (
                                     <div className="mt-3 space-y-2.5 text-xs">
                                       {/* 区间可视化高亮条 */}
-                                      <div className="relative h-2 w-full overflow-hidden rounded-full bg-[#EFECE5]">
+                                      <div className="relative h-2 w-full overflow-hidden rounded-full bg-[#F2F3EF]">
                                         <div
                                           className="absolute inset-y-0 rounded-full bg-[#0E3386]"
                                           style={{
@@ -1775,7 +1873,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                       </div>
                                       <div className="grid gap-3 sm:grid-cols-2">
                                         <div>
-                                          <span className="text-[#52606D]">下限：{open.min} {open.unit}</span>
+                                          <span className="text-[#5B5F63]">下限：{open.min} {open.unit}</span>
                                           <input
                                             type="range"
                                             min={orig.min}
@@ -1794,7 +1892,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                           />
                                         </div>
                                         <div>
-                                          <span className="text-[#52606D]">上限：{open.max} {open.unit}</span>
+                                          <span className="text-[#5B5F63]">上限：{open.max} {open.unit}</span>
                                           <input
                                             type="range"
                                             min={open.min}
@@ -1824,31 +1922,32 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         {/* P1 增强项：Python 对照视图 + 校园专属场景切换（CL-09） */}
                         <div className="grid gap-3 sm:grid-cols-2">
                           <label
-                            className={`flex items-center gap-2.5 rounded-xl border border-[#DCD9CF] p-3 text-sm font-semibold ${
-                              pu.level >= 3 ? 'cursor-pointer bg-white' : 'bg-[#FAF9F6] opacity-55'
+                            className={`flex items-center gap-2.5 rounded-xl border border-[#E2E3DD] p-3 text-sm font-semibold ${
+                              pu.level >= 3 ? 'cursor-pointer bg-white' : 'bg-[#FBFAF7] opacity-55'
                             }`}
                           >
                             <input
                               type="checkbox"
+                              className="h-4 w-4 accent-[#0E3386]"
                               disabled={pu.level < 3}
                               checked={Boolean(pu.enable_python_view)}
                               onChange={(e) => updatePu({ enable_python_view: e.target.checked })}
                             />
                             <div>
-                              <div>开启 Python 只读对照（P1）</div>
-                              <div className="text-xs font-normal text-[#52606D]">第三档起可用（ST-15）</div>
+                              <div>开启 Python 代码对照</div>
+                              <div className="text-xs font-normal text-[#5B5F63]">第三档（初中）及以上可用</div>
                             </div>
                           </label>
 
-                          <div className="rounded-xl border border-[#DCD9CF] p-3 text-sm">
+                          <div className="rounded-xl border border-[#E2E3DD] p-3 text-sm">
                             <div className="font-semibold flex items-center gap-1">
-                              <Sparkles className="h-3.5 w-3.5 text-[#E65A1C]" />
-                              场景切换（P1 校园专属 CL-09）
+                              <Sparkles className="h-3.5 w-3.5 text-[#EA5B18]" />
+                              教学场景切换（支持本校专属场景）
                             </div>
-                            <select
+                            <Select
                               value={pu.override_scene_id ?? ''}
-                              onChange={async (e) => {
-                                const target = e.target.value || null;
+                              onValueChange={async (next) => {
+                                const target = next || null;
                                 if (target) {
                                   const chk = await apiRequest<{ compatible: boolean; missing: string[] }>(
                                     `/api/v1/curriculum/check-scene-switch?unit_id=${pu.unit_id}&target_scene_id=${target}`,
@@ -1860,26 +1959,30 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                   }
                                 }
                                 updatePu({ override_scene_id: target });
-                                notify(target ? '已切换为本校专属场景（点位校验通过）' : '已恢复标准场景');
+                                notify(target ? '已切换为本校专属场景' : '已恢复标准场景');
                               }}
-                              className="mt-1.5 w-full rounded-lg border border-[#DCD9CF] px-2.5 py-1 text-xs font-semibold"
                             >
-                              <option value="">使用标准场景（{meta?.scene_name}）</option>
-                              {customScenes.map((cs) => (
-                                <option key={cs.scene_id} value={cs.scene_id} disabled={!cs.authorized}>
-                                  {cs.name} {cs.authorized ? '' : '（未开通）'}
-                                </option>
-                              ))}
-                            </select>
+                              <SelectTrigger className="mt-1.5 w-full rounded-lg border border-[#E2E3DD] bg-white px-2.5 py-1 text-xs font-semibold">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="">使用标准场景（{meta?.scene_name}）</SelectItem>
+                                {customScenes.map((cs) => (
+                                  <SelectItem key={cs.scene_id} value={cs.scene_id} disabled={!cs.authorized}>
+                                    {cs.name} {cs.authorized ? '' : '（未开通）'}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
                           </div>
                         </div>
 
                         {/* 底部操作按钮（对应线框图 W09） */}
-                        <div className="flex flex-wrap items-center gap-3 border-t border-[#EAE7DF] pt-4">
+                        <div className="yq-btn-group flex flex-wrap items-center gap-3 border-t border-[#F0F1EC] pt-4">
                           <button
                             type="button"
                             onClick={() => void openStudentPreview(pu.unit_id, pu)}
-                            className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] px-5 py-2.5 text-sm font-bold hover:bg-[#EFECE5] cursor-pointer"
+                            className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] px-5 py-2.5 text-sm font-bold hover:bg-[#F2F3EF] cursor-pointer"
                           >
                             <Eye className="h-4 w-4" />
                             预览
@@ -1887,7 +1990,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           <button
                             type="button"
                             onClick={() => void saveCurrentPlan()}
-                            className="rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#1B222A] cursor-pointer"
+                            className="yq-btn-secondary rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#EA5B18] cursor-pointer"
                           >
                             保存课堂计划
                           </button>
@@ -1899,7 +2002,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 setCopyTargetClassId(other?.class_id ?? selectedClassId);
                                 setShowCopyModal(true);
                               }}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCD9CF] px-4 py-2.5 text-sm font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                              className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-[#E2E3DD] px-4 py-2.5 text-sm font-semibold hover:bg-[#F2F3EF] cursor-pointer"
                             >
                               <Copy className="h-4 w-4" />
                               复制到其他班
@@ -1919,7 +2022,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               setTab('classroom');
                               notify('已开课！学生机将自动出现开始页面');
                             }}
-                            className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-[#0E3386] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#0A2666] cursor-pointer"
+                            className="yq-btn-primary ml-auto inline-flex items-center gap-1.5 rounded-xl bg-[#EA5B18] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
                           >
                             <Play className="h-4 w-4 fill-current" />
                             保存并立即开课
@@ -1929,12 +2032,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     );
                   })()
                 ) : (
-                  <div className="flex h-64 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#DCD9CF] bg-[#FAF9F6] text-[#52606D]">
+                  <div className="flex h-64 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#E2E3DD] bg-[#FBFAF7] text-[#5B5F63]">
                     <p className="text-base font-bold">当前课堂计划还没有单元</p>
                     <button
                       type="button"
                       onClick={() => setShowAddUnitPicker(true)}
-                      className="mt-3 rounded-xl bg-[#0E3386] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                      className="mt-3 rounded-xl bg-[#EA5B18] px-5 py-2 text-sm font-bold text-white cursor-pointer"
                     >
                       + 从已开通课程库选择单元
                     </button>
@@ -1949,36 +2052,36 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             activeSession ? (
               <div className="space-y-4">
                 {/* 顶部控制栏（对应线框图 W10） */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAE7DF] pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F0F1EC] pb-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <h1 className="text-xl font-black text-[#1B222A]">
+                      <h1 className="text-xl font-black text-[#141414]">
                         {activeSession.class_name} · {activeSession.active_unit_title}
                       </h1>
                       <StatusPill tone={activeSession.paused ? 'orange' : 'green'}>
                         {activeSession.paused ? '全班暂停中' : `进行中 ${elapsedText}`}
                       </StatusPill>
-                      <span className="rounded-lg border border-[#C5D6F5] bg-[#EAF0FB] px-3 py-0.5 font-mono text-sm font-black text-[#0E3386]">
+                      <span className="rounded-lg border border-[#C5D6F5] bg-[#EAEFFA] px-3 py-0.5 font-mono text-sm font-black text-[#0E3386]">
                         班级码 {activeSession.class_code}
                       </span>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="yq-btn-group flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={activeSession.active_unit_index + 1 >= activeSession.units.length}
                       onClick={() => void sendControl('dispatch_unit')}
-                      className="rounded-xl border-2 border-[#252C34] bg-white px-3.5 py-2 text-sm font-bold hover:bg-[#EFECE5] disabled:opacity-35 cursor-pointer"
+                      className="yq-btn-secondary rounded-xl border-2 border-[#252C34] bg-white px-3.5 py-2 text-sm font-bold hover:bg-[#F2F3EF] disabled:opacity-35 cursor-pointer"
                     >
                       下发下一单元 ({activeSession.active_unit_index + 1}/{activeSession.units.length})
                     </button>
                     <button
                       type="button"
                       onClick={() => void sendControl(activeSession.paused ? 'resume' : 'pause')}
-                      className={`rounded-xl border-2 px-3.5 py-2 text-sm font-bold cursor-pointer ${
+                      className={`yq-btn-secondary rounded-xl border-2 px-3.5 py-2 text-sm font-bold cursor-pointer ${
                         activeSession.paused
-                          ? 'border-[#E65A1C] bg-[#E65A1C] text-white'
-                          : 'border-[#252C34] bg-white text-[#1B222A] hover:bg-[#EFECE5]'
+                          ? 'yq-seg-active border-[#EA5B18] bg-[#EA5B18] text-white'
+                          : 'border-[#252C34] bg-white text-[#141414] hover:bg-[#F2F3EF]'
                       }`}
                     >
                       {activeSession.paused ? '恢复全班' : '全班暂停'}
@@ -1986,14 +2089,14 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     <button
                       type="button"
                       onClick={() => void sendControl('reset_all')}
-                      className="rounded-xl border border-[#DCD9CF] bg-white px-3.5 py-2 text-sm font-bold hover:bg-[#EFECE5] cursor-pointer"
+                      className="yq-btn-secondary yq-panel px-3.5 py-2 text-sm font-bold hover:bg-[#F2F3EF] cursor-pointer"
                     >
                       全班复位
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowClearAllModal(true)}
-                      className="rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-semibold text-[#B83E0A] hover:bg-[#FDF0E9] cursor-pointer"
+                      className="yq-btn-danger yq-panel px-3 py-2 text-sm font-semibold text-[#9A3412] hover:bg-[#FFF3EC] cursor-pointer"
                     >
                       清空
                     </button>
@@ -2012,7 +2115,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             if (!handleTeacherAuthErr(err)) notify('加载本班花名册失败', 'warn');
                           }
                         }}
-                        className="rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-semibold hover:bg-[#EFECE5] cursor-pointer"
+                        className="yq-btn-secondary yq-panel px-3 py-2 text-sm font-semibold hover:bg-[#F2F3EF] cursor-pointer"
                       >
                         调座/缺勤
                       </button>
@@ -2032,7 +2135,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           if (!handleTeacherAuthErr(err)) notify('加载课堂计划失败', 'warn');
                         }
                       }}
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-semibold text-[#0E3386] hover:bg-[#EAF0FB] cursor-pointer"
+                      className="yq-btn-secondary inline-flex items-center gap-1 yq-panel px-3 py-2 text-sm font-semibold text-[#0E3386] hover:bg-[#EAEFFA] cursor-pointer"
                       title="快速切换班级或机型实验（如机械臂/高中第四档）"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
@@ -2052,7 +2155,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           },
                         })
                       }
-                      className="rounded-xl bg-[#252C34] px-4 py-2 text-sm font-bold text-white hover:bg-[#1B222A] cursor-pointer"
+                      className="yq-btn-primary rounded-xl bg-[#252C34] px-4 py-2 text-sm font-bold text-white hover:bg-[#EA5B18] cursor-pointer"
                     >
                       下课收作品
                     </button>
@@ -2067,17 +2170,17 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   const onlineCount = dashSeats.filter((s) => s.online).length;
                   const pct = occupied.length ? Math.round((doneCount / occupied.length) * 100) : 0;
                   return (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E2D9] bg-[#FAF9F6] px-4 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E2D9] bg-[#FBFAF7] px-4 py-2.5 text-xs">
                       <div className="flex flex-wrap items-center gap-4">
-                        <span className="font-bold text-[#1B222A]">
+                        <span className="font-bold text-[#141414]">
                           完成率 <strong className="text-sm text-[#1D5C3B]">{pct}%</strong> ({doneCount}/{occupied.length})
                         </span>
                         <div className="hidden sm:block h-2 w-28 overflow-hidden rounded-full bg-[#E5E2D9]">
                           <div className="h-full rounded-full bg-[#236B46] transition-[width] duration-300" style={{ width: `${pct}%` }} />
                         </div>
-                        <span className="text-[#52606D]">在线 <strong className="text-[#1B222A]">{onlineCount}</strong> 座</span>
-                        <span className="text-[#52606D]">已提交 <strong className="text-[#1B222A]">{subCount}</strong> 份</span>
-                        <span className={helpQueue.length ? 'font-bold text-[#B83E0A]' : 'text-[#52606D]'}>
+                        <span className="text-[#5B5F63]">在线 <strong className="text-[#141414]">{onlineCount}</strong> 座</span>
+                        <span className="text-[#5B5F63]">已提交 <strong className="text-[#141414]">{subCount}</strong> 份</span>
+                        <span className={helpQueue.length ? 'font-bold text-[#9A3412]' : 'text-[#5B5F63]'}>
                           待求助 <strong>{helpQueue.length}</strong>
                         </span>
                       </div>
@@ -2096,10 +2199,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             key={id}
                             type="button"
                             onClick={() => setSeatFilter(id)}
-                            className={`rounded-full px-2.5 py-0.5 font-bold transition cursor-pointer ${
+                            className={`yq-seg yq-btn-sm rounded-full px-2.5 py-0.5 font-bold transition cursor-pointer ${
                               seatFilter === id
-                                ? 'bg-[#252C34] text-white'
-                                : 'text-[#52606D] hover:bg-[#EAE7DF]'
+                                ? 'yq-seg-active bg-[#252C34] text-white'
+                                : 'text-[#5B5F63] hover:bg-[#F0F1EC]'
                             }`}
                           >
                             {label}
@@ -2112,8 +2215,8 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
                 {/* 求助队列条（按先后排序，一键标记已处理 TE-13） */}
                 {helpQueue.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#F4C4AC] bg-[#FDF0E9] px-4 py-2 text-sm">
-                    <span className="inline-flex items-center gap-1.5 font-extrabold text-[#B83E0A]">
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-2 text-sm">
+                    <span className="inline-flex items-center gap-1.5 font-extrabold text-[#9A3412]">
                       <Hand className="h-4 w-4" />
                       举手求助队列（按先后）：
                     </span>
@@ -2128,10 +2231,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           });
                           notify(`已标记 ${String(h.seat_no).padStart(2, '0')} 号座求助已处理`);
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#E65A1C] px-3 py-1 text-xs font-bold text-[#B83E0A] hover:bg-[#E65A1C] hover:text-white transition cursor-pointer"
+                        className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1.5 rounded-full bg-white border border-[#EA5B18] px-3 py-1 text-xs font-bold text-[#9A3412] hover:bg-[#EA5B18] hover:text-white transition cursor-pointer"
                         title="点击标记已处理并熄灭求助灯"
                       >
-                        <span className="h-2 w-2 rounded-full bg-[#E65A1C]" />
+                        <span className="h-2 w-2 rounded-full bg-[#EA5B18]" />
                         {String(h.seat_no).padStart(2, '0')} 号座 · 点此已处理
                       </button>
                     ))}
@@ -2170,10 +2273,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           onClick={() => setSelectedSeatNo(s.seat_no)}
                           className={`relative flex min-h-[104px] flex-col justify-between rounded-2xl border-2 p-3 transition cursor-pointer ${
                             isSel
-                              ? 'border-[#252C34] bg-[#FAF9F6] shadow-sm ring-2 ring-[#0E3386]/20'
+                              ? 'border-[#0E3386] bg-[#FBFAF7] shadow-sm ring-2 ring-[#0E3386]/20'
                               : isEmpty
-                                ? 'border-[#E5E2D9] bg-[#FAF9F6]/60'
-                                : 'border-[#DCD9CF] bg-white hover:border-[#0E3386]'
+                                ? 'border-[#E5E2D9] bg-[#FBFAF7]/60'
+                                : 'border-[#E2E3DD] bg-white hover:border-[#0E3386]'
                           }`}
                         >
                           {/* 求助灯（点击直接标记已处理 TE-13） */}
@@ -2189,18 +2292,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 notify(`已处理 ${String(s.seat_no).padStart(2, '0')} 号座求助`);
                               }}
                               title="举手求助中，点击标记已处理"
-                              className="help-beacon absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-[#E65A1C] border-2 border-white cursor-pointer"
+                              className="help-beacon absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-[#EA5B18] border-2 border-white cursor-pointer"
                             />
                           )}
 
                           <div>
                             <div className="flex items-center justify-between">
-                              <span className="font-mono text-xs font-extrabold text-[#52606D]">
+                              <span className="font-mono text-xs font-extrabold text-[#5B5F63]">
                                 {String(s.seat_no).padStart(2, '0')}
                               </span>
                               <div className="flex items-center gap-1">
                                 {s.version_mismatch && (
-                                  <span title="E501 客户端版本不一致" className="text-[#C2450E]">
+                                  <span title="本机软件版本偏旧，建议更新" className="text-[#9A3412]">
                                     <AlertTriangle className="h-3.5 w-3.5" />
                                   </span>
                                 )}
@@ -2210,7 +2313,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 />
                               </div>
                             </div>
-                            <div className={`mt-1 truncate text-sm font-bold ${isEmpty ? 'text-[#94A3B8]' : 'text-[#1B222A]'}`}>
+                            <div className={`mt-1 truncate text-sm font-bold ${isEmpty ? 'text-[#94A3B8]' : 'text-[#141414]'}`}>
                               {isEmpty ? '空' : s.display_names.join(' ')}
                             </div>
                           </div>
@@ -2218,7 +2321,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           {!isEmpty && (
                             <div className="mt-2 flex items-center justify-between gap-1">
                               <StatusPill tone={pillTone}>{tWorkStatus(s.status)}</StatusPill>
-                              <span className="text-xs font-semibold text-[#52606D]">{s.run_count} 次</span>
+                              <span className="text-xs font-semibold text-[#5B5F63]">{s.run_count} 次</span>
                             </div>
                           )}
                         </div>
@@ -2227,12 +2330,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   </div>
 
                   {/* 右侧投屏预览面板（按记录确定性 3D 重放，不传视频流 TE-14） */}
-                  <div className="flex flex-col rounded-2xl border border-[#DCD9CF] bg-[#FAF9F6] p-4 lg:col-span-4">
+                  <div className="flex flex-col rounded-2xl border border-[#E2E3DD] bg-[#FBFAF7] p-4 lg:col-span-4">
                     <div className="flex items-center justify-between">
-                      <h2 className="text-base font-black text-[#1B222A]">
+                      <h2 className="text-base font-black text-[#141414]">
                         投屏预览　{String(selectedSeatNo).padStart(2, '0')} 号座位
                       </h2>
-                      <span className="text-[11px] font-semibold text-[#0E3386]">按记录重放 · 无视频流</span>
+                      <span className="text-[11px] font-semibold text-[#0E3386]">3D 实景同步重放</span>
                     </div>
 
                     <div className="mt-3 aspect-[4/3] w-full overflow-hidden rounded-xl">
@@ -2252,18 +2355,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           compact
                         />
                       ) : (
-                        <div className="flex h-full items-center justify-center bg-[#EAE7DF] text-sm text-[#52606D]">
+                        <div className="flex h-full items-center justify-center bg-[#F0F1EC] text-sm text-[#5B5F63]">
                           请选择有记录的座位
                         </div>
                       )}
                     </div>
 
-                    <div className="mt-3 flex gap-2">
+                    <div className="yq-btn-group mt-3 flex gap-2">
                       <button
                         type="button"
                         disabled={!projectionSim}
                         onClick={() => setFullscreenReplay(true)}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#252C34] py-2 text-sm font-bold text-white hover:bg-[#1B222A] disabled:opacity-40 cursor-pointer"
+                        className="yq-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#252C34] py-2 text-sm font-bold text-white hover:bg-[#EA5B18] disabled:opacity-40 cursor-pointer"
                       >
                         <Maximize2 className="h-4 w-4" />
                         全屏投影
@@ -2274,36 +2377,40 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         onClick={() => setReplayPlaying((p) => !p)}
                         aria-label={replayPlaying ? '暂停投屏回放' : '播放投屏回放'}
                         title={replayPlaying ? '暂停回放' : '播放回放'}
-                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-[#DCD9CF] bg-white px-3 py-2 text-sm font-bold cursor-pointer"
+                        className="yq-btn-secondary inline-flex items-center justify-center gap-1 yq-panel px-3 py-2 text-sm font-bold cursor-pointer"
                       >
                         {replayPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                       </button>
-                      <select
+                      <Select
                         value={replayRunId}
-                        onChange={(e) => {
-                          setReplayRunId(e.target.value);
-                          void loadSeatReplay(activeSession.session_id, selectedSeatNo, e.target.value);
+                        onValueChange={(next) => {
+                          setReplayRunId(next);
+                          void loadSeatReplay(activeSession.session_id, selectedSeatNo, next);
                         }}
-                        className="rounded-xl border border-[#DCD9CF] bg-white px-2.5 py-2 text-xs font-bold"
                       >
-                        {replayData?.runs.length ? (
-                          replayData.runs.map((r, i) => (
-                            <option key={r.run_id} value={r.run_id}>
-                              看第 {i + 1} 次 ({tOutcome(r.outcome)} {r.duration_s}s)
-                            </option>
-                          ))
-                        ) : (
-                          <option value="">暂无运行</option>
-                        )}
-                      </select>
+                        <SelectTrigger className="yq-panel px-2.5 py-2 text-xs font-bold">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {replayData?.runs.length ? (
+                            replayData.runs.map((r, i) => (
+                              <SelectItem key={r.run_id} value={r.run_id}>
+                                看第 {i + 1} 次 ({tOutcome(r.outcome)} {r.duration_s}s)
+                              </SelectItem>
+                            ))
+                          ) : (
+                            <SelectItem value="">暂无运行</SelectItem>
+                          )}
+                        </SelectContent>
+                      </Select>
                     </div>
 
                     {replayData && (
-                      <div className="mt-4 space-y-2 border-t border-[#DCD9CF] pt-3 text-sm">
-                        <div className="font-extrabold text-[#1B222A]">
+                      <div className="mt-4 space-y-2 border-t border-[#E2E3DD] pt-3 text-sm">
+                        <div className="font-extrabold text-[#141414]">
                           {replayData.display_names.length ? replayData.display_names.join('　') : '空座位'}
                         </div>
-                        <div className="flex flex-wrap gap-x-4 text-xs text-[#52606D]">
+                        <div className="flex flex-wrap gap-x-4 text-xs text-[#5B5F63]">
                           <span>运行 {replayData.runs.length} 次</span>
                           <span>
                             最好{' '}
@@ -2313,7 +2420,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             })()}
                           </span>
                           {replayData.selected_run && (
-                            <span>判定：{tOutcome(replayData.selected_run.outcome)}（{replayData.selected_run.error_code}）</span>
+                            <span>结果：{tOutcome(replayData.selected_run.outcome)}</span>
                           )}
                         </div>
                         {replayData.work?.status === 'submitted' && (
@@ -2328,14 +2435,14 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               await loadSeatReplay(activeSession.session_id, selectedSeatNo);
                               notify(`已退回 ${String(selectedSeatNo).padStart(2, '0')} 号座作品，学生可继续修改`);
                             }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#E65A1C] bg-[#FDF0E9] px-3 py-1.5 text-xs font-bold text-[#B83E0A] hover:bg-[#f9e1d4] cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#EA5B18] bg-[#FFF3EC] px-3 py-1.5 text-xs font-bold text-[#9A3412] hover:bg-[#f9e1d4] cursor-pointer"
                           >
                             <Undo2 className="h-3.5 w-3.5" />
-                            退回已提交作品（TE-15）
+                            退回作品让同学继续修改
                           </button>
                         )}
                         {replayData.snapshots.length > 0 && (
-                          <div className="rounded-lg bg-white border border-[#DCD9CF] p-2 text-xs text-[#52606D]">
+                          <div className="rounded-lg bg-white border border-[#E2E3DD] p-2 text-xs text-[#5B5F63]">
                             清空前自动快照：{replayData.snapshots.length} 份可追溯（最近：{replayData.snapshots[0].created_at.slice(11, 19)}）
                           </div>
                         )}
@@ -2346,10 +2453,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               </div>
             ) : (
               /* 未开课状态 */
-              <div className="flex h-full min-h-[380px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#DCD9CF] bg-[#FAF9F6] p-8 text-center">
+              <div className="flex h-full min-h-[380px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#E2E3DD] bg-[#FBFAF7] p-8 text-center">
                 <MonitorPlay className="h-12 w-12 text-[#0E3386]" />
-                <h2 className="mt-3 text-xl font-black text-[#1B222A]">当前没有进行中的课堂</h2>
-                <p className="mt-1 text-sm text-[#52606D]">选择班级与课堂计划开课，系统将自动生成 4 位班级码并向各机位推送任务。</p>
+                <h2 className="mt-3 text-xl font-black text-[#141414]">当前没有进行中的课堂</h2>
+                <p className="mt-1 text-sm text-[#5B5F63]">选择班级与课堂计划开课，系统将自动生成 4 位班级码并向各机位推送任务。</p>
                 <button
                   type="button"
                   onClick={async () => {
@@ -2365,7 +2472,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       if (!handleTeacherAuthErr(err)) notify('加载课堂计划失败', 'warn');
                     }
                   }}
-                  className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#0E3386] px-6 py-3 text-sm font-bold text-white hover:bg-[#0A2666] cursor-pointer"
+                  className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#EA5B18] px-6 py-3 text-sm font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
                 >
                   <Play className="h-4 w-4 fill-current" />
                   选择班级并开课
@@ -2378,17 +2485,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
           {tab === 'portfolio' && (
             <div className="grid gap-5 lg:grid-cols-12">
               {/* 左侧学生列表 */}
-              <div className="space-y-2 rounded-2xl border border-[#DCD9CF] bg-[#EFECE5]/65 p-3 lg:col-span-3">
-                <select
-                  value={selectedClassId}
-                  onChange={(e) => setSelectedClassId(e.target.value)}
-                  className="w-full rounded-xl border border-[#DCD9CF] bg-white px-2.5 py-2 text-sm font-bold"
-                >
-                  {normalClasses.map((c) => (
-                    <option key={c.class_id} value={c.class_id}>{c.name}{c.archived ? ' [已归档]' : ''}</option>
-                  ))}
-                </select>
-                <div className="max-h-[540px] space-y-1.5 overflow-y-auto pt-1">
+              <div className="flex flex-col gap-2 rounded-2xl border border-[#E2E3DD] bg-[#F2F3EF]/65 p-3 lg:col-span-3 lg:max-h-[calc(100vh-9rem)] lg:self-start">
+                <Select value={selectedClassId} onValueChange={setSelectedClassId}>
+                  <SelectTrigger className="w-full yq-panel px-2.5 py-2 text-sm font-bold">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {normalClasses.map((c) => (
+                      <SelectItem key={c.class_id} value={c.class_id}>{c.name}{c.archived ? ' [已归档]' : ''}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <div className="max-h-[540px] min-h-0 flex-1 space-y-1.5 overflow-y-auto pt-1 pb-1 lg:max-h-none">
                   {students.map((st) => (
                     <button
                       key={st.student_no}
@@ -2396,8 +2504,8 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       onClick={() => setPfStudentNo(st.student_no)}
                       className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-bold transition cursor-pointer ${
                         pfStudentNo === st.student_no
-                          ? 'bg-[#252C34] text-white'
-                          : 'bg-white text-[#1B222A] hover:bg-[#EAF0FB]'
+                          ? 'bg-[#0E3386] text-white shadow-xs'
+                          : 'bg-white text-[#141414] hover:bg-[#EAEFFA]'
                       }`}
                     >
                       <span>{st.name}</span>
@@ -2414,29 +2522,29 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 {portfolio && (
                   <>
                     <div>
-                      <h1 className="text-2xl font-black text-[#1B222A]">
+                      <h1 className="text-2xl font-black text-[#141414]">
                         {portfolio.name} · 学号 {portfolio.student_no} · {portfolio.class_name}
                       </h1>
                       <div className="mt-3 flex flex-wrap gap-2.5">
-                        <span className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-4 py-1 text-sm font-bold">
+                        <span className="rounded-full border border-[#E2E3DD] bg-[#FBFAF7] px-4 py-1 text-sm font-bold">
                           完成单元 {portfolio.completed_units}
                         </span>
-                        <span className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-4 py-1 text-sm font-bold">
+                        <span className="rounded-full border border-[#E2E3DD] bg-[#FBFAF7] px-4 py-1 text-sm font-bold">
                           运行 {portfolio.total_runs} 次
                         </span>
-                        <span className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-4 py-1 text-sm font-bold">
+                        <span className="rounded-full border border-[#E2E3DD] bg-[#FBFAF7] px-4 py-1 text-sm font-bold">
                           求助 {portfolio.total_helps} 次
                         </span>
-                        <span className="rounded-full border border-[#DCD9CF] bg-[#FAF9F6] px-4 py-1 text-sm font-semibold text-[#52606D]">
+                        <span className="rounded-full border border-[#E2E3DD] bg-[#FBFAF7] px-4 py-1 text-sm font-semibold text-[#5B5F63]">
                           {portfolio.semester}
                         </span>
                       </div>
                     </div>
 
                     {/* 单元明细表 */}
-                    <div className="overflow-hidden rounded-2xl border border-[#DCD9CF]">
+                    <div className="overflow-hidden rounded-2xl border border-[#E2E3DD]">
                       <table className="w-full text-left text-sm">
-                        <thead className="bg-[#EFECE5] text-[#334155]">
+                        <thead className="bg-[#F2F3EF] text-[#334155]">
                           <tr>
                             <th className="px-4 py-2.5">单元</th>
                             <th className="px-4 py-2.5">最好结果</th>
@@ -2445,7 +2553,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             <th className="px-4 py-2.5">教师评价</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#EAE7DF]">
+                        <tbody className="divide-y divide-[#F0F1EC]">
                           {portfolio.units.map((u) => (
                             <tr
                               key={u.unit_id}
@@ -2458,7 +2566,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 );
                                 setEvalComment(u.comment);
                               }}
-                              className={`cursor-pointer ${evalUnitId === u.unit_id ? 'bg-[#EAF0FB]/50' : 'hover:bg-[#FAF9F6]'}`}
+                              className={`cursor-pointer ${evalUnitId === u.unit_id ? 'bg-[#EAEFFA]/50' : 'hover:bg-[#FBFAF7]'}`}
                             >
                               <td className="px-4 py-2.5 font-bold">{u.title}</td>
                               <td className="px-4 py-2.5">
@@ -2469,7 +2577,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                     : '未完成'}
                               </td>
                               <td className="px-4 py-2.5">{u.run_count}</td>
-                              <td className="px-4 py-2.5 text-[#52606D]">{u.auto_score_ref ?? '—'}</td>
+                              <td className="px-4 py-2.5 text-[#5B5F63]">{u.auto_score_ref ?? '—'}</td>
                               <td className="px-4 py-2.5">
                                 <StatusPill tone={u.teacher_grade === 'excellent' ? 'green' : u.teacher_grade === 'good' ? 'blue' : 'neutral'}>
                                   {u.teacher_grade ? tGrade(u.teacher_grade) : '待评价'}
@@ -2489,10 +2597,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     </div>
 
                     {/* 量规评分与评语区（对应线框图 W11） */}
-                    <div className="rounded-2xl border border-[#DCD9CF] bg-[#FAF9F6] p-5">
+                    <div className="rounded-2xl border border-[#E2E3DD] bg-[#FBFAF7] p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <h3 className="text-base font-black text-[#1B222A]">
+                          <h3 className="text-base font-black text-[#141414]">
                             本课评价　{portfolio.units.find((u) => u.unit_id === evalUnitId)?.title ?? '巡检三个点位'}
                           </h3>
                           {(() => {
@@ -2508,8 +2616,8 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             );
                           })()}
                         </div>
-                        <span className="text-xs text-[#52606D]">
-                          依据教育部 2025 指南：评价结论由教师给出，不使用 AI 自动替代评价
+                        <span className="text-xs text-[#5B5F63]">
+                          过程评价结论由任课教师自主评定，系统仅提供客观数据参考
                         </span>
                       </div>
                       <div className="mt-4 space-y-3">
@@ -2522,7 +2630,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             ]
                         ).map((row, idx) => (
                           <div key={idx} className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-center gap-2 text-sm font-semibold text-[#1B222A]">
+                            <div className="flex items-center gap-2 text-sm font-semibold text-[#141414]">
                               <span>{row.item}</span>
                               <input
                                 type="number"
@@ -2546,7 +2654,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                     return base.map((it, i) => (i === idx ? { ...it, weight: w } : it));
                                   });
                                 }}
-                                className="w-16 rounded border border-[#DCD9CF] bg-white px-1.5 py-0.5 text-xs text-center"
+                                className="w-16 rounded border border-[#E2E3DD] bg-white px-1.5 py-0.5 text-xs text-center"
                                 title="调整该项量规权重"
                               />
                             </div>
@@ -2566,10 +2674,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                       return base.map((it, i) => (i === idx ? { ...it, grade: g } : it));
                                     })
                                   }
-                                  className={`rounded-full border px-4 py-1 text-sm font-bold cursor-pointer ${
+                                  className={`yq-seg yq-btn-sm rounded-full border px-4 py-1 text-sm font-bold cursor-pointer ${
                                     row.grade === g
-                                      ? 'border-[#252C34] bg-[#252C34] text-white'
-                                      : 'border-[#DCD9CF] bg-white text-[#334155] hover:bg-[#EFECE5]'
+                                      ? 'yq-seg-active border-[#252C34] bg-[#252C34] text-white'
+                                      : 'border-[#E2E3DD] bg-white text-[#334155] hover:bg-[#F2F3EF]'
                                   }`}
                                 >
                                   {tGrade(g)}
@@ -2585,69 +2693,69 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         onChange={(e) => setEvalComment(e.target.value)}
                         rows={2}
                         placeholder="写下鼓励性的教师评语，例如：会主动比较三次结果，下次试着先预测再运行。"
-                        className="mt-4 w-full rounded-xl border border-[#DCD9CF] bg-white p-3 text-sm outline-none focus:border-[#0E3386]"
+                        className="mt-4 w-full yq-panel p-3 text-sm outline-none focus:border-[#0E3386]"
                       />
-                    </div>
 
-                    {/* 保存与导出按钮（对应线框图 W11） */}
-                    <div className="flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        disabled={portfolio.archived}
-                        onClick={async () => {
-                          await apiRequest('/api/v1/evaluations', {
-                            method: 'POST',
-                            role: 'teacher',
-                            body: {
-                              student_no: portfolio.student_no,
-                              class_id: portfolio.class_id,
-                              unit_id: evalUnitId || 'BASE-XQ-03',
-                              rubric_scores: rubricScores,
-                              comment: evalComment,
-                            },
-                          });
-                          await loadPortfolio(portfolio.student_no);
-                          notify('教师评价已保存并同步到学习档案');
-                        }}
-                        className="rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#1B222A] disabled:opacity-40 cursor-pointer"
-                      >
-                        保存评价
-                      </button>
-                      <a
-                        href={buildDownloadUrl(`/api/v1/exports/portfolio/${portfolio.student_no}`, 'teacher')}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white px-5 py-2.5 text-sm font-bold text-[#1B222A] hover:bg-[#EFECE5]"
-                      >
-                        <Printer className="h-4 w-4" />
-                        导出 PDF 档案
-                      </a>
-                      <a
-                        href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${portfolio.class_id}&format=xlsx`, 'teacher')}
-                        className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[#0E3386] bg-[#EAF0FB] px-5 py-2.5 text-sm font-bold text-[#0E3386] hover:bg-[#dce7fa]"
-                      >
-                        <Download className="h-4 w-4" />
-                        导出成绩 Excel
-                      </a>
-                      <a
-                        href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${portfolio.class_id}&format=csv`, 'teacher')}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCD9CF] bg-white px-4 py-2.5 text-sm font-semibold text-[#334155] hover:bg-[#EFECE5]"
-                      >
-                        导出 CSV
-                      </a>
+                      {/* 保存与导出按钮（对应线框图 W11）—— 作为卡片页脚，随卡片一起，不再独立成行 */}
+                      <div className="yq-btn-group mt-4 flex flex-wrap items-center justify-end gap-3 border-t border-[#E2E3DD] pt-4">
+                        <button
+                          type="button"
+                          disabled={portfolio.archived}
+                          onClick={async () => {
+                            await apiRequest('/api/v1/evaluations', {
+                              method: 'POST',
+                              role: 'teacher',
+                              body: {
+                                student_no: portfolio.student_no,
+                                class_id: portfolio.class_id,
+                                unit_id: evalUnitId || 'BASE-XQ-03',
+                                rubric_scores: rubricScores,
+                                comment: evalComment,
+                              },
+                            });
+                            await loadPortfolio(portfolio.student_no);
+                            notify('教师评价已保存并同步到学习档案');
+                          }}
+                          className="yq-btn-primary rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#EA5B18] disabled:opacity-40 cursor-pointer"
+                        >
+                          保存评价
+                        </button>
+                        <a
+                          href={buildDownloadUrl(`/api/v1/exports/portfolio/${portfolio.student_no}`, 'teacher')}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white px-5 py-2.5 text-sm font-bold text-[#141414] hover:bg-[#F2F3EF]"
+                        >
+                          <Printer className="h-4 w-4" />
+                          导出 PDF 档案
+                        </a>
+                        <a
+                          href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${portfolio.class_id}&format=xlsx`, 'teacher')}
+                          className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#0E3386] bg-[#EAEFFA] px-5 py-2.5 text-sm font-bold text-[#0E3386] hover:bg-[#dce7fa]"
+                        >
+                          <Download className="h-4 w-4" />
+                          导出成绩 Excel
+                        </a>
+                        <a
+                          href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${portfolio.class_id}&format=csv`, 'teacher')}
+                          className="yq-btn-secondary inline-flex items-center gap-1.5 yq-panel px-4 py-2.5 text-sm font-semibold text-[#334155] hover:bg-[#F2F3EF]"
+                        >
+                          导出 CSV
+                        </a>
+                      </div>
                     </div>
 
                     {/* 过程记录时间线（TE-15） */}
                     {portfolio.timeline.length > 0 && (
-                      <div className="rounded-2xl border border-[#DCD9CF] p-4">
-                        <h4 className="text-sm font-extrabold text-[#1B222A]">过程记录时间线（最近 {Math.min(10, portfolio.timeline.length)} 条）</h4>
-                        <div className="mt-2 divide-y divide-[#EFECE5] text-xs">
+                      <div className="rounded-2xl border border-[#E2E3DD] p-4">
+                        <h4 className="text-sm font-extrabold text-[#141414]">过程记录时间线（最近 {Math.min(10, portfolio.timeline.length)} 条）</h4>
+                        <div className="mt-2 divide-y divide-[#F2F3EF] text-xs">
                           {portfolio.timeline.slice(0, 10).map((it) => (
                             <div key={it.id} className="flex items-center justify-between py-2">
-                              <span className="font-semibold text-[#1B222A]">
+                              <span className="font-semibold text-[#141414]">
                                 {it.kind === 'run' ? `▶ 运行「${it.unit_title}」` : '✋ 发起举手求助'} · {String(it.seat_no).padStart(2, '0')} 号座
                               </span>
-                              <span className="text-[#52606D]">
+                              <span className="text-[#5B5F63]">
                                 {it.kind === 'run' ? `${tOutcome(it.outcome)} · ${it.duration_s}s` : it.outcome === 'resolved' ? '已处理' : '待处理'} · {it.t.replace('T', ' ').slice(5, 16)}
                               </span>
                             </div>
@@ -2665,17 +2773,17 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
           {tab === 'batch' && (
             <div className="max-w-3xl space-y-5">
               <div>
-                <h1 className="text-2xl font-black text-[#1B222A]">研学批次（P1）</h1>
-                <p className="mt-1 text-sm text-[#52606D]">
+                <h1 className="text-2xl font-black text-[#141414]">研学活动批次</h1>
+                <p className="mt-1 text-sm text-[#5B5F63]">
                   研学中心临时接待时使用：无需导入花名册，开课生成 4 位班级码，学生选座位进入；活动结束导出记录后一键彻底清理。
                 </p>
               </div>
-              <div className="flex gap-2 rounded-2xl border border-[#DCD9CF] bg-[#FAF9F6] p-4">
+              <div className="flex gap-2 rounded-2xl border border-[#E2E3DD] bg-[#FBFAF7] p-4">
                 <input
                   value={batchName}
                   onChange={(e) => setBatchName(e.target.value)}
                   placeholder="例如：2027-04-12 拱北小学春季研学团"
-                  className="flex-1 rounded-xl border border-[#DCD9CF] bg-white px-3.5 py-2 text-sm"
+                  className="flex-1 yq-panel px-3.5 py-2 text-sm"
                 />
                 <button
                   type="button"
@@ -2710,19 +2818,19 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     await loadClasses();
                     notify('临时研学批次已创建');
                   }}
-                  className="rounded-xl bg-[#0E3386] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                  className="rounded-xl bg-[#EA5B18] px-5 py-2 text-sm font-bold text-white cursor-pointer"
                 >
                   新建临时批次
                 </button>
               </div>
               <div className="space-y-3">
                 {batchClasses.map((b) => (
-                  <div key={b.class_id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DCD9CF] bg-white p-4">
+                  <div key={b.class_id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2E3DD] bg-white p-4">
                     <div>
-                      <div className="font-extrabold text-[#1B222A]">{b.name}</div>
-                      <div className="text-xs text-[#52606D]">免花名册 · 临时批次 ID：{b.class_id}</div>
+                      <div className="font-extrabold text-[#141414]">{b.name}</div>
+                      <div className="text-xs text-[#5B5F63]">免导入花名册 · 临时研学批次</div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="yq-btn-group flex items-center gap-2">
                       <button
                         type="button"
                         onClick={async () => {
@@ -2744,13 +2852,13 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             if (!handleTeacherAuthErr(err)) notify(err instanceof Error ? err.message : '开课失败', 'warn');
                           }
                         }}
-                        className="rounded-xl bg-[#0E3386] px-3.5 py-1.5 text-xs font-bold text-white cursor-pointer"
+                        className="yq-btn-primary yq-btn-sm rounded-xl bg-[#EA5B18] px-3.5 py-1.5 text-xs font-bold text-white cursor-pointer"
                       >
                         开课生成班级码
                       </button>
                       <a
                         href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${b.class_id}&format=xlsx`, 'teacher')}
-                        className="rounded-xl border border-[#DCD9CF] px-3 py-1.5 text-xs font-semibold hover:bg-[#EFECE5]"
+                        className="yq-btn-secondary yq-btn-sm rounded-xl border border-[#E2E3DD] px-3 py-1.5 text-xs font-semibold hover:bg-[#F2F3EF]"
                       >
                         导出记录
                       </a>
@@ -2771,7 +2879,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             },
                           })
                         }
-                        className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3 py-1.5 text-xs font-bold text-[#B91C1C] cursor-pointer"
+                        className="yq-btn-danger yq-btn-sm rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3 py-1.5 text-xs font-bold text-[#B91C1C] cursor-pointer"
                       >
                         彻底清理
                       </button>
@@ -2779,7 +2887,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   </div>
                 ))}
                 {batchClasses.length === 0 && (
-                  <div className="rounded-2xl border border-dashed border-[#DCD9CF] p-8 text-center text-sm text-[#616E7C]">
+                  <div className="rounded-2xl border border-dashed border-[#E2E3DD] p-8 text-center text-sm text-[#616E7C]">
                     暂无临时研学批次
                   </div>
                 )}
@@ -2790,8 +2898,8 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
           {/* ================= 教师设置（授权只读 + 改本人密码） ================= */}
           {tab === 'settings' && (
             <div className="max-w-xl space-y-6">
-              <div className="rounded-2xl border border-[#DCD9CF] p-5">
-                <h2 className="text-lg font-black text-[#1B222A]">当前授权状态（只读）</h2>
+              <div className="rounded-2xl border border-[#E2E3DD] p-5">
+                <h2 className="text-lg font-black text-[#141414]">当前授权状态（只读）</h2>
                 <div className="mt-3 space-y-1.5 text-sm text-[#334155]">
                   <div>学校与场地：{String(licStatus?.school_name ?? '')} · {String(licStatus?.venue_name ?? '')}</div>
                   <div>服务器版本：v{String(licStatus?.server_version ?? '')} · {String(licStatus?.curriculum_version_label ?? '')}</div>
@@ -2804,22 +2912,22 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-[#DCD9CF] p-5">
-                <h2 className="text-lg font-black text-[#1B222A]">修改本人密码（TE-01）</h2>
+              <div className="rounded-2xl border border-[#E2E3DD] p-5">
+                <h2 className="text-lg font-black text-[#141414]">修改登录密码</h2>
                 <div className="mt-3 space-y-3">
                   <input
                     type="password"
                     value={oldPwd}
                     onChange={(e) => setOldPwd(e.target.value)}
                     placeholder="当前密码"
-                    className="w-full rounded-xl border border-[#DCD9CF] px-3.5 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E2E3DD] px-3.5 py-2 text-sm"
                   />
                   <input
                     type="password"
                     value={newPwd}
                     onChange={(e) => setNewPwd(e.target.value)}
                     placeholder="新密码（至少 6 位）"
-                    className="w-full rounded-xl border border-[#DCD9CF] px-3.5 py-2 text-sm"
+                    className="w-full rounded-xl border border-[#E2E3DD] px-3.5 py-2 text-sm"
                   />
                   <button
                     type="button"
@@ -2837,7 +2945,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         notify(err instanceof Error ? err.message : '修改失败', 'warn');
                       }
                     }}
-                    className="rounded-xl bg-[#0E3386] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                    className="rounded-xl bg-[#EA5B18] px-5 py-2 text-sm font-bold text-white cursor-pointer"
                   >
                     确认修改
                   </button>
@@ -2850,10 +2958,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
       {/* 全屏投屏重放弹窗（TE-14） */}
       {fullscreenReplay && replayData && projectionSim && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-[#1B222A] p-5 text-white">
+        <div className="yq-fade-in fixed inset-0 z-50 flex flex-col bg-[#16202A] p-5 text-white">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <span className="rounded-lg bg-[#E65A1C] px-3 py-1 text-sm font-black">
+              <span className="rounded-lg bg-[#EA5B18] px-3 py-1 text-sm font-black">
                 {String(replayData.seat_no).padStart(2, '0')} 号座位
               </span>
               <span className="text-xl font-black">{replayData.display_names.join('　')}</span>
@@ -2886,7 +2994,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             <button
               type="button"
               onClick={() => setReplayPlaying((p) => !p)}
-              className="rounded-xl bg-white px-5 py-2 text-sm font-bold text-[#1B222A] cursor-pointer"
+              className="rounded-xl bg-white px-5 py-2 text-sm font-bold text-[#141414] cursor-pointer"
             >
               {replayPlaying ? '暂停' : '播放'}
             </button>
@@ -2909,16 +3017,16 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         </div>
       )}
 
-      {/* 全班清空二次确认弹窗（TE-12） */}
+      {/* 全班清空二次确认弹窗 */}
       {showClearAllModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-lg font-black text-[#B83E0A]">确认清空全班编辑区？</h3>
-            <p className="mt-2 text-sm text-[#52606D]">
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E3DD] bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-black text-[#9A3412]">确认清空全班编辑区？</h3>
+            <p className="mt-2 text-sm text-[#5B5F63]">
               清空前系统会自动为每个座位保存一份作品快照（可在过程记录与投屏栏中追溯找回），然后恢复为单元初始积木。
             </p>
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowClearAllModal(false)} className="rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm font-semibold cursor-pointer">
+              <button type="button" onClick={() => setShowClearAllModal(false)} className="yq-btn-secondary cursor-pointer">
                 取消
               </button>
               <button
@@ -2927,7 +3035,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   setShowClearAllModal(false);
                   void sendControl('clear_all', { confirmed: true });
                 }}
-                className="rounded-xl bg-[#E65A1C] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                className="yq-btn-danger cursor-pointer"
               >
                 确认自动快照并清空
               </button>
@@ -2936,26 +3044,27 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         </div>
       )}
 
-      {/* 临时调座与缺勤弹窗（TE-05） */}
+      {/* 临时调座与缺勤弹窗 */}
       {showTempSeatModal && activeSession && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-lg rounded-3xl border border-[#E2E3DD] bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-black">本节课临时缺勤标记（TE-05）</h3>
-              <button type="button" onClick={() => setShowTempSeatModal(false)} className="cursor-pointer"><X className="h-5 w-5" /></button>
+              <h3 className="text-lg font-black text-[#141414]">本节课临时缺勤标记</h3>
+              <button type="button" onClick={() => setShowTempSeatModal(false)} className="rounded-lg p-1 text-[#5B5F63] hover:bg-[#F2F3EF] cursor-pointer"><X className="h-5 w-5" /></button>
             </div>
-            <p className="mt-1 text-xs text-[#52606D]">仅影响本节课的作品归档与看板显示，不改动班级固定座次表。</p>
+            <p className="mt-1 text-xs text-[#5B5F63]">仅影响本节课的作品归档与看板显示，不改动班级固定座次表。</p>
             <div className="mt-3 max-h-72 space-y-1.5 overflow-y-auto">
               {(tempSeatStudents.length > 0 ? tempSeatStudents : students).map((st) => {
                 const isAbs = activeSession.absent_nos.includes(st.student_no);
                 return (
-                  <label key={st.student_no} className="flex items-center justify-between rounded-lg border border-[#EAE7DF] px-3 py-2 text-sm cursor-pointer">
+                  <label key={st.student_no} className="flex items-center justify-between rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3 py-2 text-sm hover:border-[#0E3386]/40 cursor-pointer">
                     <span><strong>{st.name}</strong> <span className="font-mono text-xs text-[#616E7C]">{st.student_no}</span></span>
                     <span className="flex items-center gap-1.5 text-xs font-semibold">
                       <input
                         type="checkbox"
                         checked={isAbs}
                         onChange={(e) => void sendControl('toggle_absent', { student_no: st.student_no, absent: e.target.checked })}
+                        className="h-4 w-4 accent-[#0E3386]"
                       />
                       缺勤
                     </span>
@@ -2969,19 +3078,24 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
       {/* 新建班级弹窗 */}
       {newClassModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-lg font-black">新建班级</h3>
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E3DD] bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-black text-[#141414]">新建班级</h3>
             <div className="mt-3 space-y-3">
-              <input value={newClassName} onChange={(e) => setNewClassName(e.target.value)} placeholder="班级名称（如 四年级（1）班）" className="w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm" />
-              <select value={newClassGrade} onChange={(e) => setNewClassGrade(e.target.value)} className="w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm">
-                {['三年级', '四年级', '五年级', '六年级', '初一', '初二', '高一', '高二'].map((g) => (
-                  <option key={g} value={g}>{g}</option>
-                ))}
-              </select>
+              <input value={newClassName} onChange={(e) => setNewClassName(e.target.value)} placeholder="班级名称（如 四年级（1）班）" className="w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2 text-sm outline-none focus:border-[#0E3386] focus:bg-white" />
+              <Select value={newClassGrade} onValueChange={setNewClassGrade}>
+                <SelectTrigger className="w-full rounded-xl border border-[#E2E3DD] bg-white px-3 py-2 text-sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {['三年级', '四年级', '五年级', '六年级', '初一', '初二', '高一', '高二'].map((g) => (
+                    <SelectItem key={g} value={g}>{g}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setNewClassModal(false)} className="rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm cursor-pointer">取消</button>
+              <button type="button" onClick={() => setNewClassModal(false)} className="yq-btn-secondary cursor-pointer">取消</button>
               <button
                 type="button"
                 onClick={async () => {
@@ -2997,7 +3111,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   setSelectedClassId(r.class_id);
                   notify('班级已创建');
                 }}
-                className="rounded-xl bg-[#0E3386] px-4 py-2 text-sm font-bold text-white cursor-pointer"
+                className="yq-btn-primary cursor-pointer"
               >
                 创建
               </button>
@@ -3008,11 +3122,11 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
       {/* 备课添加单元选择器 */}
       {showAddUnitPicker && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="flex max-h-[80vh] w-full max-w-2xl flex-col rounded-2xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between pb-3 border-b border-[#EAE7DF]">
-              <h3 className="text-lg font-black">选择已开通单元加入备课</h3>
-              <button type="button" onClick={() => setShowAddUnitPicker(false)} className="cursor-pointer"><X className="h-5 w-5" /></button>
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in flex max-h-[80vh] w-full max-w-2xl flex-col rounded-3xl border border-[#E2E3DD] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E3DD] pb-3">
+              <h3 className="text-lg font-black text-[#141414]">选择已开通单元加入备课</h3>
+              <button type="button" onClick={() => setShowAddUnitPicker(false)} className="rounded-lg p-1 text-[#5B5F63] hover:bg-[#F2F3EF] cursor-pointer"><X className="h-5 w-5" /></button>
             </div>
             <div className="mt-3 grid gap-2.5 overflow-y-auto sm:grid-cols-2">
               {prepCatalogPool.filter((u) => u.authorized).map((u) => (
@@ -3020,10 +3134,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   key={u.unit_id}
                   type="button"
                   onClick={() => addUnitToPrep(u)}
-                  className="rounded-xl border border-[#DCD9CF] p-3 text-left hover:border-[#0E3386] hover:bg-[#EAF0FB]/40 cursor-pointer"
+                  className="yq-panel yq-panel-hover p-3 text-left hover:border-[#0E3386] cursor-pointer"
                 >
-                  <div className="font-bold text-[#1B222A]">{u.title}</div>
-                  <div className="text-xs text-[#52606D]">{u.scene_name} · {getRobotSpec(u.model_id).shortName} · 第 {u.levels.default} 档</div>
+                  <div className="font-bold text-[#141414]">{u.title}</div>
+                  <div className="text-xs text-[#5B5F63]">{u.scene_name} · {getRobotSpec(u.model_id).shortName} · 第 {u.levels.default} 档</div>
                 </button>
               ))}
             </div>
@@ -3033,14 +3147,19 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
       {/* 复制课堂计划到其他班 */}
       {showCopyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-            <h3 className="text-lg font-black">复制课堂计划到其他班</h3>
-            <select value={copyTargetClassId} onChange={(e) => setCopyTargetClassId(e.target.value)} className="mt-3 w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm">
-              {normalClasses.map((c) => <option key={c.class_id} value={c.class_id}>{c.name}</option>)}
-            </select>
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E3DD] bg-white p-6 shadow-2xl">
+            <h3 className="text-lg font-black text-[#141414]">复制课堂计划到其他班</h3>
+            <Select value={copyTargetClassId} onValueChange={setCopyTargetClassId}>
+              <SelectTrigger className="mt-3 w-full rounded-xl border border-[#E2E3DD] bg-white px-3 py-2 text-sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {normalClasses.map((c) => <SelectItem key={c.class_id} value={c.class_id}>{c.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowCopyModal(false)} className="rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm cursor-pointer">取消</button>
+              <button type="button" onClick={() => setShowCopyModal(false)} className="yq-btn-secondary cursor-pointer">取消</button>
               <button
                 type="button"
                 onClick={async () => {
@@ -3052,7 +3171,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   setShowCopyModal(false);
                   notify('已复制到目标班级');
                 }}
-                className="rounded-xl bg-[#0E3386] px-4 py-2 text-sm font-bold text-white cursor-pointer"
+                className="yq-btn-primary cursor-pointer"
               >
                 复制
               </button>
@@ -3066,42 +3185,50 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         const classPlans = modalPlans.filter((p) => p.class_id === startClassId);
         const listForPicker = classPlans.length > 0 ? classPlans : modalPlans;
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+          <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
             <div
               role="dialog"
               aria-modal="true"
               aria-label="开课设置"
-              className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
+              className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E3DD] bg-white p-6 shadow-2xl"
             >
-              <h3 className="text-lg font-black">开课设置</h3>
+              <h3 className="text-lg font-black text-[#141414]">开课设置</h3>
               <div className="mt-3 space-y-3">
                 <div>
-                  <label className="text-xs font-bold text-[#52606D]">选择班级</label>
-                  <select
+                  <label className="text-xs font-bold text-[#5B5F63]">选择班级</label>
+                  <Select
                     value={startClassId}
-                    onChange={(e) => {
-                      const nextCid = e.target.value;
+                    onValueChange={(nextCid) => {
                       setStartClassId(nextCid);
                       const matched = modalPlans.filter((p) => p.class_id === nextCid);
                       setStartPlanId((matched[0] ?? modalPlans[0])?.plan_id ?? '');
                     }}
-                    className="mt-1 w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm"
                   >
-                    {classes.filter((c) => !c.archived).map((c) => <option key={c.class_id} value={c.class_id}>{c.name}</option>)}
-                  </select>
+                    <SelectTrigger className="mt-1 w-full rounded-xl border border-[#E2E3DD] bg-white px-3 py-2 text-sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {classes.filter((c) => !c.archived).map((c) => <SelectItem key={c.class_id} value={c.class_id}>{c.name}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div>
-                  <label className="text-xs font-bold text-[#52606D]">
+                  <label className="text-xs font-bold text-[#5B5F63]">
                     选择课堂计划{classPlans.length === 0 && modalPlans.length > 0 ? '（本班暂无专属计划，显示全部可用计划）' : ''}
                   </label>
-                  <select value={startPlanId} onChange={(e) => setStartPlanId(e.target.value)} className="mt-1 w-full rounded-xl border border-[#DCD9CF] px-3 py-2 text-sm">
-                    {listForPicker.length === 0 && <option value="">暂无可用课堂计划，请先在「备课」中创建</option>}
-                    {listForPicker.map((p) => <option key={p.plan_id} value={p.plan_id}>{p.title}</option>)}
-                  </select>
+                  <Select value={startPlanId} onValueChange={setStartPlanId}>
+                    <SelectTrigger className="mt-1 w-full rounded-xl border border-[#E2E3DD] bg-white px-3 py-2 text-sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {listForPicker.length === 0 && <SelectItem value="">暂无可用课堂计划，请先在「备课」中创建</SelectItem>}
+                      {listForPicker.map((p) => <SelectItem key={p.plan_id} value={p.plan_id}>{p.title}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
               <div className="mt-5 flex justify-end gap-2">
-                <button type="button" onClick={() => setShowStartClassModal(false)} className="rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm cursor-pointer">取消</button>
+                <button type="button" onClick={() => setShowStartClassModal(false)} className="yq-btn-secondary cursor-pointer">取消</button>
                 <button
                   type="button"
                   disabled={!startClassId || !startPlanId}
@@ -3119,7 +3246,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       if (!handleTeacherAuthErr(err)) notify(err instanceof Error ? err.message : '开课失败', 'warn');
                     }
                   }}
-                  className="rounded-xl bg-[#0E3386] px-5 py-2 text-sm font-bold text-white disabled:opacity-40 cursor-pointer"
+                  className="yq-btn-primary disabled:opacity-40 cursor-pointer"
                 >
                   立即开课
                 </button>
@@ -3129,15 +3256,15 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         );
       })()}
 
-      {/* 教案 / 课件弹窗（TE-07） */}
+      {/* 教案 / 课件弹窗 */}
       {docModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
-          <div className="flex max-h-[80vh] w-full max-w-xl flex-col rounded-2xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between border-b border-[#EAE7DF] pb-3">
-              <h3 className="text-lg font-black">{docModal.title}</h3>
-              <button type="button" onClick={() => setDocModal(null)} className="cursor-pointer"><X className="h-5 w-5" /></button>
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in flex max-h-[80vh] w-full max-w-xl flex-col rounded-3xl border border-[#E2E3DD] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E3DD] pb-3">
+              <h3 className="text-lg font-black text-[#141414]">{docModal.title}</h3>
+              <button type="button" onClick={() => setDocModal(null)} className="rounded-lg p-1 text-[#5B5F63] hover:bg-[#F2F3EF] cursor-pointer"><X className="h-5 w-5" /></button>
             </div>
-            <pre className="mt-4 flex-1 overflow-y-auto whitespace-pre-wrap font-sans text-sm leading-relaxed text-[#1B222A]">
+            <pre className="mt-4 flex-1 overflow-y-auto whitespace-pre-wrap font-sans text-sm leading-relaxed text-[#141414]">
               {docModal.content}
             </pre>
             <div className="mt-4 flex justify-end gap-2">
@@ -3154,12 +3281,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   document.body.removeChild(a);
                   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
                 }}
-                className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] px-4 py-2 text-sm font-semibold cursor-pointer"
+                className="yq-btn-secondary inline-flex items-center gap-1 cursor-pointer"
               >
                 <Download className="h-4 w-4" />
                 导出文件
               </button>
-              <button type="button" onClick={() => setDocModal(null)} className="rounded-xl bg-[#252C34] px-4 py-2 text-sm font-bold text-white cursor-pointer">
+              <button type="button" onClick={() => setDocModal(null)} className="yq-btn-primary cursor-pointer">
                 关闭
               </button>
             </div>

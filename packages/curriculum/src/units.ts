@@ -197,7 +197,7 @@ function buildUnit(cfg: QuickUnitCfg): UnitBundle {
       `展示任务卡，点读目标：「${cfg.summary}」。`,
       `引导学生认识本节开放的积木与参数（默认第 ${cfg.level} 档）。`,
       '学生动手编排并至少运行 2–3 次，观察最近三次对比表中的橙色参数变化。',
-      '选取 1–2 个典型座位投屏重放（按记录重放），师生共同总结改进方法。',
+      '选取 1–2 个典型座位大屏 3D 重放，师生共同总结改进方法。',
       '提交作品并按量规完成课后评价。',
     ]),
     slideOutline: [
@@ -1623,7 +1623,7 @@ export function getTrainedReplay(unitId: string, overrideSceneId?: string | null
 
   const data: TrainedReplayData = {
     unit_id: unitId,
-    source: '完整仿真预训练参考轨迹（MuJoCo 录制）',
+    source: '标准示范参考轨迹',
     duration_s: res.durationS,
     collisions: res.hadCollision ? 1 : 0,
     photos: res.photosCount,

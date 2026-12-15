@@ -107,7 +107,7 @@ export function verifySignedLicenseFile(
     !verifyCanonical(rawPayload, file.signature, publicKeyPem) &&
     !verifyCanonical(file.payload, file.signature, publicKeyPem)
   ) {
-    return { ok: false, code: 'E401', reason: 'Ed25519 签名校验失败，文件可能被篡改' };
+    return { ok: false, code: 'E401', reason: '授权签名校验未通过，文件可能已损坏或被修改' };
   }
   if (file.payload.server_serial !== expectedSerial) {
     return {

@@ -121,7 +121,7 @@ function interpolateFrame(frames: TrajectoryFrame[], t: number): TrajectoryFrame
   };
 }
 
-function makeTextSprite(text: string, bg = '#FFFFFF', fg = '#1B222A', border = '#0E3386', scale = 1): THREE.Sprite {
+function makeTextSprite(text: string, bg = '#FFFFFF', fg = '#141414', border = '#0E3386', scale = 1): THREE.Sprite {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d')!;
   const fontSize = 30;
@@ -176,10 +176,10 @@ function buildRobotRig(modelId: RobotModelId): RobotRig {
   const root = new THREE.Group();
 
   if (modelId === 'ARM-SO101') {
-    const matDark = new THREE.MeshStandardMaterial({ color: '#252C34', roughness: 0.45, metalness: 0.35 });
+    const matDark = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.45, metalness: 0.35 });
     const matBlue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35, metalness: 0.25 });
     const matSilver = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.3, metalness: 0.55 });
-    const matOrange = new THREE.MeshStandardMaterial({ color: '#E65A1C', roughness: 0.4 });
+    const matOrange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.4 });
 
     const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.08, 0.04, 24), matDark);
     pedestal.position.y = 0.02;
@@ -249,7 +249,7 @@ function buildRobotRig(modelId: RobotModelId): RobotRig {
   arrowShape.closePath();
   const arrowMesh = new THREE.Mesh(
     new THREE.ShapeGeometry(arrowShape),
-    new THREE.MeshBasicMaterial({ color: '#E65A1C', side: THREE.DoubleSide, transparent: true, opacity: 0.78 }),
+    new THREE.MeshBasicMaterial({ color: '#EA5B18', side: THREE.DoubleSide, transparent: true, opacity: 0.78 }),
   );
   arrowMesh.rotation.x = Math.PI / 2;
   arrowMesh.position.y = 0.022;
@@ -284,7 +284,7 @@ function buildRobotRig(modelId: RobotModelId): RobotRig {
   if (modelId === 'BIPED-MICRODUCK') {
     const yellow = new THREE.MeshStandardMaterial({ color: '#FACC15', roughness: 0.35 });
     const blue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35 });
-    const orange = new THREE.MeshStandardMaterial({ color: '#E65A1C', roughness: 0.4 });
+    const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.4 });
     const dark = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.3 });
 
     const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.20, 0.26), yellow);
@@ -327,8 +327,8 @@ function buildRobotRig(modelId: RobotModelId): RobotRig {
   }
 
   if (modelId === 'WHEEL-FHL') {
-    const orange = new THREE.MeshStandardMaterial({ color: '#E65A1C', roughness: 0.35, metalness: 0.2 });
-    const slate = new THREE.MeshStandardMaterial({ color: '#252C34', roughness: 0.4, metalness: 0.3 });
+    const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.35, metalness: 0.2 });
+    const slate = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.4, metalness: 0.3 });
     const blue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35 });
     const tire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.8 });
 
@@ -376,8 +376,8 @@ function buildRobotRig(modelId: RobotModelId): RobotRig {
   // QUAD-GO2 四足机器人（0.70 × 0.31 × 0.40 m，表 C-3）
   const white = new THREE.MeshStandardMaterial({ color: '#F1F5F9', roughness: 0.3, metalness: 0.16 });
   const navy = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35, metalness: 0.25 });
-  const dark = new THREE.MeshStandardMaterial({ color: '#252C34', roughness: 0.45, metalness: 0.3 });
-  const orange = new THREE.MeshStandardMaterial({ color: '#E65A1C', roughness: 0.35 });
+  const dark = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.45, metalness: 0.3 });
+  const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.35 });
 
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.56), white);
   torso.position.y = 0.29;
@@ -431,7 +431,7 @@ function buildRobotRig(modelId: RobotModelId): RobotRig {
   cargo.castShadow = true;
   const tape = new THREE.Mesh(
     new THREE.BoxGeometry(0.29, 0.03, 0.06),
-    new THREE.MeshStandardMaterial({ color: '#E65A1C' }),
+    new THREE.MeshStandardMaterial({ color: '#EA5B18' }),
   );
   tape.position.y = 0.08;
   cargo.add(tape);
@@ -522,7 +522,7 @@ function FallbackCanvas2D({
         ctx.fill();
         ctx.stroke();
       }
-      ctx.fillStyle = '#1B222A';
+      ctx.fillStyle = '#141414';
       ctx.font = 'bold 12px "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(a.label, px, py - 16);
@@ -580,7 +580,6 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
     const containerRef = useRef<HTMLDivElement | null>(null);
     const [internalMode, setInternalMode] = useState<CameraMode>('follow');
     const [webglFailed, setWebglFailed] = useState(false);
-    const [fps, setFps] = useState(60);
     const [routeHasWarning, setRouteHasWarning] = useState(false);
     const [isNarrow, setIsNarrow] = useState(false);
 
@@ -884,11 +883,11 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           grp.add(box);
           const band = new THREE.Mesh(
             new THREE.BoxGeometry(sz[0] + 0.02, 0.08, sz[2] + 0.02),
-            new THREE.MeshStandardMaterial({ color: '#E65A1C' }),
+            new THREE.MeshStandardMaterial({ color: '#EA5B18' }),
           );
           band.position.y = sz[1] * 0.25;
           grp.add(band);
-          const lbl = makeTextSprite(a.label, '#FDF0E9', '#C2450E', '#E65A1C', 0.4);
+          const lbl = makeTextSprite(a.label, '#FFF3EC', '#9A3412', '#EA5B18', 0.4);
           lbl.position.y = sz[1] / 2 + 0.45;
           grp.add(lbl);
           grp.position.set(ax, sz[1] / 2, az);
@@ -905,7 +904,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           threeScene.add(cube);
           dynamicObjectMeshes.set(a.id, cube);
 
-          const lbl = makeTextSprite(a.label, '#FFFFFF', '#1B222A', col, 0.068);
+          const lbl = makeTextSprite(a.label, '#FFFFFF', '#141414', col, 0.068);
           lbl.position.set(ax, 0.075, az);
           threeScene.add(lbl);
         } else if (a.type === 'target' && isTable) {
@@ -925,7 +924,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           frame.position.set(ax, 0.009, az);
           threeScene.add(frame);
 
-          const lbl = makeTextSprite(a.label, '#FFFFFF', '#1B222A', col, 0.068);
+          const lbl = makeTextSprite(a.label, '#FFFFFF', '#141414', col, 0.068);
           lbl.position.set(ax, 0.06, az);
           threeScene.add(lbl);
         } else {
@@ -933,7 +932,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
             start: '#0E3386',
             checkpoint: '#2D66A8',
             load: '#1F7A7A',
-            unload: '#E65A1C',
+            unload: '#EA5B18',
             meter: '#C9402C',
             sign: '#CA8A04',
             object: a.color ? (COLOR_HEX[a.color] ?? '#DC2626') : '#DC2626',
@@ -972,7 +971,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
             const lbl = makeTextSprite(
               a.label,
               a.type === 'start' ? '#0E3386' : '#FFFFFF',
-              a.type === 'start' ? '#FFFFFF' : '#1B222A',
+              a.type === 'start' ? '#FFFFFF' : '#141414',
               col,
               isTable ? 0.065 : 0.43,
             );
@@ -1014,7 +1013,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
             new THREE.Vector3(bx, 0.032, bz),
           ]);
           const mat = new THREE.LineDashedMaterial({
-            color: crosses ? '#E65A1C' : '#2D66A8',
+            color: crosses ? '#EA5B18' : '#2D66A8',
             dashSize: 0.24,
             gapSize: 0.16,
             transparent: true,
@@ -1225,7 +1224,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
             rig.guardArc.scale.set(1, sd / 0.5, 1);
             rig.guardArc.position.z = 0.35 + sd / 2;
             (rig.guardArc.material as THREE.MeshBasicMaterial).color.set(
-              frame?.waitingObstacle ? '#E65A1C' : '#2E7D52',
+              frame?.waitingObstacle ? '#EA5B18' : '#2E7D52',
             );
           }
         }
@@ -1316,7 +1315,6 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         frameCount++;
         if (nowMs - lastFpsTick >= 1000) {
           const measured = Math.round((frameCount * 1000) / (nowMs - lastFpsTick));
-          setFps(measured);
           if (!reportedTelemetry && onTelemetryRef.current) {
             reportedTelemetry = true;
             onTelemetryRef.current({ loadTimeMs, fps: measured });
@@ -1377,7 +1375,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
     const progressPct = totalDurationS > 0 ? Math.min(100, (currentTime / totalDurationS) * 100) : 0;
 
     return (
-      <div className="relative h-full w-full overflow-hidden rounded-xl border border-[#DCD9CF] bg-[#EAE8E1] select-none">
+      <div className="relative h-full w-full overflow-hidden rounded-2xl border border-[#E2E3DD] bg-[#EAEBE5] shadow-[0_1px_2px_rgba(20,20,20,0.04)] select-none">
         {webglFailed ? (
           <FallbackCanvas2D
             scene={scene}
@@ -1390,17 +1388,12 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           <div ref={containerRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
         )}
 
-        {/* 左上角场景标签与 FPS（自适应窄屏防重叠） */}
+        {/* 左上角场景标签（自适应窄屏防重叠） */}
         {showFpsBadge && !compact && (
           <div className="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-1.5">
-            <span className="rounded-lg bg-[#252C34]/85 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-sm">
-              {isNarrow ? scene.name : `${scene.name} · 50Hz 确定性仿真`}
+            <span className="rounded-lg bg-[#16202A]/82 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
+              {isNarrow ? scene.name : `${scene.name} · 3D 仿真`}
             </span>
-            {!isNarrow && (
-              <span className="rounded-lg border border-[#DCD9CF] bg-white/92 px-2 py-1 text-xs font-semibold text-[#1D5C3B]">
-                {fps} FPS
-              </span>
-            )}
           </div>
         )}
 
@@ -1408,21 +1401,21 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         {!compact && ((routeHasWarning && !isPlaying) || (totalDurationS > 0 && frames.length > 0)) && (
           <div className="pointer-events-none absolute bottom-3 left-3 flex flex-col items-start gap-1.5">
             {routeHasWarning && !isPlaying && (
-              <div className="rounded-full border border-[#F4C4AC] bg-[#FDF0E9]/95 px-3 py-1 text-xs font-bold text-[#B83E0A] shadow-xs">
+              <div className="rounded-full border border-[#F4C4AC] bg-[#FFF3EC]/95 px-3 py-1 text-xs font-bold text-[#9A3412] shadow-xs">
                 ⚠ 橙色虚线经过障碍物，注意绕行
               </div>
             )}
             {totalDurationS > 0 && frames.length > 0 && (
-              <div className="rounded-lg bg-[#252C34]/85 px-2.5 py-1 font-mono text-xs font-bold text-white backdrop-blur-sm">
+              <div className="rounded-lg bg-[#16202A]/82 px-2.5 py-1 font-mono text-xs font-bold text-white backdrop-blur-md">
                 {currentTime.toFixed(1)}s / {totalDurationS.toFixed(1)}s
               </div>
             )}
           </div>
         )}
 
-        {/* 右上角视角切换（跟随 / 俯视 / 自由） */}
+        {/* 右上角视角切换（跟随 / 俯视 / 自由，选中态使用功能蓝） */}
         {showCameraControls && (
-          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-full border border-[#DCD9CF] bg-white/92 p-0.5 shadow-sm backdrop-blur-sm">
+          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-full border border-[#E2E3DD] bg-white/92 p-0.5 shadow-sm backdrop-blur-md">
             {(
               [
                 { id: 'follow', label: '跟随', Icon: Eye },
@@ -1437,7 +1430,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
                   type="button"
                   onClick={() => setMode(id)}
                   className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
-                    active ? 'bg-[#252C34] text-white shadow-xs' : 'text-[#334155] hover:bg-[#EFECE5]'
+                    active ? 'bg-[#0E3386] text-white shadow-xs' : 'text-[#5B5F63] hover:bg-[#F2F3EF] hover:text-[#141414]'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -1457,7 +1450,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
 
         {/* 自由视角提示 */}
         {cameraMode === 'free' && !compact && (
-          <div className="pointer-events-none absolute right-2.5 bottom-3 rounded-lg border border-[#DCD9CF] bg-white/88 px-2.5 py-1 text-[11px] font-medium text-[#52606D]">
+          <div className="pointer-events-none absolute right-2.5 bottom-3 rounded-lg border border-[#E2E3DD] bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#5B5F63] backdrop-blur-xs">
             拖拽旋转 · 滚轮缩放
           </div>
         )}

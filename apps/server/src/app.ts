@@ -42,7 +42,7 @@ import {
   verifySignedUpdatePackFile,
   type AuthTokenPayload,
 } from './crypto.js';
-import { ArenaDatabase } from './db.js';
+import { ArenaDatabase, DEMO_SCHOOL_OPTIONS } from './db.js';
 import { getLanIpAddresses } from './discovery.js';
 import {
   buildDiagnosticZip,
@@ -319,9 +319,9 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   });
 
   // ============================================================================
-  // IF-01 服务发现 / IF-25 客户端版本与安装包
+  // IF-01 服务发现 / 测试学校切换 / IF-25 客户端版本与安装包
   // ============================================================================
-  app.get('/api/v1/discovery', async () => {
+  const buildDiscoveryPayload = () => {
     const cfg = db.getConfig();
     const lic = db.getCurrentLicense();
     const activeSes = db.db
@@ -332,6 +332,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       service: 'yq-arena-os-edu',
       server_serial: cfg.server_serial,
       school_name: cfg.school_name,
+      demo_schools: [...DEMO_SCHOOL_OPTIONS],
       venue_name: cfg.venue_name,
       network_address: cfg.network_address,
       lan_ips: getLanIpAddresses(),
@@ -344,6 +345,22 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       seat_capacity: Math.min(40, Math.max(20, lic?.payload.student_seats ?? 20)),
       active_session: activeSes ?? null,
     };
+  };
+
+  app.get('/api/v1/discovery', async () => buildDiscoveryPayload());
+
+  app.post('/api/v1/demo/school', async (req, reply) => {
+    const body = (req.body ?? {}) as { school_name?: unknown };
+    const requested = typeof body.school_name === 'string' ? body.school_name.trim() : '';
+    if (!(DEMO_SCHOOL_OPTIONS as readonly string[]).includes(requested)) {
+      return reply.status(400).send({
+        ok: false,
+        code: 'INVALID_DEMO_SCHOOL',
+        message: `仅支持切换至预设测试学校：${DEMO_SCHOOL_OPTIONS.join(' / ')}`,
+      });
+    }
+    db.switchDemoSchool(requested, true);
+    return buildDiscoveryPayload();
   });
 
   app.get('/api/v1/client/version', async (req) => {
@@ -1364,7 +1381,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       return reply.code(400).send({ ok: false, message: '请至少选择 1 个单元' });
     }
     if (body.units.length > 2) {
-      return reply.code(400).send({ ok: false, message: '一节课最多编排 2 个单元（TE-08）' });
+      return reply.code(400).send({ ok: false, message: '一节课最多编排 2 个单元' });
     }
     const authPacks = db.getAuthorizedPackIds();
     for (const u of body.units) {
@@ -1563,7 +1580,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         break;
       case 'clear_all': {
         if (!body.confirmed) {
-          return reply.code(400).send({ ok: false, message: '全班清空需要二次确认（TE-12）' });
+          return reply.code(400).send({ ok: false, message: '全班清空需要二次确认' });
         }
         // TE-12：清空前自动保存一份作品快照
         const ctx = buildUnitContextForSession(ses);
@@ -1959,7 +1976,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     };
   });
 
-  // 下载内置示例签名文件（方便演示/验收离线导入）
+  // 下载内置示例签名文件（方便测试/验收离线导入）
   app.get('/api/v1/admin/samples/:filename', { preHandler: requireRole(['admin']) }, async (req, reply) => {
     const { filename } = req.params as { filename: string };
     const safe = path.basename(filename);
@@ -2098,7 +2115,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       kind: 'course_pack',
       manifest: m,
       authorized: isAuthorized,
-      note: isAuthorized ? '课程包已开通，教师端立即可选用。' : '包文件已导入，但当前授权文件未开通此包，仍显示为“可另购”（CL-04）。',
+      note: isAuthorized ? '课程包已开通，教师端立即可选用。' : '课程包文件已导入，但当前学校授权尚未开通此包，导入对应授权后即可解锁使用。',
     };
   });
 

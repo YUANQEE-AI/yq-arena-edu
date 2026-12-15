@@ -12,7 +12,7 @@ YQ Arena OS 教育版 · 离线自然人声语音包构建脚本（NF-06 / ST-03
 
 合规说明（NF-09）：
   - 本脚本仅在开发/构建期运行，不引入任何 GPL/AGPL 运行时依赖到 package.json。
-  - `--engine edge` 生成的神经网络语音仅用于内部原型演示与体验验收；
+  - `--engine edge` 生成的神经网络语音仅用于内部原型测试与体验验收；
     正式进校商用交付时，请替换为：
       1) 商用授权语音服务（Azure AI Speech / 阿里云 / 科大讯飞）或
       2) 开源 Apache-2.0 本地模型（Sherpa-ONNX + Kokoro-82M-v1.1-zh）或
@@ -120,7 +120,7 @@ for (const bundle of ALL_UNITS) {
   items.push(`目标：${goal}`);
   steps.forEach((s, i) => items.push(`第${i + 1}步，${s}`));
   items.push(`安全规则：${u.meta.safety}`);
-  // 默认演示单元 BASE-XQ-03 额外录一整段无拼接版本，保证全篇点读最佳气口
+  // 默认测试单元 BASE-XQ-03 额外录一整段无拼接版本，保证全篇点读最佳气口
   if (u.unit_id === 'BASE-XQ-03') {
     items.push(
       `任务：${u.title}。目标：${goal}。步骤：${steps.map((s, i) => `第${i + 1}步，${s}`).join('。')}。安全规则：${u.meta.safety}。`

@@ -62,30 +62,23 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
     (inputConfig?.mustMatch !== undefined && compareVal !== inputConfig.mustMatch) ||
     (inputConfig?.minLength !== undefined && compareVal.length < inputConfig.minLength);
 
-  const btnCls =
-    tone === 'danger'
-      ? 'bg-[#B91C1C] hover:bg-[#991B1B] text-white'
-      : tone === 'warn'
-        ? 'bg-[#E65A1C] hover:bg-[#C2450E] text-white'
-        : 'bg-[#0E3386] hover:bg-[#0A2666] text-white';
-
   const iconWrap =
     tone === 'danger'
       ? 'bg-[#FEECEB] text-[#B91C1C]'
       : tone === 'warn'
-        ? 'bg-[#FDF0E9] text-[#C2450E]'
-        : 'bg-[#EAF0FB] text-[#0E3386]';
+        ? 'bg-[#FFF3EC] text-[#9A3412]'
+        : 'bg-[#EAEFFA] text-[#0E3386]';
 
   return (
     <div
-      className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#1B222A]/45 p-4 backdrop-blur-xs"
+      className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs"
       onClick={() => !busy && onCancel()}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="yq-scale-in w-full max-w-md rounded-2xl border border-[#DCD9CF] bg-white p-6 shadow-2xl"
+        className="yq-scale-in w-full max-w-md rounded-2xl border border-[#E2E3DD] bg-white p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3.5">
@@ -93,14 +86,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             {tone === 'primary' ? <Info className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
           </span>
           <div className="min-w-0 flex-1">
-            <h3 className="text-lg font-black text-[#1B222A]">{title}</h3>
-            <p className="mt-1.5 text-sm leading-relaxed text-[#52606D]">{description}</p>
+            <h3 className="text-lg font-black text-[#141414]">{title}</h3>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#5B5F63]">{description}</p>
           </div>
           <button
             type="button"
             onClick={onCancel}
             disabled={busy}
-            className="rounded-lg p-1 text-[#616E7C] hover:bg-[#EFECE5] cursor-pointer"
+            className="rounded-lg p-1 text-[#616E7C] hover:bg-[#F2F3EF] cursor-pointer"
             aria-label="关闭"
           >
             <X className="h-4 w-4" />
@@ -116,7 +109,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               onChange={(e) => setVal(e.target.value)}
               placeholder={inputConfig.placeholder}
               autoFocus
-              className="mt-1.5 w-full rounded-xl border border-[#DCD9CF] bg-[#FAF9F6] px-3.5 py-2.5 text-sm font-medium outline-none focus:border-[#0E3386] focus:bg-white"
+              className="mt-1.5 w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2.5 text-sm font-medium outline-none focus:border-[#0E3386] focus:bg-white"
             />
           </div>
         )}
@@ -132,7 +125,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="rounded-xl border border-[#DCD9CF] bg-white px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFECE5] cursor-pointer"
+            className="yq-btn-secondary rounded-xl border border-[#E2E3DD] bg-white px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#F2F3EF] cursor-pointer"
           >
             {cancelLabel}
           </button>
@@ -150,7 +143,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
                 setBusy(false);
               }
             }}
-            className={`rounded-xl px-5 py-2 text-sm font-bold shadow-xs transition disabled:opacity-40 cursor-pointer ${btnCls}`}
+            className={`rounded-xl px-5 py-2 text-sm font-bold transition disabled:opacity-40 cursor-pointer ${
+              tone === 'danger' ? 'yq-btn-danger' : 'yq-btn-primary'
+            }`}
           >
             {busy ? '处理中…' : confirmLabel}
           </button>
@@ -171,10 +166,10 @@ export const ToastBanner: React.FC<{
     tone === 'ok'
       ? 'bg-[#1D5C3B] border-emerald-400/30'
       : tone === 'warn'
-        ? 'bg-[#B83E0A] border-orange-300/30'
+        ? 'bg-[#9A3412] border-orange-300/30'
         : tone === 'err'
           ? 'bg-[#991B1B] border-red-300/30'
-          : 'bg-[#252C34] border-white/15';
+          : 'bg-[#16202A] border-white/15';
   const Icon = tone === 'ok' ? CheckCircle2 : tone === 'warn' || tone === 'err' ? AlertTriangle : Info;
   const pos =
     position === 'bottom-center'

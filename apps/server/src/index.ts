@@ -55,7 +55,7 @@ console.log(`  数据目录：  ${dataDir}`);
 if (freshInstall && !cfg.setup_completed) {
   console.log(`  [首次设置模式] 一次性初始密码：${cfg.initial_admin_otp}`);
 } else {
-  console.log('  默认演示账号：教师 teacher / teacher123 | 管理员 admin / admin123');
+  console.log('  默认测试账号：教师 teacher / teacher123 | 管理员 admin / admin123');
   console.log('  默认进行中课堂班级码：2027（三年级（2）班 · 07 号座张同学/李同学）');
 }
 console.log('══════════════════════════════════════════════════════════════');

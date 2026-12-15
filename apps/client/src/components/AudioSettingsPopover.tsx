@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Music, Play, Square, Volume2, VolumeX } from 'lucide-react';
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   type AudioPrefs,
   getAudioPrefs,
   setAudioPrefs,
@@ -117,19 +124,19 @@ export const AudioSettingsPopover: React.FC = () => {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label="语音与音效设置"
-        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium ring-1 transition cursor-pointer ${
           open
-            ? 'bg-white text-[#1B222A] shadow-xs'
+            ? 'bg-[#FFF3EC] text-[#EA5B18] ring-[#F4C4AC] shadow-xs'
             : allMuted
-              ? 'bg-white/10 text-slate-300 hover:bg-white/20'
-              : 'bg-white/12 text-white hover:bg-white/22'
+              ? 'bg-[#F2F3EF] text-[#5B5F63] ring-[#E2E3DD] hover:bg-[#EAEBE5]'
+              : 'bg-[#F2F3EF] text-[#141414] ring-[#E2E3DD] hover:bg-[#EAEBE5]'
         }`}
         title="切换自然人声音色、语速与交互音效"
       >
         {allMuted ? (
           <VolumeX className="h-3.5 w-3.5 text-slate-400" />
         ) : (
-          <Volume2 className={`h-3.5 w-3.5 ${previewing ? 'animate-pulse text-[#E65A1C]' : ''}`} />
+          <Volume2 className={`h-3.5 w-3.5 ${previewing ? 'animate-pulse text-[#EA5B18]' : ''}`} />
         )}
         <span className="hidden sm:inline">{shortVoiceName}</span>
         <ChevronDown className={`h-3 w-3 opacity-75 transition-transform ${open ? 'rotate-180' : ''}`} />
@@ -139,12 +146,12 @@ export const AudioSettingsPopover: React.FC = () => {
         <div
           role="dialog"
           aria-label="语音与音效设置"
-          className="yq-scale-in absolute right-0 top-full z-50 mt-2 w-[316px] rounded-2xl border border-[#DCD9CF] bg-white p-4 text-[#1B222A] shadow-xl"
+          className="yq-scale-in absolute right-0 top-full z-50 mt-2 w-[316px] rounded-2xl border border-[#E2E3DD] bg-white p-4 text-[#141414] shadow-xl"
         >
           {/* 标题栏 */}
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#EFECE5]">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F2F3EF]">
             <div>
-              <div className="text-sm font-extrabold text-[#1B222A]">语音与音效设置</div>
+              <div className="text-sm font-extrabold text-[#141414]">语音与音效设置</div>
               <div className="text-[11px] text-[#616E7C]">低龄点读与课堂提示音</div>
             </div>
             <span className="inline-flex items-center rounded-full border border-[#B6DFC7] bg-[#E9F5EE] px-2 py-0.5 text-[10px] font-bold text-[#1D5C3B] whitespace-nowrap">
@@ -154,18 +161,18 @@ export const AudioSettingsPopover: React.FC = () => {
 
           {/* 人声来源 */}
           <div className="mt-3">
-            <div className="mb-1.5 text-[11px] font-bold text-[#52606D]">点读人声模式</div>
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F5F4F0] p-1">
+            <div className="mb-1.5 text-[11px] font-bold text-[#5B5F63]">点读人声模式</div>
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F1F2EE] p-1">
               <button
                 type="button"
                 disabled={!hasPrerecorded}
                 onClick={() => {
                   setAudioPrefs({ voiceMode: 'prerecorded' });
                 }}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-45 ${
+                className={`yq-seg yq-seg-box rounded-lg px-2.5 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-45 ${
                   prefs.voiceMode === 'prerecorded' && hasPrerecorded
-                    ? 'bg-white text-[#0E3386] shadow-xs'
-                    : 'text-[#52606D] hover:text-[#1B222A]'
+                    ? 'yq-seg-active bg-white text-[#0E3386] shadow-xs'
+                    : 'text-[#5B5F63] hover:text-[#141414]'
                 }`}
               >
                 预录自然人声
@@ -175,10 +182,10 @@ export const AudioSettingsPopover: React.FC = () => {
                 onClick={() => {
                   setAudioPrefs({ voiceMode: 'system' });
                 }}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                className={`yq-seg yq-seg-box rounded-lg px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
                   prefs.voiceMode === 'system' || !hasPrerecorded
-                    ? 'bg-white text-[#0E3386] shadow-xs'
-                    : 'text-[#52606D] hover:text-[#1B222A]'
+                    ? 'yq-seg-active bg-white text-[#0E3386] shadow-xs'
+                    : 'text-[#5B5F63] hover:text-[#141414]'
                 }`}
               >
                 本机系统语音
@@ -189,7 +196,7 @@ export const AudioSettingsPopover: React.FC = () => {
           {/* 音色选择 */}
           {prefs.voiceMode === 'prerecorded' && hasPrerecorded && manifest ? (
             <div className="mt-3">
-              <div className="mb-1.5 text-[11px] font-bold text-[#52606D]">选择离线人声音色</div>
+              <div className="mb-1.5 text-[11px] font-bold text-[#5B5F63]">选择离线人声音色</div>
               <div className="space-y-1.5">
                 {manifest.voices.map((v) => {
                   const selected = (activePrerecorded?.id ?? '') === v.id;
@@ -198,8 +205,8 @@ export const AudioSettingsPopover: React.FC = () => {
                       key={v.id}
                       className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition ${
                         selected
-                          ? 'border-[#0E3386] bg-[#EAF0FB]/70'
-                          : 'border-[#E5E2D9] bg-[#FAF9F6] hover:border-[#C5D6F5]'
+                          ? 'border-[#0E3386] bg-[#EAEFFA]/70'
+                          : 'border-[#E5E2D9] bg-[#FBFAF7] hover:border-[#C5D6F5]'
                       }`}
                     >
                       <button
@@ -219,7 +226,7 @@ export const AudioSettingsPopover: React.FC = () => {
                           {selected && <Check className="h-2.5 w-2.5" />}
                         </span>
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-bold text-[#1B222A]">{v.label}</div>
+                          <div className="truncate text-xs font-bold text-[#141414]">{v.label}</div>
                           {v.description && (
                             <div className="truncate text-[10px] text-[#616E7C]">{v.description}</div>
                           )}
@@ -231,7 +238,7 @@ export const AudioSettingsPopover: React.FC = () => {
                           setAudioPrefs({ voiceMode: 'prerecorded', prerecordedVoiceId: v.id });
                           handlePreviewVoice({ forceMode: 'prerecorded', voiceId: v.id });
                         }}
-                        className="shrink-0 rounded-lg border border-[#DCD9CF] bg-white px-2 py-1 text-[11px] font-semibold text-[#0E3386] hover:bg-[#EAF0FB] cursor-pointer"
+                        className="yq-btn-secondary yq-btn-sm shrink-0 rounded-lg border border-[#E2E3DD] bg-white px-2 py-1 text-[11px] font-semibold text-[#0E3386] hover:bg-[#EAEFFA] cursor-pointer"
                         title={`试听${v.label}`}
                       >
                         试听
@@ -243,25 +250,28 @@ export const AudioSettingsPopover: React.FC = () => {
             </div>
           ) : (
             <div className="mt-3">
-              <div className="mb-1.5 text-[11px] font-bold text-[#52606D]">本机离线中文语音</div>
+              <div className="mb-1.5 text-[11px] font-bold text-[#5B5F63]">本机离线中文语音</div>
               {sysVoices.length > 0 ? (
-                <select
+                <Select
                   value={prefs.systemVoiceUri}
-                  onChange={(e) => {
-                    const uri = e.target.value;
+                  onValueChange={(uri) => {
                     setAudioPrefs({ voiceMode: 'system', systemVoiceUri: uri });
                   }}
-                  className="w-full rounded-xl border border-[#DCD9CF] bg-[#FAF9F6] px-2.5 py-2 text-xs font-medium text-[#1B222A] focus:border-[#0E3386] focus:outline-none"
                 >
-                  <option value="">自动优选：{sysVoices[0].label}</option>
-                  {sysVoices.map((r) => (
-                    <option key={r.voice.voiceURI} value={r.voice.voiceURI}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger className="w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-2.5 py-2 text-xs font-medium text-[#141414]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="">自动优选：{sysVoices[0].label}</SelectItem>
+                    {sysVoices.map((r) => (
+                      <SelectItem key={r.voice.voiceURI} value={r.voice.voiceURI}>
+                        {r.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               ) : (
-                <div className="rounded-xl border border-[#E5E2D9] bg-[#FAF9F6] px-3 py-2 text-[11px] text-[#616E7C]">
+                <div className="rounded-xl border border-[#E5E2D9] bg-[#FBFAF7] px-3 py-2 text-[11px] text-[#616E7C]">
                   未检测到可用的本机离线中文语音，建议切换回「预录自然人声」。
                 </div>
               )}
@@ -273,7 +283,7 @@ export const AudioSettingsPopover: React.FC = () => {
 
           {/* 朗读语速 */}
           <div className="mt-3">
-            <div className="mb-1.5 text-[11px] font-bold text-[#52606D]">朗读语速（保音高不变调）</div>
+            <div className="mb-1.5 text-[11px] font-bold text-[#5B5F63]">朗读语速（保音高不变调）</div>
             <div className="grid grid-cols-3 gap-1.5">
               {RATE_OPTIONS.map((opt) => {
                 const active = Math.abs(prefs.rate - opt.value) < 0.03;
@@ -282,10 +292,10 @@ export const AudioSettingsPopover: React.FC = () => {
                     key={opt.value}
                     type="button"
                     onClick={() => setAudioPrefs({ rate: opt.value })}
-                    className={`rounded-xl border px-2 py-1.5 text-center transition cursor-pointer ${
+                    className={`yq-seg yq-seg-box rounded-xl border px-2 py-1.5 text-center transition cursor-pointer ${
                       active
-                        ? 'border-[#0E3386] bg-[#EAF0FB] text-[#0E3386]'
-                        : 'border-[#E5E2D9] bg-[#FAF9F6] text-[#52606D] hover:border-[#C5D6F5]'
+                        ? 'yq-seg-active border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
+                        : 'border-[#E5E2D9] bg-[#FBFAF7] text-[#5B5F63] hover:border-[#C5D6F5]'
                     }`}
                   >
                     <div className="text-xs font-bold">{opt.label}</div>
@@ -297,10 +307,10 @@ export const AudioSettingsPopover: React.FC = () => {
           </div>
 
           {/* 开关项 */}
-          <div className="mt-3 space-y-2 border-t border-[#EFECE5] pt-3">
+          <div className="mt-3 space-y-2 border-t border-[#F2F3EF] pt-3">
             <label className="flex items-center justify-between gap-2 cursor-pointer">
               <div>
-                <div className="text-xs font-bold text-[#1B222A]">自动语音鼓励</div>
+                <div className="text-xs font-bold text-[#141414]">自动语音鼓励</div>
                 <div className="text-[10px] text-[#616E7C]">运行完成/交作业自动开口，手动点读始终可用</div>
               </div>
               <input
@@ -312,7 +322,7 @@ export const AudioSettingsPopover: React.FC = () => {
             </label>
             <label className="flex items-center justify-between gap-2 cursor-pointer">
               <div>
-                <div className="text-xs font-bold text-[#1B222A]">温润木质交互音效</div>
+                <div className="text-xs font-bold text-[#141414]">温润木质交互音效</div>
                 <div className="text-[10px] text-[#616E7C]">积木轻扣、柔和快门与木琴提示和弦</div>
               </div>
               <input
@@ -325,13 +335,13 @@ export const AudioSettingsPopover: React.FC = () => {
           </div>
 
           {/* 试听区 */}
-          <div className="mt-3 flex items-center gap-1.5 border-t border-[#EFECE5] pt-3">
+          <div className="yq-btn-group mt-3 flex items-center gap-1.5 border-t border-[#F2F3EF] pt-3">
             <button
               type="button"
               onClick={() => handlePreviewVoice()}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer ${
+              className={`yq-btn-primary flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition cursor-pointer ${
                 previewing
-                  ? 'bg-[#E65A1C] text-white hover:bg-[#C94B14]'
+                  ? 'bg-[#EA5B18] text-white hover:bg-[#C94B14]'
                   : 'bg-[#0E3386] text-white hover:bg-[#0A2666]'
               }`}
             >
@@ -341,7 +351,7 @@ export const AudioSettingsPopover: React.FC = () => {
             <button
               type="button"
               onClick={() => playSuccessChord(true)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#DCD9CF] bg-[#FAF9F6] px-2.5 py-2 text-xs font-semibold text-[#1B222A] hover:border-[#0E3386] hover:bg-[#EAF0FB] cursor-pointer"
+              className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-2.5 py-2 text-xs font-semibold text-[#141414] hover:border-[#0E3386] hover:bg-[#EAEFFA] cursor-pointer"
               title="试听完成鼓励和弦"
             >
               <Music className="h-3.5 w-3.5 text-[#0E3386]" />
@@ -350,7 +360,7 @@ export const AudioSettingsPopover: React.FC = () => {
             <button
               type="button"
               onClick={() => playSnapSound(true)}
-              className="inline-flex items-center rounded-xl border border-[#DCD9CF] bg-[#FAF9F6] px-2.5 py-2 text-xs font-semibold text-[#1B222A] hover:border-[#0E3386] hover:bg-[#EAF0FB] cursor-pointer"
+              className="yq-btn-secondary inline-flex items-center rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-2.5 py-2 text-xs font-semibold text-[#141414] hover:border-[#0E3386] hover:bg-[#EAEFFA] cursor-pointer"
               title="试听木质积木拼合声"
             >
               积木

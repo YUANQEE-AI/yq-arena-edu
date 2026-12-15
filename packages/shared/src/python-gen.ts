@@ -247,7 +247,7 @@ export function programToPython(
 ): string {
   const lines: string[] = [
     `# YQ Arena OS · 单元 ${program.unit_id}`,
-    '# 只读对照代码（与二期实验模式接口一致）',
+    '# 根据左侧积木实时生成的 Python 对照代码',
     '',
   ];
   if (program.blocks.length === 0) {

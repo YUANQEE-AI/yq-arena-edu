@@ -273,7 +273,7 @@ export async function buildDiagnosticZip(params: {
     'seat_registry.json': toSafeJson(params.seatStatuses),
     'audit_logs_redacted.json': toSafeJson(params.auditLogs),
     'PRIVACY_STATEMENT.txt':
-      'YQ Arena OS 教育版诊断包\n本诊断包已自动脱敏，不包含学生姓名、学号、花名册与学生作品程序内容。\n依据：PRD SV-12 / NF-07 / 《个人信息保护法》。\n',
+      'YQ Arena OS 教育版排障诊断包\n本诊断包已自动隐去所有学生姓名、学号、花名册与作品程序内容，可安心用于售后排障。\n',
   };
 
   for (const [name, content] of Object.entries(files)) {

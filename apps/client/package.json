@@ -9,6 +9,7 @@
     "preview": "vite preview --port 5173"
   },
   "dependencies": {
+    "@fontsource/archivo": "^5.3.1",
     "@yq-edu/curriculum": "workspace:*",
     "@yq-edu/shared": "workspace:*",
     "@yq-edu/sim-engine": "workspace:*",

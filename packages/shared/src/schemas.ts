@@ -28,7 +28,7 @@ export const SceneAnchorSchema = z.object({
   meterNormal: z.boolean().optional(),
   objectLabel: z.string().optional(),
   size: z.tuple([z.number(), z.number(), z.number()]).optional(),
-  /** 动态障碍物（例如快递员经过后离开），用于演示停下等待继续走 */
+  /** 动态障碍物（例如快递员经过后离开），用于测试停下等待继续走 */
   moving: z
     .object({
       axis: z.enum(['x', 'z']),

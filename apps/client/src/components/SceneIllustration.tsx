@@ -66,7 +66,7 @@ export const SceneIllustration: React.FC<{
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
-      className={`w-full h-full rounded-lg border border-[#DCD9CF] ${locked ? 'grayscale opacity-70' : ''} ${className}`}
+      className={`w-full h-full rounded-lg border border-[#E2E3DD] ${locked ? 'grayscale opacity-70' : ''} ${className}`}
       role="img"
       aria-label={`${theme.badge}任务示意图`}
     >
@@ -93,8 +93,8 @@ export const SceneIllustration: React.FC<{
           <g clipPath={`url(#${clipId})`}>
             <circle cx={sx(0)} cy={sy(0)} r={96} fill="#0E3386" fillOpacity="0.04" stroke="#0E3386" strokeOpacity="0.32" strokeWidth="1.8" strokeDasharray="6 4" />
           </g>
-          <circle cx={sx(0)} cy={sy(0)} r={12} fill="#252C34" />
-          <circle cx={sx(0)} cy={sy(0)} r={5.5} fill="#E65A1C" />
+          <circle cx={sx(0)} cy={sy(0)} r={12} fill="#16202A" />
+          <circle cx={sx(0)} cy={sy(0)} r={5.5} fill="#EA5B18" />
         </>
       ) : (
         <>
@@ -140,7 +140,7 @@ export const SceneIllustration: React.FC<{
           return (
             <g key={a.id}>
               <rect x={px - 14} y={py - 11} width="28" height="22" rx="4" fill="#C28B55" stroke="#8C5A2B" strokeWidth="1.5" />
-              <line x1={px - 14} y1={py} x2={px + 14} y2={py} stroke="#E65A1C" strokeWidth="2.5" />
+              <line x1={px - 14} y1={py} x2={px + 14} y2={py} stroke="#EA5B18" strokeWidth="2.5" />
               <text x={px} y={py + 21} fontSize="10" fontWeight="700" fill="#9A3412" textAnchor="middle">
                 {a.label}
               </text>
@@ -153,7 +153,7 @@ export const SceneIllustration: React.FC<{
             : a.color
               ? (COLOR_MAP[a.color] ?? '#2E7D52')
               : a.type === 'unload'
-                ? '#E65A1C'
+                ? '#EA5B18'
                 : '#FFFFFF';
         return (
           <g key={a.id}>
@@ -163,7 +163,7 @@ export const SceneIllustration: React.FC<{
               y={py - 11}
               fontSize="10"
               fontWeight="700"
-              fill="#1B222A"
+              fill="#141414"
               textAnchor="middle"
             >
               {a.label.length > 6 ? a.label.slice(0, 6) : a.label}
@@ -173,7 +173,7 @@ export const SceneIllustration: React.FC<{
       })}
 
       {/* 角落机型与场景角标（置于底部右下角，避免遮挡上方点位文字） */}
-      <rect x={W - 88} y={H - 26} width="80" height="20" rx="6" fill="#252C34" fillOpacity="0.86" />
+      <rect x={W - 88} y={H - 26} width="80" height="20" rx="6" fill="#16202A" fillOpacity="0.86" />
       <text x={W - 48} y={H - 13} fontSize="10" fontWeight="600" fill="#FFFFFF" textAnchor="middle">
         {botLabel}
       </text>

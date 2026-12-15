@@ -57,7 +57,7 @@ const args = parseArgs(rest);
 if (cmd === 'issue') {
   const { priv } = ensureKeys();
   const serial = args.serial ?? 'YQSRV-24A7-0091';
-  const school = args.school ?? '香洲实验小学';
+  const school = args.school ?? '香洲区暨大未来小学';
   const venue = args.venue ?? '信息科技教室 1';
   const seats = Number(args.seats ?? 20);
   const teachers = Number(args.teachers ?? 1);
@@ -124,7 +124,7 @@ if (cmd === 'issue') {
   fs.mkdirSync(sampleOut, { recursive: true });
   const payload: LicensePayload = {
     license_id: 'YQEDU-2027-000888',
-    school_name: '香洲实验小学',
+    school_name: '香洲区暨大未来小学',
     venue_name: '信息科技教室 1',
     server_serial: 'YQSRV-24A7-0091',
     tier: 'maker_classroom',
