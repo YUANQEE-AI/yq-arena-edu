@@ -3,6 +3,8 @@ import { LandingPage } from './pages/LandingPage';
 import { StudentFlow } from './pages/student/StudentFlow';
 import { TeacherPortal } from './pages/teacher/TeacherPortal';
 import { AdminPortal } from './pages/admin/AdminPortal';
+import { DesktopOnlyGate } from './components/DesktopOnlyGate';
+import { checkCurrentDesktopAccess, type DesktopGuardReason } from './utils/device-guard';
 
 type AppRoute = 'landing' | 'student' | 'teacher' | 'admin' | 'wizard';
 
@@ -14,12 +16,26 @@ function readHashRoute(): AppRoute {
 
 export const App: React.FC = () => {
   const [route, setRoute] = useState<AppRoute>(readHashRoute);
+  const [desktopBlockReason, setDesktopBlockReason] = useState<DesktopGuardReason>(() =>
+    checkCurrentDesktopAccess(),
+  );
 
   useEffect(() => {
     const onHash = () => setRoute(readHashRoute());
+    const onViewportChange = () => setDesktopBlockReason(checkCurrentDesktopAccess());
     window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', onViewportChange);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('orientationchange', onViewportChange);
+    };
   }, []);
+
+  if (desktopBlockReason) {
+    return <DesktopOnlyGate reason={desktopBlockReason} />;
+  }
 
   const navigate = (next: AppRoute) => {
     setRoute(next);
