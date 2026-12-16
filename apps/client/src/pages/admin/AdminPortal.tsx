@@ -21,6 +21,7 @@ import {
   Search,
 } from 'lucide-react';
 import { AppTopBar, StatusPill } from '../../components/AppChrome';
+import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import {
   Select,
@@ -289,21 +290,21 @@ export const AdminPortal: React.FC<{
       <div className="flex min-h-screen flex-col yq-page-canvas">
         <AppTopBar roleLabel="管理员 · 首次设置向导" onGoHome={onGoHome} />
         <div className="flex flex-1 items-center justify-center px-5 py-8 sm:px-8">
-          <div className="grid w-full max-w-5xl overflow-hidden rounded-[34px] border border-[#E2E3DD] bg-white yq-auth-shell md:min-h-[560px] md:grid-cols-[0.92fr_1.15fr]">
+          <div className="grid w-full max-w-5xl overflow-hidden rounded-[34px] border border-[#E2E8F0] bg-white yq-auth-shell md:min-h-[560px] md:grid-cols-[0.92fr_1.15fr]">
             {/* 左：品牌语境区（与登录页同源天光 + 网格大气层） */}
-            <div className="yq-login-vista relative hidden flex-col overflow-hidden p-10 md:flex md:border-r md:border-[#E2E3DD]/50 lg:p-12">
+            <div className="yq-login-vista relative hidden flex-col overflow-hidden p-10 md:flex md:border-r md:border-[#E2E8F0]/50 lg:p-12">
               <img
                 src={`${import.meta.env.BASE_URL}logo.png`}
                 alt="元企科技"
                 className="relative z-10 h-8 w-fit object-contain"
               />
               <div className="relative z-10 my-auto py-8">
-                <h1 className="text-[32px] font-black leading-[1.18] tracking-tight text-[#141414] lg:text-[36px]">
+                <h1 className="text-[32px] font-black leading-[1.18] tracking-tight text-[#0F172A] lg:text-[36px]">
                   校内服务器
                   <br />
                   首次设置向导
                 </h1>
-                <p className="mt-3.5 max-w-[34ch] text-[13px] leading-relaxed text-[#5B5F63]">
+                <p className="mt-3.5 max-w-[34ch] text-[13px] leading-relaxed text-[#475569]">
                   新机通电接网后，请输入随箱初始密码（或当前管理员密码），填好学校场地信息并导入授权文件，三分钟即可开机上课。
                 </p>
               </div>
@@ -313,37 +314,37 @@ export const AdminPortal: React.FC<{
             <div className="flex flex-col justify-center p-7 sm:p-10">
               <div className="mb-5 md:hidden">
                 <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-7 object-contain" />
-                <h1 className="mt-3 text-2xl font-black text-[#141414]">校内服务器首次设置向导</h1>
-                <p className="mt-1 text-sm text-[#5B5F63]">
+                <h1 className="mt-3 text-2xl font-black text-[#0F172A]">校内服务器首次设置向导</h1>
+                <p className="mt-1 text-sm text-[#475569]">
                   请输入随箱初始密码，设置学校场地信息并导入授权文件。
                 </p>
               </div>
               <div className="space-y-3 text-sm">
                 <div>
                   <label className="font-bold text-[#334155]">初始密码（或当前管理员密码）</label>
-                  <input value={wizOtp} onChange={(e) => setWizOtp(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <input value={wizOtp} onChange={(e) => setWizOtp(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
                 <div>
                   <label className="font-bold text-[#334155]">设置新管理员密码（至少 6 位）</label>
-                  <input type="password" value={wizNewPass} onChange={(e) => setWizNewPass(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <input type="password" value={wizNewPass} onChange={(e) => setWizNewPass(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="font-bold text-[#334155]">学校名称</label>
-                    <input value={wizSchool} onChange={(e) => setWizSchool(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                    <input value={wizSchool} onChange={(e) => setWizSchool(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
                   </div>
                   <div>
                     <label className="font-bold text-[#334155]">教学场地</label>
-                    <input value={wizVenue} onChange={(e) => setWizVenue(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                    <input value={wizVenue} onChange={(e) => setWizVenue(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
                   </div>
                 </div>
                 <div>
                   <label className="font-bold text-[#334155]">局域网访问地址</label>
-                  <input value={wizNet} onChange={(e) => setWizNet(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <input value={wizNet} onChange={(e) => setWizNet(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
                 <div>
                   <label className="font-bold text-[#334155]">离线授权内容（可选，也可进入后台后直接上传文件）</label>
-                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="可粘贴授权文件内容，或留空稍后导入" className="mt-1 w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="可粘贴授权文件内容，或留空稍后导入" className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
                 {banner && (
                   <div className={`rounded-xl px-3.5 py-2 text-xs font-bold ${banner.tone === 'err' ? 'bg-[#FEECEB] text-[#B91C1C]' : 'bg-[#E9F5EE] text-[#1D5C3B]'}`}>
@@ -394,58 +395,31 @@ export const AdminPortal: React.FC<{
   // 管理员登录页
   if (!authed) {
     return (
-      <div className="flex min-h-screen flex-col yq-page-canvas">
-        <AppTopBar roleLabel="管理员 · 登录" onGoHome={onGoHome} />
-        <div className="flex flex-1 items-center justify-center px-5 py-8 sm:px-8">
-          <div className="grid w-full max-w-5xl overflow-hidden rounded-[34px] border border-[#E2E3DD] bg-white yq-auth-shell md:min-h-[540px] md:grid-cols-[1.06fr_1fr]">
-            {/* 左：品牌语境区（沿用首页天光 + 光斑大气层） */}
-            <div className="yq-login-vista relative hidden flex-col overflow-hidden p-10 md:flex md:border-r md:border-[#E2E3DD]/50 lg:p-12">
-              <img
-                src={`${import.meta.env.BASE_URL}logo.png`}
-                alt="元企科技"
-                className="relative z-10 h-8 w-fit object-contain"
-              />
-              <div className="relative z-10 my-auto py-8">
-                <h1 className="text-[34px] font-black leading-[1.15] tracking-tight text-[#141414] lg:text-[38px]">
-                  实验室管理员登录
-                </h1>
-                <p className="mt-3.5 max-w-[36ch] text-[13px] leading-relaxed text-[#5B5F63]">
-                  测试账号：
-                  <code className="rounded-md bg-white/75 px-1.5 py-0.5 font-semibold text-[#141414] ring-1 ring-[#141414]/8">
-                    admin / admin123
-                  </code>
-                  （管理台专注设备与运维，不查看学生作品内容）
-                </p>
-              </div>
-            </div>
-
-            {/* 右：表单区 */}
-            <form onSubmit={(e) => void handleLogin(e)} className="flex flex-col justify-center p-8 sm:p-10">
-            <div className="mb-6 md:hidden">
-              <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-7 object-contain" />
-              <h1 className="mt-3 text-[26px] font-black tracking-tight text-[#141414]">实验室管理员登录</h1>
-              <p className="mt-1.5 text-sm leading-relaxed text-[#5B5F63]">
-                测试账号：<code className="rounded bg-[#F2F3EF] px-1.5 py-0.5">admin / admin123</code>（管理台专注设备与运维，不查看学生作品内容）
-              </p>
-            </div>
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-bold text-[#334155]">管理员账号</label>
-                <input value={username} onChange={(e) => setUsername(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E3DD] px-3.5 py-2.5 text-sm" required />
-              </div>
-              <div>
-                <label className="block text-sm font-bold text-[#334155]">登录密码</label>
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E3DD] px-3.5 py-2.5 text-sm" required />
-              </div>
-              {loginErr && <div className="rounded-xl bg-[#FEECEB] px-3.5 py-2 text-sm font-semibold text-[#B91C1C]">{loginErr}</div>}
-              <button type="submit" className="w-full yq-btn-primary py-3 text-base font-bold cursor-pointer">
-                登录管理台
-              </button>
-            </div>
-            </form>
-          </div>
-        </div>
-      </div>
+      <AuthLoginPage
+        variant="admin"
+        topBarRoleLabel="管理员 · 登录"
+        onGoHome={onGoHome}
+        roleTitle="实验室 · 管理台"
+        roleMeta="授权 · 机位 · 备份恢复"
+        formTitle="管理员登录"
+        formHint="仅用于设备与授权运维"
+        usernameLabel="账号"
+        usernamePlaceholder="请输入管理员账号"
+        username={username}
+        onUsernameChange={setUsername}
+        password={password}
+        onPasswordChange={setPassword}
+        submitLabel="登录管理台"
+        errorMsg={loginErr}
+        onSubmit={(e) => void handleLogin(e)}
+        demoUser="admin"
+        demoPass="admin123"
+        onFillDemo={() => {
+          setUsername('admin');
+          setPassword('admin123');
+          setLoginErr(null);
+        }}
+      />
     );
   }
 
@@ -474,7 +448,7 @@ export const AdminPortal: React.FC<{
               setAuthToken('admin', null);
               setAuthed(false);
             }}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#F2F3EF] px-2.5 py-1 text-xs font-semibold text-[#5B5F63] ring-1 ring-[#E2E3DD] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
           >
             <LogOut className="h-3.5 w-3.5" />
             退出
@@ -507,7 +481,7 @@ export const AdminPortal: React.FC<{
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* 左侧竖排导航（精确对应线框图 W12） */}
-        <aside className="flex w-[206px] shrink-0 flex-col gap-1 border-r border-[#E2E3DD]/60 bg-white/55 p-2.5 backdrop-blur-xl">
+        <aside className="flex w-[206px] shrink-0 flex-col gap-1 border-r border-[#E2E8F0]/60 bg-white/55 p-2.5 backdrop-blur-xl">
           {navItems.map(({ id, label, Icon }) => (
             <button
               key={id}
@@ -516,15 +490,15 @@ export const AdminPortal: React.FC<{
               className={`yq-nav-item flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-[15px] font-bold cursor-pointer ${
                 tab === id
                   ? 'yq-nav-item-active'
-                  : 'text-[#5B5F63] hover:bg-white/70 hover:text-[#141414]'
+                  : 'text-[#475569] hover:bg-white/70 hover:text-[#0F172A]'
               }`}
             >
               <Icon className="h-4 w-4 shrink-0" />
               <span className="truncate">{label}</span>
             </button>
           ))}
-          <div className="mt-auto rounded-xl border border-[#E2E3DD] bg-white/75 p-2.5 text-[11px] text-[#5B5F63]">
-            <div className="flex items-center gap-1 font-bold text-[#141414]">
+          <div className="mt-auto rounded-xl border border-[#E2E8F0] bg-white/75 p-2.5 text-[11px] text-[#475569]">
+            <div className="flex items-center gap-1 font-bold text-[#0F172A]">
               <Lock className="h-3 w-3 text-[#0E3386]" />
               最小权限隔离
             </div>
@@ -555,7 +529,7 @@ export const AdminPortal: React.FC<{
             <div className="grid gap-6 lg:grid-cols-12">
               <div className="space-y-5 lg:col-span-8">
                 <div className="flex items-center justify-between">
-                  <h1 className="text-2xl font-black text-[#141414]">授权</h1>
+                  <h1 className="text-2xl font-black text-[#0F172A]">授权</h1>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -564,14 +538,14 @@ export const AdminPortal: React.FC<{
                         if (status?.venue_name) setWizVenue(status.venue_name);
                         setWizardMode(true);
                       }}
-                      className="yq-btn-tertiary yq-btn-sm rounded-xl border border-[#E2E3DD] px-3 py-1.5 text-xs font-semibold hover:bg-[#F2F3EF] cursor-pointer"
+                      className="yq-btn-tertiary yq-btn-sm rounded-xl border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold hover:bg-[#EFF3F8] cursor-pointer"
                     >
                       重开首次设置向导
                     </button>
                     <button
                       type="button"
                       onClick={() => void refreshAll()}
-                      className="yq-btn-tertiary yq-btn-sm inline-flex items-center gap-1 rounded-xl border border-[#E2E3DD] px-3 py-1.5 text-xs font-semibold hover:bg-[#F2F3EF] cursor-pointer"
+                      className="yq-btn-tertiary yq-btn-sm inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold hover:bg-[#EFF3F8] cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       刷新
@@ -580,9 +554,9 @@ export const AdminPortal: React.FC<{
                 </div>
 
                 {/* 授权详情双列表格（完全对齐线框图 W12 的 9 行字段） */}
-                <div className="overflow-hidden rounded-2xl border border-[#E2E3DD]">
+                <div className="overflow-hidden rounded-2xl border border-[#E2E8F0]">
                   <table className="w-full text-left text-sm">
-                    <tbody className="divide-y divide-[#F0F1EC]">
+                    <tbody className="divide-y divide-[#EFF3F8]">
                       {[
                         ['授权编号', lic?.license_id ?? '未导入（请先导入授权文件）'],
                         ['学校与教学场地', `${lic?.school_name ?? status.school_name} · ${lic?.venue_name ?? status.venue_name}`],
@@ -590,19 +564,19 @@ export const AdminPortal: React.FC<{
                         ['档位与开放模式', lic ? `${lic.tier_label} · 引导模式` : '—'],
                       ].map(([k, v]) => (
                         <tr key={k}>
-                          <td className="w-44 bg-[#FBFAF7] px-5 py-3.5 font-bold text-[#334155]">{k}</td>
-                          <td className="px-5 py-3.5 font-medium text-[#141414]">{v}</td>
+                          <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">{k}</td>
+                          <td className="px-5 py-3.5 font-medium text-[#0F172A]">{v}</td>
                         </tr>
                       ))}
                       <tr>
-                        <td className="w-44 bg-[#FBFAF7] px-5 py-3.5 font-bold text-[#334155]">学生席位</td>
+                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">学生席位</td>
                         <td className="px-5 py-3.5">
                           {lic ? (
                             <div className="flex items-center gap-3">
-                              <span className="font-semibold text-[#141414]">
+                              <span className="font-semibold text-[#0F172A]">
                                 {lic.student_seats} 个（当前在线 {status.online_seats}）
                               </span>
-                              <div className="h-2 w-28 overflow-hidden rounded-full bg-[#F2F3EF]">
+                              <div className="h-2 w-28 overflow-hidden rounded-full bg-[#EFF3F8]">
                                 <div
                                   className="h-full rounded-full bg-[#0E3386] transition-[width]"
                                   style={{ width: `${Math.min(100, (status.online_seats / Math.max(1, lic.student_seats)) * 100)}%` }}
@@ -613,14 +587,14 @@ export const AdminPortal: React.FC<{
                         </td>
                       </tr>
                       <tr>
-                        <td className="w-44 bg-[#FBFAF7] px-5 py-3.5 font-bold text-[#334155]">教师账号</td>
+                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">教师账号</td>
                         <td className="px-5 py-3.5">
                           {lic ? (
                             <div className="flex items-center gap-3">
-                              <span className="font-semibold text-[#141414]">
+                              <span className="font-semibold text-[#0F172A]">
                                 {lic.teacher_accounts} 个（已启用 {status.active_teacher_accounts}）
                               </span>
-                              <div className="h-2 w-28 overflow-hidden rounded-full bg-[#F2F3EF]">
+                              <div className="h-2 w-28 overflow-hidden rounded-full bg-[#EFF3F8]">
                                 <div
                                   className={`h-full rounded-full transition-[width] ${status.active_teacher_accounts >= lic.teacher_accounts ? 'bg-[#EA5B18]' : 'bg-[#236B46]'}`}
                                   style={{ width: `${Math.min(100, (status.active_teacher_accounts / Math.max(1, lic.teacher_accounts)) * 100)}%` }}
@@ -646,8 +620,8 @@ export const AdminPortal: React.FC<{
                         ['课程库与软件版本', `${status.curriculum_version_label} · 软件 v${status.server_version}（运行环境 ${status.runtime_version}）`],
                       ].map(([k, v]) => (
                         <tr key={k}>
-                          <td className="w-44 bg-[#FBFAF7] px-5 py-3.5 font-bold text-[#334155]">{k}</td>
-                          <td className="px-5 py-3.5 font-medium text-[#141414]">{v}</td>
+                          <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">{k}</td>
+                          <td className="px-5 py-3.5 font-medium text-[#0F172A]">{v}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -678,7 +652,7 @@ export const AdminPortal: React.FC<{
                   <summary className="cursor-pointer select-none text-sm font-bold text-[#334155] hover:text-[#0E3386]">
                     离线授权与升级体验包（测试环境快捷体验）
                   </summary>
-                  <p className="mt-1.5 text-xs text-[#5B5F63]">
+                  <p className="mt-1.5 text-xs text-[#475569]">
                     点击下方任意体验包，即可快速体验席位扩容、课程包解锁、版本升级与异常安全拦截效果，或下载离线文件自行导入：
                   </p>
                   <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -696,7 +670,7 @@ export const AdminPortal: React.FC<{
                         <button
                           type="button"
                           onClick={() => void (it.kind === 'lic' ? handleImportLicense(it.file) : handleImportPackOrUpdate(it.file))}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left font-bold text-[#141414] hover:text-[#0E3386] cursor-pointer"
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left font-bold text-[#0F172A] hover:text-[#0E3386] cursor-pointer"
                         >
                           <StatusPill tone={it.tone} className="shrink-0 text-[10px] px-1.5 py-0">
                             {it.tag}
@@ -705,7 +679,7 @@ export const AdminPortal: React.FC<{
                         </button>
                         <a
                           href={buildDownloadUrl(`/api/v1/admin/samples/${it.file}`, 'admin')}
-                          className="yq-btn-tertiary yq-btn-sm shrink-0 text-[#5B5F63] hover:text-[#0E3386]"
+                          className="yq-btn-tertiary yq-btn-sm shrink-0 text-[#475569] hover:text-[#0E3386]"
                           title="下载离线体验文件"
                         >
                           <Download className="h-3.5 w-3.5" />
@@ -719,8 +693,8 @@ export const AdminPortal: React.FC<{
               {/* 右侧三张快捷操作卡 */}
               <div className="space-y-4 lg:col-span-4">
                 <div className="yq-panel p-5">
-                  <div className="text-base font-black text-[#141414]">备份</div>
-                  <div className="mt-2 text-sm text-[#5B5F63]">
+                  <div className="text-base font-black text-[#0F172A]">备份</div>
+                  <div className="mt-2 text-sm text-[#475569]">
                     最近备份：{status.last_backup_at ? status.last_backup_at.replace('T', ' ').slice(0, 16) : '尚未备份'}
                   </div>
                   <div className="mt-1 text-sm text-[#1D5C3B] font-semibold">
@@ -747,8 +721,8 @@ export const AdminPortal: React.FC<{
                 </div>
 
                 <div className="yq-panel p-5">
-                  <div className="text-base font-black text-[#141414]">诊断</div>
-                  <div className="mt-2 text-sm text-[#5B5F63]">自动隐藏学生姓名、学号与作品内容，放心发送给售后排障</div>
+                  <div className="text-base font-black text-[#0F172A]">诊断</div>
+                  <div className="mt-2 text-sm text-[#475569]">自动隐藏学生姓名、学号与作品内容，放心发送给售后排障</div>
                   <a
                     href={buildDownloadUrl('/api/v1/admin/diagnostics', 'admin')}
                     className="yq-btn-secondary mt-4 flex w-full py-2.5 text-sm font-bold"
@@ -759,12 +733,12 @@ export const AdminPortal: React.FC<{
 
                 <div className="yq-panel p-5">
                   <div className="flex items-center justify-between">
-                    <span className="text-base font-black text-[#141414]">远程协助</span>
+                    <span className="text-base font-black text-[#0F172A]">远程协助</span>
                     <StatusPill tone={status.remote_support.enabled ? 'orange' : 'neutral'}>
                       {status.remote_support.enabled ? '已临时开启' : '未开启'}
                     </StatusPill>
                   </div>
-                  <div className="mt-2 text-xs text-[#5B5F63]">
+                  <div className="mt-2 text-xs text-[#475569]">
                     {status.remote_support.enabled
                       ? `有效期至 ${status.remote_support.expires_at?.replace('T', ' ').slice(0, 16)}`
                       : '默认关闭，仅在需要协助排障时经学校授权临时开启，并全程留痕。'}
@@ -794,7 +768,7 @@ export const AdminPortal: React.FC<{
                   已启用 {teachers.filter((t) => t.active).length} / 授权上限 {maxTeachers}
                 </StatusPill>
               </div>
-              <div className="grid gap-2 rounded-2xl border border-[#E2E3DD] bg-[#FBFAF7] p-4 sm:grid-cols-4">
+              <div className="grid gap-2 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 sm:grid-cols-4">
                 <input value={newTUser} onChange={(e) => setNewTUser(e.target.value)} placeholder="登录账号" className="yq-panel px-3 py-2 text-sm" />
                 <input value={newTName} onChange={(e) => setNewTName(e.target.value)} placeholder="教师姓名" className="yq-panel px-3 py-2 text-sm" />
                 <input type="password" value={newTPass} onChange={(e) => setNewTPass(e.target.value)} placeholder="初始密码(≥6位)" className="yq-panel px-3 py-2 text-sm" />
@@ -820,9 +794,9 @@ export const AdminPortal: React.FC<{
                   创建教师账号
                 </button>
               </div>
-              <div className="overflow-hidden rounded-2xl border border-[#E2E3DD]">
+              <div className="overflow-hidden rounded-2xl border border-[#E2E8F0]">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[#F2F3EF]">
+                  <thead className="bg-[#EFF3F8]">
                     <tr>
                       <th className="px-4 py-2.5">账号</th>
                       <th className="px-4 py-2.5">姓名</th>
@@ -830,7 +804,7 @@ export const AdminPortal: React.FC<{
                       <th className="px-4 py-2.5 text-right">操作</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#F0F1EC]">
+                  <tbody className="divide-y divide-[#EFF3F8]">
                     {teachers.map((t) => (
                       <tr key={t.uid}>
                         <td className="px-4 py-3 font-mono">{t.username}</td>
@@ -886,7 +860,7 @@ export const AdminPortal: React.FC<{
                                 },
                               })
                             }
-                            className="yq-btn-tertiary yq-btn-sm text-xs font-semibold text-[#5B5F63] hover:underline cursor-pointer"
+                            className="yq-btn-tertiary yq-btn-sm text-xs font-semibold text-[#475569] hover:underline cursor-pointer"
                           >
                             重置密码
                           </button>
@@ -905,7 +879,7 @@ export const AdminPortal: React.FC<{
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h1 className="text-2xl font-black">机房机位登记</h1>
-                  <p className="text-sm text-[#5B5F63]">装有还原卡的学生电脑重启后，仍能自动识别原座位号，无需重新绑定。</p>
+                  <p className="text-sm text-[#475569]">装有还原卡的学生电脑重启后，仍能自动识别原座位号，无需重新绑定。</p>
                 </div>
                 <a
                   href={buildDownloadUrl('/api/v1/admin/seats/export', 'admin')}
@@ -917,10 +891,10 @@ export const AdminPortal: React.FC<{
               </div>
 
               {/* 机房批量安装命令条 */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-4 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5 text-xs">
                 <div>
-                  <span className="font-bold text-[#141414]">机房批量安装命令（将资源缓存置于还原区外，重启免重下）：</span>
-                  <code className="ml-1 rounded bg-[#F2F3EF] px-2 py-0.5 font-mono">
+                  <span className="font-bold text-[#0F172A]">机房批量安装命令（将资源缓存置于还原区外，重启免重下）：</span>
+                  <code className="ml-1 rounded bg-[#EFF3F8] px-2 py-0.5 font-mono">
                     YQ-Arena-OS-Edu-Setup-{status?.client_version ?? '1.0.3'}-x64.exe /S /CACHE_DIR=D:\YQArenaCache
                   </code>
                 </div>
@@ -960,7 +934,7 @@ export const AdminPortal: React.FC<{
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-2 rounded-2xl border border-[#E2E3DD] bg-[#FBFAF7] p-3">
+              <div className="flex flex-wrap gap-2 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <input value={editSeatNo} onChange={(e) => setEditSeatNo(e.target.value)} placeholder="座位号 (1-40)" className="w-32 yq-panel px-3 py-1.5 text-sm" />
                 <input value={editSeatMac} onChange={(e) => setEditSeatMac(e.target.value)} placeholder="MAC 地址 (如 00:1A:2B:07:01:15)" className="w-64 yq-panel px-3 py-1.5 font-mono text-sm" />
                 <button
@@ -996,9 +970,9 @@ export const AdminPortal: React.FC<{
                 </button>
               </div>
 
-              <div className="overflow-hidden rounded-2xl border border-[#E2E3DD]">
+              <div className="overflow-hidden rounded-2xl border border-[#E2E8F0]">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[#F2F3EF]">
+                  <thead className="bg-[#EFF3F8]">
                     <tr>
                       <th className="px-4 py-2.5">座位号</th>
                       <th className="px-4 py-2.5">电脑网卡编号 (MAC)</th>
@@ -1006,7 +980,7 @@ export const AdminPortal: React.FC<{
                       <th className="px-4 py-2.5">客户端版本</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#F0F1EC]">
+                  <tbody className="divide-y divide-[#EFF3F8]">
                     {seats.map((s) => (
                       <tr key={s.seat_no} className={s.version_mismatch ? 'bg-[#FFF3EC]/60' : ''}>
                         <td className="px-4 py-2.5 font-mono font-bold">{String(s.seat_no).padStart(2, '0')} 号</td>
@@ -1042,7 +1016,7 @@ export const AdminPortal: React.FC<{
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h1 className="text-2xl font-black">课程包与离线更新</h1>
-                  <p className="text-sm text-[#5B5F63]">课程包需配合学校授权文件解锁使用，导入后立即生效，无需重装软件。</p>
+                  <p className="text-sm text-[#475569]">课程包需配合学校授权文件解锁使用，导入后立即生效，无需重装软件。</p>
                 </div>
                 <button
                   type="button"
@@ -1058,15 +1032,15 @@ export const AdminPortal: React.FC<{
                   <div key={p.pack_id} className="yq-panel flex flex-col justify-between p-5">
                     <div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs text-[#5B5F63]">{p.pack_id} · v{p.version}</span>
+                        <span className="font-mono text-xs text-[#475569]">{p.pack_id} · v{p.version}</span>
                         <StatusPill tone={p.authorized ? 'green' : p.status === 'phase2' ? 'neutral' : 'orange'}>
                           {p.authorized ? '已授权开通' : p.status === 'phase2' ? '即将推出' : '扩展选配'}
                         </StatusPill>
                       </div>
-                      <h3 className="mt-2 text-lg font-black text-[#141414]">{p.name}</h3>
-                      <p className="mt-1 text-xs leading-relaxed text-[#5B5F63]">{p.description}</p>
+                      <h3 className="mt-2 text-lg font-black text-[#0F172A]">{p.name}</h3>
+                      <p className="mt-1 text-xs leading-relaxed text-[#475569]">{p.description}</p>
                     </div>
-                    <div className="mt-4 flex items-center justify-between border-t border-[#E5E2D9] pt-3 text-xs">
+                    <div className="mt-4 flex items-center justify-between border-t border-[#E2E8F0] pt-3 text-xs">
                       <span>含 {p.unit_count} 个单元 · 包文件：{p.installed ? '已入库' : '未导入'}</span>
                       {!p.installed && p.pack_id === 'PACK-SCN-PARK-1.0' && (
                         <button type="button" onClick={() => void handleImportPackOrUpdate('pack_park_1.0.yqpack.json')} className="font-bold text-[#0E3386] hover:underline cursor-pointer">
@@ -1101,12 +1075,12 @@ export const AdminPortal: React.FC<{
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h1 className="text-2xl font-black">全校数据加密备份与恢复</h1>
-                  <p className="text-sm text-[#5B5F63]">每日自动备份至本机备份盘，滚动保留最近 30 天。换机恢复需同步提供主密钥备份与新授权文件。</p>
+                  <p className="text-sm text-[#475569]">每日自动备份至本机备份盘，滚动保留最近 30 天。换机恢复需同步提供主密钥备份与新授权文件。</p>
                 </div>
                 <div className="yq-btn-group flex gap-2">
                   <a
                     href={buildDownloadUrl('/api/v1/admin/master-key/export', 'admin')}
-                    className="yq-btn-secondary inline-flex items-center gap-1.5 yq-panel px-4 py-2 text-sm font-bold hover:bg-[#F2F3EF]"
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 yq-panel px-4 py-2 text-sm font-bold hover:bg-[#EFF3F8]"
                   >
                     <Key className="h-4 w-4 text-[#EA5B18]" />
                     导出主密钥备份
@@ -1131,7 +1105,7 @@ export const AdminPortal: React.FC<{
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#E2E3DD] bg-[#FBFAF7] p-4">
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
                 <input
                   value={restoreKeyHex}
                   onChange={(e) => setRestoreKeyHex(e.target.value)}
@@ -1190,9 +1164,9 @@ export const AdminPortal: React.FC<{
                 </button>
               </div>
 
-              <div className="overflow-hidden rounded-2xl border border-[#E2E3DD]">
+              <div className="overflow-hidden rounded-2xl border border-[#E2E8F0]">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[#F2F3EF]">
+                  <thead className="bg-[#EFF3F8]">
                     <tr>
                       <th className="px-4 py-2.5">备份文件</th>
                       <th className="px-4 py-2.5">类型</th>
@@ -1201,7 +1175,7 @@ export const AdminPortal: React.FC<{
                       <th className="px-4 py-2.5 text-right">操作</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#F0F1EC]">
+                  <tbody className="divide-y divide-[#EFF3F8]">
                     {backups.map((b) => (
                       <tr key={b.backup_id}>
                         <td className="px-4 py-2.5 font-mono text-xs">{b.filename}</td>
@@ -1211,7 +1185,7 @@ export const AdminPortal: React.FC<{
                           </StatusPill>
                         </td>
                         <td className="px-4 py-2.5 text-xs">{Math.round(b.size_bytes / 1024)} KB</td>
-                        <td className="px-4 py-2.5 text-xs text-[#5B5F63]">{b.created_at.replace('T', ' ').slice(0, 19)}</td>
+                        <td className="px-4 py-2.5 text-xs text-[#475569]">{b.created_at.replace('T', ' ').slice(0, 19)}</td>
                         <td className="px-4 py-2.5 text-right space-x-3">
                           <a
                             href={buildDownloadUrl(`/api/v1/admin/backups/${b.filename}/download`, 'admin')}
@@ -1266,9 +1240,9 @@ export const AdminPortal: React.FC<{
             <div className="space-y-5">
               <div>
                 <h1 className="text-2xl font-black">按学生清理数据</h1>
-                <p className="mt-1 text-sm text-[#5B5F63]">
+                <p className="mt-1 text-sm text-[#475569]">
                   学生转出或毕业时，按学校要求彻底删除该生的花名册信息、作品、运行记录、求助与学习档案。本机备份中的副本随 30 天保留期滚动删除。
-                  <strong className="text-[#141414]">（注意：此页不展示任何学生作品内容）</strong>
+                  <strong className="text-[#0F172A]">（注意：此页不展示任何学生作品内容）</strong>
                 </p>
               </div>
               <div className="flex gap-2">
@@ -1276,7 +1250,7 @@ export const AdminPortal: React.FC<{
                   value={studentQuery}
                   onChange={(e) => setStudentQuery(e.target.value)}
                   placeholder="按学号、姓名或班级检索…"
-                  className="flex-1 rounded-xl border border-[#E2E3DD] px-3.5 py-2 text-sm"
+                  className="flex-1 rounded-xl border border-[#E2E8F0] px-3.5 py-2 text-sm"
                 />
                 <button
                   type="button"
@@ -1286,9 +1260,9 @@ export const AdminPortal: React.FC<{
                   查询
                 </button>
               </div>
-              <div className="overflow-hidden rounded-2xl border border-[#E2E3DD]">
+              <div className="overflow-hidden rounded-2xl border border-[#E2E8F0]">
                 <table className="w-full text-left text-sm">
-                  <thead className="bg-[#F2F3EF]">
+                  <thead className="bg-[#EFF3F8]">
                     <tr>
                       <th className="px-4 py-2.5">学号</th>
                       <th className="px-4 py-2.5">姓名</th>
@@ -1296,12 +1270,12 @@ export const AdminPortal: React.FC<{
                       <th className="px-4 py-2.5 text-right">彻底删除</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#F0F1EC]">
+                  <tbody className="divide-y divide-[#EFF3F8]">
                     {studentList.map((st) => (
                       <tr key={st.student_no}>
                         <td className="px-4 py-2.5 font-mono">{st.student_no}</td>
                         <td className="px-4 py-2.5 font-bold">{st.name}</td>
-                        <td className="px-4 py-2.5 text-[#5B5F63]">{st.class_name}</td>
+                        <td className="px-4 py-2.5 text-[#475569]">{st.class_name}</td>
                         <td className="px-4 py-2.5 text-right">
                           <button
                             type="button"
@@ -1377,8 +1351,8 @@ export const AdminPortal: React.FC<{
                     ['每百节异常次数', `${metrics.crash_rate_per_100_sessions} 次`],
                   ].map(([k, v]) => (
                     <div key={k} className="yq-panel p-4">
-                      <div className="text-xs text-[#5B5F63]">{k}</div>
-                      <div className="mt-1 text-xl font-black text-[#141414]">{v}</div>
+                      <div className="text-xs text-[#475569]">{k}</div>
+                      <div className="mt-1 text-xl font-black text-[#0F172A]">{v}</div>
                     </div>
                   ))}
                 </div>
@@ -1403,7 +1377,7 @@ export const AdminPortal: React.FC<{
                       value={remotePurpose}
                       onChange={(e) => setRemotePurpose(e.target.value)}
                       placeholder="开启事由（将写入审计日志）"
-                      className="w-52 rounded-lg border border-[#E2E3DD] px-2.5 py-1.5"
+                      className="w-52 rounded-lg border border-[#E2E8F0] px-2.5 py-1.5"
                     />
                     <Select
                       value={remoteHours}
@@ -1411,7 +1385,7 @@ export const AdminPortal: React.FC<{
                     >
                       <SelectTrigger
                         aria-label="远程支持有效时长"
-                        className="rounded-lg border border-[#E2E3DD] bg-white px-2 py-1.5"
+                        className="rounded-lg border border-[#E2E8F0] bg-white px-2 py-1.5"
                       >
                         <SelectValue />
                       </SelectTrigger>
@@ -1435,7 +1409,7 @@ export const AdminPortal: React.FC<{
                   </div>
                 </div>
                 {remoteLogs.length > 0 && (
-                  <div className="mt-2 divide-y divide-[#F2F3EF] text-xs">
+                  <div className="mt-2 divide-y divide-[#EFF3F8] text-xs">
                     {remoteLogs.slice(0, 5).map((r) => (
                       <div key={r.id} className="flex justify-between py-1.5">
                         <span><strong>{r.action === 'enable' ? '开启通道' : '关闭通道'}</strong> · {r.purpose ?? '—'}</span>
@@ -1447,8 +1421,8 @@ export const AdminPortal: React.FC<{
               </div>
 
               {/* 操作审计日志（保留不少于 6 个月，参照网络安全法第 23 条） */}
-              <div className="overflow-hidden rounded-2xl border border-[#E2E3DD]">
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F2F3EF] px-4 py-2.5 text-xs font-bold text-[#334155]">
+              <div className="overflow-hidden rounded-2xl border border-[#E2E8F0]">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#EFF3F8] px-4 py-2.5 text-xs font-bold text-[#334155]">
                   <span>系统操作审计日志（自动保留不少于 6 个月）</span>
                   <div className="relative w-56">
                     <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#616E7C]" />
@@ -1456,11 +1430,11 @@ export const AdminPortal: React.FC<{
                       value={logSearch}
                       onChange={(e) => setLogSearch(e.target.value)}
                       placeholder="筛选动作或详情关键词…"
-                      className="w-full rounded-lg border border-[#E2E3DD] bg-white py-1 pr-2.5 pl-7 text-xs font-normal outline-none focus:border-[#0E3386]"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-white py-1 pr-2.5 pl-7 text-xs font-normal outline-none focus:border-[#0E3386]"
                     />
                   </div>
                 </div>
-                <div className="max-h-80 overflow-y-auto divide-y divide-[#F0F1EC] text-xs">
+                <div className="max-h-80 overflow-y-auto divide-y divide-[#EFF3F8] text-xs">
                   {auditLogs
                     .filter((l) => {
                       const q = logSearch.trim().toLowerCase();
@@ -1472,10 +1446,10 @@ export const AdminPortal: React.FC<{
                       );
                     })
                     .map((l) => (
-                      <div key={l.id} className="flex items-center justify-between gap-4 px-4 py-2 hover:bg-[#FBFAF7]">
+                      <div key={l.id} className="flex items-center justify-between gap-4 px-4 py-2 hover:bg-[#F8FAFC]">
                         <div className="min-w-0">
-                          <span className="mr-2 rounded bg-[#F2F3EF] px-1.5 py-0.5 font-mono font-bold">{l.action}</span>
-                          <span className="text-[#141414]">{l.detail}</span>
+                          <span className="mr-2 rounded bg-[#EFF3F8] px-1.5 py-0.5 font-mono font-bold">{l.action}</span>
+                          <span className="text-[#0F172A]">{l.detail}</span>
                         </div>
                         <span className="shrink-0 font-mono text-[#616E7C]">
                           {l.actor} · {l.created_at.replace('T', ' ').slice(0, 19)}

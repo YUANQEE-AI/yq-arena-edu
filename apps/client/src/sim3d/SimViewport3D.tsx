@@ -121,7 +121,7 @@ function interpolateFrame(frames: TrajectoryFrame[], t: number): TrajectoryFrame
   };
 }
 
-function makeTextSprite(text: string, bg = '#FFFFFF', fg = '#141414', border = '#0E3386', scale = 1): THREE.Sprite {
+function makeTextSprite(text: string, bg = '#FFFFFF', fg = '#0F172A', border = '#0E3386', scale = 1): THREE.Sprite {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d')!;
   const fontSize = 30;
@@ -522,7 +522,7 @@ function FallbackCanvas2D({
         ctx.fill();
         ctx.stroke();
       }
-      ctx.fillStyle = '#141414';
+      ctx.fillStyle = '#0F172A';
       ctx.font = 'bold 12px "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(a.label, px, py - 16);
@@ -904,7 +904,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           threeScene.add(cube);
           dynamicObjectMeshes.set(a.id, cube);
 
-          const lbl = makeTextSprite(a.label, '#FFFFFF', '#141414', col, 0.068);
+          const lbl = makeTextSprite(a.label, '#FFFFFF', '#0F172A', col, 0.068);
           lbl.position.set(ax, 0.075, az);
           threeScene.add(lbl);
         } else if (a.type === 'target' && isTable) {
@@ -924,7 +924,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           frame.position.set(ax, 0.009, az);
           threeScene.add(frame);
 
-          const lbl = makeTextSprite(a.label, '#FFFFFF', '#141414', col, 0.068);
+          const lbl = makeTextSprite(a.label, '#FFFFFF', '#0F172A', col, 0.068);
           lbl.position.set(ax, 0.06, az);
           threeScene.add(lbl);
         } else {
@@ -971,7 +971,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
             const lbl = makeTextSprite(
               a.label,
               a.type === 'start' ? '#0E3386' : '#FFFFFF',
-              a.type === 'start' ? '#FFFFFF' : '#141414',
+              a.type === 'start' ? '#FFFFFF' : '#0F172A',
               col,
               isTable ? 0.065 : 0.43,
             );
@@ -1375,7 +1375,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
     const progressPct = totalDurationS > 0 ? Math.min(100, (currentTime / totalDurationS) * 100) : 0;
 
     return (
-      <div className="relative h-full w-full overflow-hidden rounded-2xl border border-[#E2E3DD] bg-[#EAEBE5] shadow-[0_1px_2px_rgba(20,20,20,0.04)] select-none">
+      <div className="relative h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#E2E8F0] shadow-[0_1px_2px_rgba(20,20,20,0.04)] select-none">
         {webglFailed ? (
           <FallbackCanvas2D
             scene={scene}
@@ -1415,7 +1415,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
 
         {/* 右上角视角切换（跟随 / 俯视 / 自由，选中态使用功能蓝） */}
         {showCameraControls && (
-          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-full border border-[#E2E3DD] bg-white/92 p-0.5 shadow-sm backdrop-blur-md">
+          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-white/92 p-0.5 shadow-sm backdrop-blur-md">
             {(
               [
                 { id: 'follow', label: '跟随', Icon: Eye },
@@ -1430,7 +1430,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
                   type="button"
                   onClick={() => setMode(id)}
                   className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
-                    active ? 'bg-[#0E3386] text-white shadow-xs' : 'text-[#5B5F63] hover:bg-[#F2F3EF] hover:text-[#141414]'
+                    active ? 'bg-[#0E3386] text-white shadow-xs' : 'text-[#475569] hover:bg-[#EFF3F8] hover:text-[#0F172A]'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -1450,7 +1450,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
 
         {/* 自由视角提示 */}
         {cameraMode === 'free' && !compact && (
-          <div className="pointer-events-none absolute right-2.5 bottom-3 rounded-lg border border-[#E2E3DD] bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#5B5F63] backdrop-blur-xs">
+          <div className="pointer-events-none absolute right-2.5 bottom-3 rounded-lg border border-[#E2E8F0] bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#475569] backdrop-blur-xs">
             拖拽旋转 · 滚轮缩放
           </div>
         )}

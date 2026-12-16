@@ -11,8 +11,7 @@ import {
 } from 'lucide-react';
 import { APP_VERSION, formatErrorMessage } from '@yq-edu/shared';
 import { apiRequest, getServerBaseUrl, setServerBaseUrl } from '../api/client';
-import heroHandsPlate from '../assets/hero-hands-child-v10.png';
-import { HeroFloatingCharms, HeroSparkEffect } from '../components/HeroPlayfulAccents';
+import heroHandsPlate from '../assets/hero-hands-child-v11.png';
 import {
   Select,
   SelectContent,
@@ -58,7 +57,6 @@ export const LandingPage: React.FC<{
   const [switchingSchool, setSwitchingSchool] = useState(false);
   const [showAddrModal, setShowAddrModal] = useState(false);
   const [addrInput, setAddrInput] = useState(getServerBaseUrl());
-  const [sparkBurstKey, setSparkBurstKey] = useState(0);
   const heroStageRef = useRef<HTMLDivElement>(null);
 
   const handleHeroPointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
@@ -69,21 +67,12 @@ export const LandingPage: React.FC<{
     const ny = ((ev.clientY - rect.top) / rect.height) * 2 - 1;
     heroStageRef.current.style.setProperty('--px', nx.toFixed(3));
     heroStageRef.current.style.setProperty('--py', ny.toFixed(3));
-    const dist = Math.hypot(nx, ny);
-    heroStageRef.current.style.setProperty('--spark-glow', Math.max(0, 1 - dist * 1.15).toFixed(3));
   };
 
   const handleHeroPointerLeave = () => {
     if (!heroStageRef.current) return;
     heroStageRef.current.style.setProperty('--px', '0');
     heroStageRef.current.style.setProperty('--py', '0');
-    heroStageRef.current.style.setProperty('--spark-glow', '0');
-  };
-
-  const handleHeroPointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
-    const target = ev.target as HTMLElement | null;
-    if (target?.closest('button, a, input')) return;
-    setSparkBurstKey((prev) => prev + 1);
   };
 
   const discover = async () => {
@@ -193,20 +182,18 @@ export const LandingPage: React.FC<{
           ref={heroStageRef}
           onPointerMove={handleHeroPointerMove}
           onPointerLeave={handleHeroPointerLeave}
-          onPointerDown={handleHeroPointerDown}
           className="relative flex flex-col md:min-h-[calc(100dvh-3.5rem)] md:justify-evenly md:pb-2"
         >
-          {/* z-0 漂浮科创微件与底层玻璃球视差场 */}
-          <HeroFloatingCharms />
+          {/* z-0 底层柔和天光玻璃球视差场 */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-4 z-0 mx-auto h-[265px] w-full max-w-6xl select-none"
+            className="pointer-events-none absolute inset-x-0 bottom-2 z-0 mx-auto h-[280px] w-full max-w-6xl select-none"
           >
-            <div className="yq-orb-parallax-a absolute -left-8 -bottom-6 aspect-square size-80 rounded-full bg-[radial-gradient(circle_at_35%_40%,rgba(255,255,255,0.85)_0%,rgba(96,165,250,0.48)_42%,rgba(37,99,235,0.22)_72%,transparent_100%)] blur-2xl" />
-            <div className="yq-orb-parallax-b absolute left-[1.5%] -top-3 hidden aspect-square size-36 rounded-full bg-[radial-gradient(circle_at_32%_28%,rgba(255,255,255,0.88),rgba(147,197,253,0.42)_54%,rgba(59,130,246,0.16)_80%,transparent)] shadow-[inset_0_3px_14px_rgba(255,255,255,0.9)] blur-[4px] md:block" />
-            <div className="absolute left-1/2 top-1/2 aspect-square size-72 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(147,197,253,0.38)_0%,rgba(253,186,116,0.34)_52%,transparent_76%)] blur-2xl" />
-            <div className="yq-orb-parallax-b absolute -right-8 -bottom-6 aspect-square size-80 rounded-full bg-[radial-gradient(circle_at_60%_55%,rgba(255,255,255,0.78)_0%,rgba(251,146,60,0.54)_42%,rgba(234,91,24,0.32)_72%,transparent_100%)] blur-2xl" />
-            <div className="yq-orb-parallax-a absolute right-[1.5%] -bottom-1 hidden aspect-square size-32 rounded-full bg-[radial-gradient(circle_at_36%_30%,rgba(255,255,255,0.85),rgba(253,186,116,0.44)_56%,rgba(234,91,24,0.2)_82%,transparent)] shadow-[inset_0_3px_14px_rgba(255,255,255,0.9)] blur-[4px] md:block" />
+            <div className="yq-orb-parallax-a absolute -left-12 -bottom-10 aspect-square size-96 rounded-full bg-[radial-gradient(circle_at_38%_42%,rgba(255,255,255,0.65)_0%,rgba(147,197,253,0.34)_38%,rgba(59,130,246,0.12)_66%,transparent_100%)] blur-3xl" />
+            <div className="yq-orb-parallax-b absolute left-[1.5%] -top-2 hidden aspect-square size-36 rounded-full bg-[radial-gradient(circle_at_32%_28%,rgba(255,255,255,0.72),rgba(147,197,253,0.28)_52%,rgba(59,130,246,0.08)_78%,transparent)] shadow-[inset_0_2px_12px_rgba(255,255,255,0.75)] blur-[7px] md:block" />
+            <div className="absolute left-1/2 top-1/2 aspect-square size-80 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(147,197,253,0.22)_0%,rgba(253,186,116,0.2)_50%,transparent_76%)] blur-3xl" />
+            <div className="yq-orb-parallax-b absolute -right-12 -bottom-10 aspect-square size-96 rounded-full bg-[radial-gradient(circle_at_62%_55%,rgba(255,255,255,0.62)_0%,rgba(253,186,116,0.36)_38%,rgba(234,91,24,0.14)_66%,transparent_100%)] blur-3xl" />
+            <div className="yq-orb-parallax-a absolute right-[1.5%] bottom-0 hidden aspect-square size-32 rounded-full bg-[radial-gradient(circle_at_36%_30%,rgba(255,255,255,0.72),rgba(253,186,116,0.28)_54%,rgba(234,91,24,0.1)_80%,transparent)] shadow-[inset_0_2px_12px_rgba(255,255,255,0.75)] blur-[7px] md:block" />
           </div>
 
           {/* ================= 1. 居中主视觉（z-10）：大标题 + 无裁切超宽全幅双臂 ================= */}
@@ -241,23 +228,6 @@ export const LandingPage: React.FC<{
                   aria-hidden="true"
                   className="block w-full h-auto"
                 />
-
-                {/* 指尖间隙交互能量脉冲环与暖橙微光 */}
-                <HeroSparkEffect sparkBurstKey={sparkBurstKey} />
-
-                {/* 中心纵向星芒刻度线 */}
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-[49.65%] top-[16%] bottom-[12%] flex -translate-x-1/2 flex-col items-center justify-between"
-                >
-                  <svg viewBox="0 0 24 24" className="size-3.5 text-[#64748B]/45" fill="currentColor">
-                    <path d="M12 0L14.2 9.8L24 12L14.2 14.2L12 24L9.8 14.2L0 12L9.8 9.8Z" />
-                  </svg>
-                  <span className="my-1 w-px flex-1 bg-gradient-to-b from-[#64748B]/22 via-transparent to-[#64748B]/22" />
-                  <svg viewBox="0 0 24 24" className="size-3.5 text-[#64748B]/45" fill="currentColor">
-                    <path d="M12 0L14.2 9.8L24 12L14.2 14.2L12 24L9.8 14.2L0 12L9.8 9.8Z" />
-                  </svg>
-                </div>
               </div>
             </div>
           </section>

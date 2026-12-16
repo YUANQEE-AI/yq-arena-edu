@@ -48,11 +48,15 @@ import {
   Rocket,
   Target,
   PartyPopper,
+  ChevronRight,
+  Volume2,
 } from 'lucide-react';
 import { AppTopBar, SpeakButton, StatusPill } from '../../components/AppChrome';
 import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { SceneIllustration } from '../../components/SceneIllustration';
+import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
+import { Step, Stepper } from '../../components/Stepper';
 import {
   Select,
   SelectContent,
@@ -81,7 +85,7 @@ import {
   removePendingRun,
   saveLocalDraft,
 } from '../../api/offline-cache';
-import { speakAuto, stopSpeaking } from '../../utils/tts';
+import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
 import {
   playGentleRetrySound,
   playShutterSound,
@@ -216,10 +220,13 @@ export const StudentFlow: React.FC<{
 
   // W01 班级码进入（纯触控大数字键盘，零键盘输入 ST-02）
   const [classCodeInput, setClassCodeInput] = useState('');
+  const [codeStep, setCodeStep] = useState(1);
   const [pickedSeat, setPickedSeat] = useState<number>(7);
   const [codeError, setCodeError] = useState<string | null>(null);
   const [codeConflictSeat, setCodeConflictSeat] = useState<number | null>(null);
   const [lockCountdown, setLockCountdown] = useState(0);
+  const [readingKey, setReadingKey] = useState<string | null>(null);
+  const readTokenRef = useRef(0);
 
   // 课堂上下文
   const [ctx, setCtx] = useState<JoinResponse | null>(() => {
@@ -1178,7 +1185,7 @@ export const StudentFlow: React.FC<{
           connected={wsConnected && !startError}
           onGoHome={onGoHome}
           rightSlot={
-            <label className="flex items-center gap-1.5 text-xs text-[#5B5F63]">
+            <label className="flex items-center gap-1.5 text-xs text-[#475569]">
               <span>模拟机位:</span>
               <Select
                 value={simSeatMac}
@@ -1187,7 +1194,7 @@ export const StudentFlow: React.FC<{
                   setSimSeatMac(next);
                 }}
               >
-                <SelectTrigger className="rounded-md border border-[#E2E3DD] bg-white px-2 py-1 text-xs text-[#141414]">
+                <SelectTrigger className="rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-xs text-[#0F172A]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1205,106 +1212,122 @@ export const StudentFlow: React.FC<{
         />
 
         <div className="relative flex flex-1 flex-col items-center justify-center p-6">
-          {/* 右上角举手求助（线框图 W01） */}
-          <button
-            type="button"
-            onClick={() => void toggleHelp()}
-            className={`student-btn absolute top-6 right-6 inline-flex items-center gap-2 rounded-2xl px-6 font-bold transition cursor-pointer ${
-              helpActive
-                ? 'border-2 border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
-                : 'yq-btn-secondary'
-            }`}
-          >
-            <Hand className="h-5 w-5" />
-            {helpActive ? '已举手' : '举手求助'}
-          </button>
+          {/* 无学生或未开课时在右上角保留举手求助按钮 */}
+          {!(activeSes && activeSes.has_students) && (
+            <button
+              type="button"
+              onClick={() => void toggleHelp()}
+              className={`student-btn absolute top-6 right-6 inline-flex items-center gap-2 rounded-2xl border-2 px-6 font-bold shadow-2xs transition cursor-pointer ${
+                helpActive
+                  ? 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
+                  : 'border-[#1E293B] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
+              }`}
+            >
+              <Hand className="h-5 w-5" />
+              {helpActive ? '已举手' : '举手求助'}
+            </button>
+          )}
 
-          {/* 居中开始卡片 */}
-          <div className="w-full max-w-[560px] rounded-[28px] border border-white bg-white px-10 py-14 text-center shadow-[0_26px_64px_-32px_rgba(20,20,20,0.26),0_2px_6px_-2px_rgba(20,20,20,0.05),0_0_0_1px_#E2E3DD]">
-            {activeSes ? (
-              <>
-                <div className="text-[20px] font-semibold text-[#5B5F63]">
-                  {activeSes.plan_title} · {activeSes.unit_title}
+          {activeSes && activeSes.has_students ? (
+            <div className="flex w-full max-w-[780px] flex-col items-center text-center">
+              <SeatSwipeCheckin
+                seatNo={seatNumStr}
+                planTitle={activeSes.plan_title}
+                unitTitle={activeSes.unit_title}
+                studentNames={activeSes.display_names}
+                onVerified={() => {
+                  if (identify?.seat_no) {
+                    void joinSeat({ seatNo: identify.seat_no });
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => void toggleHelp()}
+                className={`mt-3 inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[14px] font-semibold transition cursor-pointer ${
+                  helpActive
+                    ? 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
+                    : 'border-transparent bg-transparent text-[#64748B] hover:border-[#CBD5E1] hover:bg-white hover:text-[#0F172A]'
+                }`}
+              >
+                <Hand className="h-4 w-4 shrink-0" />
+                {helpActive ? '已举手 · 等老师过来' : '不是我？举手求助'}
+              </button>
+              {startError && (
+                <div className="mt-4 rounded-xl bg-[#FFF3EC] px-4 py-2.5 text-[16px] font-bold text-[#9A3412]">
+                  {startError}
                 </div>
-                <div className="mt-5 text-[58px] font-black leading-none tracking-tight text-[#141414]">
-                  {seatNumStr} 号座位
-                </div>
-                {activeSes.has_students ? (
-                  <>
-                    <div className="mt-6 flex items-center justify-center gap-6 text-[28px] font-bold text-[#141414]">
-                      {activeSes.display_names.map((n, i) => (
-                        <span key={i}>{n}</span>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => identify?.seat_no && void joinSeat({ seatNo: identify.seat_no })}
-                      className="mt-9 inline-flex min-h-[64px] w-full max-w-[300px] items-center justify-center rounded-2xl bg-[#EA5B18] px-10 text-[24px] font-extrabold text-white shadow-md transition hover:bg-[#D44D0F] active:scale-[0.98] cursor-pointer"
-                    >
-                      是我，开始
-                    </button>
-                    <p className="mt-5 text-[18px] text-[#5B5F63]">
-                      不是我？请举手告诉老师
-                    </p>
-                  </>
-                ) : (
+              )}
+            </div>
+          ) : (
+            <div className="w-full max-w-[560px] rounded-[28px] border border-white bg-white px-10 py-14 text-center shadow-[0_26px_64px_-32px_rgba(15,23,42,0.26),0_2px_6px_-2px_rgba(15,23,42,0.05),0_0_0_1px_#E2E8F0]">
+              {activeSes ? (
+                <>
+                  <div className="text-[20px] font-semibold text-[#475569]">
+                    {activeSes.plan_title} · {activeSes.unit_title}
+                  </div>
+                  <div className="mt-5 text-[58px] font-black leading-none tracking-tight text-[#0F172A]">
+                    {seatNumStr} 号座位
+                  </div>
                   <div className="mt-8 rounded-2xl border-2 border-[#EA5B18]/50 bg-[#FFF3EC] p-5">
                     <div className="text-[22px] font-bold text-[#9A3412]">
                       {formatErrorMessage('E105', 'student')}
                     </div>
                     <div className="mt-1 text-base text-[#7C2D12]">本座位暂未安排学生，请举手告诉老师</div>
                   </div>
-                )}
-              </>
-            ) : identify && !identify.registered ? (
-              <>
-                <div className="text-[28px] font-extrabold text-[#141414]">这台电脑还没登记座位</div>
-                <p className="mt-3 text-[19px] text-[#5B5F63]">请点下面按钮，用老师给的 4 位数字进入</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClassCodeInput('');
-                    setCodeError(null);
-                    setCodeConflictSeat(null);
-                    setScreen('code_entry');
-                  }}
-                  className="mt-8 inline-flex min-h-[60px] items-center justify-center rounded-2xl bg-[#EA5B18] px-10 text-[22px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
-                >
-                  用班级码进入
-                </button>
-              </>
-            ) : (
-              <>
-                <div className="text-[44px] font-black text-[#141414]">{seatNumStr} 号座位</div>
-                <p className="mt-4 text-[20px] font-semibold text-[#5B5F63]">
-                  {startError || '等老师开课后，这里会自动出现开始按钮'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void refreshIdentify(simSeatMac, simMacManual)}
-                  className="student-btn mt-7 rounded-2xl border-2 border-[#E2E3DD] bg-[#F1F2EE] px-7 font-bold text-[#141414] hover:bg-[#F0F1EC] cursor-pointer"
-                >
-                  再看一次
-                </button>
-              </>
-            )}
+                </>
+              ) : identify && !identify.registered ? (
+                <>
+                  <div className="text-[28px] font-extrabold text-[#0F172A]">这台电脑还没登记座位</div>
+                  <p className="mt-3 text-[19px] text-[#475569]">请点下面按钮，用老师给的 4 位数字进入</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassCodeInput('');
+                      setCodeStep(1);
+                      setCodeError(null);
+                      setCodeConflictSeat(null);
+                      setScreen('code_entry');
+                    }}
+                    className="mt-8 inline-flex min-h-[60px] items-center justify-center rounded-2xl bg-[#EA5B18] px-10 text-[22px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
+                  >
+                    用班级码进入
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="text-[44px] font-black text-[#0F172A]">{seatNumStr} 号座位</div>
+                  <p className="mt-4 text-[20px] font-semibold text-[#475569]">
+                    {startError || '等老师开课后，这里会自动出现开始按钮'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void refreshIdentify(simSeatMac, simMacManual)}
+                    className="student-btn mt-7 rounded-2xl border-2 border-[#E2E8F0] bg-[#F3F6FA] px-7 font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
+                  >
+                    再看一次
+                  </button>
+                </>
+              )}
 
-            {startError && activeSes && (
-              <div className="mt-5 rounded-xl bg-[#FFF3EC] px-4 py-3 text-[18px] font-bold text-[#9A3412]">
-                {startError}
-              </div>
-            )}
-          </div>
+              {startError && activeSes && (
+                <div className="mt-5 rounded-xl bg-[#FFF3EC] px-4 py-3 text-[18px] font-bold text-[#9A3412]">
+                  {startError}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 右下角用班级码进入（线框图 W01） */}
           <button
             type="button"
             onClick={() => {
               setClassCodeInput('');
+              setCodeStep(1);
               setCodeError(null);
               setScreen('code_entry');
             }}
-            className="student-btn absolute right-6 bottom-6 rounded-2xl border-2 border-[#E2E3DD] bg-white px-6 font-bold text-[#334155] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
+            className="student-btn absolute right-6 bottom-6 rounded-2xl border-2 border-[#E2E8F0] bg-white px-6 font-bold text-[#334155] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
           >
             用班级码进入
           </button>
@@ -1314,15 +1337,21 @@ export const StudentFlow: React.FC<{
   }
 
   // ============================================================================
-  // 页面 1B：班级码进入（ST-02：大号触控数字键盘 + 座位号大面板，零键盘输入）
+  // 页面 1B：班级码进入（三步滑块向导：输入班级码 -> 选择座位 -> 确认进入）
   // ============================================================================
   if (screen === 'code_entry') {
+    const codeReady = classCodeInput.length === 4;
+    const seatLabel = String(pickedSeat).padStart(2, '0');
+    const canNextFrom1 = codeReady && lockCountdown === 0;
+    const canSubmit = codeReady && lockCountdown === 0;
     const pressDigit = (d: string) => {
       if (classCodeInput.length >= 4 || lockCountdown > 0) return;
       playTapSound();
       setCodeError(null);
       setClassCodeInput((prev) => prev + d);
     };
+    const isFinalStep = codeStep === 3;
+
     return (
       <div className="flex h-screen flex-col yq-page-canvas">
         <AppTopBar
@@ -1330,94 +1359,190 @@ export const StudentFlow: React.FC<{
           onGoHome={() => setScreen('start')}
           rightSlot={<AudioSettingsPopover />}
         />
-        <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center p-6">
-          <div className="grid w-full gap-6 rounded-[28px] border border-white bg-white p-7 yq-auth-shell md:grid-cols-2">
-            {/* 左：4 位数字键盘 */}
-            <div>
-              <h2 className="text-[24px] font-extrabold text-[#141414]">1. 点老师给的 4 位数字</h2>
-              <div className="mt-4 flex gap-3">
-                {[0, 1, 2, 3].map((i) => (
-                  <div
-                    key={i}
-                    className={`flex h-16 flex-1 items-center justify-center rounded-2xl border-2 text-[32px] font-black ${
-                      classCodeInput[i]
-                        ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-                        : 'border-[#E2E3DD] bg-[#FBFAF7] text-[#94A3B8]'
+        <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col items-center justify-center p-5 sm:p-8">
+          <Stepper
+            step={codeStep}
+            onStepChange={(next) => {
+              setCodeError(null);
+              setCodeStep(next);
+            }}
+            indicator="numbers"
+            orientation="horizontal"
+            transition="slide"
+            width={560}
+            radius={26}
+            frame
+            linear
+            disableStepIndicators={false}
+            showFooter
+            theme="light"
+            accentColor={isFinalStep ? '#EA5B18' : '#0F172A'}
+            backButtonText="上一步"
+            nextButtonText={codeStep === 1 ? '下一步：选座位' : '下一步：确认'}
+            completeButtonText={`进入 ${seatLabel} 号座位`}
+            nextButtonProps={{
+              disabled: codeStep === 1 ? !canNextFrom1 : isFinalStep ? !canSubmit : false,
+              onClick: isFinalStep
+                ? (ev) => {
+                    ev.preventDefault();
+                    void joinSeat({
+                      seatNo: pickedSeat,
+                      classCode: classCodeInput,
+                      forceReclaim: false,
+                    });
+                  }
+                : undefined,
+            }}
+          >
+            <Step title="输入班级码">
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-[22px] font-black text-[#0F172A]">点老师给的 4 位数字</h2>
+                    <p className="mt-1 text-sm text-[#64748B]">填满 4 位后点右下角继续</p>
+                  </div>
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-bold tabular-nums ${
+                      codeReady ? 'bg-[#0F172A] text-white' : 'bg-[#F1F5F9] text-[#64748B]'
                     }`}
                   >
-                    {classCodeInput[i] ?? '·'}
-                  </div>
-                ))}
-              </div>
-              <div className="mt-4 grid grid-cols-3 gap-3">
-                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => pressDigit(d)}
-                    disabled={lockCountdown > 0}
-                    className="h-14 rounded-2xl border-2 border-[#E2E3DD] bg-[#FBFAF7] text-[24px] font-extrabold text-[#141414] hover:border-[#0E3386] hover:bg-[#EAEFFA] active:scale-95 disabled:opacity-40 cursor-pointer"
-                  >
-                    {d}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setClassCodeInput('')}
-                  className="h-14 rounded-2xl border-2 border-[#E2E3DD] bg-[#F2F3EF] text-[18px] font-bold text-[#334155] hover:bg-[#E2DFD5] cursor-pointer"
-                >
-                  重输
-                </button>
-                <button
-                  type="button"
-                  onClick={() => pressDigit('0')}
-                  disabled={lockCountdown > 0}
-                  className="h-14 rounded-2xl border-2 border-[#E2E3DD] bg-[#FBFAF7] text-[24px] font-extrabold text-[#141414] hover:border-[#0E3386] hover:bg-[#EAEFFA] cursor-pointer"
-                >
-                  0
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setClassCodeInput((s) => s.slice(0, -1))}
-                  className="flex h-14 items-center justify-center rounded-2xl border-2 border-[#E2E3DD] bg-[#F2F3EF] text-[#334155] hover:bg-[#E2DFD5] cursor-pointer"
-                  aria-label="退格"
-                >
-                  <Delete className="h-6 w-6" />
-                </button>
-              </div>
-            </div>
+                    {codeReady ? '已填好' : `${classCodeInput.length} / 4`}
+                  </span>
+                </div>
 
-            {/* 右：大号座位号选择面板（自动适配 20 / 40 座授权） */}
-            <div className="flex flex-col justify-between">
-              <div>
-                <h2 className="text-[24px] font-extrabold text-[#141414]">
-                  2. 选你的座位号{seatCapacity > 20 ? `（共 ${seatCapacity} 座）` : ''}
-                </h2>
-                <div className={`mt-4 grid gap-2 ${seatCapacity > 20 ? 'max-h-[280px] overflow-y-auto grid-cols-5 pr-1' : 'grid-cols-5 gap-2.5'}`}>
-                  {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => (
+                <div className="mt-5 flex gap-3">
+                  {[0, 1, 2, 3].map((i) => {
+                    const ch = classCodeInput[i];
+                    const isCursor = !codeReady && i === classCodeInput.length;
+                    return (
+                      <div
+                        key={i}
+                        className={`flex h-16 flex-1 items-center justify-center rounded-2xl border-2 font-mono text-[32px] font-black tabular-nums transition-all ${
+                          ch
+                            ? 'border-[#0F172A] bg-[#F8FAFC] text-[#0F172A]'
+                            : isCursor
+                              ? 'border-[#0F172A] bg-white text-[#0F172A] shadow-[0_0_0_4px_rgba(15,23,42,0.08)]'
+                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#94A3B8]'
+                        }`}
+                      >
+                        {ch ?? (isCursor ? <span className="h-6 w-0.5 animate-pulse rounded-full bg-[#0F172A]" /> : '·')}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-5 grid grid-cols-3 gap-2.5">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
                     <button
-                      key={s}
+                      key={d}
                       type="button"
-                      onClick={() => {
-                        setPickedSeat(s);
-                        setCodeError(null);
-                        setCodeConflictSeat(null);
-                      }}
-                      className={`h-13 rounded-xl border-2 text-[20px] font-extrabold transition cursor-pointer ${
-                        pickedSeat === s
-                          ? 'border-[#0E3386] bg-[#0E3386] text-white shadow-sm'
-                          : 'border-[#E2E3DD] bg-[#FBFAF7] text-[#141414] hover:border-[#0E3386]'
-                      }`}
+                      onClick={() => pressDigit(d)}
+                      disabled={lockCountdown > 0}
+                      className="h-14 rounded-2xl border border-[#CBD5E1] bg-white text-[24px] font-extrabold text-[#0F172A] shadow-[0_2px_0_#E2E8F0] transition hover:border-[#0F172A] hover:bg-[#F8FAFC] active:translate-y-[2px] active:shadow-none disabled:opacity-40 cursor-pointer"
                     >
-                      {String(s).padStart(2, '0')}
+                      {d}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassCodeInput('');
+                      setCodeError(null);
+                    }}
+                    className="h-14 rounded-2xl border border-[#E2E8F0] bg-[#F1F5F9] text-[17px] font-bold text-[#475569] transition hover:bg-[#E2E8F0] active:translate-y-[1px] cursor-pointer"
+                  >
+                    重输
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => pressDigit('0')}
+                    disabled={lockCountdown > 0}
+                    className="h-14 rounded-2xl border border-[#CBD5E1] bg-white text-[24px] font-extrabold text-[#0F172A] shadow-[0_2px_0_#E2E8F0] transition hover:border-[#0F172A] hover:bg-[#F8FAFC] active:translate-y-[2px] active:shadow-none disabled:opacity-40 cursor-pointer"
+                  >
+                    0
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassCodeInput((s) => s.slice(0, -1));
+                      setCodeError(null);
+                    }}
+                    className="flex h-14 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F1F5F9] text-[#475569] transition hover:bg-[#E2E8F0] active:translate-y-[1px] cursor-pointer"
+                    aria-label="退格"
+                  >
+                    <Delete className="h-6 w-6" />
+                  </button>
                 </div>
               </div>
+            </Step>
 
-              <div className="mt-5 space-y-3">
+            <Step title="选择座位">
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-[22px] font-black text-[#0F172A]">
+                      选你的座位号{seatCapacity > 20 ? `（${seatCapacity} 座）` : ''}
+                    </h2>
+                    <p className="mt-1 text-sm text-[#64748B]">看一眼桌面编号再点选</p>
+                  </div>
+                  <span className="rounded-full bg-[#F1F5F9] px-3 py-1 font-mono text-xs font-bold text-[#475569] tabular-nums">
+                    班级码 {classCodeInput || '----'}
+                  </span>
+                </div>
+
+                <div
+                  className={`mt-5 grid gap-2.5 ${
+                    seatCapacity > 20 ? 'max-h-[300px] overflow-y-auto grid-cols-5 pr-1' : 'grid-cols-5'
+                  }`}
+                >
+                  {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => {
+                    const active = pickedSeat === s;
+                    return (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => {
+                          playTapSound();
+                          setPickedSeat(s);
+                          setCodeError(null);
+                          setCodeConflictSeat(null);
+                        }}
+                        className={`h-14 rounded-xl border font-mono text-[20px] font-extrabold tabular-nums transition active:translate-y-[1px] cursor-pointer ${
+                          active
+                            ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm'
+                            : 'border-[#CBD5E1] bg-white text-[#0F172A] shadow-[0_2px_0_#E2E8F0] hover:border-[#0F172A] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        {String(s).padStart(2, '0')}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </Step>
+
+            <Step title="确认进入">
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
+                <h2 className="text-[22px] font-black text-[#0F172A]">确认你的入座信息</h2>
+                <p className="mt-1 text-sm text-[#64748B]">核对无误后点击下方按钮进入课堂</p>
+
+                <div className="mt-5 grid grid-cols-2 gap-3">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center">
+                    <div className="text-xs font-bold tracking-wider text-[#64748B]">班级码</div>
+                    <div className="mt-2 font-mono text-[32px] font-black tracking-[0.14em] text-[#0F172A] tabular-nums">
+                      {classCodeInput || '----'}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center">
+                    <div className="text-xs font-bold tracking-wider text-[#64748B]">座位号</div>
+                    <div className="mt-2 font-mono text-[32px] font-black text-[#0F172A] tabular-nums">
+                      {seatLabel}
+                    </div>
+                  </div>
+                </div>
+
                 {codeError && (
-                  <div className="rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-2.5 text-[17px] font-bold text-[#9A3412]">
+                  <div className="mt-4 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-3 text-[15px] font-bold text-[#9A3412]">
                     <div>
                       {codeError}
                       {lockCountdown > 0 && `（${lockCountdown} 秒）`}
@@ -1443,32 +1568,23 @@ export const StudentFlow: React.FC<{
                           }
                           className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl bg-[#EA5B18] px-3.5 py-1.5 font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
                         >
-                          是我换了电脑，接管 {String(pickedSeat).padStart(2, '0')} 号座
+                          是我换了电脑，接管 {seatLabel} 号座
                         </button>
                       </div>
                     )}
                   </div>
                 )}
-                <div className="yq-btn-group flex gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setScreen('start')}
-                    className="yq-btn-secondary student-btn flex-1 rounded-2xl border-2 border-[#E2E3DD] font-bold text-[#334155] hover:bg-[#F2F3EF] cursor-pointer"
-                  >
-                    返回
-                  </button>
-                  <button
-                    type="button"
-                    disabled={classCodeInput.length !== 4 || lockCountdown > 0}
-                    onClick={() => void joinSeat({ seatNo: pickedSeat, classCode: classCodeInput, forceReclaim: false })}
-                    className="yq-btn-primary student-btn flex-[2] rounded-2xl bg-[#EA5B18] font-extrabold text-white hover:bg-[#D44D0F] disabled:opacity-40 cursor-pointer"
-                  >
-                    进入 {String(pickedSeat).padStart(2, '0')} 号座位
-                  </button>
-                </div>
               </div>
-            </div>
-          </div>
+            </Step>
+          </Stepper>
+
+          <button
+            type="button"
+            onClick={() => setScreen('start')}
+            className="mt-5 rounded-full px-4 py-1.5 text-sm font-semibold text-[#64748B] transition hover:bg-white hover:text-[#0F172A] cursor-pointer"
+          >
+            ← 返回刷卡页
+          </button>
         </div>
       </div>
     );
@@ -1477,18 +1593,62 @@ export const StudentFlow: React.FC<{
   if (!ctx) return null;
 
   // ============================================================================
-  // 页面 2：W02 任务卡（ST-03，离线可用、每段可点读、支持打印）
+  // 页面 2：W02 今日任务卡（点击任意段落朗读 + 全篇连读 + 果冻波浪出发按钮）
   // ============================================================================
   if (screen === 'task_card') {
     const steps = ctx.task.meta.steps ?? ['拼积木', '点运行', '看结果，再改一改'];
     const goalText = ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，');
-    const fullRead = `任务：${ctx.task.title}。目标：${goalText}。步骤：${steps.map((s, i) => `第${i + 1}步，${s}`).join('。')}。安全规则：${ctx.task.meta.safety}。`;
-    // 步骤主题图标 + 配色：拼积木(蓝) / 点运行(橙) / 看结果(绿)
-    const stepVisuals = [
-      { Icon: Code2, bg: '#EAEFFA', fg: '#0E3386' },
-      { Icon: Play, bg: '#FFF3EC', fg: '#EA5B18' },
-      { Icon: Trophy, bg: '#E9F5EE', fg: '#1D5C3B' },
+    const stepIcons = [Code2, Play, Trophy];
+    const readQueue = [
+      { key: 'goal', text: `目标：${goalText}` },
+      ...steps.map((st, idx) => ({ key: `step-${idx}`, text: `第${idx + 1}步，${st}` })),
+      { key: 'safety', text: `安全规则：${ctx.task.meta.safety}` },
     ];
+
+    const cancelRead = () => {
+      readTokenRef.current += 1;
+      stopSpeaking();
+      setReadingKey(null);
+    };
+
+    const readOne = (key: string, text: string) => {
+      if (readingKey === key) {
+        cancelRead();
+        return;
+      }
+      const token = ++readTokenRef.current;
+      stopSpeaking();
+      setReadingKey(key);
+      speakOffline(text, {
+        onEnd: () => {
+          if (readTokenRef.current === token) setReadingKey(null);
+        },
+      });
+    };
+
+    const toggleFullRead = () => {
+      if (readingKey) {
+        cancelRead();
+        return;
+      }
+      const token = ++readTokenRef.current;
+      stopSpeaking();
+      const playAt = (idx: number) => {
+        if (readTokenRef.current !== token) return;
+        if (idx >= readQueue.length) {
+          setReadingKey(null);
+          return;
+        }
+        const item = readQueue[idx];
+        setReadingKey(item.key);
+        speakOffline(item.text, {
+          onEnd: () => {
+            if (readTokenRef.current === token) playAt(idx + 1);
+          },
+        });
+      };
+      playAt(0);
+    };
 
     return (
       <div className="flex min-h-screen flex-col yq-page-canvas">
@@ -1496,53 +1656,69 @@ export const StudentFlow: React.FC<{
           roleLabel={isPreview ? '教师预览 · 任务卡' : `学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座`}
           subtitle={isPreview ? ctx.task.title : ctx.display_names.join(' ')}
           connected={wsConnected && !simOffline}
-          onGoHome={isPreview ? onGoHome : returnToStart}
+          onGoHome={
+            isPreview
+              ? onGoHome
+              : () => {
+                  cancelRead();
+                  returnToStart();
+                }
+          }
           rightSlot={<AudioSettingsPopover />}
         />
 
-        <div className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center p-6">
-          <div className="w-full overflow-hidden rounded-3xl border border-[#E2E3DD] bg-white shadow-[0_18px_60px_-30px_rgba(20,20,20,0.28)]">
-            {/* 卡头：机器人吉祥物 + 任务标题 + 全篇点读 */}
-            <div className="relative flex items-center justify-between gap-4 overflow-hidden border-b border-[#E2E9F7] bg-gradient-to-r from-[#EEF3FD] via-[#F7F9FE] to-[#FBFAF7] px-7 py-5 sm:px-9">
-              {/* 童趣圆点纹理 */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 opacity-60"
-                style={{
-                  backgroundImage: 'radial-gradient(#C5D6F5 1.3px, transparent 1.3px)',
-                  backgroundSize: '20px 20px',
-                  maskImage: 'linear-gradient(90deg, transparent, black 40%, transparent 90%)',
-                }}
-              />
-              <div className="relative flex min-w-0 items-center gap-3.5">
-                {/* 机器人吉祥物头像 */}
-                <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#2E5BD0] to-[#0E3386] shadow-[0_6px_14px_-6px_rgba(14,51,134,0.65)] ring-[3px] ring-white">
-                  <Bot className="h-8 w-8 text-white" strokeWidth={2.2} />
-                  <Sparkles className="absolute -right-1.5 -top-1.5 h-4 w-4 text-[#EA5B18]" />
+        <div className="mx-auto flex w-full max-w-[940px] flex-1 items-center justify-center p-5 sm:p-8">
+          <div className="w-full overflow-hidden rounded-[28px] border border-white bg-white shadow-[0_26px_64px_-32px_rgba(15,23,42,0.22),0_2px_6px_-2px_rgba(15,23,42,0.05),0_0_0_1px_#E2E8F0]">
+            {/* 头部：今日任务标题 + 打印 + 全篇点读 */}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EEF2F6] px-7 py-5 sm:px-9">
+              <div className="flex min-w-0 items-center gap-4">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#0E3386] text-white shadow-[0_8px_18px_-8px_rgba(14,51,134,0.58)]">
+                  <Bot className="h-6 w-6" strokeWidth={2.2} />
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2.5">
-                    <span className="shrink-0 rounded-lg bg-[#0E3386] px-2.5 py-0.5 text-xs font-bold tracking-wide text-white">
-                      任务
+                    <span className="shrink-0 rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold tracking-wide text-[#0E3386]">
+                      今日任务
                     </span>
-                    <h1 className="truncate text-[26px] font-black leading-tight text-[#141414]">
+                    <h1 className="truncate text-[25px] font-black leading-tight tracking-tight text-[#0F172A]">
                       {ctx.task.title}
                     </h1>
                   </div>
-                  <p className="mt-1 flex items-center gap-1 truncate text-[13px] font-semibold text-[#0E3386]">
-                    <Rocket className="h-3.5 w-3.5 shrink-0 text-[#EA5B18]" />
-                    小Q机器人陪你一起完成挑战，出发吧！
+                  <p className="mt-1 truncate text-[13px] font-medium text-[#64748B]">
+                    {ctx.scene.name} · 第 {ctx.level} 档 · 点击文字即可朗读
                   </p>
                 </div>
               </div>
-              <SpeakButton text={fullRead} label="全篇点读" audioUrl={ctx.task.assets.tts_audio} className="relative shrink-0" />
+
+              <div className="no-print flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  title="打印任务卡"
+                  aria-label="打印任务卡"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#64748B] transition hover:border-[#CBD5E1] hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
+                >
+                  <Printer className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleFullRead}
+                  className={`inline-flex h-10 items-center gap-2 rounded-full border px-4 text-sm font-bold transition cursor-pointer ${
+                    readingKey
+                      ? 'border-[#0E3386] bg-[#0E3386] text-white shadow-sm'
+                      : 'border-[#CBD5E1] bg-white text-[#0F172A] hover:border-[#0E3386] hover:text-[#0E3386]'
+                  }`}
+                >
+                  <Volume2 className={`h-4 w-4 ${readingKey ? 'animate-pulse' : ''}`} />
+                  {readingKey ? '停止朗读' : '全篇点读'}
+                </button>
+              </div>
             </div>
 
-            {/* 主体：左插图 / 右目标步骤 */}
-            <div className="grid gap-8 px-7 py-7 sm:px-9 md:grid-cols-12">
-              {/* 左：任务插图 */}
-              <div className="flex flex-col gap-4 md:col-span-5">
-                <div className="relative aspect-[16/11] w-full overflow-hidden rounded-2xl border border-[#E2E3DD] bg-[#F2F3EF]">
+            {/* 中段：左 6 列动态路径示意 + 右 6 列任务目标与安全规则 */}
+            <div className="grid items-stretch gap-6 px-7 pt-7 pb-6 sm:px-9 md:grid-cols-12">
+              <div className="relative flex overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F1F5FA] md:col-span-6">
+                <div className="aspect-[340/216] h-full w-full">
                   <SceneIllustration
                     sceneId={ctx.task.scene.scene_id}
                     modelId={ctx.task.robot.model_id}
@@ -1550,94 +1726,141 @@ export const StudentFlow: React.FC<{
                     goalAnchors={ctx.task.goal.anchors}
                   />
                 </div>
-                <div className="flex items-center justify-between gap-3 rounded-xl bg-[#F7F6F2] px-3.5 py-2.5">
-                  <span className="truncate text-sm font-semibold text-[#5B5F63]">
-                    {ctx.scene.name} · 第 {ctx.level} 档
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="no-print inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-sm font-semibold text-[#0E3386] transition hover:bg-[#EAEFFA] cursor-pointer"
-                  >
-                    <Printer className="h-4 w-4" />
-                    打印任务卡
-                  </button>
-                </div>
+                <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[10.5px] font-semibold text-[#475569] shadow-2xs ring-1 ring-[#E2E8F0] backdrop-blur-xs">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
+                  推荐路径
+                </span>
               </div>
 
-              {/* 右：目标 + 步骤 */}
-              <div className="flex flex-col gap-6 md:col-span-7">
-                {/* 目标 */}
-                <div className="rounded-2xl border border-[#C5D6F5] bg-[#F5F8FF] p-5">
-                  <div className="mb-2.5 flex items-center justify-between gap-3">
-                    <span className="inline-flex items-center rounded-full bg-[#0E3386] px-3 py-0.5 text-sm font-bold text-white">
-                      目标
+              <div className="flex flex-col justify-between gap-4 md:col-span-6">
+                <button
+                  type="button"
+                  onClick={() => readOne('goal', `目标：${goalText}`)}
+                  className={`group flex flex-1 flex-col justify-center rounded-2xl p-6 text-left transition cursor-pointer ${
+                    readingKey === 'goal'
+                      ? 'bg-[#EEF3FD] ring-2 ring-[#0E3386]/40'
+                      : 'bg-[#F8FAFC] hover:bg-[#F2F6FC]'
+                  }`}
+                >
+                  <div className="mb-3 flex items-center justify-between gap-3">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wider text-[#0E3386]">
+                      <Target className="h-4 w-4" />
+                      任务目标
                     </span>
-                    <SpeakButton text={`目标：${goalText}`} label="点读" size="sm" />
+                    <Volume2
+                      className={`h-4 w-4 transition ${
+                        readingKey === 'goal'
+                          ? 'animate-pulse text-[#0E3386]'
+                          : 'text-[#CBD5E1] group-hover:text-[#0E3386]'
+                      }`}
+                    />
                   </div>
-                  <p className="text-[19px] font-semibold leading-relaxed text-[#141414]">
+                  <p className="text-[22px] font-extrabold leading-snug tracking-tight text-[#0F172A]">
                     {goalText}
                   </p>
-                </div>
+                </button>
 
-                {/* 步骤 */}
-                <div className="space-y-2.5">
-                  {steps.map((st, idx) => {
-                    const visual = stepVisuals[idx % stepVisuals.length];
-                    const StepIcon = visual.Icon;
-                    return (
-                      <div
-                        key={idx}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-[#E2E3DD] bg-white px-3.5 py-2.5 transition hover:border-[#C5D6F5] hover:bg-[#F7F9FE]"
+                <button
+                  type="button"
+                  onClick={() => readOne('safety', `安全规则：${ctx.task.meta.safety}`)}
+                  className={`group flex w-full items-center justify-between gap-3 rounded-2xl border-l-4 border-l-[#EA5B18] px-5 py-3.5 text-left transition cursor-pointer ${
+                    readingKey === 'safety'
+                      ? 'bg-[#FFF3EC] ring-2 ring-[#EA5B18]/30'
+                      : 'bg-[#FFF9F5] hover:bg-[#FFF3EC]'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5 text-[14.5px] leading-snug">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-[#EA5B18]" />
+                    <span className="shrink-0 font-extrabold text-[#9A3412]">安全规则</span>
+                    <span className="truncate font-semibold text-[#334155]">{ctx.task.meta.safety}</span>
+                  </div>
+                  <Volume2
+                    className={`h-4 w-4 shrink-0 transition ${
+                      readingKey === 'safety'
+                        ? 'animate-pulse text-[#EA5B18]'
+                        : 'text-[#F4C4AC] group-hover:text-[#EA5B18]'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* 三步操作条（水平排布，每步可单独点读） */}
+            <div className="border-t border-[#EEF2F6] px-7 py-5 sm:px-9">
+              <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-2">
+                {steps.map((st, idx) => {
+                  const key = `step-${idx}`;
+                  const active = readingKey === key;
+                  const StepIcon = stepIcons[idx % stepIcons.length];
+                  return (
+                    <React.Fragment key={idx}>
+                      <button
+                        type="button"
+                        onClick={() => readOne(key, `第${idx + 1}步，${st}`)}
+                        className={`group flex flex-1 items-center justify-between gap-2.5 rounded-xl px-4 py-3 text-left transition cursor-pointer ${
+                          active
+                            ? 'bg-[#EEF3FD] ring-2 ring-[#0E3386]/40'
+                            : 'bg-[#F8FAFC] hover:bg-[#F1F5FA]'
+                        }`}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
-                          {/* 数字序号在最前：实心彩色圆 */}
                           <span
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[17px] font-black text-white shadow-sm"
-                            style={{ backgroundColor: visual.fg }}
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-black tabular-nums transition ${
+                              active
+                                ? 'bg-[#0E3386] text-white'
+                                : 'bg-[#0F172A] text-white group-hover:bg-[#0E3386]'
+                            }`}
                           >
                             {idx + 1}
                           </span>
-                          {/* 主题图标作为辅助点缀 */}
                           <StepIcon
-                            className="h-5 w-5 shrink-0"
-                            style={{ color: visual.fg }}
-                            strokeWidth={2.3}
+                            className={`h-4 w-4 shrink-0 transition ${
+                              active ? 'text-[#0E3386]' : 'text-[#64748B]'
+                            }`}
+                            strokeWidth={2.2}
                           />
-                          <span className="truncate text-[18px] font-bold text-[#141414]">{st}</span>
+                          <span className="truncate text-[15px] font-bold text-[#0F172A]">{st}</span>
                         </div>
-                        <SpeakButton text={`第${idx + 1}步，${st}`} label="读" size="sm" />
-                      </div>
-                    );
-                  })}
-                </div>
+                        <Volume2
+                          className={`h-3.5 w-3.5 shrink-0 transition ${
+                            active
+                              ? 'animate-pulse text-[#0E3386]'
+                              : 'text-[#CBD5E1] group-hover:text-[#0E3386]'
+                          }`}
+                        />
+                      </button>
+                      {idx < steps.length - 1 && (
+                        <ChevronRight
+                          aria-hidden="true"
+                          className="hidden h-4 w-4 shrink-0 text-[#CBD5E1] sm:block"
+                        />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </div>
             </div>
 
-            {/* 安全规则警示条 */}
-            <div className="mx-7 mb-7 flex items-center justify-between gap-4 rounded-2xl border-2 border-[#EA5B18] bg-[#FFF3EC] px-5 py-4 sm:mx-9">
-              <div className="flex min-w-0 items-center gap-3 text-[19px] font-bold text-[#9A3412]">
-                <AlertTriangle className="h-6 w-6 shrink-0 text-[#EA5B18]" />
-                <span>安全规则　{ctx.task.meta.safety}</span>
-              </div>
-              <SpeakButton text={`安全规则：${ctx.task.meta.safety}`} label="点读" size="sm" />
-            </div>
-
-            {/* 页脚：确认按钮 */}
-            <div className="no-print flex items-center justify-center gap-4 border-t border-[#EDEAE2] bg-[#FBFAF7] px-7 py-5">
-              <Sparkles className="hidden h-5 w-5 text-[#F5A623] sm:block" />
+            {/* 页脚：果冻波浪箭头出发主按钮 */}
+            <div className="no-print flex items-center justify-center border-t border-[#E2E8F0] bg-[#F8FAFC] px-7 py-5">
               <button
                 type="button"
                 onClick={() => {
-                  stopSpeaking();
+                  cancelRead();
                   setScreen('workspace');
                 }}
-                className="inline-flex min-h-[60px] min-w-[260px] items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-b from-[#F5752F] to-[#EA5B18] px-12 text-[22px] font-extrabold text-white shadow-[0_10px_24px_-10px_rgba(234,91,24,0.9)] transition hover:from-[#EA5B18] hover:to-[#D44D0F] cursor-pointer"
+                className="yq-start-btn"
               >
-                <Rocket className="h-6 w-6" />
-                我看懂了，出发！
+                <span className="yq-start-btn__text">我看懂了，出发！</span>
+                <span className="yq-start-btn__svg" aria-hidden="true">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="50" height="20" viewBox="0 0 38 15" fill="none">
+                    <path
+                      fill="white"
+                      d="M10 7.519l-.939-.344h0l.939.344zm14.386-1.205l-.981-.192.981.192zm1.276 5.509l.537.843.148-.094.107-.139-.792-.611zm4.819-4.304l-.385-.923h0l.385.923zm7.227.707a1 1 0 0 0 0-1.414L31.343.448a1 1 0 0 0-1.414 0 1 1 0 0 0 0 1.414l5.657 5.657-5.657 5.657a1 1 0 0 0 1.414 1.414l6.364-6.364zM1 7.519l.554.833.029-.019.094-.061.361-.23 1.277-.77c1.054-.609 2.397-1.32 3.629-1.787.617-.234 1.17-.392 1.623-.455.477-.066.707-.008.788.034.025.013.031.021.039.034a.56.56 0 0 1 .058.235c.029.327-.047.906-.39 1.842l1.878.689c.383-1.044.571-1.949.505-2.705-.072-.815-.45-1.493-1.16-1.865-.627-.329-1.358-.332-1.993-.244-.659.092-1.367.305-2.056.566-1.381.523-2.833 1.297-3.921 1.925l-1.341.808-.385.245-.104.068-.028.018c-.011.007-.011.007.543.84zm8.061-.344c-.198.54-.328 1.038-.36 1.484-.032.441.024.94.325 1.364.319.45.786.64 1.21.697.403.054.824-.001 1.21-.09.775-.179 1.694-.566 2.633-1.014l3.023-1.554c2.115-1.122 4.107-2.168 5.476-2.524.329-.086.573-.117.742-.115s.195.038.161.014c-.15-.105.085-.139-.076.685l1.963.384c.192-.98.152-2.083-.74-2.707-.405-.283-.868-.37-1.28-.376s-.849.069-1.274.179c-1.65.43-3.888 1.621-5.909 2.693l-2.948 1.517c-.92.439-1.673.743-2.221.87-.276.064-.429.065-.492.057-.043-.006.066.003.155.127.07.099.024.131.038-.063.014-.187.078-.49.243-.94l-1.878-.689zm14.343-1.053c-.361 1.844-.474 3.185-.413 4.161.059.95.294 1.72.811 2.215.567.544 1.242.546 1.664.459a2.34 2.34 0 0 0 .502-.167l.15-.076.049-.028.018-.011c.013-.008.013-.008-.524-.852l-.536-.844.019-.012c-.038.018-.064.027-.084.032-.037.008.053-.013.125.056.021.02-.151-.135-.198-.895-.046-.734.034-1.887.38-3.652l-1.963-.384zm2.257 5.701l.791.611.024-.031.08-.101.311-.377 1.093-1.213c.922-.954 2.005-1.894 2.904-2.27l-.771-1.846c-1.31.547-2.637 1.758-3.572 2.725l-1.184 1.314-.341.414-.093.117-.025.032c-.01.013-.01.013.781.624zm5.204-3.381c.989-.413 1.791-.42 2.697-.307.871.108 2.083.385 3.437.385v-2c-1.197 0-2.041-.226-3.19-.369-1.114-.139-2.297-.146-3.715.447l.771 1.846z"
+                    />
+                  </svg>
+                </span>
               </button>
-              <Sparkles className="hidden h-5 w-5 text-[#F5A623] sm:block" />
             </div>
           </div>
         </div>
@@ -1665,7 +1888,7 @@ export const StudentFlow: React.FC<{
 
         <div className="flex flex-1 flex-col gap-4 overflow-hidden p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-[26px] font-black text-[#141414]">
+            <h1 className="text-[26px] font-black text-[#0F172A]">
               看回放　训练好的结果和我的结果
             </h1>
             <div className="flex items-center gap-3">
@@ -1678,7 +1901,7 @@ export const StudentFlow: React.FC<{
                     setReplayPlaying(true);
                   }}
                 >
-                  <SelectTrigger className="student-btn rounded-xl border-2 border-[#E2E3DD] bg-white px-4 font-bold text-[#141414]">
+                  <SelectTrigger className="student-btn rounded-xl border-2 border-[#E2E8F0] bg-white px-4 font-bold text-[#0F172A]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1703,10 +1926,10 @@ export const StudentFlow: React.FC<{
 
           {/* 左右双 3D 同步视窗 */}
           <div className="grid flex-1 min-h-0 gap-4 md:grid-cols-2">
-            <div className="flex flex-col rounded-2xl border-2 border-[#E2E3DD] bg-white p-3">
+            <div className="flex flex-col rounded-2xl border-2 border-[#E2E8F0] bg-white p-3">
               <div className="mb-2 flex items-center justify-between px-1">
                 <span className="text-[19px] font-extrabold text-[#0E3386]">训练好的结果</span>
-                <span className="text-sm text-[#5B5F63]">完整仿真参考轨迹</span>
+                <span className="text-sm text-[#475569]">完整仿真参考轨迹</span>
               </div>
               <div className="flex-1 min-h-0">
                 <SimViewport3D
@@ -1726,10 +1949,10 @@ export const StudentFlow: React.FC<{
 
             <div className="flex flex-col rounded-2xl border-2 border-[#0E3386]/40 bg-white p-3">
               <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-[19px] font-extrabold text-[#141414]">
+                <span className="text-[19px] font-extrabold text-[#0F172A]">
                   我的结果{myIdx > 0 ? `（第 ${myIdx} 次）` : ''}
                 </span>
-                <span className="text-sm text-[#5B5F63]">
+                <span className="text-sm text-[#475569]">
                   {selectedReplayRun ? `${tOutcome(selectedReplayRun.outcome)} · ${selectedReplayRun.duration_s} 秒` : '还没有运行记录'}
                 </span>
               </div>
@@ -1752,7 +1975,7 @@ export const StudentFlow: React.FC<{
           </div>
 
           {/* 统一同步播放进度条 */}
-          <div className="flex items-center gap-4 rounded-2xl border-2 border-[#E2E3DD] bg-white px-5 py-3">
+          <div className="flex items-center gap-4 rounded-2xl border-2 border-[#E2E8F0] bg-white px-5 py-3">
             <button
               type="button"
               onClick={() => {
@@ -1776,30 +1999,30 @@ export const StudentFlow: React.FC<{
               }}
               className="yq-slider flex-1"
             />
-            <span className="shrink-0 whitespace-nowrap text-right font-mono text-[18px] font-bold text-[#141414]">
+            <span className="shrink-0 whitespace-nowrap text-right font-mono text-[18px] font-bold text-[#0F172A]">
               {formatClock(replayTime)} / {formatClock(maxReplayDuration)}
             </span>
           </div>
 
           {/* 底部 3 个指标对比卡（线框图 W05） */}
           <div className="grid gap-4 md:grid-cols-3">
-            <div className="rounded-2xl border border-[#E2E3DD] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#5B5F63]">用时</div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#141414]">
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
+              <div className="text-base font-bold text-[#475569]">用时</div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
                 <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.duration_s ?? '--'} 秒</span>
                 <span className="whitespace-nowrap">我的 {selectedReplayRun?.duration_s ?? '--'} 秒</span>
               </div>
             </div>
-            <div className="rounded-2xl border border-[#E2E3DD] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#5B5F63]">碰撞</div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#141414]">
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
+              <div className="text-base font-bold text-[#475569]">碰撞</div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
                 <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.collisions ?? 0} 次</span>
                 <span className="whitespace-nowrap">我的 {selectedReplayRun?.outcome === 'collision' ? 1 : 0} 次</span>
               </div>
             </div>
-            <div className="rounded-2xl border border-[#E2E3DD] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#5B5F63]">拍照</div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#141414]">
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
+              <div className="text-base font-bold text-[#475569]">拍照</div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
                 <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.photos ?? 0} 张</span>
                 <span className="whitespace-nowrap">我的 {selectedReplayRun?.photos_count ?? 0} 张</span>
               </div>
@@ -1838,7 +2061,7 @@ export const StudentFlow: React.FC<{
                 className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold ring-1 transition cursor-pointer ${
                   simOffline
                     ? 'bg-[#FFF3EC] text-[#9A3412] ring-[#F4C4AC]'
-                    : 'bg-[#F2F3EF] text-[#5B5F63] ring-[#E2E3DD] hover:bg-[#EAEBE5]'
+                    : 'bg-[#EFF3F8] text-[#475569] ring-[#E2E8F0] hover:bg-[#E2E8F0]'
                 }`}
                 title="体验断网暂存与恢复后自动补传"
               >
@@ -1859,9 +2082,9 @@ export const StudentFlow: React.FC<{
       )}
 
       {/* 顶部任务动作栏（对应线框图 W03） */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#E2E3DD]/70 bg-white/75 px-5 py-3 backdrop-blur-xl">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0]/70 bg-white/75 px-5 py-3 backdrop-blur-xl">
         <div className="flex items-center gap-3 min-w-0">
-          <h1 className="truncate text-[25px] font-black tracking-tight text-[#141414]">
+          <h1 className="truncate text-[25px] font-black tracking-tight text-[#0F172A]">
             {ctx.task.title}
           </h1>
           <StatusPill tone={lockedBySubmit ? 'green' : workStatus === 'returned' ? 'orange' : 'blue'}>
@@ -1886,7 +2109,7 @@ export const StudentFlow: React.FC<{
               className={`yq-seg yq-seg-box student-btn inline-flex items-center gap-2 rounded-xl border-2 px-4 font-bold transition cursor-pointer ${
                 showPython
                   ? 'yq-seg-active border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-                  : 'border-[#E2E3DD] bg-white text-[#141414] hover:bg-[#F2F3EF]'
+                  : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
               }`}
             >
               <Code2 className="h-5 w-5" />
@@ -1900,7 +2123,7 @@ export const StudentFlow: React.FC<{
               className={`yq-seg yq-seg-box student-btn inline-flex items-center gap-2 rounded-xl border-2 px-4 font-bold transition cursor-pointer ${
                 showWeights
                   ? 'yq-seg-active border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-                  : 'border-[#E2E3DD] bg-white text-[#141414] hover:bg-[#F2F3EF]'
+                  : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
               }`}
             >
               <Scale className="h-5 w-5" />
@@ -1916,7 +2139,7 @@ export const StudentFlow: React.FC<{
                 setReplayPlaying(true);
                 setScreen('replay');
               }}
-              className="yq-btn-secondary student-btn inline-flex items-center gap-2 rounded-xl border-2 border-[#E2E3DD] bg-white px-4 font-bold text-[#141414] hover:bg-[#F2F3EF] cursor-pointer"
+              className="yq-btn-secondary student-btn inline-flex items-center gap-2 rounded-xl border-2 border-[#E2E8F0] bg-white px-4 font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
             >
               <Film className="h-5 w-5" />
               看回放
@@ -1925,7 +2148,7 @@ export const StudentFlow: React.FC<{
           <button
             type="button"
             onClick={() => setScreen('task_card')}
-            className="yq-btn-secondary student-btn inline-flex items-center gap-2 rounded-xl border-2 border-[#E2E3DD] bg-white px-5 font-bold text-[#141414] hover:bg-[#F2F3EF] cursor-pointer"
+            className="yq-btn-secondary student-btn inline-flex items-center gap-2 rounded-xl border-2 border-[#E2E8F0] bg-white px-5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
           >
             <BookOpen className="h-5 w-5" />
             任务卡
@@ -1936,7 +2159,7 @@ export const StudentFlow: React.FC<{
             className={`yq-btn-secondary student-btn inline-flex items-center gap-2 rounded-xl border-2 px-5 font-bold transition cursor-pointer ${
               helpActive
                 ? 'yq-seg-active border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
-                : 'border-[#E2E3DD] bg-white text-[#141414] hover:bg-[#F2F3EF]'
+                : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
             }`}
           >
             <Hand className="h-5 w-5" />
@@ -1986,7 +2209,7 @@ export const StudentFlow: React.FC<{
                 type="button"
                 disabled={!canUndo || lockedBySubmit}
                 onClick={() => editorRef.current?.undo()}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E3DD] bg-[#FBFAF7] px-3.5 font-bold text-[#141414] hover:bg-[#F2F3EF] disabled:opacity-40 cursor-pointer"
+                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-[#F8FAFC] px-3.5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
                 title="撤销 (Ctrl/Cmd+Z)"
               >
                 <Undo2 className="h-5 w-5" />
@@ -1996,7 +2219,7 @@ export const StudentFlow: React.FC<{
                 type="button"
                 disabled={!canRedo || lockedBySubmit}
                 onClick={() => editorRef.current?.redo()}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E3DD] bg-[#FBFAF7] px-3.5 font-bold text-[#141414] hover:bg-[#F2F3EF] disabled:opacity-40 cursor-pointer"
+                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-[#F8FAFC] px-3.5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
                 title="重做 (Ctrl/Cmd+Shift+Z)"
               >
                 <Redo2 className="h-5 w-5" />
@@ -2006,13 +2229,13 @@ export const StudentFlow: React.FC<{
                 type="button"
                 disabled={lockedBySubmit}
                 onClick={() => setShowClearConfirm(true)}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E3DD] bg-[#FBFAF7] px-3.5 font-bold text-[#334155] hover:border-[#EA5B18] hover:text-[#9A3412] disabled:opacity-40 cursor-pointer"
+                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-[#F8FAFC] px-3.5 font-bold text-[#334155] hover:border-[#EA5B18] hover:text-[#9A3412] disabled:opacity-40 cursor-pointer"
               >
                 <Trash2 className="h-5 w-5" />
                 清空
               </button>
             </div>
-            <span className="hidden sm:inline whitespace-nowrap text-sm font-semibold text-[#5B5F63]">
+            <span className="hidden sm:inline whitespace-nowrap text-sm font-semibold text-[#475569]">
               共 {totalBlockCount} 块积木
             </span>
           </div>
@@ -2025,7 +2248,7 @@ export const StudentFlow: React.FC<{
           title="左右拖拽调整编辑区与 3D 视窗宽度（双击恢复默认）"
           className="group hidden md:flex w-3 shrink-0 cursor-col-resize items-center justify-center"
         >
-          <div className="h-12 w-1 rounded-full bg-[#D5D7D0] transition group-hover:h-20 group-hover:bg-[#0E3386]" />
+          <div className="h-12 w-1 rounded-full bg-[#CBD5E1] transition group-hover:h-20 group-hover:bg-[#0E3386]" />
         </div>
 
         {/* 右侧：3D 仿真视窗（或 P1 Python 对照 W06）+ 单行运行控制 + 开放参数滑块 */}
@@ -2061,7 +2284,7 @@ export const StudentFlow: React.FC<{
               <div className="flex flex-col overflow-hidden rounded-2xl border border-[#16202A] bg-[#16202A] text-slate-100 shadow-sm">
                 <div className="flex items-center justify-between border-b border-white/10 px-4 py-2">
                   <span className="text-sm font-bold">Python 代码对照</span>
-                  <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-[#141414]">
+                  <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-[#0F172A]">
                     教师已开启
                   </span>
                 </div>
@@ -2088,7 +2311,7 @@ export const StudentFlow: React.FC<{
                 type="button"
                 disabled={!isPlaying || isPausedRun}
                 onClick={() => setIsPausedRun(true)}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#E2E3DD] bg-white px-3.5 font-bold text-[#141414] hover:bg-[#F2F3EF] disabled:opacity-40 cursor-pointer"
+                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#E2E8F0] bg-white px-3.5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
               >
                 <Pause className="h-4.5 w-4.5" />
                 暂停
@@ -2105,7 +2328,7 @@ export const StudentFlow: React.FC<{
                   wsRef.current?.send({ type: 'running_state', running: false });
                   if (wasRunning) showToast(formatErrorMessage('E207', 'student'), 'info');
                 }}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#E2E3DD] bg-white px-3.5 font-bold text-[#141414] hover:bg-[#F2F3EF] cursor-pointer"
+                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#E2E8F0] bg-white px-3.5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
               >
                 <RotateCcw className="h-4.5 w-4.5" />
                 重置
@@ -2113,7 +2336,7 @@ export const StudentFlow: React.FC<{
             </div>
 
             <div className="flex items-center gap-1.5">
-              <div className="flex items-center rounded-full border border-[#E2E3DD] bg-[#FBFAF7] p-0.5">
+              <div className="flex items-center rounded-full border border-[#E2E8F0] bg-[#F8FAFC] p-0.5">
                 {([1, 2, 4] as const).map((m) => (
                   <button
                     key={m}
@@ -2122,7 +2345,7 @@ export const StudentFlow: React.FC<{
                     className={`yq-seg yq-btn-sm min-h-[44px] min-w-[44px] rounded-full text-[15px] font-extrabold transition cursor-pointer ${
                       speedMult === m
                         ? 'yq-seg-active bg-[#252C34] text-white shadow-xs'
-                        : 'text-[#334155] hover:bg-[#F2F3EF]'
+                        : 'text-[#334155] hover:bg-[#EFF3F8]'
                     }`}
                   >
                     {m}×
@@ -2160,7 +2383,7 @@ export const StudentFlow: React.FC<{
                     const pct = Math.round(val * 100);
                     return (
                       <div key={name}>
-                        <div className="flex justify-between text-base font-bold text-[#141414]">
+                        <div className="flex justify-between text-base font-bold text-[#0F172A]">
                           <span>{name}</span>
                           <span className="text-[#0E3386]">{pct}%</span>
                         </div>
@@ -2189,7 +2412,7 @@ export const StudentFlow: React.FC<{
                     (p.name === 'speed' ? '速度' : p.name === 'safety_distance' ? '安全距离' : p.name === 'grasp_height_cm' ? '抓取高度' : p.name);
                   return (
                     <div key={p.name}>
-                      <div className="flex items-center justify-between text-[18px] font-bold text-[#141414]">
+                      <div className="flex items-center justify-between text-[18px] font-bold text-[#0F172A]">
                         <span className="flex items-center gap-1.5">
                           <Sliders className="h-4 w-4 text-[#0E3386]" />
                           {label}
@@ -2219,7 +2442,7 @@ export const StudentFlow: React.FC<{
                 })}
               </div>
             ) : (
-              <div className="text-center text-base text-[#5B5F63]">本节未开放额外参数滑块，直接拼积木运行即可。</div>
+              <div className="text-center text-base text-[#475569]">本节未开放额外参数滑块，直接拼积木运行即可。</div>
             )}
           </div>
         </div>
@@ -2232,7 +2455,7 @@ export const StudentFlow: React.FC<{
             role="dialog"
             aria-modal="true"
             aria-label="本次运行结果"
-            className="yq-scale-in max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-3xl border-2 border-[#E2E3DD] bg-white p-5 shadow-2xl"
+            className="yq-scale-in max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-3xl border-2 border-[#E2E8F0] bg-white p-5 shadow-2xl"
           >
             {(() => {
               const latest = simResult;
@@ -2369,13 +2592,13 @@ export const StudentFlow: React.FC<{
 
                   {/* 目标完成度：独立卡片 + 进度徽章 */}
                   {latest && (
-                    <div className="mt-3 rounded-2xl border border-[#E2E3DD] bg-white px-4 py-3">
+                    <div className="mt-3 rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3">
                       <div className="mb-2 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#EAEFFA]">
                             <Target className="h-3.5 w-3.5 text-[#0E3386]" />
                           </span>
-                          <h3 className="text-[15px] font-extrabold text-[#141414]">目标完成情况</h3>
+                          <h3 className="text-[15px] font-extrabold text-[#0F172A]">目标完成情况</h3>
                         </div>
                         <span className={`rounded-full px-3 py-1 text-xs font-extrabold ${heroSoft}`}>
                           {latest.goalSummary.completedSteps}/{latest.goalSummary.totalSteps} 已完成
@@ -2389,7 +2612,7 @@ export const StudentFlow: React.FC<{
                             <span
                               key={`${aid}-${idx}`}
                               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${
-                                done ? 'bg-[#E9F5EE] text-[#1D5C3B]' : 'bg-[#F2F3EF] text-[#616E7C]'
+                                done ? 'bg-[#E9F5EE] text-[#1D5C3B]' : 'bg-[#EFF3F8] text-[#616E7C]'
                               }`}
                             >
                               <span className={`flex h-3.5 w-3.5 items-center justify-center rounded-full text-[9px] ${done ? 'bg-[#1D5C3B] text-white' : 'bg-white text-[#616E7C]'}`}>
@@ -2423,15 +2646,15 @@ export const StudentFlow: React.FC<{
 
                   {/* 机器人前置相机真实拍照缩略图（支持点击放大预览） */}
                   {capturedPhotos.length > 0 && (
-                    <div className="mt-3 rounded-2xl border border-[#E2E3DD] bg-white px-4 py-3">
+                    <div className="mt-3 rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3">
                       <div className="mb-2 flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#FFF3EC]">
                             <Camera className="h-3.5 w-3.5 text-[#EA5B18]" />
                           </span>
-                          <h3 className="text-[15px] font-extrabold text-[#141414]">机器人拍到的照片</h3>
+                          <h3 className="text-[15px] font-extrabold text-[#0F172A]">机器人拍到的照片</h3>
                         </div>
-                        <span className="text-[11px] font-semibold text-[#5B5F63]">{capturedPhotos.length} 张 · 点击可放大</span>
+                        <span className="text-[11px] font-semibold text-[#475569]">{capturedPhotos.length} 张 · 点击可放大</span>
                       </div>
                       <div className="grid grid-cols-3 gap-2">
                         {capturedPhotos.slice(0, 3).map((ph, idx) => (
@@ -2440,7 +2663,7 @@ export const StudentFlow: React.FC<{
                             type="button"
                             disabled={!ph.url}
                             onClick={() => ph.url && setLightboxPhoto({ label: ph.label, t: ph.t, url: ph.url })}
-                            className="group relative overflow-hidden rounded-xl border border-[#E2E3DD] bg-[#F2F3EF] text-left transition hover:border-[#0E3386] cursor-pointer"
+                            className="group relative overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#EFF3F8] text-left transition hover:border-[#0E3386] cursor-pointer"
                           >
                             {ph.url ? (
                               <>
@@ -2450,9 +2673,9 @@ export const StudentFlow: React.FC<{
                                 </span>
                               </>
                             ) : (
-                              <div className="flex h-16 items-center justify-center text-xs text-[#5B5F63]">相机画面</div>
+                              <div className="flex h-16 items-center justify-center text-xs text-[#475569]">相机画面</div>
                             )}
-                            <div className="truncate bg-white px-2 py-1 text-center text-xs font-semibold text-[#141414]">
+                            <div className="truncate bg-white px-2 py-1 text-center text-xs font-semibold text-[#0F172A]">
                               {ph.label} ({ph.t}s)
                             </div>
                           </button>
@@ -2463,13 +2686,13 @@ export const StudentFlow: React.FC<{
 
                   {/* 全部运行并排对比表（ST-09，改过的参数橙色标出 — 线框图 W04） */}
                   {compareRuns.length > 0 && (
-                    <div className="mt-3 overflow-hidden rounded-2xl border border-[#E2E3DD] bg-white">
-                      <div className="flex items-center justify-between gap-2 border-b border-[#EDEAE2] bg-[#FBFAF7] px-4 py-2">
+                    <div className="mt-3 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white">
+                      <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2">
                         <div className="flex items-center gap-2">
                           <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#EAEFFA]">
                             <Sliders className="h-3.5 w-3.5 text-[#0E3386]" />
                           </span>
-                          <h3 className="text-[15px] font-extrabold text-[#141414]">
+                          <h3 className="text-[15px] font-extrabold text-[#0F172A]">
                             {compareRuns.length} 次尝试对比
                           </h3>
                         </div>
@@ -2480,7 +2703,7 @@ export const StudentFlow: React.FC<{
                       </div>
                       <div className="max-h-[176px] overflow-y-auto">
                         <table className="w-full text-left text-[15px]">
-                          <thead className="sticky top-0 z-10 bg-[#F2F3EF] text-[#334155]">
+                          <thead className="sticky top-0 z-10 bg-[#EFF3F8] text-[#334155]">
                             <tr>
                               <th className="px-4 py-1.5 font-bold">次数</th>
                               <th className="px-4 py-1.5 font-bold">结果</th>
@@ -2491,14 +2714,14 @@ export const StudentFlow: React.FC<{
                               <th className="px-3 py-1.5 text-right font-bold">重放</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-[#F0F1EC]">
+                          <tbody className="divide-y divide-[#EFF3F8]">
                           {[...compareRuns].reverse().map((run, idx) => {
                             const prev = idx > 0 ? [...compareRuns].reverse()[idx - 1] : null;
                             const absIdx = compareRuns.length - idx;
                             const isBest = bestRun?.run_id === run.run_id && run.outcome === 'completed';
                             return (
-                              <tr key={run.run_id} className="hover:bg-[#FBFAF7]">
-                                <td className="whitespace-nowrap px-4 py-1.5 font-semibold text-[#141414]">第 {absIdx} 次</td>
+                              <tr key={run.run_id} className="hover:bg-[#F8FAFC]">
+                                <td className="whitespace-nowrap px-4 py-1.5 font-semibold text-[#0F172A]">第 {absIdx} 次</td>
                                 <td className="px-4 py-1.5">
                                   <StatusPill tone={run.outcome === 'completed' ? 'green' : run.outcome === 'collision' ? 'red' : 'orange'}>
                                     {tOutcome(run.outcome)}
@@ -2513,7 +2736,7 @@ export const StudentFlow: React.FC<{
                                   return (
                                     <td
                                       key={pk.name}
-                                      className={`whitespace-nowrap px-4 py-1.5 ${changed ? 'font-extrabold text-[#9A3412]' : 'text-[#141414]'}`}
+                                      className={`whitespace-nowrap px-4 py-1.5 ${changed ? 'font-extrabold text-[#9A3412]' : 'text-[#0F172A]'}`}
                                     >
                                       {v !== undefined ? `${v} ${pk.unit}` : '—'}
                                     </td>
@@ -2542,7 +2765,7 @@ export const StudentFlow: React.FC<{
                     试试改一个数字，看看会怎样
                   </div>
 
-                  <div className="yq-btn-group mt-3 flex flex-wrap justify-end gap-3 border-t border-[#EDEAE2] pt-3">
+                  <div className="yq-btn-group mt-3 flex flex-wrap justify-end gap-3 border-t border-[#E2E8F0] pt-3">
                     <button
                       type="button"
                       onClick={() => setShowResultModal(false)}
@@ -2587,10 +2810,10 @@ export const StudentFlow: React.FC<{
 
       {/* 清空二次确认弹窗（ST-05） */}
       {showClearConfirm && (
-        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
-          <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E3DD] bg-white p-6 text-center shadow-2xl">
-            <h3 className="text-[24px] font-black text-[#141414]">要清空积木吗？</h3>
-            <p className="mt-2 text-[18px] text-[#5B5F63]">清空后会只留下「开始任务」</p>
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+            <h3 className="text-[24px] font-black text-[#0F172A]">要清空积木吗？</h3>
+            <p className="mt-2 text-[18px] text-[#475569]">清空后会只留下「开始任务」</p>
             <div className="yq-btn-group mt-6 flex gap-3">
               <button
                 type="button"
@@ -2616,10 +2839,10 @@ export const StudentFlow: React.FC<{
 
       {/* 提交作品确认弹窗（ST-12） */}
       {showSubmitConfirm && (
-        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs">
-          <div className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E3DD] bg-white p-6 text-center shadow-2xl">
-            <h3 className="text-[24px] font-black text-[#141414]">准备好交作品了吗？</h3>
-            <p className="mt-2 text-[18px] text-[#5B5F63]">提交后本节课不能再改，需要修改可以请老师退回。</p>
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+            <h3 className="text-[24px] font-black text-[#0F172A]">准备好交作品了吗？</h3>
+            <p className="mt-2 text-[18px] text-[#475569]">提交后本节课不能再改，需要修改可以请老师退回。</p>
             <div className="yq-btn-group mt-6 flex gap-3">
               <button
                 type="button"
@@ -2651,9 +2874,9 @@ export const StudentFlow: React.FC<{
           onClick={() => setLightboxPhoto(null)}
         >
           <div className="yq-scale-in max-w-2xl overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <img src={lightboxPhoto.url} alt={lightboxPhoto.label} className="max-h-[70vh] w-full object-contain bg-[#141414]" />
+            <img src={lightboxPhoto.url} alt={lightboxPhoto.label} className="max-h-[70vh] w-full object-contain bg-[#0F172A]" />
             <div className="flex items-center justify-between px-5 py-3">
-              <span className="text-base font-extrabold text-[#141414]">
+              <span className="text-base font-extrabold text-[#0F172A]">
                 📷 机器人前置相机 · {lightboxPhoto.label}（第 {lightboxPhoto.t} 秒）
               </span>
               <button
@@ -2686,7 +2909,7 @@ export const StudentFlow: React.FC<{
 };
 
 const PauseOverlay: React.FC = () => (
-  <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#141414]/92 p-6 text-center text-white backdrop-blur-sm">
+  <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0F172A]/92 p-6 text-center text-white backdrop-blur-sm">
     <div className="flex h-24 w-24 items-center justify-center rounded-full bg-[#EA5B18] shadow-lg">
       <Pause className="h-12 w-12" />
     </div>

@@ -57,13 +57,13 @@ const YQ_THEME = Blockly.Theme.defineTheme('yq_edu_theme', {
     robot_action: { colour: '#9C3D6E' },
   },
   componentStyles: {
-    workspaceBackgroundColour: '#FBFAF7',
-    toolboxBackgroundColour: '#F2F3EF',
-    toolboxForegroundColour: '#141414',
-    flyoutBackgroundColour: '#F1F2EE',
-    flyoutForegroundColour: '#141414',
+    workspaceBackgroundColour: '#F8FAFC',
+    toolboxBackgroundColour: '#EFF3F8',
+    toolboxForegroundColour: '#0F172A',
+    flyoutBackgroundColour: '#F3F6FA',
+    flyoutForegroundColour: '#0F172A',
     flyoutOpacity: 0.98,
-    scrollbarColour: '#C9CBC3',
+    scrollbarColour: '#CBD5E1',
     scrollbarOpacity: 0.75,
   },
   fontStyle: {
@@ -573,12 +573,12 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
     const activeGroup = groupedBlocks.find((g) => g.meta.id === selectedCat) ?? groupedBlocks[0];
 
     return (
-      <div className="flex h-full w-full overflow-hidden rounded-2xl border border-[#E2E3DD] bg-[#FBFAF7] shadow-[0_1px_2px_rgba(20,20,20,0.04)]">
+      <div className="flex h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] shadow-[0_1px_2px_rgba(20,20,20,0.04)]">
         {/* 左侧积木工具箱：大字号类别列 + 可折叠单行积木抽屉 */}
         {!readOnly && (
-          <div className="flex h-full shrink-0 border-r border-[#E2E3DD] bg-[#F2F3EF]">
-            <div className="flex w-[74px] flex-col gap-1.5 border-r border-[#E2E3DD] p-1.5">
-              <div className="pt-0.5 pb-1 text-center text-xs font-extrabold text-[#5B5F63]">积木</div>
+          <div className="flex h-full shrink-0 border-r border-[#E2E8F0] bg-[#EFF3F8]">
+            <div className="flex w-[74px] flex-col gap-1.5 border-r border-[#E2E8F0] p-1.5">
+              <div className="pt-0.5 pb-1 text-center text-xs font-extrabold text-[#475569]">积木</div>
               {groupedBlocks.map(({ meta }) => {
                 const active = drawerOpen && activeGroup?.meta.id === meta.id;
                 return (
@@ -595,8 +595,8 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
                     }}
                     className={`yq-nav-item flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[14px] font-bold transition cursor-pointer ${
                       active
-                        ? 'yq-nav-item-active text-[#141414]'
-                        : 'text-[#5B5F63] hover:bg-white/70 hover:text-[#141414]'
+                        ? 'yq-nav-item-active text-[#0F172A]'
+                        : 'text-[#475569] hover:bg-white/70 hover:text-[#0F172A]'
                     }`}
                   >
                     <span className="h-3 w-7 rounded-full" style={{ backgroundColor: meta.color }} />
@@ -608,7 +608,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
               <button
                 type="button"
                 onClick={() => setDrawerOpen((v) => !v)}
-                className="mt-auto flex min-h-[40px] flex-col items-center justify-center rounded-xl text-[#5B5F63] transition hover:bg-white/75 hover:text-[#141414] cursor-pointer"
+                className="mt-auto flex min-h-[40px] flex-col items-center justify-center rounded-xl text-[#475569] transition hover:bg-white/75 hover:text-[#0F172A] cursor-pointer"
                 title={drawerOpen ? '收起积木栏，扩大编辑区' : '展开积木栏'}
               >
                 {drawerOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
@@ -617,10 +617,10 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
             </div>
 
             {drawerOpen && (
-              <div className="flex w-[184px] flex-col gap-2 overflow-y-auto bg-[#F7F8F4] p-2">
-                <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-[#5B5F63]">
+              <div className="flex w-[184px] flex-col gap-2 overflow-y-auto bg-[#F8FAFC] p-2">
+                <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-[#475569]">
                   <span>点击添加到末尾</span>
-                  <span className="rounded-md bg-[#E9EAE4] px-1.5 py-0.5 text-[10px] font-bold text-[#141414]">
+                  <span className="rounded-md bg-[#E9EAE4] px-1.5 py-0.5 text-[10px] font-bold text-[#0F172A]">
                     {activeGroup?.items.length ?? 0}
                   </span>
                 </div>
@@ -638,7 +638,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
                       <button
                         type="button"
                         onClick={() => appendBlockToChain(def.type)}
-                        className="flex min-h-[48px] flex-1 items-center justify-between gap-1 px-2.5 py-2 text-left text-[15px] font-bold text-[#141414] hover:bg-[#FBFAF7] cursor-pointer"
+                        className="flex min-h-[48px] flex-1 items-center justify-between gap-1 px-2.5 py-2 text-left text-[15px] font-bold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
                         style={{ borderLeft: `6px solid ${catMeta.color}` }}
                         title={`点击添加：${def.ttsText}`}
                       >
@@ -663,10 +663,10 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
                         }}
                         aria-label={speakingBlockType === def.type ? '停止点读' : `点读${def.label}`}
                         title={speakingBlockType === def.type ? '点击停止朗读' : '点读积木说明'}
-                        className={`flex w-8 shrink-0 items-center justify-center border-l border-[#E2E3DD] transition cursor-pointer ${
+                        className={`flex w-8 shrink-0 items-center justify-center border-l border-[#E2E8F0] transition cursor-pointer ${
                           speakingBlockType === def.type
                             ? 'bg-[#FFF3EC] text-[#EA5B18]'
-                            : 'text-[#5B5F63] hover:bg-[#EAEFFA] hover:text-[#0E3386]'
+                            : 'text-[#475569] hover:bg-[#EAEFFA] hover:text-[#0E3386]'
                         }`}
                       >
                         <Volume2 className={`h-3.5 w-3.5 ${speakingBlockType === def.type ? 'animate-pulse' : ''}`} />
@@ -683,7 +683,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
         <div className="relative h-full min-w-0 flex-1">
           <div ref={hostRef} className="h-full w-full" />
           <div className="pointer-events-none absolute top-2 left-2.5 right-2.5 flex items-center justify-between gap-2">
-            <span className="rounded-lg border border-[#E2E3DD] bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-[#5B5F63] backdrop-blur-xs">
+            <span className="rounded-lg border border-[#E2E8F0] bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-[#475569] backdrop-blur-xs">
               {readOnly ? '积木程序（只读）' : '编辑区 · 拖拽拼接或改选项'}
             </span>
             {!readOnly && (

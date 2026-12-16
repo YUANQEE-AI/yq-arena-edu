@@ -71,14 +71,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
   return (
     <div
-      className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#141414]/45 p-4 backdrop-blur-xs"
+      className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs"
       onClick={() => !busy && onCancel()}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="yq-scale-in w-full max-w-md rounded-2xl border border-[#E2E3DD] bg-white p-6 shadow-2xl"
+        className="yq-scale-in w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3.5">
@@ -86,14 +86,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             {tone === 'primary' ? <Info className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
           </span>
           <div className="min-w-0 flex-1">
-            <h3 className="text-lg font-black text-[#141414]">{title}</h3>
-            <p className="mt-1.5 text-sm leading-relaxed text-[#5B5F63]">{description}</p>
+            <h3 className="text-lg font-black text-[#0F172A]">{title}</h3>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#475569]">{description}</p>
           </div>
           <button
             type="button"
             onClick={onCancel}
             disabled={busy}
-            className="rounded-lg p-1 text-[#616E7C] hover:bg-[#F2F3EF] cursor-pointer"
+            className="rounded-lg p-1 text-[#616E7C] hover:bg-[#EFF3F8] cursor-pointer"
             aria-label="关闭"
           >
             <X className="h-4 w-4" />
@@ -109,7 +109,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               onChange={(e) => setVal(e.target.value)}
               placeholder={inputConfig.placeholder}
               autoFocus
-              className="mt-1.5 w-full rounded-xl border border-[#E2E3DD] bg-[#FBFAF7] px-3.5 py-2.5 text-sm font-medium outline-none focus:border-[#0E3386] focus:bg-white"
+              className="mt-1.5 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-medium outline-none focus:border-[#0E3386] focus:bg-white"
             />
           </div>
         )}
@@ -125,7 +125,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="yq-btn-secondary rounded-xl border border-[#E2E3DD] bg-white px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#F2F3EF] cursor-pointer"
+            className="yq-btn-secondary rounded-xl border border-[#E2E8F0] bg-white px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
           >
             {cancelLabel}
           </button>

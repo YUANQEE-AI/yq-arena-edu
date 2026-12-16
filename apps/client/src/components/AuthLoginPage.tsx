@@ -1,0 +1,182 @@
+import React, { useMemo, useState } from 'react';
+import { Eye, EyeOff, Lock, User } from 'lucide-react';
+import { getSceneDefinition } from '@yq-edu/curriculum';
+import type { RobotModelId } from '@yq-edu/shared';
+import { AppTopBar } from './AppChrome';
+import { SimViewport3D } from '../sim3d/SimViewport3D';
+
+const LOGIN_SCENES: Record<'teacher' | 'admin', { sceneId: string; modelId: RobotModelId }> = {
+  teacher: { sceneId: 'SCN-XIAOQU-01', modelId: 'QUAD-GO2' },
+  admin: { sceneId: 'SCN-WAREHOUSE-ARM-01', modelId: 'ARM-SO101' },
+};
+
+export interface AuthLoginPageProps {
+  variant: 'teacher' | 'admin';
+  topBarRoleLabel: string;
+  onGoHome: () => void;
+  roleTitle: string;
+  roleMeta: string;
+  formTitle: string;
+  formHint: string;
+  usernameLabel: string;
+  usernamePlaceholder: string;
+  username: string;
+  onUsernameChange: (v: string) => void;
+  password: string;
+  onPasswordChange: (v: string) => void;
+  submitLabel: string;
+  errorMsg: string | null;
+  onSubmit: (e: React.FormEvent) => void;
+  demoUser: string;
+  demoPass: string;
+  onFillDemo: () => void;
+}
+
+export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
+  variant,
+  topBarRoleLabel,
+  onGoHome,
+  roleTitle,
+  roleMeta,
+  formTitle,
+  formHint,
+  usernameLabel,
+  usernamePlaceholder,
+  username,
+  onUsernameChange,
+  password,
+  onPasswordChange,
+  submitLabel,
+  errorMsg,
+  onSubmit,
+  demoUser,
+  demoPass,
+  onFillDemo,
+}) => {
+  const [showPass, setShowPass] = useState(false);
+
+  const previewScene = useMemo(() => {
+    const cfg = LOGIN_SCENES[variant];
+    const scene = getSceneDefinition(cfg.sceneId);
+    const anchors = Object.values(scene.defaultAnchors).slice(0, 4);
+    return { scene, anchors, modelId: cfg.modelId };
+  }, [variant]);
+
+  return (
+    <div className="relative flex min-h-screen flex-col overflow-hidden yq-page-canvas">
+      <AppTopBar roleLabel={topBarRoleLabel} onGoHome={onGoHome} />
+
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+        <div className="absolute -left-24 bottom-[-80px] h-[440px] w-[440px] rounded-full bg-[radial-gradient(circle,rgba(96,165,250,0.12)_0%,transparent_72%)] blur-3xl" />
+        <div className="absolute -right-24 top-8 h-[420px] w-[420px] rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.1)_0%,transparent_72%)] blur-3xl" />
+      </div>
+
+      <div className="relative z-10 flex flex-1 items-center justify-center px-5 py-8 sm:px-8">
+        <div className="yq-auth-shell grid w-full max-w-[960px] overflow-hidden rounded-[28px] border border-[#E2E8F0] bg-white md:min-h-[540px] md:grid-cols-[1.2fr_1fr]">
+          <div className="yq-login-vista relative hidden flex-col gap-4 overflow-hidden p-5 md:flex md:border-r md:border-[#E2E8F0]/80 lg:p-6">
+            <div className="relative z-10 min-h-[340px] w-full flex-1 overflow-hidden rounded-2xl border border-white/90 bg-[#EFF3F8] shadow-[0_14px_34px_-18px_rgba(15,23,42,0.22)]">
+              <SimViewport3D
+                scene={previewScene.scene}
+                taskAnchors={previewScene.anchors}
+                modelId={previewScene.modelId}
+                frames={[]}
+                currentTime={0}
+                cameraMode="free"
+                showCameraControls={false}
+                showFpsBadge={false}
+                compact
+              />
+            </div>
+
+            <div className="relative z-10 flex items-center justify-between gap-3 px-1">
+              <div>
+                <div className="text-[19px] font-black tracking-tight text-[#0F172A]">{roleTitle}</div>
+                <div className="mt-0.5 text-xs font-medium text-[#475569]">{roleMeta}</div>
+              </div>
+              <div className="h-1 w-8 shrink-0 rounded-full bg-[#EA5B18]" />
+            </div>
+          </div>
+
+          <form onSubmit={onSubmit} className="flex flex-col justify-center px-7 py-10 sm:px-10">
+            <div className="mx-auto w-full max-w-[332px]">
+              <h1 className="text-[26px] font-black tracking-tight text-[#0F172A]">{formTitle}</h1>
+              <p className="mt-1.5 text-[13px] text-[#64748B]">{formHint}</p>
+
+              <div className="mt-7 space-y-4">
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#334155]">
+                    {usernameLabel}
+                  </label>
+                  <div className="relative">
+                    <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                    <input
+                      value={username}
+                      onChange={(e) => onUsernameChange(e.target.value)}
+                      placeholder={usernamePlaceholder}
+                      autoComplete="username"
+                      className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-3.5 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-bold text-[#334155]">密码</label>
+                  <div className="relative">
+                    <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                    <input
+                      type={showPass ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => onPasswordChange(e.target.value)}
+                      autoComplete="current-password"
+                      className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-10 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((v) => !v)}
+                      aria-label={showPass ? '隐藏密码' : '显示密码'}
+                      title={showPass ? '隐藏密码' : '显示密码'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[#94A3B8] transition hover:bg-[#EFF3F8] hover:text-[#475569] cursor-pointer"
+                    >
+                      {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {errorMsg && (
+                  <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-sm font-semibold text-[#B91C1C]">
+                    {errorMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  className="yq-btn-primary !mt-6 h-11 w-full text-[15px] font-bold cursor-pointer"
+                >
+                  {submitLabel}
+                </button>
+              </div>
+
+              <div className="mt-6 flex items-center justify-between gap-2 border-t border-[#F1F5F9] pt-4 text-xs text-[#64748B]">
+                <span className="truncate">
+                  测试：
+                  <code className="font-mono font-semibold text-[#334155]">
+                    {demoUser} / {demoPass}
+                  </code>
+                </span>
+                <button
+                  type="button"
+                  onClick={onFillDemo}
+                  className="shrink-0 whitespace-nowrap font-bold text-[#0E3386] transition hover:text-[#EA5B18] cursor-pointer"
+                >
+                  一键填入
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};

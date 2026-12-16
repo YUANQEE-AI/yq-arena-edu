@@ -461,8 +461,8 @@ function SelectContent({ className, children, sideOffset = 6, align = 'start' }:
       style={style}
       data-slot="select-content"
       className={cn(
-        'yq-select-panel z-[200] space-y-1.5 overflow-x-hidden overflow-y-auto rounded-[14px] border border-[#E2E3DD] bg-white p-1.5',
-        'text-[#141414] shadow-[0_16px_36px_-8px_rgba(20,20,20,0.16),0_3px_8px_-2px_rgba(20,20,20,0.06)]',
+        'yq-select-panel z-[200] space-y-1.5 overflow-x-hidden overflow-y-auto rounded-[14px] border border-[#E2E8F0] bg-white p-1.5',
+        'text-[#0F172A] shadow-[0_16px_36px_-8px_rgba(20,20,20,0.16),0_3px_8px_-2px_rgba(20,20,20,0.06)]',
         'outline-none',
         className,
       )}
@@ -516,7 +516,7 @@ function SelectItem({
         itemBaseClass,
         selected
           ? 'bg-[#FFF3EC] font-semibold text-[#9A3412]'
-          : active && 'bg-[#F2F3EF]',
+          : active && 'bg-[#EFF3F8]',
         disabled && 'pointer-events-none opacity-45',
         className,
       )}
@@ -555,7 +555,7 @@ function SelectSeparator({ className }: { className?: string }) {
     <div
       role="separator"
       data-slot="select-separator"
-      className={cn('-mx-1.5 my-1 h-px bg-[#E2E3DD]', className)}
+      className={cn('-mx-1.5 my-1 h-px bg-[#E2E8F0]', className)}
     />
   );
 }

@@ -12,25 +12,25 @@ export const AppTopBar: React.FC<{
   rightSlot?: React.ReactNode;
 }> = ({ roleLabel, subtitle, connected = true, onGoHome, rightSlot }) => {
   return (
-    <header className="no-print relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-[#E2E3DD] bg-white/78 px-4 text-[#141414] shadow-[0_1px_2px_rgba(20,20,20,0.04)] backdrop-blur-xl sm:px-5">
+    <header className="no-print relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-white/82 px-4 text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:px-5">
       <div className="flex min-w-0 items-center gap-3">
         {onGoHome && (
           <button
             type="button"
             onClick={onGoHome}
-            className="yq-focus-ring flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#5B5F63] transition-colors duration-150 hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
+            className="yq-focus-ring flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#475569] transition-colors duration-150 hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
             title="切换身份 / 返回入口"
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
         )}
         <div className="flex items-center gap-2.5 min-w-0">
-          <img src={LOGO_URL} alt="元企科技 | 机器人学校" className="h-8 w-auto shrink-0 object-contain" />
-          <span className="truncate text-[15px] font-bold tracking-wide text-[#141414]">
+          <img src={LOGO_URL} alt="元企科技 | 机器人学校" className="h-7 w-auto shrink-0 object-contain" />
+          <span className="truncate text-[14.5px] font-bold tracking-tight text-[#0F172A]">
             YQ Arena OS 教育版 · {roleLabel}
           </span>
           {subtitle && (
-            <span className="hidden md:inline-block truncate text-xs text-[#5B5F63] border-l border-[#E2E3DD] pl-2.5">
+            <span className="hidden md:inline-block truncate text-xs text-[#475569] border-l border-[#E2E8F0] pl-2.5">
               {subtitle}
             </span>
           )}
@@ -89,10 +89,10 @@ export const SpeakButton: React.FC<{
           onEnd: () => setSpeaking(false),
         });
       }}
-      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border font-semibold shadow-[0_1px_2px_rgba(20,20,20,0.05)] transition cursor-pointer ${
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.05)] transition cursor-pointer ${
         speaking
           ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-          : 'border-[#E2E3DD] bg-white text-[#141414] hover:border-[#0E3386] hover:bg-[#EAEFFA]/60'
+          : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#0E3386] hover:bg-[#EAEFFA]/60'
       } ${size === 'sm' ? 'min-h-[38px] px-3 text-sm' : 'min-h-[48px] px-4 text-base'} ${className}`}
       aria-label={speaking ? '停止朗读' : `朗读：${text}`}
       title={speaking ? '点击停止朗读' : '点击自然人声朗读'}
@@ -114,12 +114,12 @@ export const StatusPill: React.FC<{
   className?: string;
 }> = ({ tone, children, className = '' }) => {
   const styles: Record<string, string> = {
-    neutral: 'bg-[#F2F3EF] text-[#334155] border-[#E2E3DD]',
+    neutral: 'bg-[#EFF3F8] text-[#334155] border-[#E2E8F0]',
     blue: 'bg-[#EAEFFA] text-[#0E3386] border-[#C5D6F5]',
     green: 'bg-[#E9F5EE] text-[#1D5C3B] border-[#B6DFC7]',
     orange: 'bg-[#FFF3EC] text-[#9A3412] border-[#F4C4AC]',
     red: 'bg-[#FEECEB] text-[#B91C1C] border-[#F5BDBD]',
-    dark: 'bg-[#141414] text-white border-[#141414]',
+    dark: 'bg-[#0F172A] text-white border-[#0F172A]',
   };
   return (
     <span
