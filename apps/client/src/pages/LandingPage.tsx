@@ -247,7 +247,7 @@ export const LandingPage: React.FC<{
           />
           <span className="hidden h-3.5 w-px shrink-0 bg-[#0F172A]/18 sm:inline-block" />
           <span className="truncate text-xs font-semibold text-[#475569] sm:text-[13px]">
-            {messages.brand.name} · {desktopMode ? (locale === 'en-US' ? 'Desktop' : '桌面客户端') : (locale === 'en-US' ? 'Browser WebGL' : '纯浏览器免安装')}{' '}
+            {messages.brand.name} · {desktopMode ? (locale === 'en-US' ? 'Desktop' : '桌面端') : (locale === 'en-US' ? 'Web' : '网页版')}{' '}
             <span className="yq-font-archivo font-bold tabular-nums text-[#0F172A]">v{APP_VERSION}</span>
           </span>
         </div>
@@ -255,13 +255,13 @@ export const LandingPage: React.FC<{
         {/* 中央磨砂胶囊能力摘要栏 */}
         <div className="hidden items-center gap-2.5 rounded-full bg-white/50 px-4 py-1.5 text-[11.5px] font-medium text-[#475569] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(255,255,255,0.5),0_8px_20px_-14px_rgba(15,23,42,0.14)] backdrop-blur-md xl:flex 2xl:justify-self-center 2xl:gap-3 2xl:text-xs">
           <span className="font-semibold text-[#0F172A] tabular-nums">
-            {locale === 'en-US' ? `45-Seat Classroom · 48 Units` : `${info?.seat_capacity ?? 45} 席标准整班 · 48 个单元`}
+            {locale === 'en-US' ? `${info?.seat_capacity ?? 45} Seats · 48 Units` : `${info?.seat_capacity ?? 45} 席 · 48 个单元`}
           </span>
           <span className="h-3 w-px bg-[#0F172A]/16" aria-hidden="true" />
           <span>Go2 · SO-101 · MicroDuck · 风火轮</span>
           <span className="h-3 w-px bg-[#0F172A]/16" aria-hidden="true" />
           <span className="rounded-full bg-[#E9F5EE]/85 px-2 py-0.5 text-[11px] font-semibold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.14)] tabular-nums">
-            {locale === 'en-US' ? '100% Offline LAN' : '100% 离线局域网免安装'}
+            {locale === 'en-US' ? 'Campus LAN' : '校内局域网'}
           </span>
         </div>
 
@@ -318,8 +318,8 @@ export const LandingPage: React.FC<{
               </h1>
               <p className="mx-auto mt-2 max-w-2xl text-balance text-[13px] font-medium leading-relaxed text-[#475569] sm:text-sm">
                 {locale === 'en-US'
-                  ? 'Zero-install browser WebGL embodied AI training platform for 45-seat classrooms. 100% offline LAN delivery with full campus data privacy.'
-                  : '面向中小学科创教室的纯浏览器免安装具身智能实训平台。支持 45 席整班 1 人 1 机、统信/麒麟信创与云桌面，全校教学数据安心留在校内。'}
+                  ? 'Browser-based 3D robotics training platform for school classrooms, running on the local campus network.'
+                  : '面向中小学教室的具身智能实训平台，浏览器打开即可使用，教学数据保存在校内服务器。'}
               </p>
 
               {/* < xl 视口下在副标题下方展示能力摘要 */}
@@ -359,7 +359,7 @@ export const LandingPage: React.FC<{
                       服务器尚未完成出厂初始化与正版授权激活（序列号：{info.server_serial}）
                     </div>
                     <div className="text-xs text-[#7C2D12]">
-                      请实验室管理员使用首次初始化密码完成配置向导，并导入元企科技针对本机序列号签发的硬件绑定离线授权文件。
+                      请实验室管理员使用初始密码完成配置，并导入对应本机序列号的离线授权文件。
                     </div>
                   </div>
                 </div>

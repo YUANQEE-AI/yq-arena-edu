@@ -521,7 +521,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
             </div>
           </div>
           <p className="mb-5 text-sm text-slate-400">
-            请使用教师端或管理员账号验证身份，即可投屏至 86 寸教室大屏实时展示 45 席进度热力图与 3D 具身仿真轨迹。
+            请使用教师或管理员账号登录，进入教室大屏展演视图。
           </p>
           {loginErr && (
             <div className="mb-4 rounded-xl border border-red-500/40 bg-red-950/50 px-3.5 py-2.5 text-sm text-red-200">
@@ -629,7 +629,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                   ))}
                 </>
               ) : (
-                <span>等待教师发起课堂 · {seatCapacity} 席教室实训大屏待命中</span>
+                <span>等待教师开始上课</span>
               )}
             </div>
           </div>
@@ -725,14 +725,14 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
           <div className="flex items-center gap-2 font-bold text-orange-100">
             <Sparkles className="h-4 w-4 text-[#FF8C55]" />
             <span>
-              恭喜 {String(latestCelebration.seat_no).padStart(2, '0')} 号座（
-              {latestCelebration.display_names.join(' / ')}）挑战成功！用时{' '}
-              <strong className="font-mono text-[#FF8C55]">{latestCelebration.duration_s} 秒</strong> · 自动评分{' '}
+              {String(latestCelebration.seat_no).padStart(2, '0')} 号座（
+              {latestCelebration.display_names.join(' / ')}）已完成任务，用时{' '}
+              <strong className="font-mono text-[#FF8C55]">{latestCelebration.duration_s} 秒</strong> · 评分{' '}
               <strong className="font-mono text-emerald-300">{latestCelebration.auto_score} 分</strong>
             </span>
           </div>
           <div className="text-xs text-slate-300">
-            最新播报 · 共 {celebrations.length} 条实时捷报
+            共 {celebrations.length} 条记录
           </div>
         </div>
       )}
@@ -748,18 +748,10 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
             <Activity className="h-10 w-10" />
           </div>
           <div>
-            <h2 className="text-3xl font-black text-white">等待教师开启本节实训课堂</h2>
+            <h2 className="text-3xl font-black text-white">等待教师开始上课</h2>
             <p className="mt-2 max-w-xl text-sm text-slate-400">
-              当前教室已就绪（支持 {seatCapacity} 席并发同屏展演）。教师在工作台点击「开始上课」后，本大屏将自动切换为 45 席实时热力墙与 3D 轨迹展播，无需手动刷新。
+              教师在工作台点击「开始上课」后，此处会自动显示全班进度与 3D 运行轨迹。
             </p>
-          </div>
-          <div className="flex items-center gap-3 text-xs text-slate-400">
-            <span className="rounded-full border border-[#1E2C33] bg-[#131D22] px-3 py-1.5">
-              零视频流占用 · WebGL 实时轨迹重建
-            </span>
-            <span className="rounded-full border border-[#1E2C33] bg-[#131D22] px-3 py-1.5">
-              局域网离线闭环 · YQ Arena OS v{APP_VERSION}
-            </span>
           </div>
         </main>
       ) : (
@@ -769,10 +761,10 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
             <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-black text-white">
-                  全班 {seats.length} 席实时进度热力矩阵
+                  全班进度（{seats.length} 席）
                 </h2>
                 <span className="rounded-md bg-[#1B2830] px-2 py-0.5 text-xs font-semibold text-slate-300">
-                  点击任意座位即可在大屏右侧放大查看 3D 轨迹
+                  点击座位查看 3D 轨迹
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
@@ -847,7 +839,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                   举手求助：<strong className="font-mono text-red-300">{data.kpis.help_count}</strong> 席
                 </span>
                 <span>
-                  精彩通关池：<strong className="font-mono text-[#FF8C55]">{data.featured_runs.length}</strong> 条轨迹轮播
+                  可轮播轨迹：<strong className="font-mono text-[#FF8C55]">{data.featured_runs.length}</strong> 条
                 </span>
               </div>
               {data.session.paused && (
@@ -880,9 +872,9 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                       评分 <strong className="font-mono text-[#FF8C55]">{activeSubject.autoScore ?? 100}</strong>
                     </span>
                   ) : pinnedLoading ? (
-                    <span>正在加载该座位最新 3D 轨迹...</span>
+                    <span>正在加载轨迹...</span>
                   ) : (
-                    <span>基于参数与积木程序本机 3D 实时重建（零视频流带宽）</span>
+                    <span>3D 轨迹回放</span>
                   )}
                 </div>
               </div>
@@ -950,8 +942,8 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
               {!simResult && (
                 <div className="pointer-events-none absolute inset-x-4 bottom-4 rounded-xl border border-[#1E2C33] bg-[#0C1316]/85 px-4 py-2.5 text-center text-xs text-slate-300 backdrop-blur">
                   {activeSubject?.isPinned
-                    ? `${String(activeSubject.seatNo).padStart(2, '0')} 号座暂未产生运行记录，学生点击「运行」后即可实时回放 3D 轨迹。`
-                    : '学生完成首次挑战后，大屏将自动在此轮播全班优秀 3D 机器人运行轨迹！'}
+                    ? `${String(activeSubject.seatNo).padStart(2, '0')} 号座暂无运行记录。`
+                    : '有同学完成任务后，此处会自动轮播 3D 运行轨迹。'}
                 </div>
               )}
             </div>
@@ -961,7 +953,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
               <div className="mb-1.5 flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1.5 font-bold text-slate-200">
                   <Award className="h-3.5 w-3.5 text-[#EA5B18]" />
-                  当前展示控制逻辑（Python 实时映射）
+                  Python 代码对照
                 </span>
                 {data.featured_runs.length > 0 && pinnedSeatNo === null && (
                   <span className="font-mono text-[11px] text-slate-400">
@@ -980,7 +972,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                 </pre>
               ) : (
                 <div className="py-3 text-center text-xs text-slate-500">
-                  暂无可展示的代码轨迹 · 点击左侧任意已运行机位即可即时预览
+                  暂无代码轨迹，点击左侧已运行座位可查看。
                 </div>
               )}
             </div>

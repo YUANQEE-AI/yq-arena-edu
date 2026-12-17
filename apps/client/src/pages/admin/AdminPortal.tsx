@@ -349,7 +349,7 @@ export const AdminPortal: React.FC<{
       }
       await refreshAll();
       window.dispatchEvent(new Event('yq:license-updated'));
-      flash('硬件绑定加密离线授权文件校验通过，已 1 秒即时生效（无需重启或重装）！', 'ok');
+      flash('离线授权文件已生效', 'ok');
     } catch (err) {
       const e = err as ApiError;
       flash(`${e.message}${e.data?.detail ? `（${e.data.detail}）` : ''}`, 'err');
@@ -377,7 +377,7 @@ export const AdminPortal: React.FC<{
       }
       await refreshAll();
       flash(
-        `离线点卡充值成功！本次入账 +${resp.points_added ?? 0} 点（卡号 ${resp.voucher_id ?? '—'}），当前可用余额 ${resp.balance ?? 0} 点。`,
+        `点卡充值成功：+${resp.points_added ?? 0} 点（${resp.voucher_id ?? '—'}），当前余额 ${resp.balance ?? 0} 点。`,
         'ok',
       );
     } catch (err) {
@@ -806,9 +806,9 @@ export const AdminPortal: React.FC<{
                   <div className="flex items-start gap-3 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-3 text-sm text-[#991B1B]">
                     <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
                     <div>
-                      <div className="font-black">E405 · 授权已于 {status.license_eval.expire_at} 到期，当前处于历史档案只读保护态</div>
+                      <div className="font-black">授权已于 {status.license_eval.expire_at} 到期（只读模式）</div>
                       <div className="mt-0.5 text-xs">
-                        已暂停新开课、学生端入座与任务下发；全校历史班级、成绩与学生学习档案仍可永久查阅和导出。导入续费离线授权文件后 1 秒即可恢复上课。
+                        已暂停新开课与学生入座，历史班级、成绩与学习档案仍可查看和导出。导入新的离线授权文件即可恢复。
                       </div>
                     </div>
                   </div>
@@ -818,9 +818,9 @@ export const AdminPortal: React.FC<{
                     <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
                     <div>
                       <div className="font-black">
-                        授权即将到期提醒：剩余 {status.license_eval.days_until_expiry} 天（到期日 {status.license_eval.expire_at}）
+                        授权即将到期：剩余 {status.license_eval.days_until_expiry} 天（到期日 {status.license_eval.expire_at}）
                       </div>
-                      <div className="mt-0.5 text-xs">请提前联系元企科技续签离线授权文件，避免到期后影响正常开课。</div>
+                      <div className="mt-0.5 text-xs">请提前导入续期离线授权文件，避免到期后影响正常上课。</div>
                     </div>
                   </div>
                 )}
@@ -828,9 +828,9 @@ export const AdminPortal: React.FC<{
                   <div className="flex items-start gap-3 rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 text-sm text-[#1E3A8A]">
                     <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-[#EA5B18]" />
                     <div>
-                      <div className="font-black">当前为 DEMO-KIT 渠道便携演示盒授权（已启用全端防去除演示水印与学生端 3 秒快切）</div>
+                      <div className="font-black">当前为演示版授权（DEMO-KIT）</div>
                       <div className="mt-0.5 text-xs">
-                        水印文案：{status.license_eval.watermark_text || '元启具身 · 演示专用'} · 有效期至 {status.license_eval.expire_at ?? '—'}
+                        水印：{status.license_eval.watermark_text || '元启具身 · 演示专用'} · 有效期至 {status.license_eval.expire_at ?? '—'}
                       </div>
                     </div>
                   </div>
@@ -839,8 +839,8 @@ export const AdminPortal: React.FC<{
                   <div className="flex items-start gap-3 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-3 text-sm text-[#991B1B]">
                     <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
                     <div>
-                      <div className="font-black">E408 · 检测到系统时钟回拨或计次账本状态异常，已锁定研学/430 开课</div>
-                      <div className="mt-0.5 text-xs">{status.metering.security_reason || '请校准服务器时间并联系元企科技技术支持复核。'}</div>
+                      <div className="font-black">时间或计次账本校验异常（E408）</div>
+                      <div className="mt-0.5 text-xs">{status.metering.security_reason || '请校准服务器时间后联系技术支持。'}</div>
                     </div>
                   </div>
                 )}
@@ -878,7 +878,7 @@ export const AdminPortal: React.FC<{
                         </td>
                       </tr>
                       <tr>
-                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">商业模式与加密方式</td>
+                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">授权类型</td>
                         <td className="px-5 py-3.5 font-medium text-[#0F172A]">
                           <div className="flex flex-wrap items-center gap-2">
                             <StatusPill
@@ -1012,10 +1012,10 @@ export const AdminPortal: React.FC<{
                       <div>
                         <h2 className="flex items-center gap-2 text-base font-black text-[#0F172A]">
                           <Coins className="h-4 w-4 text-[#EA5B18]" />
-                          离线点卡充值与研学 / 430 计次账本
+                          离线点卡与计次账本
                         </h2>
                         <p className="mt-0.5 text-xs text-[#475569]">
-                          支持一次性防重放离线点卡核销（500 / 1,000 / 3,000 点），支持 10 分钟退点宽限与哈希防篡改校验。
+                          导入离线点卡充值点数，查看扣点明细并导出对账单。
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -1054,10 +1054,10 @@ export const AdminPortal: React.FC<{
                         <div className="mt-1 font-mono text-2xl font-black text-[#0F172A]">{status.metering.total_consumed}</div>
                       </div>
                       <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                        <div className="text-[11px] font-semibold text-[#64748B]">账本防篡改校验</div>
+                        <div className="text-[11px] font-semibold text-[#64748B]">账本校验</div>
                         <div className="mt-1.5">
                           <StatusPill tone={status.metering.security_locked ? 'red' : 'green'}>
-                            {status.metering.security_locked ? 'E408 异常锁定' : '完整性正常'}
+                            {status.metering.security_locked ? '校验异常 (E408)' : '正常'}
                           </StatusPill>
                         </div>
                       </div>
@@ -1066,7 +1066,7 @@ export const AdminPortal: React.FC<{
                     {status.metering.vouchers.length > 0 && (
                       <div className="overflow-hidden rounded-xl border border-[#E2E8F0]">
                         <div className="bg-[#EFF3F8] px-3 py-1.5 text-xs font-bold text-[#334155]">
-                          已核销离线点卡记录（防重复导入）
+                          已充值点卡记录
                         </div>
                         <div className="divide-y divide-[#EFF3F8] text-xs">
                           {status.metering.vouchers.slice(0, 6).map((v) => (
@@ -1089,10 +1089,10 @@ export const AdminPortal: React.FC<{
                 {status.runtime_mode === 'demo' && status.sample_packages.length > 0 && (
                   <details className="yq-panel p-4">
                     <summary className="cursor-pointer select-none text-sm font-bold text-[#334155] hover:text-[#0E3386]">
-                      V2.0 商业模式与安全拦截体验包（测试环境快捷体验）
+                      测试授权与体验包
                     </summary>
                     <p className="mt-1.5 text-xs text-[#475569]">
-                      一键切换 4 种商业授权模式、导入离线点卡或触发防篡改/防重放/到期只读拦截效果（正式商业版自动隐藏）：
+                      点击下方测试包可切换不同授权状态，或下载离线文件手动导入：
                     </p>
                     <div className="mt-3 grid gap-2 sm:grid-cols-2">
                       {[
@@ -1102,7 +1102,7 @@ export const AdminPortal: React.FC<{
                         { prefix: 'license_edu_s1_subscription_expired', label: 'EDU-S1 到期只读锁定态（E405）', kind: 'lic', tag: '到期只读', tone: 'red' as const },
                         { prefix: 'license_edu_y1_metered_45seats', label: 'EDU-Y1 研学/430 计次版（45 席）', kind: 'lic', tag: '计次模式', tone: 'blue' as const },
                         { prefix: 'license_demo_kit_90d', label: 'DEMO-KIT 90 天便携演示盒（含水印）', kind: 'lic', tag: '演示水印', tone: 'orange' as const },
-                        { prefix: 'voucher_500pts', label: '500 点离线充值卡（防重放 E407）', kind: 'voucher', tag: '点卡充值', tone: 'green' as const },
+                        { prefix: 'voucher_500pts', label: '500 点离线充值卡', kind: 'voucher', tag: '点卡充值', tone: 'green' as const },
                         { prefix: 'voucher_1000pts', label: '1,000 点标准离线充值卡', kind: 'voucher', tag: '点卡充值', tone: 'green' as const },
                         { prefix: 'license_tampered_E401', label: '损坏或篡改离线授权文件', kind: 'lic', tag: '安全拦截', tone: 'red' as const },
                         { prefix: 'license_wrong_serial_E401', label: '非本机序列号离线授权文件', kind: 'lic', tag: '安全拦截', tone: 'red' as const },
@@ -1336,9 +1336,9 @@ export const AdminPortal: React.FC<{
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl font-black">纯浏览器零安装机位与认座管理</h1>
+                  <h1 className="text-2xl font-black">机位与认座管理</h1>
                   <p className="text-sm text-[#475569]">
-                    采用三层零 MAC 识别机制（固定内网 IP 优先 → 机房浏览器认座模式 → 4 位课堂码 + 45 格选座兜底），还原卡重启不丢座、全校零客户端维护。
+                    支持固定内网 IP 映射和浏览器认座，机房电脑重启后可自动对应原座位号。
                   </p>
                 </div>
                 <a
@@ -1350,20 +1350,17 @@ export const AdminPortal: React.FC<{
                 </a>
               </div>
 
-              {/* 纯浏览器零安装直连地址横幅（替代旧版 EXE 静默安装命令） */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 text-xs">
                 <div className="flex items-center gap-2.5">
                   <Globe className="h-5 w-5 shrink-0 text-[#0E3386]" />
                   <div>
-                    <div className="font-black text-[#0F172A]">
-                      零客户端免安装直连入口（兼容 Windows / 统信 UOS / 麒麟 Kylin / 云桌面 / 希沃大屏）
-                    </div>
+                    <div className="font-black text-[#0F172A]">学生机访问地址</div>
                     <div className="mt-0.5 text-[#334155]">
-                      学生机打开任意 Chrome / Edge / 奇安信浏览器访问：
+                      学生机使用 Chrome / Edge 浏览器访问：
                       <code className="ml-1 rounded bg-white px-2 py-0.5 font-mono font-bold text-[#0E3386]">
                         {status?.network_address || window.location.origin}
                       </code>
-                      <span className="ml-2 text-[#475569]">（当前自动热更新版本 v{status?.client_version ?? APP_VERSION}）</span>
+                      <span className="ml-2 text-[#475569]">当前版本 v{status?.client_version ?? APP_VERSION}</span>
                     </div>
                   </div>
                 </div>
@@ -1392,14 +1389,14 @@ export const AdminPortal: React.FC<{
                     <div>
                       <div className="flex items-center gap-2 text-sm font-black text-[#0F172A]">
                         <Wifi className="h-4 w-4 text-[#EA5B18]" />
-                        第二层：机房浏览器认座模式（DHCP / 笔记本教室推荐）
+                        机房浏览器认座模式
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                        开启后，首次在每台学生机浏览器中点选对应 1–{status?.seat_capacity ?? 45} 号座即可写入持久认座凭证，关闭后即锁定防止误改。
+                        开启后，在各学生机浏览器中点选 1–{status?.seat_capacity ?? 45} 号座即可完成绑定，关闭后锁定。
                       </p>
                     </div>
                     <StatusPill tone={labClaimMode ? 'orange' : 'neutral'}>
-                      {labClaimMode ? '已开启认座' : '已关闭'}
+                      {labClaimMode ? '已开启' : '已关闭'}
                     </StatusPill>
                   </div>
                   <button
@@ -1415,7 +1412,7 @@ export const AdminPortal: React.FC<{
                         });
                         setLabClaimMode(next);
                         await refreshAll();
-                        flash(next ? '已开启机房浏览器认座模式，学生端现可一键认领本机座位号' : '已关闭机房认座模式，现有浏览器认座凭证保持有效');
+                        flash(next ? '已开启机房认座模式' : '已关闭机房认座模式');
                       } catch (err) {
                         if (!handleAuthExpired(err)) {
                           flash(err instanceof Error ? err.message : '切换失败', 'err');
@@ -1424,17 +1421,15 @@ export const AdminPortal: React.FC<{
                     }}
                     className={labClaimMode ? 'yq-btn-primary w-full py-2 text-xs font-bold cursor-pointer' : 'yq-btn-secondary w-full py-2 text-xs font-bold cursor-pointer'}
                   >
-                    {labClaimMode ? '关闭机房认座模式（锁定现有绑定）' : '开启机房认座模式'}
+                    {labClaimMode ? '关闭机房认座模式' : '开启机房认座模式'}
                   </button>
                 </div>
 
                 <div className="yq-panel flex flex-col justify-between gap-3 p-4">
                   <div>
-                    <div className="text-sm font-black text-[#0F172A]">
-                      第一层：一键按固定内网 IP 段批量生成机位（还原卡机房推荐）
-                    </div>
+                    <div className="text-sm font-black text-[#0F172A]">按固定 IP 段批量生成机位</div>
                     <p className="mt-1 text-xs text-[#475569]">
-                      无需采集 MAC，直接按机房静态 IP 规律批量映射 1–{status?.seat_capacity ?? 45} 号机位：
+                      按机房静态 IP 顺序批量映射 1–{status?.seat_capacity ?? 45} 号机位：
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1556,7 +1551,7 @@ export const AdminPortal: React.FC<{
                       <th className="px-4 py-2.5">固定内网 IP</th>
                       <th className="px-4 py-2.5">认座方式</th>
                       <th className="px-4 py-2.5">浏览器 / MAC 绑定</th>
-                      <th className="px-4 py-2.5">前端热更新版本</th>
+                      <th className="px-4 py-2.5">版本</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFF3F8]">
@@ -1570,13 +1565,13 @@ export const AdminPortal: React.FC<{
                           </StatusPill>
                         </td>
                         <td className="px-4 py-2.5 font-mono text-xs text-[#475569]">
-                          {s.device_token ? '已绑定浏览器凭证' : s.mac_address ? s.mac_address : '—'}
+                          {s.device_token ? '已绑定浏览器' : s.mac_address ? s.mac_address : '—'}
                         </td>
                         <td className="px-4 py-2.5">
                           {s.client_version ? (
-                            <span className="font-mono text-xs text-[#1D5C3B]">v{s.client_version} ✓ 自动热更新</span>
+                            <span className="font-mono text-xs text-[#1D5C3B]">v{s.client_version}</span>
                           ) : (
-                            <span className="text-xs text-[#616E7C]">待访问自动同步</span>
+                            <span className="text-xs text-[#616E7C]">未上报</span>
                           )}
                         </td>
                       </tr>

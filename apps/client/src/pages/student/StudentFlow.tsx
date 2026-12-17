@@ -734,8 +734,8 @@ export const StudentFlow: React.FC<{
         if (submit) {
           setShowResultModal(false);
           setScreen('submitted');
-          showToast('作品已提交！等待老师讲评或下发新任务', 'ok');
-          speakAuto('作品交好啦，你真棒', { delayMs: 220 });
+          showToast('作品已提交', 'ok');
+          speakAuto('作品已提交', { delayMs: 220 });
         }
       } catch (err) {
         // 区分业务终态（409 已提交 / 404 课堂已结束）与真实断网，避免污染离线补传队列
@@ -880,7 +880,7 @@ export const StudentFlow: React.FC<{
       role: 'student',
       sessionId: ctx.session_id,
       seatNo: ctx.seat_no,
-      clientVersion: ctx.seat_no === 18 ? '1.0.2' : APP_VERSION,
+      clientVersion: APP_VERSION,
       onStatusChange: (connected) => {
         setWsConnected(connected);
         if (connected) void flushQueueRef.current();
@@ -1527,10 +1527,10 @@ export const StudentFlow: React.FC<{
                 identify.lab_seat_claim_mode ? (
                   <>
                     <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386]">
-                      机房认座模式已开启 · 浏览器免安装自动记忆
+                      机房认座模式
                     </div>
                     <div className="mt-3 text-[26px] font-extrabold text-[#0F172A]">请点一下你面前的座位号</div>
-                    <p className="mt-1.5 text-sm text-[#475569]">点选一次后这台浏览器就会记住座位号，下次直接刷卡进入</p>
+                    <p className="mt-1.5 text-sm text-[#475569]">点选后本机浏览器会记住座位号，下次直接进入</p>
                     <div className="mt-5 grid max-h-[260px] grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-9">
                       {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => (
                         <button
@@ -2178,7 +2178,7 @@ export const StudentFlow: React.FC<{
       <div className="flex min-h-screen flex-col yq-page-canvas">
         <AppTopBar
           roleLabel={`学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座（${ctx.display_names.join(' ')}）`}
-          subtitle={sessionEnded ? '本节课已下课 · 作品已归档' : '作品已提交 · 课堂待命'}
+          subtitle={sessionEnded ? '已下课' : '作品已提交'}
           connected={wsConnected && !simOffline}
           onGoHome={antiEscapeActive ? undefined : () => setShowExitConfirm(true)}
           rightSlot={
@@ -2200,7 +2200,7 @@ export const StudentFlow: React.FC<{
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="inline-flex items-center gap-2 rounded-full bg-white/18 px-3.5 py-1 text-xs font-bold backdrop-blur-xs">
                   <CheckCircle2 className="h-4 w-4" />
-                  {sessionEnded ? '本节课已圆满结束' : '作品已安全提交到老师电脑'}
+                  {sessionEnded ? '已下课' : '已提交'}
                 </div>
                 <span className="font-mono text-sm font-bold text-white/90">
                   {String(ctx.seat_no).padStart(2, '0')} 号座 · {ctx.display_names.join(' / ')}
@@ -2208,7 +2208,7 @@ export const StudentFlow: React.FC<{
               </div>
               <h1 className="mt-4 flex items-center gap-3 text-[30px] font-black tracking-tight sm:text-[34px]">
                 <PartyPopper className="h-8 w-8 shrink-0 text-[#FDBA74]" />
-                <span>{sessionEnded ? '下课啦，你的作品已经自动交好！' : '作品提交成功，你真棒！'}</span>
+                <span>{sessionEnded ? '本节课已结束，作品已自动保存' : '作品已提交'}</span>
               </h1>
               <p className="mt-2 text-sm text-white/85">
                 当前任务：{ctx.plan_title} · {ctx.task.title}
@@ -2244,16 +2244,16 @@ export const StudentFlow: React.FC<{
                 <div className="leading-relaxed">
                   {sessionEnded ? (
                     <>
-                      <div className="font-extrabold">所有作品与运行轨迹已安全存入校内服务器</div>
+                      <div className="font-extrabold">作品与运行记录已保存</div>
                       <div className="mt-0.5 text-xs text-[#334155]">
-                        你可以留在当前页面查看本次作品或对比回放；如需换下一位同学上课，请点右下角「退出当前座位」。
+                        可以留在当前页查看作品或回放；如需更换同学，请点右下角「退出当前座位」。
                       </div>
                     </>
                   ) : (
                     <>
-                      <div className="font-extrabold">已保持在线待命：等待老师投屏讲评或下发下一个任务</div>
+                      <div className="font-extrabold">等待老师讲评或下发下一个任务</div>
                       <div className="mt-0.5 text-xs text-[#334155]">
-                        老师下发新单元或退回修改时，页面会<strong>自动切换</strong>，无需重新扫码或输入班级码！
+                        老师下发新任务或退回修改时，页面会自动更新。
                       </div>
                     </>
                   )}
@@ -2323,8 +2323,8 @@ export const StudentFlow: React.FC<{
               <h3 className="text-[22px] font-black text-[#0F172A]">要离开当前座位吗？</h3>
               <p className="mt-2 text-sm text-[#475569]">
                 {workStatus === 'submitted'
-                  ? '你的作品已经提交保存。退出座位后将回到刷卡等待页，方便下一位同学入座。'
-                  : '你正在上课中，退出后会离开当前座位回到刷卡等待页。'}
+                  ? '作品已保存。退出后将回到选座页面。'
+                  : '退出后将离开当前座位并回到选座页面。'}
               </p>
               <div className="mt-6 flex gap-3">
                 <button
@@ -2571,7 +2571,7 @@ export const StudentFlow: React.FC<{
                       if (!ctx.reference_program) return;
                       editorRef.current?.loadProgram(ctx.reference_program);
                       setProgram(ctx.reference_program);
-                      showToast('已一键载入参考满分程序，点击运行即可演示', 'ok');
+                      showToast('已载入参考程序', 'ok');
                     }}
                     className="rounded-lg bg-[#EA5B18] px-2 py-0.5 text-[11px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer whitespace-nowrap"
                   >
@@ -2619,7 +2619,7 @@ export const StudentFlow: React.FC<{
       {hotUpdateVersion && (
         <div className="flex items-center justify-center gap-3 bg-[#EAEFFA] border-b border-[#C5D6F5] px-4 py-1.5 text-xs font-bold text-[#0E3386]">
           <Sparkles className="h-4 w-4" />
-          <span>服务器已更新至 v{hotUpdateVersion}，刷新浏览器即可自动热更新至最新界面</span>
+          <span>系统已更新至 v{hotUpdateVersion}，请刷新页面</span>
           <button
             type="button"
             onClick={() => window.location.reload()}
@@ -2838,10 +2838,10 @@ export const StudentFlow: React.FC<{
                 <div className="flex items-center justify-between border-b border-white/10 px-4 py-2">
                   <span className="flex items-center gap-2 text-sm font-bold">
                     <Code2 className="h-4 w-4 text-emerald-400" />
-                    Python 代码实时对照（只读）
+                    Python 代码（只读）
                   </span>
                   <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/30">
-                    {activeBlockId ? '运行高亮同步中' : selectedBlockId ? '积木语句已高亮' : '点击/拖拽积木同步高亮'}
+                    {activeBlockId ? '运行中' : selectedBlockId ? '已定位' : '点击积木定位'}
                   </span>
                 </div>
                 <div className="flex-1 overflow-auto p-3 font-mono text-[14px] leading-relaxed select-text">
@@ -3477,7 +3477,7 @@ export const StudentFlow: React.FC<{
           <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
             <h3 className="text-[22px] font-black text-[#0F172A]">要离开当前座位吗？</h3>
             <p className="mt-2 text-sm text-[#475569]">
-              你的积木草稿已自动保存。确认退出后将回到学生刷卡等待页（不会直接退出系统）。
+              积木草稿已自动保存，退出后将回到选座页面。
             </p>
             <div className="mt-6 flex gap-3">
               <button

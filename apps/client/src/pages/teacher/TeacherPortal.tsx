@@ -951,7 +951,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-3 text-xs font-bold text-[#B91C1C]">
                   <span className="flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
-                    当前{ev.license_type === 'demo' ? '演示盒' : '年租'}授权已于 {ev.expire_at} 到期：新开课与下发任务已锁定，但历史作品与学习档案永久保留只读查看与导出权限。请联系管理员导入续期离线授权文件（1 秒恢复）。
+                    当前{ev.license_type === 'demo' ? '演示' : '年租'}授权已于 {ev.expire_at} 到期，暂不能新开课或下发任务，历史作品与学习档案仍可查看和导出。请联系管理员导入新的离线授权文件。
                   </span>
                 </div>
               );
@@ -961,7 +961,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-2.5 text-xs font-bold text-[#9A3412]">
                   <span className="flex items-center gap-2">
                     <Clock className="h-4 w-4 shrink-0 text-[#EA5B18]" />
-                    授权续期提醒：当前授权将于 {ev.expire_at} 到期（剩余约 {ev.days_until_expiry} 天），请提前联系渠道或元企科技换取续期离线授权文件。
+                    授权将于 {ev.expire_at} 到期（剩余约 {ev.days_until_expiry} 天），请提前联系管理员续期。
                   </span>
                 </div>
               );
@@ -2054,8 +2054,8 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               onChange={(e) => updatePu({ enable_python_view: e.target.checked })}
                             />
                             <div>
-                              <div>开启积木 / Python 代码实时对照（P0）</div>
-                              <div className="text-xs font-normal text-[#475569]">五六年级高阶（第 2 档）及初高中（第 3/4 档）可用，拖拽积木 1 秒同步高亮对应 Python 语句</div>
+                              <div>开启 Python 代码对照</div>
+                              <div className="text-xs font-normal text-[#475569]">支持第 2–4 档单元，选中或运行积木时同步高亮对应 Python 语句</div>
                             </div>
                           </label>
 
@@ -2201,7 +2201,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         window.open(url, '_blank', 'noopener');
                       }}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0C1316] px-3.5 text-sm font-bold text-white shadow-xs ring-1 ring-[#EA5B18]/60 transition hover:bg-[#EA5B18] cursor-pointer"
-                      title="打开 86 寸教室大屏 1 键 45 机同屏展演看板（/#/showcase）"
+                      title="打开教室大屏展演模式"
                     >
                       <Presentation className="h-4 w-4 text-[#EA5B18] group-hover:text-white" />
                       <span>大屏展演模式</span>
@@ -2320,7 +2320,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                   body: { enabled: next },
                                 });
                                 setLabClaimMode(next);
-                                notify(next ? '已开启机房认座模式（学生首次打开浏览器点击座位号即可自动记忆）' : '已关闭机房认座模式');
+                                notify(next ? '已开启机房认座模式' : '已关闭机房认座模式');
                               } catch (err) {
                                 notify(err instanceof Error ? err.message : '切换机房认座模式失败', 'warn');
                               }
@@ -2461,7 +2461,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           type="button"
                           onClick={() => setCompact45View((v) => !v)}
                           className={`yq-seg yq-btn-sm cursor-pointer ${compact45View ? 'yq-seg-active' : ''}`}
-                          title="一屏无滚动条查看 45 席全班状态与求助红灯"
+                          title="切换 45 席紧凑视图"
                         >
                           {compact45View ? '紧凑 45 席全览' : '标准卡片视图'}
                         </button>
@@ -3183,9 +3183,9 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             <div className="max-w-5xl space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl font-black text-[#0F172A]">研学与公办 430 课后双口径计次中心</h1>
+                  <h1 className="text-2xl font-black text-[#0F172A]">研学与 430 课后服务</h1>
                   <p className="mt-1 text-sm text-[#475569]">
-                    支持「研学体验模式（1 点 = 1 人·次，10 分钟内误入退座免扣）」与「公办 430 课后社团模式（1 点 = 1 生·4 课时）」双口径核销、透明对账单与结业证书批量打印。
+                    管理研学体验（1 点 = 1 人·次，10 分钟内退座免扣）与 430 课后社团（1 点 = 1 生·4 课时）批次，支持对账单与结业证书导出。
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -3230,9 +3230,9 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     </div>
                   </div>
                   <div className="yq-panel p-4">
-                    <div className="text-xs font-semibold text-[#64748B]">账本防回滚校验</div>
+                    <div className="text-xs font-semibold text-[#64748B]">账本校验</div>
                     <div className={`mt-1 text-sm font-black ${meterStatus.security_locked ? 'text-[#B91C1C]' : 'text-[#1D5C3B]'}`}>
-                      {meterStatus.security_locked ? '安全告警锁定 (E408)' : '校验正常 ✓'}
+                      {meterStatus.security_locked ? '校验异常 (E408)' : '正常'}
                     </div>
                   </div>
                 </div>
@@ -3375,7 +3375,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           onClick={() =>
                             setConfirmState({
                               title: `彻底清理批次「${b.name}」？`,
-                              description: '清理后将从数据库永久删除该批次全部作品与过程记录（计次对账流水与防重放点卡记录不受影响）。',
+                              description: '清理后将删除该批次全部作品与过程记录（计次对账记录不受影响）。',
                               confirmLabel: '确认彻底清理',
                               tone: 'danger',
                               onConfirm: async () => {
@@ -3804,8 +3804,8 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
           <div className="yq-scale-in flex max-h-[86vh] w-full max-w-3xl flex-col rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
               <div>
-                <h3 className="text-lg font-black text-[#0F172A]">按新课标 & 广东“2+1”方案一键导入整学期计划</h3>
-                <p className="mt-0.5 text-xs text-[#475569]">目标班级：{currentClass?.name ?? selectedClassId} · 导入后立即生成 10 节完整课时计划，并可导出教育局备案大纲</p>
+                <h3 className="text-lg font-black text-[#0F172A]">导入整学期教学计划</h3>
+                <p className="mt-0.5 text-xs text-[#475569]">目标班级：{currentClass?.name ?? selectedClassId} · 导入后生成 10 节课时计划，可导出教学大纲</p>
               </div>
               <button type="button" onClick={() => setShowSemesterModal(false)} className="rounded-lg p-1 text-[#475569] hover:bg-[#EFF3F8] cursor-pointer">
                 <X className="h-5 w-5" />
