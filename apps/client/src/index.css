@@ -1833,3 +1833,37 @@ input[type="range"].yq-slider::-moz-range-thumb {
     overflow: visible !important;
   }
 }
+
+/* ================= 45 席教室大屏展演模式（/#/showcase） ================= */
+.yq-showcase-stage {
+  background-color: #070B0E;
+  background-image:
+    radial-gradient(60% 45% at 14% 0%, rgba(234, 91, 24, 0.13) 0%, rgba(234, 91, 24, 0) 70%),
+    radial-gradient(50% 45% at 88% 100%, rgba(56, 189, 248, 0.08) 0%, rgba(56, 189, 248, 0) 72%),
+    radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+}
+
+.yq-showcase-panel {
+  background: linear-gradient(180deg, rgba(18, 28, 34, 0.92) 0%, rgba(12, 19, 24, 0.96) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 20px 50px -24px rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(12px);
+}
+
+.yq-showcase-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.yq-showcase-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.yq-showcase-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+.yq-showcase-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(234, 91, 24, 0.55);
+}

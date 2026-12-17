@@ -9,14 +9,15 @@ import {
 import { LightweightKinematicBackend, type SceneDefinition } from '@yq-edu/sim-engine';
 import {
   Activity,
-  Award,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
-  Cpu,
-  Eye,
+  Code2,
   Hand,
   LogOut,
   Maximize2,
+  Medal,
   Minimize2,
   Pause,
   Play,
@@ -116,10 +117,11 @@ interface CelebrationEvent {
   duration_s: number;
   auto_score: number;
   unit_title: string;
-  at: number;
+  expiresAt: number;
 }
 
 const SHOWCASE_TOKEN_KEY = 'yq_showcase_token';
+const AUTO_ROTATE_MS = 14000;
 
 function extractShowcaseToken(): string | null {
   try {
@@ -130,7 +132,6 @@ function extractShowcaseToken(): string | null {
       const st = params.get('st') || params.get('token');
       if (st) {
         sessionStorage.setItem(SHOWCASE_TOKEN_KEY, st);
-        // Strip token from visible URL on the 86" classroom screen
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/showcase`);
         return st;
       }
@@ -146,9 +147,11 @@ function extractShowcaseToken(): string | null {
   );
 }
 
-type HeatVisual = 'idle' | 'coding' | 'running' | 'completed' | 'help';
+type HeatVisual = 'empty' | 'idle' | 'coding' | 'running' | 'completed' | 'help';
 
 function classifySeatHeat(seat: SeatDashboardItem): HeatVisual {
+  const hasStudent = seat.display_names.length > 0 || seat.online || seat.run_count > 0;
+  if (!hasStudent) return 'empty';
   if (seat.help_active) return 'help';
   if (seat.status === 'running') return 'running';
   if (seat.best_outcome === 'completed' || seat.status === 'completed' || seat.status === 'submitted') {
@@ -160,43 +163,110 @@ function classifySeatHeat(seat: SeatDashboardItem): HeatVisual {
   return 'idle';
 }
 
-const HEAT_STYLE: Record<HeatVisual, { tile: string; dot: string; label: string; badge: string }> = {
+function formatTimeMMSS(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+/** Lightweight Python syntax coloring for dark big-screen code trace */
+function renderColoredPython(line: string): React.ReactNode {
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith('#')) {
+    return <span className="text-slate-500">{line}</span>;
+  }
+  const m = /^(\s*)(robot)\.([a-zA-Z_]\w*)(\()(.*)(\))(.*)$/.exec(line);
+  if (m) {
+    const [, indent, obj, fn, lpar, args, rpar, tail] = m;
+    return (
+      <>
+        <span>{indent}</span>
+        <span className="text-sky-300">{obj}</span>
+        <span className="text-slate-400">.</span>
+        <span className="text-[#FF9E6D] font-semibold">{fn}</span>
+        <span className="text-slate-400">{lpar}</span>
+        <span className="text-emerald-300">{args}</span>
+        <span className="text-slate-400">{rpar}</span>
+        <span className="text-slate-300">{tail}</span>
+      </>
+    );
+  }
+  if (/^\s*(for|if|while|else|def|return)\b/.test(line)) {
+    const parts = line.split(/(\b(?:for|in|range|if|while|else|def|return)\b)/g);
+    return parts.map((p, i) =>
+      /^(for|in|range|if|while|else|def|return)$/.test(p) ? (
+        <span key={i} className="text-violet-300 font-semibold">
+          {p}
+        </span>
+      ) : (
+        <span key={i} className="text-slate-200">
+          {p}
+        </span>
+      ),
+    );
+  }
+  return <span className="text-slate-200">{line}</span>;
+}
+
+const HEAT_STYLE: Record<
+  HeatVisual,
+  {
+    tile: string;
+    bar: string;
+    dot: string;
+    label: string;
+    metricCls: string;
+  }
+> = {
+  empty: {
+    tile: 'border-dashed border-white/[0.06] bg-white/[0.015] text-slate-600 hover:border-white/15 hover:bg-white/[0.03]',
+    bar: 'bg-transparent',
+    dot: 'bg-slate-700/70',
+    label: '空席',
+    metricCls: 'text-slate-700',
+  },
   idle: {
-    tile: 'border-[#1E2C33] bg-[#111A1F] text-slate-400 hover:border-slate-500/70',
-    dot: 'bg-slate-600',
+    tile: 'border-white/[0.09] bg-[#10181F]/80 text-slate-300 hover:border-slate-400/50',
+    bar: 'bg-slate-600/60',
+    dot: 'bg-slate-500',
     label: '未开始',
-    badge: 'text-slate-500',
+    metricCls: 'text-slate-500',
   },
   coding: {
-    tile: 'border-sky-500/45 bg-sky-950/35 text-sky-100 hover:border-sky-400',
+    tile: 'border-sky-400/30 bg-gradient-to-b from-sky-950/55 to-[#0D161E]/95 text-sky-50 hover:border-sky-400/70',
+    bar: 'bg-sky-400',
     dot: 'bg-sky-400',
     label: '编程调试',
-    badge: 'text-sky-300',
+    metricCls: 'text-sky-300',
   },
   running: {
-    tile: 'border-[#EA5B18] bg-[#EA5B18]/20 text-orange-50 shadow-[0_0_16px_rgba(234,91,24,0.28)]',
+    tile: 'border-[#EA5B18]/80 bg-gradient-to-b from-[#EA5B18]/28 to-[#161210]/95 text-orange-50 shadow-[0_0_20px_rgba(234,91,24,0.28)]',
+    bar: 'bg-[#EA5B18]',
     dot: 'bg-[#EA5B18] animate-pulse',
     label: '3D 运行中',
-    badge: 'text-[#FF8C55]',
+    metricCls: 'text-[#FF9E6D]',
   },
   completed: {
-    tile: 'border-emerald-500/60 bg-emerald-950/40 text-emerald-50 hover:border-emerald-400',
+    tile: 'border-emerald-400/45 bg-gradient-to-b from-emerald-950/55 to-[#0B1715]/95 text-emerald-50 hover:border-emerald-400/80',
+    bar: 'bg-emerald-400',
     dot: 'bg-emerald-400',
     label: '挑战成功',
-    badge: 'text-emerald-300',
+    metricCls: 'text-emerald-300',
   },
   help: {
-    tile: 'border-red-500 bg-red-950/60 text-red-50 animate-pulse shadow-[0_0_18px_rgba(239,68,68,0.45)]',
-    dot: 'bg-red-500 animate-ping',
+    tile: 'border-rose-500/90 bg-gradient-to-b from-rose-950/75 to-[#1E0E13]/95 text-rose-50 shadow-[0_0_22px_rgba(244,63,94,0.42)]',
+    bar: 'bg-rose-500 animate-pulse',
+    dot: 'bg-rose-500 animate-ping',
     label: '举手求助',
-    badge: 'text-red-300',
+    metricCls: 'text-rose-300',
   },
 };
 
 export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) => {
   const [token, setToken] = useState<string | null>(() => extractShowcaseToken());
   const [loginUser, setLoginUser] = useState('teacher');
-  const [loginPass, setLoginPass] = useState('YqEdu2026!');
+  const [loginPass, setLoginPass] = useState('teacher123');
   const [loginErr, setLoginErr] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
@@ -205,9 +275,11 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
   const [wsConnected, setWsConnected] = useState(false);
   const [clockText, setClockText] = useState(() => new Date().toLocaleTimeString('zh-CN', { hour12: false }));
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [seatFilter, setSeatFilter] = useState<'all' | 'active'>('all');
 
   // Auto-rotation & pinned seat replay state
   const [autoRotateIdx, setAutoRotateIdx] = useState(0);
+  const [rotateProgress, setRotateProgress] = useState(0);
   const [pinnedSeatNo, setPinnedSeatNo] = useState<number | null>(null);
   const [pinnedReplay, setPinnedReplay] = useState<SeatReplayResponse | null>(null);
   const [pinnedLoading, setPinnedLoading] = useState(false);
@@ -218,17 +290,17 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
   const [replayT, setReplayT] = useState(0);
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
 
-  // Celebrations ticker
-  const [celebrations, setCelebrations] = useState<CelebrationEvent[]>([]);
+  // Live celebration floating toast + completion glow
+  const [activeCelebration, setActiveCelebration] = useState<CelebrationEvent | null>(null);
   const [glowSeats, setGlowSeats] = useState<Record<number, number>>({});
 
-  const sessionIdRef = useRef<string | null>(null);
-  sessionIdRef.current = data?.session?.session_id ?? null;
+  const codeContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const t = window.setInterval(() => {
       setClockText(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
       const now = Date.now();
+      setActiveCelebration((cur) => (cur && cur.expiresAt > now ? cur : null));
       setGlowSeats((prev) => {
         const next: Record<number, number> = {};
         let changed = false;
@@ -261,7 +333,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       if (status === 401 || status === 403) {
         sessionStorage.removeItem(SHOWCASE_TOKEN_KEY);
         setToken(null);
-        setLoadError('展示授权已失效，请重新验证教师或管理员身份。');
+        setLoadError('登录已失效，请重新验证教师或管理员身份。');
       } else {
         setLoadError(err instanceof Error ? err.message : '无法获取大屏实时数据');
       }
@@ -275,7 +347,6 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => window.clearInterval(timer);
   }, [token, fetchLive]);
 
-  // Connect live WebSocket for instant heatmap & celebration updates
   useEffect(() => {
     if (!token) return;
     const conn = openClassroomWebSocket({
@@ -289,16 +360,17 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
           void fetchLive();
         } else if (ev === 'showcase_celebration') {
           const seatNo = Number(msg.seat_no ?? 0);
-          const item: CelebrationEvent = {
+          setActiveCelebration({
             id: `cel_${Date.now()}_${seatNo}`,
             seat_no: seatNo,
-            display_names: Array.isArray(msg.display_names) ? msg.display_names.map(String) : [`${String(seatNo).padStart(2, '0')} 号座`],
+            display_names: Array.isArray(msg.display_names)
+              ? msg.display_names.map(String)
+              : [`${String(seatNo).padStart(2, '0')} 号座`],
             duration_s: Number(msg.duration_s ?? 0),
             auto_score: Number(msg.auto_score ?? 100),
             unit_title: String(msg.unit_title ?? ''),
-            at: Date.now(),
-          };
-          setCelebrations((prev) => [item, ...prev].slice(0, 6));
+            expiresAt: Date.now() + 9000,
+          });
           if (seatNo > 0) {
             setGlowSeats((prev) => ({ ...prev, [seatNo]: Date.now() + 9000 }));
           }
@@ -309,15 +381,24 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => conn.close();
   }, [token, data?.session?.session_id, fetchLive]);
 
-  // Auto-rotate featured completed runs every 12 seconds when no seat is pinned
+  // Smooth auto-rotate progress bar & rotation every 14s when not pinned
   useEffect(() => {
     const count = data?.featured_runs?.length ?? 0;
-    if (pinnedSeatNo !== null || count <= 1) return;
-    const timer = window.setInterval(() => {
-      setAutoRotateIdx((prev) => (prev + 1) % count);
-    }, 12000);
-    return () => window.clearInterval(timer);
-  }, [pinnedSeatNo, data?.featured_runs?.length]);
+    if (pinnedSeatNo !== null || count <= 1) {
+      setRotateProgress(0);
+      return;
+    }
+    const start = Date.now();
+    const tick = window.setInterval(() => {
+      const elapsed = Date.now() - start;
+      if (elapsed >= AUTO_ROTATE_MS) {
+        setAutoRotateIdx((prev) => (prev + 1) % count);
+      } else {
+        setRotateProgress(Math.min(100, (elapsed / AUTO_ROTATE_MS) * 100));
+      }
+    }, 200);
+    return () => window.clearInterval(tick);
+  }, [pinnedSeatNo, data?.featured_runs?.length, autoRotateIdx]);
 
   const handleSelectSeat = async (seatNo: number) => {
     if (!token || !data?.session) return;
@@ -342,7 +423,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     }
   };
 
-  // Resolve active 3D showcase subject (pinned seat replay OR rotating featured completed run)
+  // Resolve active 3D showcase subject
   const activeSubject = useMemo(() => {
     if (!data?.session || !data.task || !data.scene) return null;
     if (pinnedSeatNo !== null) {
@@ -385,7 +466,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
         displayNames: seatRow?.display_names ?? [`${String(pinnedSeatNo).padStart(2, '0')} 号座`],
         durationS: null as number | null,
         autoScore: null as number | null,
-        outcome: seatRow?.status ?? 'idle',
+        outcome: seatRow?.status ?? 'not_started',
         program: null as Program | null,
         params: {} as Record<string, number>,
         seed: 42,
@@ -430,7 +511,6 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     };
   }, [data, pinnedSeatNo, pinnedReplay, autoRotateIdx]);
 
-  // Execute deterministic 3D trajectory locally (Zero video bandwidth!)
   const simResult = useMemo(() => {
     if (!activeSubject?.program) return null;
     try {
@@ -466,10 +546,64 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => cancelAnimationFrame(raf);
   }, [simResult, replayPlaying, replaySpeed]);
 
-  const pythonPreview = useMemo(() => {
+  // Real-time executing blockId & reached waypoints synced to replayT
+  const activeBlockId = useMemo(() => {
+    if (!simResult) return null;
+    let found: string | null = null;
+    for (const f of simResult.frames) {
+      if (f.t <= replayT && f.blockId) found = f.blockId;
+    }
+    return found;
+  }, [simResult, replayT]);
+
+  const reachedAnchorIds = useMemo(() => {
+    if (!simResult) return [];
+    const set = new Set<string>();
+    for (const ev of simResult.events) {
+      if (ev.t <= replayT && ev.type === 'reach_anchor' && ev.anchorId) {
+        set.add(ev.anchorId);
+      }
+    }
+    return Array.from(set);
+  }, [simResult, replayT]);
+
+  const pythonLines = useMemo(() => {
     if (!activeSubject?.program) return [];
-    return programToPythonLines(activeSubject.program, activeSubject.params).slice(0, 6);
+    return programToPythonLines(activeSubject.program, activeSubject.params).filter(
+      (row) => !row.line.startsWith('# YQ Arena OS') && !row.line.startsWith('# 根据左侧积木'),
+    );
   }, [activeSubject?.key]);
+
+  // Smoothly scroll highlighted code line into view
+  useEffect(() => {
+    if (!activeBlockId || !codeContainerRef.current) return;
+    const target = codeContainerRef.current.querySelector(`[data-block-id="${activeBlockId}"]`) as HTMLElement | null;
+    if (target) {
+      target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [activeBlockId]);
+
+  // Status distribution, Top 3 fastest leaderboard & Help list
+  const seats = data?.seats ?? [];
+  const seatStats = useMemo(() => {
+    const counts = { completed: 0, running: 0, coding: 0, help: 0, idle: 0, empty: 0 };
+    for (const s of seats) {
+      counts[classifySeatHeat(s)] += 1;
+    }
+    const activeTotal = Math.max(1, seats.length - counts.empty);
+    const helpSeats = seats.filter((s) => s.help_active);
+    const leaderboard = seats
+      .filter((s) => (s.best_outcome === 'completed' || s.status === 'completed' || s.status === 'submitted') && typeof s.best_duration_s === 'number' && s.best_duration_s > 0)
+      .sort((a, b) => (a.best_duration_s ?? 9999) - (b.best_duration_s ?? 9999))
+      .slice(0, 3);
+    return { counts, activeTotal, helpSeats, leaderboard };
+  }, [seats]);
+
+  const visibleSeats = useMemo(() => {
+    if (seatFilter === 'all') return seats;
+    const activeOnly = seats.filter((s) => classifySeatHeat(s) !== 'empty');
+    return activeOnly.length > 0 ? activeOnly : seats;
+  }, [seats, seatFilter]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -494,37 +628,34 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
 
   const toggleFullscreen = async () => {
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-      } else {
-        await document.exitFullscreen();
-      }
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      else await document.exitFullscreen();
     } catch {
-      // ignore if browser disallows
+      // ignore
     }
   };
 
-  // Unauthenticated obsidian unlock gate
+  // Unauthenticated obsidian login gate
   if (!token) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#0C1316] p-6 text-slate-100">
-        <div className="w-full max-w-md rounded-2xl border border-[#1E2C33] bg-[#131D22] p-8 shadow-2xl">
-          <div className="mb-6 flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#EA5B18] text-white shadow-lg shadow-[#EA5B18]/30">
+      <div className="yq-showcase-stage flex min-h-screen flex-col items-center justify-center p-6 text-slate-100">
+        <div className="yq-showcase-panel w-full max-w-md rounded-3xl p-8">
+          <div className="mb-6 flex items-center gap-3.5">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#EA5B18] to-[#C8430A] text-white shadow-lg shadow-[#EA5B18]/30">
               <Rocket className="h-6 w-6" />
             </div>
             <div>
-              <div className="text-xs font-semibold tracking-widest text-[#EA5B18] uppercase">
+              <div className="yq-font-archivo text-[11px] font-bold tracking-[0.18em] text-[#FF8C55] uppercase">
                 YQ ARENA OS · v{APP_VERSION}
               </div>
-              <h1 className="text-xl font-black text-white">45 席教室大屏展演模式</h1>
+              <h1 className="text-xl font-black text-white">教室大屏展演</h1>
             </div>
           </div>
           <p className="mb-5 text-sm text-slate-400">
             请使用教师或管理员账号登录，进入教室大屏展演视图。
           </p>
           {loginErr && (
-            <div className="mb-4 rounded-xl border border-red-500/40 bg-red-950/50 px-3.5 py-2.5 text-sm text-red-200">
+            <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/50 px-3.5 py-2.5 text-sm text-rose-200">
               {loginErr}
             </div>
           )}
@@ -535,7 +666,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                 type="text"
                 value={loginUser}
                 onChange={(e) => setLoginUser(e.target.value)}
-                className="w-full rounded-xl border border-[#24343D] bg-[#0C1316] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#EA5B18]"
+                className="w-full rounded-xl border border-white/10 bg-[#080D11] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#EA5B18]"
                 placeholder="teacher"
               />
             </div>
@@ -545,88 +676,104 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                 type="password"
                 value={loginPass}
                 onChange={(e) => setLoginPass(e.target.value)}
-                className="w-full rounded-xl border border-[#24343D] bg-[#0C1316] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#EA5B18]"
+                className="w-full rounded-xl border border-white/10 bg-[#080D11] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#EA5B18]"
               />
             </div>
             <button
               type="submit"
               disabled={loggingIn}
-              className="w-full rounded-xl bg-[#EA5B18] py-3 text-sm font-bold text-white shadow-lg shadow-[#EA5B18]/25 transition hover:bg-[#F46B2B] disabled:opacity-50 cursor-pointer"
+              className="w-full rounded-xl bg-gradient-to-r from-[#EA5B18] to-[#F46B2B] py-3 text-sm font-bold text-white shadow-lg shadow-[#EA5B18]/25 transition hover:brightness-110 disabled:opacity-50 cursor-pointer"
             >
-              {loggingIn ? '正在验证并连接课堂...' : '进入大屏展演模式'}
+              {loggingIn ? '正在连接...' : '进入大屏展演'}
             </button>
           </form>
           <button
             type="button"
             onClick={onGoHome}
-            className="mt-4 w-full rounded-xl border border-[#1E2C33] py-2.5 text-xs font-semibold text-slate-400 hover:bg-[#1A262D] hover:text-white cursor-pointer"
+            className="mt-3 w-full rounded-xl border border-white/10 py-2.5 text-xs font-semibold text-slate-400 hover:bg-white/5 hover:text-white cursor-pointer"
           >
-            返回平台首页
+            返回首页
           </button>
         </div>
       </div>
     );
   }
 
-  const seats = data?.seats ?? [];
   const seatCapacity = data?.seat_capacity ?? 45;
-  const gridColsClass = seatCapacity <= 45 ? 'grid-cols-9' : seatCapacity <= 60 ? 'grid-cols-10' : 'grid-cols-12';
-  const latestCelebration = celebrations[0] ?? null;
+  const gridColsClass =
+    seatFilter === 'active'
+      ? visibleSeats.length <= 12
+        ? 'grid-cols-4'
+        : visibleSeats.length <= 20
+          ? 'grid-cols-5'
+          : 'grid-cols-6'
+      : seatCapacity <= 45
+        ? 'grid-cols-9'
+        : seatCapacity <= 60
+          ? 'grid-cols-10'
+          : 'grid-cols-12';
+
+  const featuredCount = data?.featured_runs?.length ?? 0;
+  const simDur = simResult?.durationS ?? 0;
+  const completionPct = data?.kpis.completion_rate_pct ?? 0;
 
   return (
     <div
       data-testid="showcase-dashboard"
-      className="flex h-screen w-screen flex-col overflow-hidden bg-[#0C1316] text-slate-100 select-none"
+      className="yq-showcase-stage relative flex h-screen w-screen flex-col overflow-hidden text-slate-100 select-none"
     >
-      {/* Top 16:9 Broadcast Header */}
-      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[#1E2C33] bg-[#10191E] px-5 py-3">
+      {/* Top 2px Brand Accent Beam */}
+      <div
+        aria-hidden="true"
+        className="h-[2px] w-full shrink-0 bg-gradient-to-r from-[#EA5B18] via-[#FF8C55] to-sky-400/60"
+      />
+
+      {/* Executive 3-Zone Broadcast Header */}
+      <header className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] bg-[#0A1015]/80 px-5 py-2.5 backdrop-blur-xl">
+        {/* Left: Brand + School + Active Course */}
         <div className="flex min-w-0 items-center gap-3.5">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#EA5B18] text-white shadow-lg shadow-[#EA5B18]/30">
-            <Cpu className="h-6 w-6" />
+          <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#EA5B18] to-[#C2410C] shadow-[0_6px_20px_-4px_rgba(234,91,24,0.55)]">
+            <img
+              src={`${import.meta.env.BASE_URL}logo-icon.png`}
+              alt="YQ Arena OS"
+              className="h-7 w-7 object-contain brightness-0 invert"
+            />
           </div>
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="truncate text-lg font-black tracking-tight text-white">
+            <div className="flex items-center gap-2.5">
+              <h1 className="truncate text-lg font-black tracking-tight text-white xl:text-xl">
                 {data?.school_name || 'YQ Arena OS 具身智能教育实训平台'}
-              </span>
+              </h1>
               {data?.venue_name && (
-                <span className="rounded-md border border-[#EA5B18]/40 bg-[#EA5B18]/15 px-2 py-0.5 text-xs font-bold text-[#FF8C55]">
+                <span className="shrink-0 rounded-md border border-[#EA5B18]/40 bg-[#EA5B18]/15 px-2 py-0.5 text-[11px] font-bold text-[#FF9B6A]">
                   {data.venue_name}
                 </span>
               )}
               <span
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                   wsConnected
-                    ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/40'
-                    : 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/40'
+                    ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/35'
+                    : 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/35'
                 }`}
               >
-                {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-                {wsConnected ? 'LIVE 实时同步' : '重连中'}
+                <span className={`h-1.5 w-1.5 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+                {wsConnected ? 'LIVE' : '重连中'}
               </span>
             </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
               {data?.session ? (
                 <>
-                  <span className="font-semibold text-slate-200">
+                  <span className="truncate font-semibold text-slate-200">
                     {data.session.class_name} · {data.session.unit_title}
                   </span>
-                  <span className="rounded bg-[#1B2830] px-1.5 py-0.5 font-mono text-[11px] text-[#FF8C55]">
-                    课堂码 {data.session.class_code}
+                  <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#FF9E6D]">
+                    码 {data.session.class_code}
                   </span>
                   {data.session.gd_2plus1_grade && (
-                    <span className="rounded bg-emerald-950/60 px-1.5 py-0.5 text-[11px] text-emerald-300 ring-1 ring-emerald-500/30">
+                    <span className="hidden shrink-0 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[11px] text-emerald-300/90 ring-1 ring-emerald-500/25 lg:inline">
                       {data.session.gd_2plus1_grade}
                     </span>
                   )}
-                  {data.session.curriculum_standards.slice(0, 1).map((tag) => (
-                    <span
-                      key={tag}
-                      className="hidden rounded bg-sky-950/60 px-1.5 py-0.5 text-[11px] text-sky-300 ring-1 ring-sky-500/30 xl:inline"
-                    >
-                      {tag}
-                    </span>
-                  ))}
                 </>
               ) : (
                 <span>等待教师开始上课</span>
@@ -635,62 +782,87 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
           </div>
         </div>
 
-        {/* 4 Giant KPIs */}
+        {/* Right: 4 Sculpted Telemetry KPI Cards + Clock & Actions */}
         <div className="flex shrink-0 items-center gap-2.5">
-          <div className="rounded-xl border border-[#1E2C33] bg-[#0C1316] px-3.5 py-1.5 text-center">
-            <div className="flex items-center justify-center gap-1 text-[11px] font-semibold text-slate-400">
+          {/* KPI 1: Online Seats */}
+          <div className="relative overflow-hidden rounded-xl border border-white/[0.08] bg-[#0F171E]/90 px-3.5 py-1.5 min-w-[92px]">
+            <div className="absolute inset-x-0 top-0 h-[2px] bg-sky-400/70" />
+            <div className="flex items-center gap-1 text-[10.5px] font-semibold text-slate-400">
               <Users className="h-3 w-3 text-sky-400" />
               在线席位
             </div>
-            <div className="font-mono text-xl font-black text-white tabular-nums">
+            <div className="yq-font-archivo mt-0.5 text-xl font-black leading-tight text-white tabular-nums">
               {data?.kpis.online_count ?? 0}
               <span className="text-xs font-semibold text-slate-500">/{seatCapacity}</span>
             </div>
           </div>
-          <div className="rounded-xl border border-[#EA5B18]/45 bg-[#EA5B18]/12 px-3.5 py-1.5 text-center">
-            <div className="flex items-center justify-center gap-1 text-[11px] font-semibold text-[#FF9B6A]">
+
+          {/* KPI 2: Completion Rate + Mini Bar */}
+          <div className="relative overflow-hidden rounded-xl border border-[#EA5B18]/40 bg-gradient-to-b from-[#EA5B18]/18 to-[#0F171E]/90 px-3.5 py-1.5 min-w-[112px]">
+            <div className="absolute inset-x-0 top-0 h-[2px] bg-[#EA5B18]" />
+            <div className="flex items-center gap-1 text-[10.5px] font-semibold text-[#FFAB80]">
               <CheckCircle2 className="h-3 w-3" />
               任务达成率
             </div>
-            <div className="font-mono text-xl font-black text-[#FF7838] tabular-nums">
-              {data?.kpis.completion_rate_pct ?? 0}%
+            <div className="mt-0.5 flex items-baseline gap-2">
+              <span className="yq-font-archivo text-xl font-black leading-tight text-[#FF7838] tabular-nums">
+                {completionPct}%
+              </span>
+              <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
+                {data?.kpis.completed_count ?? 0}/{data?.kpis.active_count ?? 0}
+              </span>
+            </div>
+            <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#EA5B18] to-[#FF9B6A] transition-[width] duration-500"
+                style={{ width: `${Math.min(100, completionPct)}%` }}
+              />
             </div>
           </div>
-          <div className="rounded-xl border border-[#1E2C33] bg-[#0C1316] px-3.5 py-1.5 text-center">
-            <div className="flex items-center justify-center gap-1 text-[11px] font-semibold text-slate-400">
+
+          {/* KPI 3: Avg Duration */}
+          <div className="relative overflow-hidden rounded-xl border border-white/[0.08] bg-[#0F171E]/90 px-3.5 py-1.5 min-w-[92px]">
+            <div className="absolute inset-x-0 top-0 h-[2px] bg-emerald-400/70" />
+            <div className="flex items-center gap-1 text-[10.5px] font-semibold text-slate-400">
               <Clock className="h-3 w-3 text-emerald-400" />
               全班均时
             </div>
-            <div className="font-mono text-xl font-black text-emerald-300 tabular-nums">
+            <div className="yq-font-archivo mt-0.5 text-xl font-black leading-tight text-emerald-300 tabular-nums">
               {data?.kpis.avg_duration_s !== null && data?.kpis.avg_duration_s !== undefined
                 ? `${data.kpis.avg_duration_s}s`
                 : '—'}
             </div>
           </div>
-          <div className="rounded-xl border border-amber-500/35 bg-amber-950/25 px-3.5 py-1.5 text-center">
-            <div className="flex items-center justify-center gap-1 text-[11px] font-semibold text-amber-300">
+
+          {/* KPI 4: Fastest Record */}
+          <div className="relative overflow-hidden rounded-xl border border-amber-400/30 bg-gradient-to-b from-amber-500/14 to-[#0F171E]/90 px-3.5 py-1.5 min-w-[114px]">
+            <div className="absolute inset-x-0 top-0 h-[2px] bg-amber-400" />
+            <div className="flex items-center gap-1 text-[10.5px] font-semibold text-amber-300">
               <Trophy className="h-3 w-3" />
               最快纪录
             </div>
-            <div className="font-mono text-xl font-black text-amber-300 tabular-nums">
+            <div className="yq-font-archivo mt-0.5 text-xl font-black leading-tight text-amber-300 tabular-nums">
               {data?.kpis.fastest_duration_s !== null && data?.kpis.fastest_duration_s !== undefined
                 ? `${data.kpis.fastest_duration_s}s`
                 : '—'}
               {data?.kpis.fastest_seat_no ? (
-                <span className="ml-1 text-xs font-bold text-amber-200">
+                <span className="ml-1.5 rounded bg-amber-400/20 px-1 py-0.5 font-mono text-[10px] font-bold text-amber-200">
                   #{String(data.kpis.fastest_seat_no).padStart(2, '0')}
                 </span>
               ) : null}
             </div>
           </div>
 
-          <div className="ml-1 flex flex-col items-end gap-1 border-l border-[#1E2C33] pl-3">
-            <div className="font-mono text-sm font-bold text-slate-300 tabular-nums">{clockText}</div>
-            <div className="flex items-center gap-1.5">
+          {/* Clock + Compact Controls */}
+          <div className="ml-1 flex flex-col items-end gap-1 border-l border-white/10 pl-3">
+            <div className="yq-font-archivo text-sm font-bold tracking-wider text-slate-200 tabular-nums">
+              {clockText}
+            </div>
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => void fetchLive()}
-                className="rounded-lg border border-[#24343D] bg-[#131D22] p-1.5 text-slate-300 hover:border-[#EA5B18] hover:text-white cursor-pointer"
+                className="rounded-lg border border-white/10 bg-white/[0.04] p-1.5 text-slate-300 transition hover:border-[#EA5B18] hover:text-white cursor-pointer"
                 title="立即刷新"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -698,7 +870,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
               <button
                 type="button"
                 onClick={() => void toggleFullscreen()}
-                className="rounded-lg border border-[#24343D] bg-[#131D22] p-1.5 text-slate-300 hover:border-[#EA5B18] hover:text-white cursor-pointer"
+                className="rounded-lg border border-white/10 bg-white/[0.04] p-1.5 text-slate-300 transition hover:border-[#EA5B18] hover:text-white cursor-pointer"
                 title={isFullscreen ? '退出全屏' : '全屏展演'}
               >
                 {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
@@ -706,8 +878,8 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
               <button
                 type="button"
                 onClick={onGoHome}
-                className="rounded-lg border border-[#24343D] bg-[#131D22] p-1.5 text-slate-400 hover:border-red-500/60 hover:text-red-300 cursor-pointer"
-                title="退出大屏展演"
+                className="rounded-lg border border-white/10 bg-white/[0.04] p-1.5 text-slate-400 transition hover:border-rose-500/60 hover:text-rose-300 cursor-pointer"
+                title="退出大屏"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>
@@ -716,195 +888,365 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
         </div>
       </header>
 
-      {/* Celebration Ticker Bar */}
-      {latestCelebration && (
-        <div
-          data-testid="showcase-celebration-bar"
-          className="flex shrink-0 items-center justify-between border-b border-[#EA5B18]/40 bg-gradient-to-r from-[#EA5B18]/25 via-[#EA5B18]/15 to-emerald-500/15 px-5 py-1.5 text-sm"
-        >
-          <div className="flex items-center gap-2 font-bold text-orange-100">
-            <Sparkles className="h-4 w-4 text-[#FF8C55]" />
-            <span>
-              {String(latestCelebration.seat_no).padStart(2, '0')} 号座（
-              {latestCelebration.display_names.join(' / ')}）已完成任务，用时{' '}
-              <strong className="font-mono text-[#FF8C55]">{latestCelebration.duration_s} 秒</strong> · 评分{' '}
-              <strong className="font-mono text-emerald-300">{latestCelebration.auto_score} 分</strong>
-            </span>
-          </div>
-          <div className="text-xs text-slate-300">
-            共 {celebrations.length} 条记录
-          </div>
+      {loadError && (
+        <div className="shrink-0 bg-rose-950/75 px-5 py-1.5 text-xs font-semibold text-rose-200">
+          {loadError}
         </div>
       )}
 
-      {loadError && (
-        <div className="shrink-0 bg-red-950/70 px-5 py-2 text-xs font-semibold text-red-200">{loadError}</div>
-      )}
-
-      {/* Main Split Stage */}
+      {/* Main Content Stage */}
       {!data?.session ? (
         <main className="flex flex-1 flex-col items-center justify-center gap-5 p-8 text-center">
-          <div className="flex h-20 w-20 items-center justify-center rounded-3xl border border-[#EA5B18]/40 bg-[#EA5B18]/15 text-[#EA5B18] shadow-2xl shadow-[#EA5B18]/20">
+          <div className="flex h-20 w-20 items-center justify-center rounded-3xl border border-[#EA5B18]/40 bg-[#EA5B18]/15 text-[#EA5B18] shadow-[0_0_50px_-8px_rgba(234,91,24,0.45)]">
             <Activity className="h-10 w-10" />
           </div>
           <div>
             <h2 className="text-3xl font-black text-white">等待教师开始上课</h2>
-            <p className="mt-2 max-w-xl text-sm text-slate-400">
+            <p className="mt-2 max-w-md text-sm text-slate-400">
               教师在工作台点击「开始上课」后，此处会自动显示全班进度与 3D 运行轨迹。
             </p>
           </div>
         </main>
       ) : (
         <main className="grid min-h-0 flex-1 grid-cols-12 gap-4 p-4">
-          {/* Left Panel: 45-Seat Real-Time Heatmap Wall */}
-          <section className="col-span-7 flex min-h-0 flex-col rounded-2xl border border-[#1E2C33] bg-[#111A1F] p-4">
-            <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-black text-white">
-                  全班进度（{seats.length} 席）
-                </h2>
-                <span className="rounded-md bg-[#1B2830] px-2 py-0.5 text-xs font-semibold text-slate-300">
-                  点击座位查看 3D 轨迹
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
-                {(['idle', 'coding', 'running', 'completed', 'help'] as HeatVisual[]).map((k) => (
-                  <span key={k} className="inline-flex items-center gap-1.5 text-slate-300">
-                    <span className={`h-2.5 w-2.5 rounded-full ${HEAT_STYLE[k].dot}`} />
-                    {HEAT_STYLE[k].label}
+          {/* ================= LEFT HALF (col-span-6): 45-Seat Command Matrix + Podium ================= */}
+          <section className="yq-showcase-panel col-span-6 flex min-h-0 flex-col rounded-2xl p-4">
+            {/* Top Bar: Title + Filter Switch + Stacked Status Bar */}
+            <div className="mb-3 shrink-0 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="text-base font-black tracking-tight text-white">
+                    教室席位总览
+                  </h2>
+                  <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                    点击座位查看 3D 轨迹
                   </span>
-                ))}
+                </div>
+
+                {/* All 45 vs Seated-only toggle */}
+                <div className="flex items-center rounded-lg border border-white/10 bg-[#080D11] p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setSeatFilter('all')}
+                    className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                      seatFilter === 'all' ? 'bg-[#EA5B18] text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    全部 {seats.length} 席
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSeatFilter('active')}
+                    className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                      seatFilter === 'active' ? 'bg-[#EA5B18] text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    已排座 ({seats.length - seatStats.counts.empty})
+                  </button>
+                </div>
+              </div>
+
+              {/* Real-Time Stacked Distribution Bar + Legend Counts */}
+              <div className="space-y-1.5">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                  {seatStats.counts.completed > 0 && (
+                    <div
+                      className="h-full bg-emerald-400 transition-all duration-500"
+                      style={{ width: `${(seatStats.counts.completed / seatStats.activeTotal) * 100}%` }}
+                    />
+                  )}
+                  {seatStats.counts.running > 0 && (
+                    <div
+                      className="h-full bg-[#EA5B18] transition-all duration-500"
+                      style={{ width: `${(seatStats.counts.running / seatStats.activeTotal) * 100}%` }}
+                    />
+                  )}
+                  {seatStats.counts.coding > 0 && (
+                    <div
+                      className="h-full bg-sky-400 transition-all duration-500"
+                      style={{ width: `${(seatStats.counts.coding / seatStats.activeTotal) * 100}%` }}
+                    />
+                  )}
+                  {seatStats.counts.help > 0 && (
+                    <div
+                      className="h-full bg-rose-500 transition-all duration-500"
+                      style={{ width: `${(seatStats.counts.help / seatStats.activeTotal) * 100}%` }}
+                    />
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-3 font-medium text-slate-300">
+                    {(
+                      [
+                        ['completed', seatStats.counts.completed],
+                        ['running', seatStats.counts.running],
+                        ['coding', seatStats.counts.coding],
+                        ['help', seatStats.counts.help],
+                        ['idle', seatStats.counts.idle],
+                      ] as Array<[HeatVisual, number]>
+                    ).map(([k, cnt]) => (
+                      <span key={k} className="inline-flex items-center gap-1.5">
+                        <span className={`h-2 w-2 rounded-full ${HEAT_STYLE[k].dot}`} />
+                        <span>{HEAT_STYLE[k].label}</span>
+                        <span className="font-mono font-bold text-white tabular-nums">{cnt}</span>
+                      </span>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {seatStats.helpSeats.length > 0 && (
+                      <>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-400">
+                          <Hand className="h-3 w-3 animate-bounce" />
+                          定位求助:
+                        </span>
+                        {seatStats.helpSeats.slice(0, 4).map((hs) => (
+                          <button
+                            key={hs.seat_no}
+                            type="button"
+                            onClick={() => void handleSelectSeat(hs.seat_no)}
+                            className="rounded-md border border-rose-500/60 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-rose-200 transition hover:bg-rose-500/40 cursor-pointer"
+                          >
+                            {String(hs.seat_no).padStart(2, '0')}号
+                          </button>
+                        ))}
+                      </>
+                    )}
+                    {data.session.paused && (
+                      <span className="rounded-md bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-300">
+                        课堂已暂停
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div className={`grid min-h-0 flex-1 ${gridColsClass} gap-2 overflow-y-auto pr-0.5`}>
-              {seats.map((seat) => {
+            {/* 45-Seat Architectural Heatmap Grid */}
+            <div className={`yq-showcase-scroll grid min-h-0 flex-1 ${gridColsClass} gap-2 overflow-y-auto pr-0.5`}>
+              {visibleSeats.map((seat) => {
                 const heat = classifySeatHeat(seat);
                 const st = HEAT_STYLE[heat];
                 const isSelected = activeSubject?.seatNo === seat.seat_no;
                 const isGlowing = Boolean(glowSeats[seat.seat_no]);
+
+                if (heat === 'empty') {
+                  return (
+                    <button
+                      key={seat.seat_no}
+                      type="button"
+                      data-testid={`showcase-seat-${seat.seat_no}`}
+                      onClick={() => void handleSelectSeat(seat.seat_no)}
+                      className={`group relative flex flex-col items-center justify-center rounded-xl border transition cursor-pointer ${st.tile} ${
+                        isSelected ? 'ring-2 ring-[#EA5B18]' : ''
+                      }`}
+                    >
+                      <span className="yq-font-archivo text-xs font-bold tracking-wider opacity-60 group-hover:opacity-100">
+                        {String(seat.seat_no).padStart(2, '0')}
+                      </span>
+                    </button>
+                  );
+                }
+
                 const studentLabel = seat.display_names.length
                   ? seat.display_names.join('/')
-                  : seat.online
-                    ? '已入座'
-                    : '空席';
+                  : '已入座';
+                const isLargeCard = seatFilter === 'active';
+
                 return (
                   <button
                     key={seat.seat_no}
                     type="button"
                     data-testid={`showcase-seat-${seat.seat_no}`}
                     onClick={() => void handleSelectSeat(seat.seat_no)}
-                    className={`relative flex flex-col justify-between rounded-xl border p-2 text-left transition cursor-pointer ${st.tile} ${
-                      isSelected ? 'ring-2 ring-[#EA5B18] ring-offset-1 ring-offset-[#0C1316]' : ''
-                    } ${isGlowing ? 'ring-2 ring-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.5)]' : ''}`}
+                    className={`relative flex flex-col justify-between overflow-hidden rounded-xl border text-left transition cursor-pointer ${
+                      isLargeCard ? 'p-3' : 'p-2'
+                    } ${st.tile} ${
+                      isSelected
+                        ? 'ring-2 ring-[#EA5B18] shadow-[0_0_24px_-4px_rgba(234,91,24,0.6)]'
+                        : ''
+                    } ${isGlowing ? 'ring-2 ring-emerald-400 shadow-[0_0_24px_rgba(16,185,129,0.55)]' : ''}`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-mono text-sm font-black leading-none">
+                    {/* Top 2.5px Luminous Status Accent */}
+                    <div className={`absolute inset-x-0 top-0 h-[2.5px] ${st.bar}`} />
+
+                    <div className="flex items-center justify-between gap-1 pt-0.5">
+                      <span className={`yq-font-archivo font-black leading-none tabular-nums ${isLargeCard ? 'text-base' : 'text-sm'}`}>
                         {String(seat.seat_no).padStart(2, '0')}
                       </span>
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} />
+                      {seat.status === 'submitted' ? (
+                        <span className="shrink-0 rounded bg-emerald-400/25 px-1 py-0.5 text-[9px] font-bold leading-none text-emerald-200">
+                          交
+                        </span>
+                      ) : (
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${st.dot}`} />
+                      )}
                     </div>
-                    <div className="my-1 truncate text-[11px] font-semibold leading-tight opacity-95">
+
+                    <div className={`my-1 truncate font-semibold leading-tight text-white/95 ${isLargeCard ? 'text-sm' : 'text-[11px]'}`}>
                       {studentLabel}
                     </div>
-                    <div className={`flex items-center justify-between text-[10px] font-mono ${st.badge}`}>
+
+                    <div className={`flex items-center justify-between font-mono tabular-nums ${isLargeCard ? 'text-xs' : 'text-[10px]'} ${st.metricCls}`}>
                       {heat === 'help' ? (
-                        <span className="inline-flex items-center gap-0.5 font-bold text-red-300">
-                          <Hand className="h-2.5 w-2.5" />
+                        <span className="inline-flex items-center gap-0.5 font-bold text-rose-300">
+                          <Hand className="h-3 w-3" />
                           求助
                         </span>
                       ) : seat.best_duration_s !== null ? (
-                        <span className="font-bold">{seat.best_duration_s}s</span>
+                        <span className="font-bold">{Number(seat.best_duration_s).toFixed(1)}s</span>
                       ) : seat.run_count > 0 ? (
                         <span>{seat.run_count}次</span>
                       ) : (
-                        <span>—</span>
+                        <span className="opacity-60">待运行</span>
                       )}
-                      {seat.status === 'submitted' && (
-                        <span className="rounded bg-emerald-500/20 px-1 text-[9px] text-emerald-200">交</span>
-                      )}
+                      {isSelected && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#EA5B18]" />}
                     </div>
                   </button>
                 );
               })}
             </div>
 
-            {/* Bottom Summary Bar */}
-            <div className="mt-3 flex shrink-0 items-center justify-between border-t border-[#1E2C33] pt-2.5 text-xs text-slate-400">
-              <div className="flex items-center gap-4">
-                <span>
-                  已完成：<strong className="font-mono text-emerald-300">{data.kpis.completed_count}</strong> 席
-                </span>
-                <span>
-                  举手求助：<strong className="font-mono text-red-300">{data.kpis.help_count}</strong> 席
-                </span>
-                <span>
-                  可轮播轨迹：<strong className="font-mono text-[#FF8C55]">{data.featured_runs.length}</strong> 条
-                </span>
+            {/* Bottom Live Top 3 Speed Podium (Full-Width, Zero Scrollbar) */}
+            <div className="mt-3 flex shrink-0 items-center gap-2.5 border-t border-white/[0.08] pt-3">
+              <div className="flex shrink-0 items-center gap-1.5 text-xs font-bold text-amber-300">
+                <Medal className="h-4 w-4" />
+                <span>极速榜</span>
               </div>
-              {data.session.paused && (
-                <span className="rounded-md bg-amber-500/20 px-2 py-0.5 font-bold text-amber-300">
-                  教师已暂停全班操作
-                </span>
+              {seatStats.leaderboard.length > 0 ? (
+                <div className="grid min-w-0 flex-1 grid-cols-3 gap-2">
+                  {seatStats.leaderboard.map((s, idx) => {
+                    const rankCls =
+                      idx === 0
+                        ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                        : idx === 1
+                          ? 'border-slate-300/35 bg-slate-400/12 text-slate-200'
+                          : 'border-orange-400/35 bg-orange-500/12 text-orange-200';
+                    return (
+                      <button
+                        key={s.seat_no}
+                        type="button"
+                        onClick={() => void handleSelectSeat(s.seat_no)}
+                        className={`flex min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition hover:brightness-125 cursor-pointer ${rankCls}`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="yq-font-archivo shrink-0 font-black">#{idx + 1}</span>
+                          <span className="shrink-0 font-mono font-bold">{String(s.seat_no).padStart(2, '0')}号</span>
+                          <span className="truncate text-[11px] opacity-90">
+                            {s.display_names[0] || '同学'}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-mono font-black text-white tabular-nums">
+                          {Number(s.best_duration_s).toFixed(1)}s
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span className="text-xs text-slate-500">等待首位同学完成任务</span>
               )}
             </div>
           </section>
 
-          {/* Right Panel: Live 3D Trajectory Auto-Rotating Stage */}
-          <section className="col-span-5 flex min-h-0 flex-col rounded-2xl border border-[#1E2C33] bg-[#111A1F] p-4">
+          {/* ================= RIGHT HALF (col-span-6): Hero 3D Stage + Live Synced Python Trace ================= */}
+          <section className="yq-showcase-panel col-span-6 flex min-h-0 flex-col rounded-2xl p-4">
+            {/* Stage Header */}
             <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-md bg-[#EA5B18]/20 px-2 py-0.5 text-[11px] font-bold text-[#FF8C55]">
-                    <Eye className="h-3 w-3" />
-                    {activeSubject?.isPinned ? '锁定聚焦视角' : '3D 优秀轨迹轮播'}
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                      activeSubject?.isPinned
+                        ? 'bg-[#EA5B18] text-white'
+                        : 'bg-[#EA5B18]/18 text-[#FF9B6A] ring-1 ring-[#EA5B18]/40'
+                    }`}
+                  >
+                    {activeSubject?.isPinned ? '聚焦查看' : `自动轮播 ${featuredCount > 0 ? `${(autoRotateIdx % featuredCount) + 1}/${featuredCount}` : ''}`}
                   </span>
-                  {activeSubject?.seatNo !== null && activeSubject?.seatNo !== undefined && (
-                    <span className="truncate text-sm font-black text-white">
+                  {activeSubject?.seatNo !== null && activeSubject?.seatNo !== undefined ? (
+                    <span className="truncate text-base font-black text-white">
                       {String(activeSubject.seatNo).padStart(2, '0')} 号座 · {activeSubject.displayNames.join(' / ')}
+                    </span>
+                  ) : (
+                    <span className="truncate text-base font-black text-slate-300">
+                      {data.session.unit_title}
                     </span>
                   )}
                 </div>
-                <div className="mt-0.5 text-xs text-slate-400">
+                <div className="mt-1 flex items-center gap-3 text-xs text-slate-400">
                   {activeSubject?.durationS !== null && activeSubject?.durationS !== undefined ? (
-                    <span>
-                      通关用时 <strong className="font-mono text-emerald-300">{activeSubject.durationS}s</strong> ·
-                      评分 <strong className="font-mono text-[#FF8C55]">{activeSubject.autoScore ?? 100}</strong>
-                    </span>
+                    <>
+                      <span>
+                        用时 <strong className="font-mono text-emerald-300">{activeSubject.durationS}s</strong>
+                      </span>
+                      <span>
+                        评分 <strong className="font-mono text-[#FF9B6A]">{activeSubject.autoScore ?? 100}</strong>
+                      </span>
+                    </>
                   ) : pinnedLoading ? (
                     <span>正在加载轨迹...</span>
                   ) : (
                     <span>3D 轨迹回放</span>
                   )}
+                  {!activeSubject?.isPinned && featuredCount > 1 && (
+                    <div className="hidden h-1 w-20 overflow-hidden rounded-full bg-white/10 sm:block" title="自动轮播倒计时">
+                      <div
+                        className="h-full rounded-full bg-[#EA5B18] transition-[width] duration-200"
+                        style={{ width: `${rotateProgress}%` }}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
 
+              {/* Playback & Carousel Controls */}
               <div className="flex shrink-0 items-center gap-1.5">
-                {pinnedSeatNo !== null && (
+                {pinnedSeatNo !== null ? (
                   <button
                     type="button"
                     onClick={() => {
                       setPinnedSeatNo(null);
                       setPinnedReplay(null);
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#EA5B18]/50 bg-[#EA5B18]/15 px-2.5 py-1 text-xs font-bold text-[#FF8C55] hover:bg-[#EA5B18] hover:text-white cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#EA5B18]/50 bg-[#EA5B18]/18 px-2.5 py-1.5 text-xs font-bold text-[#FF9B6A] transition hover:bg-[#EA5B18] hover:text-white cursor-pointer"
                   >
                     <X className="h-3.5 w-3.5" />
                     恢复轮播
                   </button>
+                ) : (
+                  featuredCount > 1 && (
+                    <div className="flex items-center overflow-hidden rounded-lg border border-white/10 bg-[#080D11]">
+                      <button
+                        type="button"
+                        onClick={() => setAutoRotateIdx((i) => (i - 1 + featuredCount) % featuredCount)}
+                        className="p-1.5 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                        title="上一条轨迹"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAutoRotateIdx((i) => (i + 1) % featuredCount)}
+                        className="border-l border-white/10 p-1.5 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                        title="下一条轨迹"
+                      >
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )
                 )}
                 <button
                   type="button"
                   onClick={() => setReplayPlaying((p) => !p)}
-                  className="rounded-lg border border-[#24343D] bg-[#0C1316] p-1.5 text-slate-200 hover:border-[#EA5B18] cursor-pointer"
-                  title={replayPlaying ? '暂停重放' : '继续重放'}
+                  className="rounded-lg border border-white/10 bg-[#080D11] p-1.5 text-slate-200 transition hover:border-[#EA5B18] cursor-pointer"
+                  title={replayPlaying ? '暂停' : '播放'}
                 >
                   {replayPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                 </button>
                 <button
                   type="button"
                   onClick={() => setReplaySpeed((s) => (s === 1 ? 2.5 : s === 2.5 ? 4 : 1))}
-                  className="rounded-lg border border-[#24343D] bg-[#0C1316] px-2 py-1 font-mono text-xs font-bold text-slate-200 hover:border-[#EA5B18] cursor-pointer"
+                  className="rounded-lg border border-white/10 bg-[#080D11] px-2.5 py-1 font-mono text-xs font-bold text-slate-200 transition hover:border-[#EA5B18] cursor-pointer"
                   title="切换倍速"
                 >
                   {replaySpeed}x
@@ -912,8 +1254,8 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
               </div>
             </div>
 
-            {/* 3D WebGL Viewport */}
-            <div className="relative min-h-[260px] flex-1 overflow-hidden rounded-xl border border-[#24343D] bg-[#080D10]">
+            {/* Hero 3D WebGL Viewport with Integrated HUD & Floating Celebration Toast */}
+            <div className="relative min-h-[280px] flex-1 overflow-hidden rounded-2xl border border-white/12 bg-[#070B0E] shadow-inner">
               {activeSubject?.scene && activeSubject.task ? (
                 <SimViewport3D
                   scene={activeSubject.scene}
@@ -921,26 +1263,46 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                   modelId={activeSubject.task.robot.model_id}
                   frames={simResult?.frames ?? []}
                   currentTime={replayT}
-                  totalDurationS={simResult?.durationS ?? 0}
+                  totalDurationS={simDur}
                   isPlaying={replayPlaying && Boolean(simResult)}
                   collisionPos={simResult?.collisionPos ?? null}
+                  reachedAnchorIds={reachedAnchorIds}
                   cameraMode={cameraMode}
                   onCameraModeChange={setCameraMode}
                   showCameraControls
                   activeOverlayLabel={
                     activeSubject.seatNo
                       ? `${String(activeSubject.seatNo).padStart(2, '0')}号座 · ${activeSubject.displayNames.join('/')}`
-                      : '等待首个通关轨迹'
+                      : undefined
                   }
                 />
               ) : (
                 <div className="flex h-full items-center justify-center text-sm text-slate-500">
-                  正在初始化 3D 具身仿真视窗...
+                  正在加载 3D 场景...
                 </div>
               )}
 
+              {/* Floating Live Celebration Toast Overlay */}
+              {activeCelebration && (
+                <div
+                  data-testid="showcase-celebration-bar"
+                  className="pointer-events-none absolute inset-x-4 top-3 z-20 flex justify-center"
+                >
+                  <div className="inline-flex items-center gap-2 rounded-full border border-[#EA5B18]/70 bg-[#0A1015]/90 px-4 py-1.5 text-xs font-bold text-orange-100 shadow-[0_8px_30px_rgba(234,91,24,0.45)] backdrop-blur-md">
+                    <Sparkles className="h-3.5 w-3.5 text-[#FF8C55]" />
+                    <span>
+                      {String(activeCelebration.seat_no).padStart(2, '0')} 号座（
+                      {activeCelebration.display_names.join('/')}）已完成 ·{' '}
+                      <strong className="font-mono text-[#FF8C55]">{activeCelebration.duration_s}s</strong> ·{' '}
+                      <strong className="font-mono text-emerald-300">{activeCelebration.auto_score}分</strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Empty Replay Hint */}
               {!simResult && (
-                <div className="pointer-events-none absolute inset-x-4 bottom-4 rounded-xl border border-[#1E2C33] bg-[#0C1316]/85 px-4 py-2.5 text-center text-xs text-slate-300 backdrop-blur">
+                <div className="pointer-events-none absolute inset-x-4 bottom-4 rounded-xl border border-white/10 bg-[#0A1015]/85 px-4 py-2.5 text-center text-xs text-slate-300 backdrop-blur">
                   {activeSubject?.isPinned
                     ? `${String(activeSubject.seatNo).padStart(2, '0')} 号座暂无运行记录。`
                     : '有同学完成任务后，此处会自动轮播 3D 运行轨迹。'}
@@ -948,33 +1310,82 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
               )}
             </div>
 
-            {/* Compact Student Logic / Python Read-Only Preview */}
-            <div className="mt-3 shrink-0 rounded-xl border border-[#1E2C33] bg-[#0C1316] p-3">
-              <div className="mb-1.5 flex items-center justify-between text-xs">
-                <span className="inline-flex items-center gap-1.5 font-bold text-slate-200">
-                  <Award className="h-3.5 w-3.5 text-[#EA5B18]" />
-                  Python 代码对照
+            {/* Integrated Playback Scrubber Bar */}
+            {simResult && simDur > 0 && (
+              <div className="mt-2.5 flex shrink-0 items-center gap-3 rounded-xl border border-white/[0.08] bg-[#080D11]/90 px-3 py-1.5">
+                <span className="font-mono text-[11px] font-bold text-slate-300 tabular-nums">
+                  {formatTimeMMSS(replayT)}
                 </span>
-                {data.featured_runs.length > 0 && pinnedSeatNo === null && (
-                  <span className="font-mono text-[11px] text-slate-400">
-                    轮播 {(autoRotateIdx % data.featured_runs.length) + 1}/{data.featured_runs.length}
-                  </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={simDur}
+                  step={0.1}
+                  value={Math.min(replayT, simDur)}
+                  onChange={(e) => {
+                    setReplayT(Number(e.target.value));
+                  }}
+                  aria-label="回放时间轴"
+                  className="h-1.5 flex-1 cursor-pointer accent-[#EA5B18]"
+                />
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  {formatTimeMMSS(simDur)}
+                </span>
+              </div>
+            )}
+
+            {/* Real-Time Synced Python Code Trace Panel */}
+            <div className="mt-2.5 flex h-[156px] shrink-0 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[#080D11]">
+              <div className="flex shrink-0 items-center justify-between border-b border-white/[0.06] bg-white/[0.02] px-3 py-1.5 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-bold text-slate-200">
+                  <Code2 className="h-3.5 w-3.5 text-[#EA5B18]" />
+                  Python 代码追踪
+                </span>
+                <div className="flex items-center gap-2 text-[11px]">
+                  {activeBlockId && replayPlaying && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      同步执行中
+                    </span>
+                  )}
+                  {!wsConnected && (
+                    <span className="inline-flex items-center gap-1 text-amber-300">
+                      <WifiOff className="h-3 w-3" />
+                      离线
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div
+                ref={codeContainerRef}
+                className="yq-showcase-scroll flex-1 overflow-y-auto px-2 py-1.5 font-mono text-[12px] leading-relaxed"
+              >
+                {pythonLines.length > 0 ? (
+                  pythonLines.map((row, idx) => {
+                    const isActive = Boolean(activeBlockId && row.blockId === activeBlockId);
+                    return (
+                      <div
+                        key={idx}
+                        data-block-id={row.blockId ?? undefined}
+                        className={`flex items-baseline rounded px-2 py-0.5 transition-colors ${
+                          isActive
+                            ? 'border-l-2 border-[#EA5B18] bg-[#EA5B18]/18 text-white'
+                            : 'border-l-2 border-transparent'
+                        }`}
+                      >
+                        <span className={`mr-3 inline-block w-5 shrink-0 text-right text-[10.5px] tabular-nums ${isActive ? 'text-[#FF9B6A] font-bold' : 'text-slate-600'}`}>
+                          {idx + 1}
+                        </span>
+                        <span className="truncate">{renderColoredPython(row.line)}</span>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="flex h-full items-center justify-center text-xs text-slate-500">
+                    暂无代码轨迹，点击左侧已运行座位可查看。
+                  </div>
                 )}
               </div>
-              {pythonPreview.length > 0 ? (
-                <pre className="max-h-[104px] overflow-y-auto font-mono text-[11px] leading-relaxed text-emerald-300">
-                  {pythonPreview.map((row, idx) => (
-                    <div key={idx} className="truncate">
-                      <span className="mr-2 inline-block w-4 text-right text-slate-600">{idx + 1}</span>
-                      {row.line}
-                    </div>
-                  ))}
-                </pre>
-              ) : (
-                <div className="py-3 text-center text-xs text-slate-500">
-                  暂无代码轨迹，点击左侧已运行座位可查看。
-                </div>
-              )}
             </div>
           </section>
         </main>
