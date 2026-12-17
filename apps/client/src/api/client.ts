@@ -68,6 +68,10 @@ export interface DesktopBridge {
   setAutoLaunch?: (enabled: boolean) => Promise<DesktopAutoLaunchStatus>;
   getHostStatus?: () => Promise<DesktopHostStatus>;
   setDeploymentMode?: (mode: 'host' | 'client') => Promise<DesktopHostStatus>;
+  setClassroomLock?: (locked: boolean) => Promise<{ locked: boolean }>;
+  recallWindow?: () => Promise<{ ok: boolean }>;
+  onWindowFocusChange?: (cb: (focused: boolean) => void) => () => void;
+  onClassroomLockChanged?: (cb: (locked: boolean) => void) => () => void;
 }
 
 export function getDesktopBridge(): DesktopBridge | null {

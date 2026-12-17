@@ -16,12 +16,21 @@ function readHashRoute(): AppRoute {
 
 export const App: React.FC = () => {
   const [route, setRoute] = useState<AppRoute>(readHashRoute);
+  const [studentLocked, setStudentLocked] = useState(false);
   const [desktopBlockReason, setDesktopBlockReason] = useState<DesktopGuardReason>(() =>
     checkCurrentDesktopAccess(),
   );
 
   useEffect(() => {
-    const onHash = () => setRoute(readHashRoute());
+    const onHash = () => {
+      const next = readHashRoute();
+      if (studentLocked && next !== 'student') {
+        window.location.hash = '#/student';
+        setRoute('student');
+        return;
+      }
+      setRoute(next);
+    };
     const onViewportChange = () => setDesktopBlockReason(checkCurrentDesktopAccess());
     window.addEventListener('hashchange', onHash);
     window.addEventListener('resize', onViewportChange);
@@ -31,19 +40,26 @@ export const App: React.FC = () => {
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('orientationchange', onViewportChange);
     };
-  }, []);
+  }, [studentLocked]);
 
   if (desktopBlockReason) {
     return <DesktopOnlyGate reason={desktopBlockReason} />;
   }
 
   const navigate = (next: AppRoute) => {
+    if (studentLocked && next !== 'student') return;
+    if (next !== 'student') setStudentLocked(false);
     setRoute(next);
     window.location.hash = next === 'landing' ? '' : `#/${next}`;
   };
 
   if (route === 'student') {
-    return <StudentFlow onGoHome={() => navigate('landing')} />;
+    return (
+      <StudentFlow
+        onGoHome={() => navigate('landing')}
+        onClassroomLockChange={setStudentLocked}
+      />
+    );
   }
   if (route === 'teacher') {
     return <TeacherPortal onGoHome={() => navigate('landing')} />;

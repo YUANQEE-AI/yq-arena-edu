@@ -443,13 +443,26 @@ export type ClassroomPushEvent =
   | { event: 'session_started'; session_id: string; unit_id: string; unit_index: number; class_code: string }
   | { event: 'dispatch_unit'; session_id: string; unit_id: string; unit_index: number }
   | { event: 'pause_all'; session_id: string; paused: boolean }
+  | { event: 'focus_lock'; session_id: string; locked: boolean }
+  | { event: 'seat_lock'; session_id: string; seat_no: number; locked: boolean }
+  | { event: 'force_recall'; session_id: string; seat_no?: number; ts: string }
   | { event: 'reset_all'; session_id: string; ts: string }
   | { event: 'clear_all'; session_id: string; ts: string }
   | { event: 'session_ended'; session_id: string; ts: string }
   | { event: 'work_returned'; session_id: string; seat_no: number; unit_id: string }
   | { event: 'help_resolved'; session_id: string; seat_no: number }
   | { event: 'seating_updated'; session_id: string; seat_no: number }
-  | { event: 'dashboard_refresh'; session_id: string; seats: SeatDashboardItem[]; help_queue: HelpRecord[]; paused: boolean; unit_index: number; active_unit_id: string; status: string };
+  | {
+      event: 'dashboard_refresh';
+      session_id: string;
+      seats: SeatDashboardItem[];
+      help_queue: HelpRecord[];
+      paused: boolean;
+      focus_locked: boolean;
+      unit_index: number;
+      active_unit_id: string;
+      status: string;
+    };
 
 export interface SeatDashboardItem {
   seat_no: number;
@@ -468,6 +481,12 @@ export interface SeatDashboardItem {
   pending_sync: boolean;
   client_version: string | null;
   version_mismatch: boolean;
+  /** 单座精准锁定（教师单独冻结该机位） */
+  seat_locked: boolean;
+  /** 学生窗口当前是否处于专注前台（false 表示已切屏/切出窗口） */
+  focused: boolean;
+  /** 本节课累计切出/脱离窗口次数 */
+  away_count: number;
 }
 
 export function canonicalJson(value: unknown): string {

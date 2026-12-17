@@ -282,6 +282,8 @@ export class ArenaDatabase {
         class_code TEXT NOT NULL,
         active_unit_index INTEGER NOT NULL DEFAULT 0,
         paused INTEGER NOT NULL DEFAULT 0,
+        focus_locked INTEGER NOT NULL DEFAULT 0,
+        locked_seats_json TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL CHECK (status IN ('active', 'ended')),
         temp_seating_json TEXT NOT NULL DEFAULT '{}',
         absent_nos_json TEXT NOT NULL DEFAULT '[]',
@@ -407,6 +409,17 @@ export class ArenaDatabase {
         created_at TEXT NOT NULL
       );
     `);
+
+    // 兼容既有数据库平滑迁移：为 sessions 补齐课堂防脱离锁定与单座锁定列
+    const sessionCols = (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    );
+    if (!sessionCols.includes('focus_locked')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN focus_locked INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!sessionCols.includes('locked_seats_json')) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN locked_seats_json TEXT NOT NULL DEFAULT '[]';");
+    }
   }
 
   public getConfig(): ServerConfigRow {
@@ -1241,6 +1254,7 @@ export class ArenaDatabase {
     sessionId: string,
     onlineSeats: Map<number, { clientVersion: string | null }>,
     runningSeats: Set<number>,
+    focusStates?: Map<number, { focused: boolean; awayCount: number }>,
   ): {
     seats: SeatDashboardItem[];
     help_queue: HelpRecord[];
@@ -1267,6 +1281,7 @@ export class ArenaDatabase {
 
     const tempSeating = JSON.parse(String(session.temp_seating_json || '{}')) as Record<string, string[]>;
     const absentSet = new Set(JSON.parse(String(session.absent_nos_json || '[]')) as string[]);
+    const lockedSeatSet = new Set(JSON.parse(String(session.locked_seats_json || '[]')) as number[]);
     const nameMap = this.getStudentNameMap();
 
     const baseSeatRows = this.db
@@ -1346,6 +1361,7 @@ export class ArenaDatabase {
       else if (completedRuns.length > 0) status = 'completed';
       else if (work || sRuns.length > 0 || onlineInfo) status = 'editing';
 
+      const focusInfo = focusStates?.get(s);
       seats.push({
         seat_no: s,
         mac_address: reg?.mac_address ?? null,
@@ -1363,6 +1379,9 @@ export class ArenaDatabase {
         pending_sync: work?.status === 'pending_sync',
         client_version: cVer,
         version_mismatch: Boolean(cVer && cVer !== cfg.client_version),
+        seat_locked: lockedSeatSet.has(s),
+        focused: onlineInfo ? (focusInfo ? focusInfo.focused : true) : true,
+        away_count: focusInfo?.awayCount ?? 0,
       });
     }
 

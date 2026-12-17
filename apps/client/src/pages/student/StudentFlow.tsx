@@ -50,6 +50,8 @@ import {
   PartyPopper,
   ChevronRight,
   Volume2,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 import { AppTopBar, SpeakButton, StatusPill } from '../../components/AppChrome';
 import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
@@ -131,6 +133,8 @@ interface JoinResponse {
   display_mode: string;
   is_batch: boolean;
   paused: boolean;
+  focus_locked?: boolean;
+  seat_locked?: boolean;
   unit_index: number;
   unit_total: number;
   level: DifficultyLevel;
@@ -211,7 +215,9 @@ export const StudentFlow: React.FC<{
   onGoHome: () => void;
   /** 教师端单元/备课预览模式（TE-07：与学生端完全一致的运行体验） */
   preview?: StudentPreviewInput;
-}> = ({ onGoHome, preview }) => {
+  /** 通知顶层路由当前是否处于课堂防脱离锁定态 */
+  onClassroomLockChange?: (locked: boolean) => void;
+}> = ({ onGoHome, preview, onClassroomLockChange }) => {
   const isPreview = Boolean(preview);
 
   const [screen, setScreen] = useState<StudentScreen>(isPreview ? 'task_card' : 'start');
@@ -281,6 +287,8 @@ export const StudentFlow: React.FC<{
   const [lastSavedText, setLastSavedText] = useState<string>('已自动保存');
   const [helpActive, setHelpActive] = useState(false);
   const [classPaused, setClassPaused] = useState(false);
+  const [focusLocked, setFocusLocked] = useState(false);
+  const [seatLocked, setSeatLocked] = useState(false);
   const [showPython, setShowPython] = useState(false);
   const [showWeights, setShowWeights] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -457,6 +465,8 @@ export const StudentFlow: React.FC<{
   const applyJoinPayload = useCallback(async (data: JoinResponse, jumpToTaskCard = true) => {
     setCtx(data);
     setClassPaused(data.paused);
+    setFocusLocked(Boolean(data.focus_locked));
+    setSeatLocked(Boolean(data.seat_locked));
     setHelpActive(data.help_active);
     setRecentRuns(data.recent_runs);
     setSimResult(null);
@@ -750,6 +760,30 @@ export const StudentFlow: React.FC<{
           setClassPaused(p);
           if (p) setIsPausedRun(true);
           else setIsPausedRun(false);
+        } else if (ev === 'focus_lock') {
+          const locked = Boolean(msg.locked);
+          setFocusLocked(locked);
+          showToast(
+            locked ? '老师已开启课堂专注模式（防切出）' : '老师已解除课堂防脱离锁定',
+            locked ? 'info' : 'ok',
+          );
+        } else if (ev === 'seat_lock' && Number(msg.seat_no) === curCtx.seat_no) {
+          const locked = Boolean(msg.locked);
+          setSeatLocked(locked);
+          if (locked) setIsPausedRun(true);
+          else setIsPausedRun(false);
+          showToast(
+            locked ? '老师已锁定你的座位，请抬头看老师' : '老师已解锁你的座位，可以继续操作',
+            locked ? 'warn' : 'ok',
+          );
+        } else if (ev === 'force_recall' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
+          void getDesktopBridge()?.recallWindow?.();
+          setShowResultModal(false);
+          setShowClearConfirm(false);
+          setShowSubmitConfirm(false);
+          setScreen((prev) => (prev === 'task_card' || prev === 'replay' ? 'workspace' : prev));
+          showToast('老师已将你唤回当前课堂任务！', 'warn');
+          speakAuto('老师正在呼唤你回到当前任务');
         } else if (ev === 'reset_all') {
           setIsPlaying(false);
           setIsPausedRun(false);
@@ -779,6 +813,8 @@ export const StudentFlow: React.FC<{
           });
         } else if (ev === 'session_ended') {
           setIsPlaying(false);
+          setFocusLocked(false);
+          setSeatLocked(false);
           setWorkStatus('submitted');
           setLastSavedText('下课自动提交');
           showToast('下课啦，作品已自动提交', 'ok');
@@ -800,6 +836,66 @@ export const StudentFlow: React.FC<{
       if (wsRef.current === conn) wsRef.current = null;
     };
   }, [isPreview, ctx?.session_id, ctx?.seat_no, simOffline, showToast]);
+
+  // 课堂防脱离联动：Electron Kiosk 置顶锁屏 + 浏览器离开提醒 + 路由防切出
+  const antiEscapeActive = !isPreview && Boolean(ctx) && (focusLocked || seatLocked);
+  useEffect(() => {
+    onClassroomLockChange?.(antiEscapeActive);
+    const desktop = getDesktopBridge();
+    if (desktop?.setClassroomLock) {
+      void desktop.setClassroomLock(antiEscapeActive).catch(() => {});
+    }
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!antiEscapeActive) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    if (antiEscapeActive) {
+      window.addEventListener('beforeunload', onBeforeUnload);
+    }
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [antiEscapeActive, onClassroomLockChange]);
+
+  // 退出学生端组件时务必释放 Kiosk 锁屏与顶层锁定
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    const unsubLock = desktop?.onClassroomLockChanged?.((locked) => {
+      if (!locked) {
+        setFocusLocked(false);
+        setSeatLocked(false);
+      }
+    });
+    return () => {
+      unsubLock?.();
+      onClassroomLockChange?.(false);
+      void desktop?.setClassroomLock?.(false).catch(() => {});
+    };
+  }, [onClassroomLockChange]);
+
+  // 学生窗口专注/切屏状态实时上报教师端看板（防脱离监测）
+  useEffect(() => {
+    if (isPreview || !ctx || !wsConnected) return;
+    const reportFocus = (focused: boolean) => {
+      wsRef.current?.send({ type: 'focus_state', focused });
+    };
+    reportFocus(!document.hidden && document.hasFocus());
+
+    const onVisibility = () => reportFocus(!document.hidden);
+    const onBlur = () => reportFocus(false);
+    const onFocus = () => reportFocus(true);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    const unsubElectronFocus = getDesktopBridge()?.onWindowFocusChange?.((focused) => reportFocus(focused));
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+      unsubElectronFocus?.();
+    };
+  }, [isPreview, ctx, wsConnected]);
 
   // 切换模拟断网测试（方便验收 E301 与 ST-12 离线补传）
   const toggleSimulatedOffline = () => {
@@ -1670,14 +1766,26 @@ export const StudentFlow: React.FC<{
           subtitle={isPreview ? ctx.task.title : ctx.display_names.join(' ')}
           connected={wsConnected && !simOffline}
           onGoHome={
-            isPreview
-              ? onGoHome
-              : () => {
-                  cancelRead();
-                  returnToStart();
-                }
+            antiEscapeActive
+              ? undefined
+              : isPreview
+                ? onGoHome
+                : () => {
+                    cancelRead();
+                    returnToStart();
+                  }
           }
-          rightSlot={<AudioSettingsPopover />}
+          rightSlot={
+            <div className="flex items-center gap-2">
+              {antiEscapeActive && (
+                <StatusPill tone="blue">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  专注课堂中
+                </StatusPill>
+              )}
+              <AudioSettingsPopover />
+            </div>
+          }
         />
 
         <div className="mx-auto flex w-full max-w-[940px] flex-1 items-center justify-center p-5 sm:p-8">
@@ -1880,7 +1988,11 @@ export const StudentFlow: React.FC<{
           </div>
         </div>
 
-        {classPaused && <PauseOverlay />}
+        {(classPaused || seatLocked) && (
+          <PauseOverlay
+            seatLocked={seatLocked && !classPaused}
+          />
+        )}
       </div>
     );
   }
@@ -2044,7 +2156,11 @@ export const StudentFlow: React.FC<{
             </div>
           </div>
         </div>
-        {classPaused && <PauseOverlay />}
+        {(classPaused || seatLocked) && (
+          <PauseOverlay
+            seatLocked={seatLocked && !classPaused}
+          />
+        )}
       </div>
     );
   }
@@ -2065,9 +2181,15 @@ export const StudentFlow: React.FC<{
         }
         subtitle={`第 ${ctx.level} 档 · ${lastSavedText}`}
         connected={wsConnected && !simOffline}
-        onGoHome={onGoHome}
+        onGoHome={antiEscapeActive ? undefined : onGoHome}
         rightSlot={
           <div className="flex items-center gap-2">
+            {antiEscapeActive && (
+              <StatusPill tone="blue">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">专注课堂中</span>
+              </StatusPill>
+            )}
             <AudioSettingsPopover />
             {!isPreview && demoMode && (
               <button
@@ -2909,8 +3031,10 @@ export const StudentFlow: React.FC<{
         </div>
       )}
 
-      {/* ST-13 全班暂停「请看老师」遮罩 */}
-      {classPaused && <PauseOverlay />}
+      {/* ST-13 全班暂停「请看老师」或教师单座锁定遮罩 */}
+      {(classPaused || seatLocked) && (
+        <PauseOverlay seatLocked={seatLocked && !classPaused} />
+      )}
 
       {/* 轻提示 Toast */}
       {toast && (
@@ -2926,12 +3050,18 @@ export const StudentFlow: React.FC<{
   );
 };
 
-const PauseOverlay: React.FC = () => (
+const PauseOverlay: React.FC<{ seatLocked?: boolean }> = ({ seatLocked = false }) => (
   <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0F172A]/92 p-6 text-center text-white backdrop-blur-sm">
-    <div className="flex h-24 w-24 items-center justify-center rounded-full bg-[#EA5B18] shadow-lg">
-      <Pause className="h-12 w-12" />
+    <div className={`flex h-24 w-24 items-center justify-center rounded-full shadow-lg ${seatLocked ? 'bg-[#0E3386]' : 'bg-[#EA5B18]'}`}>
+      {seatLocked ? <Lock className="h-12 w-12" /> : <Pause className="h-12 w-12" />}
     </div>
-    <h2 className="mt-6 text-[48px] font-black tracking-wide">请看老师</h2>
-    <p className="mt-3 text-[22px] text-slate-300">老师暂停了课堂，等老师恢复后会自动回到刚才的画面</p>
+    <h2 className="mt-6 text-[44px] font-black tracking-wide">
+      {seatLocked ? '老师已锁定你的座位' : '请看老师'}
+    </h2>
+    <p className="mt-3 text-[20px] text-slate-300">
+      {seatLocked
+        ? '请先停下操作并专心听讲，老师解锁后会自动恢复画面'
+        : '老师暂停了课堂，等老师恢复后会自动回到刚才的画面'}
+    </p>
   </div>
 );

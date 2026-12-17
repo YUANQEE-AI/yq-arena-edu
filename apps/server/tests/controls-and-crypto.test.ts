@@ -764,6 +764,80 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       const dashEv = await teacherWs.waitForEvent((m) => m.event === 'dashboard_refresh');
       expect(dashEv.session_id).toBe(sessionId);
 
+      // 8.5 全班防脱离锁屏、单座锁定/解锁、强制唤回与学生切屏脱离告警
+      await srv.app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/control`,
+        headers: { authorization: `Bearer ${teacherToken}` },
+        payload: { action: 'focus_lock' },
+      });
+      const focusLockEv = await student7Ws.waitForEvent((m) => m.event === 'focus_lock' && m.locked === true);
+      expect(focusLockEv.session_id).toBe(sessionId);
+
+      // 学生上报窗口失焦（切屏/脱离），教师端看板实时收到 focused=false 与 away_count=1
+      student7Ws.ws.send(JSON.stringify({ type: 'focus_state', focused: false }));
+      const awayDashEv = await teacherWs.waitForEvent((m) => {
+        if (m.event !== 'dashboard_refresh' || !Array.isArray(m.seats)) return false;
+        const s7 = (m.seats as Array<{ seat_no: number; focused: boolean; away_count: number }>).find((x) => x.seat_no === 7);
+        return Boolean(s7 && s7.focused === false && s7.away_count === 1);
+      });
+      expect(awayDashEv.focus_locked).toBe(true);
+
+      // 教师单独锁定 7 号机位并发送强制唤回
+      const badSeatLock = await srv.app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/control`,
+        headers: { authorization: `Bearer ${teacherToken}` },
+        payload: { action: 'lock_seat', seat_no: 99 },
+      });
+      expect(badSeatLock.statusCode).toBe(400);
+
+      await srv.app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/control`,
+        headers: { authorization: `Bearer ${teacherToken}` },
+        payload: { action: 'lock_seat', seat_no: 7 },
+      });
+      const seatLockEv = await student7Ws.waitForEvent((m) => m.event === 'seat_lock' && m.seat_no === 7 && m.locked === true);
+      expect(seatLockEv.locked).toBe(true);
+
+      // 重连/刷新入座时仍准确下发 focus_locked 与 seat_locked 状态
+      const rejoin7 = (
+        await srv.app.inject({
+          method: 'POST',
+          url: '/api/v1/student/join',
+          payload: { seat_no: 7, class_code: classCode, client_id: 'ctrl_s7', force_reclaim: true },
+        })
+      ).json();
+      expect(rejoin7.focus_locked).toBe(true);
+      expect(rejoin7.seat_locked).toBe(true);
+
+      await srv.app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/control`,
+        headers: { authorization: `Bearer ${teacherToken}` },
+        payload: { action: 'recall_seat', seat_no: 7 },
+      });
+      const recallEv = await student7Ws.waitForEvent((m) => m.event === 'force_recall' && m.seat_no === 7);
+      expect(recallEv.session_id).toBe(sessionId);
+
+      // 解锁 7 号机位并解除防脱离
+      await srv.app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/control`,
+        headers: { authorization: `Bearer ${teacherToken}` },
+        payload: { action: 'unlock_seat', seat_no: 7 },
+      });
+      await student7Ws.waitForEvent((m) => m.event === 'seat_lock' && m.seat_no === 7 && m.locked === false);
+
+      await srv.app.inject({
+        method: 'POST',
+        url: `/api/v1/sessions/${sessionId}/control`,
+        headers: { authorization: `Bearer ${teacherToken}` },
+        payload: { action: 'focus_unlock' },
+      });
+      await student7Ws.waitForEvent((m) => m.event === 'focus_lock' && m.locked === false);
+
       // 9. 下课收作品（TE-09）：未提交/退回作品自动提交，之后禁止再控制
       const endRes = await srv.app.inject({
         method: 'POST',

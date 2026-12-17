@@ -32,6 +32,8 @@ const netUtils = require('../apps/desktop/src/net-utils.cjs') as {
     cacheDir?: string;
     serverUrl?: string;
   }) => { name: string; openAtLogin: boolean; path: string; args: string[] };
+  isTeacherEmergencyUnlockShortcut: (input: Record<string, unknown>) => boolean;
+  shouldBlockLockedShortcut: (input: Record<string, unknown>) => boolean;
 };
 
 describe('Desktop & Web URL resolution', () => {
@@ -265,5 +267,19 @@ describe('Windows multi-NIC ranking & Electron desktop helpers', () => {
         cacheDir: 'D:\\YQ Cache',
       }),
     ).toBe('"C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe" --autostart "--cache-dir=D:\\YQ Cache"');
+  });
+
+  it('blocks escape shortcuts while classroom focus lock is active and preserves teacher emergency unlock', () => {
+    expect(netUtils.shouldBlockLockedShortcut({ type: 'keyDown', alt: true, key: 'F4' })).toBe(true);
+    expect(netUtils.shouldBlockLockedShortcut({ type: 'keyDown', control: true, key: 'w' })).toBe(true);
+    expect(netUtils.shouldBlockLockedShortcut({ type: 'keyDown', control: true, key: 'r' })).toBe(true);
+    expect(netUtils.shouldBlockLockedShortcut({ type: 'keyDown', key: 'F11' })).toBe(true);
+    expect(netUtils.shouldBlockLockedShortcut({ type: 'keyDown', key: 'Escape' })).toBe(true);
+    expect(netUtils.shouldBlockLockedShortcut({ type: 'keyDown', key: 'a' })).toBe(false);
+
+    // 教师本地应急解锁快捷键 Ctrl+Shift+Alt+U 放行
+    const emergency = { type: 'keyDown', control: true, shift: true, alt: true, key: 'U' };
+    expect(netUtils.isTeacherEmergencyUnlockShortcut(emergency)).toBe(true);
+    expect(netUtils.shouldBlockLockedShortcut(emergency)).toBe(false);
   });
 });

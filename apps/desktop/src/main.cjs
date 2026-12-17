@@ -17,9 +17,11 @@ const path = require('node:path');
 const {
   getDiscoveryTargets,
   isLaunchedAtLogin,
+  isTeacherEmergencyUnlockShortcut,
   normalizeHttpUrl,
   resolveRendererTarget,
   selectPrimaryMacAddress,
+  shouldBlockLockedShortcut,
 } = require('./net-utils.cjs');
 const {
   getAutoLaunchState: readAutoLaunchState,
@@ -58,6 +60,61 @@ const launchedAtLogin = isLaunchedAtLogin(process.argv);
 
 let mainWindow = null;
 let embeddedServer = null;
+let classroomLocked = false;
+let isQuitting = false;
+
+function applyClassroomLock(locked) {
+  classroomLocked = Boolean(locked);
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return { locked: classroomLocked };
+  try {
+    if (classroomLocked) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.setKiosk(true);
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setClosable(false);
+      win.setMinimizable(false);
+      win.focus();
+    } else {
+      win.setAlwaysOnTop(false);
+      win.setKiosk(false);
+      win.setClosable(true);
+      win.setMinimizable(true);
+    }
+  } catch (err) {
+    console.warn('切换课堂防脱离锁定状态失败:', err.message);
+  }
+  try {
+    win.webContents.send('yq:classroom-lock-changed', classroomLocked);
+  } catch {
+    // ignore
+  }
+  return { locked: classroomLocked };
+}
+
+function recallMainWindow() {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return { ok: false };
+  try {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    if (typeof win.moveTop === 'function') win.moveTop();
+    win.focus();
+    // 短暂置顶拉回前台，再恢复非锁屏层级
+    if (!classroomLocked) {
+      win.setAlwaysOnTop(true);
+      setTimeout(() => {
+        if (win && !win.isDestroyed() && !classroomLocked) {
+          win.setAlwaysOnTop(false);
+        }
+      }, 600);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
 
 function getPrimaryMacAddress() {
   return selectPrimaryMacAddress(os.networkInterfaces());
@@ -251,6 +308,45 @@ function createWindow() {
   });
 
   mainWindow = win;
+  win.on('close', (e) => {
+    if (classroomLocked && !isQuitting) {
+      e.preventDefault();
+      recallMainWindow();
+    }
+  });
+  win.on('focus', () => {
+    try {
+      win.webContents.send('yq:window-focus', true);
+    } catch {
+      // ignore
+    }
+  });
+  win.on('blur', () => {
+    try {
+      win.webContents.send('yq:window-focus', false);
+    } catch {
+      // ignore
+    }
+    if (classroomLocked && !isQuitting) {
+      setTimeout(() => {
+        if (classroomLocked && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      }, 150);
+    }
+  });
+  win.webContents.on('before-input-event', (event, input) => {
+    if (!classroomLocked) return;
+    if (isTeacherEmergencyUnlockShortcut(input)) {
+      event.preventDefault();
+      applyClassroomLock(false);
+      return;
+    }
+    if (shouldBlockLockedShortcut(input)) {
+      event.preventDefault();
+    }
+  });
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
   });
@@ -310,6 +406,8 @@ ipcMain.handle('yq:get-host-status', async () =>
 ipcMain.handle('yq:set-deployment-mode', async (_ev, nextMode) =>
   embeddedServer ? embeddedServer.setDeploymentMode(nextMode) : null,
 );
+ipcMain.handle('yq:set-classroom-lock', (_ev, locked) => applyClassroomLock(Boolean(locked)));
+ipcMain.handle('yq:recall-window', () => recallMainWindow());
 
 // 单实例保护：开机自启动后再点击桌面快捷方式时唤醒已有窗口，不重复多开
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -343,6 +441,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    isQuitting = true;
+    classroomLocked = false;
     if (embeddedServer) {
       void embeddedServer.stop();
     }

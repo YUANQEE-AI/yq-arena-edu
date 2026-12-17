@@ -18,4 +18,16 @@ contextBridge.exposeInMainWorld('yqDesktop', {
   setAutoLaunch: (enabled) => ipcRenderer.invoke('yq:set-auto-launch', Boolean(enabled)),
   getHostStatus: () => ipcRenderer.invoke('yq:get-host-status'),
   setDeploymentMode: (mode) => ipcRenderer.invoke('yq:set-deployment-mode', mode),
+  setClassroomLock: (locked) => ipcRenderer.invoke('yq:set-classroom-lock', Boolean(locked)),
+  recallWindow: () => ipcRenderer.invoke('yq:recall-window'),
+  onWindowFocusChange: (cb) => {
+    const handler = (_ev, focused) => cb(Boolean(focused));
+    ipcRenderer.on('yq:window-focus', handler);
+    return () => ipcRenderer.removeListener('yq:window-focus', handler);
+  },
+  onClassroomLockChanged: (cb) => {
+    const handler = (_ev, locked) => cb(Boolean(locked));
+    ipcRenderer.on('yq:classroom-lock-changed', handler);
+    return () => ipcRenderer.removeListener('yq:classroom-lock-changed', handler);
+  },
 });

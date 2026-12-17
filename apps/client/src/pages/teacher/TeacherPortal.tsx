@@ -41,6 +41,9 @@ import {
   X,
   CheckCircle2,
   Lock,
+  Unlock,
+  ShieldAlert,
+  BellRing,
   BookOpen,
   Puzzle,
   Info,
@@ -144,6 +147,8 @@ interface ActiveSessionInfo {
   class_code: string;
   active_unit_index: number;
   paused: boolean;
+  focus_locked?: boolean;
+  locked_seats?: number[];
   status: string;
   started_at: string;
   class_name: string;
@@ -244,7 +249,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   const [draggingStudentNo, setDraggingStudentNo] = useState<string | null>(null);
   const [dragOverSeat, setDragOverSeat] = useState<number | null>(null);
   const [onlyUnlocked, setOnlyUnlocked] = useState(false);
-  const [seatFilter, setSeatFilter] = useState<'all' | 'help' | 'completed' | 'submitted' | 'editing' | 'not_started'>('all');
+  const [seatFilter, setSeatFilter] = useState<'all' | 'away' | 'help' | 'completed' | 'submitted' | 'editing' | 'not_started'>('all');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -505,6 +510,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               ? {
                   ...prev,
                   paused: Boolean(msg.paused),
+                  focus_locked: Boolean(msg.focus_locked),
                   active_unit_index: Number(msg.unit_index),
                   active_unit_id: nextUid,
                   active_unit_title: unitTitle ?? prev.active_unit_title,
@@ -797,9 +803,15 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         body: { action, ...extra },
       });
       await loadActiveSession();
-      if (action === 'end') notify('已下课，所有未提交作品已自动提交并标注');
+      if (action === 'end') notify('已下课，所有未提交作品已自动提交并已自动解除学生防脱离锁屏');
       else if (action === 'pause') notify('已暂停全班，学生端显示「请看老师」');
       else if (action === 'resume') notify('已恢复全班操作');
+      else if (action === 'focus_lock') notify('已开启全班防脱离专注锁屏（学生不可切出或退出课堂）');
+      else if (action === 'focus_unlock') notify('已解除全班防脱离专注锁屏');
+      else if (action === 'lock_seat') notify(`已单独锁定 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位`);
+      else if (action === 'unlock_seat') notify(`已解锁 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位`);
+      else if (action === 'recall_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位发送强制唤回指令`);
+      else if (action === 'recall_all') notify('已向全班学生端发送唤回指令');
       else if (action === 'reset_all') notify('已复位全班场景（保留学生积木）');
       else if (action === 'clear_all') notify('已清空全班编辑区，清空前作品快照已自动保存');
       else if (action === 'dispatch_unit') notify('已向全班下发下一单元');
@@ -2059,6 +2071,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       <StatusPill tone={activeSession.paused ? 'orange' : 'green'}>
                         {activeSession.paused ? '全班暂停中' : `进行中 ${elapsedText}`}
                       </StatusPill>
+                      {activeSession.focus_locked && (
+                        <StatusPill tone="blue">
+                          <Lock className="h-3 w-3" />
+                          防脱离已开启
+                        </StatusPill>
+                      )}
                       <span className="rounded-lg border border-[#C5D6F5] bg-[#EAEFFA] px-3 py-0.5 font-mono text-sm font-black text-[#0E3386]">
                         班级码 {activeSession.class_code}
                       </span>
@@ -2083,6 +2101,19 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       }`}
                     >
                       {activeSession.paused ? '恢复全班' : '全班暂停'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void sendControl(activeSession.focus_locked ? 'focus_unlock' : 'focus_lock')}
+                      title="开启后学生端进入专注模式，桌面端自动全屏置顶禁关，禁止切出或返回首页（教师应急本地解锁快捷键 Ctrl+Shift+Alt+U）"
+                      className={`inline-flex items-center gap-1.5 cursor-pointer ${
+                        activeSession.focus_locked
+                          ? 'yq-seg yq-seg-active min-h-[38px] rounded-[10px] px-3.5 text-sm font-bold'
+                          : 'yq-btn-secondary'
+                      }`}
+                    >
+                      {activeSession.focus_locked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+                      <span>{activeSession.focus_locked ? '解除防脱离' : '防脱离锁屏'}</span>
                     </button>
                     <button
                       type="button"
@@ -2153,6 +2184,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             <RefreshCw className="h-4 w-4 text-[#0E3386]" />
                             换课
                           </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              void sendControl('recall_all');
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#0F172A] transition hover:bg-[#EFF3F8] cursor-pointer"
+                          >
+                            <BellRing className="h-4 w-4 text-[#EA5B18]" />
+                            唤回全班窗口
+                          </button>
                           <div className="my-1.5 h-px bg-[#E2E8F0]" />
                           <button
                             type="button"
@@ -2201,9 +2244,11 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   ).length;
                   const notStartedCount = occupied.filter((s) => s.status === 'not_started').length;
                   const onlineCount = dashSeats.filter((s) => s.online).length;
+                  const awaySeatsCount = dashSeats.filter((s) => s.online && !s.focused).length;
                   const pct = occupied.length ? Math.round((doneCount / occupied.length) * 100) : 0;
                   const filterTabs = [
                     { id: 'all' as const, label: '全部', count: occupied.length },
+                    { id: 'away' as const, label: '已脱离', count: awaySeatsCount },
                     { id: 'help' as const, label: '求助中', count: helpQueue.length },
                     { id: 'completed' as const, label: '已完成', count: completedOnly },
                     { id: 'submitted' as const, label: '已提交', count: subCount },
@@ -2228,10 +2273,16 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         <span className={`tabular-nums ${helpQueue.length ? 'font-bold text-[#EA5B18]' : 'text-[#475569]'}`}>
                           待求助 <strong>{helpQueue.length}</strong>
                         </span>
+                        {awaySeatsCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FEECEB] px-2.5 py-0.5 font-bold text-[#B91C1C] tabular-nums">
+                            <ShieldAlert className="h-3.5 w-3.5" />
+                            脱离告警 {awaySeatsCount}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {filterTabs.map(({ id, label, count }) => {
-                          const highlightHelp = id === 'help' && count > 0 && seatFilter !== 'help';
+                          const highlightHelp = (id === 'help' || id === 'away') && count > 0 && seatFilter !== id;
                           return (
                             <button
                               key={id}
@@ -2299,6 +2350,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     {dashSeats
                       .filter((s) => {
                         if (seatFilter === 'all') return true;
+                        if (seatFilter === 'away') return s.online && !s.focused;
                         if (seatFilter === 'help') return s.help_active;
                         if (s.display_names.length === 0) return false;
                         if (seatFilter === 'editing') {
@@ -2309,6 +2361,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       .map((s) => {
                       const isSel = selectedSeatNo === s.seat_no;
                       const isEmpty = s.display_names.length === 0;
+                      const isAway = s.online && !s.focused;
                       const pillTone =
                         s.status === 'submitted'
                           ? 'blue'
@@ -2326,11 +2379,13 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           className={`relative flex min-h-[108px] flex-col justify-between rounded-2xl border p-3 transition duration-150 cursor-pointer ${
                             isSel
                               ? 'border-[#0E3386] bg-white shadow-[0_6px_16px_-8px_rgba(14,51,134,0.28)] ring-2 ring-[#0E3386]/18'
-                              : s.help_active
-                                ? 'border-[#EA5B18] bg-[#FFF7F2] ring-2 ring-[#EA5B18]/15 hover:shadow-sm'
-                                : isEmpty
-                                  ? 'border-dashed border-[#CBD5E1]/90 bg-[#F8FAFC]/70 hover:border-[#94A3B8]'
-                                  : 'border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#0E3386]/50 hover:shadow-[0_4px_12px_-6px_rgba(15,23,42,0.12)]'
+                              : isAway
+                                ? 'border-[#DC2626] bg-[#FEF2F2] ring-2 ring-[#DC2626]/20 hover:shadow-sm'
+                                : s.help_active
+                                  ? 'border-[#EA5B18] bg-[#FFF7F2] ring-2 ring-[#EA5B18]/15 hover:shadow-sm'
+                                  : isEmpty
+                                    ? 'border-dashed border-[#CBD5E1]/90 bg-[#F8FAFC]/70 hover:border-[#94A3B8]'
+                                    : 'border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#0E3386]/50 hover:shadow-[0_4px_12px_-6px_rgba(15,23,42,0.12)]'
                           }`}
                         >
                           {/* 求助灯（点击直接标记已处理 TE-13） */}
@@ -2360,6 +2415,19 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 {String(s.seat_no).padStart(2, '0')}
                               </span>
                               <div className="flex items-center gap-1">
+                                {s.seat_locked && (
+                                  <span title="该机位已被教师单独锁定" className="text-[#0E3386]">
+                                    <Lock className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
+                                {isAway && (
+                                  <span
+                                    title={`学生已切出课堂窗口（本节课累计切出 ${s.away_count} 次）`}
+                                    className="rounded bg-[#FEE2E2] px-1 py-0.5 text-[10px] font-extrabold text-[#B91C1C]"
+                                  >
+                                    脱离中
+                                  </span>
+                                )}
                                 {s.version_mismatch && (
                                   <span title="本机软件版本偏旧，建议更新" className="text-[#9A3412]">
                                     <AlertTriangle className="h-3.5 w-3.5" />
@@ -2401,6 +2469,60 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         3D 实景同步重放
                       </span>
                     </div>
+
+                    {/* 单座实时防脱离控制条 */}
+                    {(() => {
+                      const selSeat = dashSeats.find((d) => d.seat_no === selectedSeatNo);
+                      if (!selSeat) return null;
+                      const selAway = selSeat.online && !selSeat.focused;
+                      return (
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs">
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                !selSeat.online ? 'bg-slate-300' : selAway ? 'bg-red-500' : 'bg-emerald-500'
+                              }`}
+                            />
+                            <span className={selAway ? 'font-bold text-[#B91C1C]' : 'text-[#334155]'}>
+                              {!selSeat.online
+                                ? '离线'
+                                : selAway
+                                  ? `已切出窗口（${selSeat.away_count} 次）`
+                                  : selSeat.away_count > 0
+                                    ? `专注中（曾切出 ${selSeat.away_count} 次）`
+                                    : '窗口专注中'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void sendControl(selSeat.seat_locked ? 'unlock_seat' : 'lock_seat', {
+                                  seat_no: selectedSeatNo,
+                                })
+                              }
+                              className={`yq-btn-sm inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                                selSeat.seat_locked
+                                  ? 'border-[#0E3386] bg-[#0E3386] text-white'
+                                  : 'border-[#CBD5E1] bg-white text-[#0F172A] hover:border-[#0E3386] hover:text-[#0E3386]'
+                              }`}
+                            >
+                              {selSeat.seat_locked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                              {selSeat.seat_locked ? '解锁该座' : '锁定该座'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void sendControl('recall_seat', { seat_no: selectedSeatNo })}
+                              className="yq-btn-sm inline-flex items-center gap-1 rounded-lg border border-[#F4C4AC] bg-[#FFF3EC] px-2.5 py-1 text-xs font-bold text-[#9A3412] transition hover:bg-[#EA5B18] hover:text-white cursor-pointer"
+                              title="强制将学生窗口唤回前台并回到当前任务编辑区"
+                            >
+                              <BellRing className="h-3 w-3" />
+                              唤回
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="mt-3 aspect-[4/3] w-full overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#EFF3F8]">
                       {replayData && !fullscreenReplay ? (

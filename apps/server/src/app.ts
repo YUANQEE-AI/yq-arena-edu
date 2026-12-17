@@ -121,6 +121,8 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     Map<number, { claimToken: string; clientVersion: string | null; claimedAt: number }>
   >();
   const runningSeatsBySession = new Map<string, Set<number>>();
+  /** 学生端窗口专注/切屏防脱离状态追踪（sessionId -> seatNo -> { focused, awayCount }） */
+  const focusStateBySession = new Map<string, Map<number, { focused: boolean; awayCount: number }>>();
   /** 班级码防暴力破解锁定（ST-02 / E106：连续输错 5 次锁定 1 分钟） */
   const classCodeFailures = new Map<string, { count: number; lockedUntil: number }>();
 
@@ -164,7 +166,8 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     try {
       const online = getOnlineSeatsMap(sessionId);
       const running = runningSeatsBySession.get(sessionId) ?? new Set<number>();
-      dash = db.buildDashboard(sessionId, online, running);
+      const focusMap = focusStateBySession.get(sessionId);
+      dash = db.buildDashboard(sessionId, online, running, focusMap);
     } catch {
       // 服务关闭或加密备份恢复期间数据库连接可能短暂关闭，忽略瞬态断开推送
       return;
@@ -176,6 +179,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       seats: dash.seats,
       help_queue: dash.help_queue,
       paused: Boolean(dash.session.paused),
+      focus_locked: Boolean(dash.session.focus_locked),
       unit_index: Number(dash.session.active_unit_index),
       active_unit_id: dash.active_unit_id,
       status: String(dash.session.status),
@@ -316,6 +320,17 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
           }
           if (msg.running) set.add(client.seatNo);
           else set.delete(client.seatNo);
+          broadcastDashboard(client.sessionId);
+        } else if (msg.type === 'focus_state' && client.sessionId && client.seatNo) {
+          let fMap = focusStateBySession.get(client.sessionId);
+          if (!fMap) {
+            fMap = new Map();
+            focusStateBySession.set(client.sessionId, fMap);
+          }
+          const prev = fMap.get(client.seatNo) ?? { focused: true, awayCount: 0 };
+          const nextFocused = Boolean(msg.focused);
+          const nextAwayCount = !nextFocused && prev.focused ? prev.awayCount + 1 : prev.awayCount;
+          fMap.set(client.seatNo, { focused: nextFocused, awayCount: nextAwayCount });
           broadcastDashboard(client.sessionId);
         }
       } catch {
@@ -729,6 +744,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       .prepare("SELECT * FROM help_records WHERE session_id = ? AND seat_no = ? AND status = 'open' LIMIT 1")
       .get(sessionId, seatNo);
 
+    const lockedSeats = JSON.parse(String(sessionRow.locked_seats_json || '[]')) as number[];
     broadcastDashboard(sessionId);
 
     return {
@@ -743,6 +759,8 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       display_mode: seatInfo.displayMode,
       is_batch: seatInfo.isBatch,
       paused: Boolean(sessionRow.paused),
+      focus_locked: Boolean(sessionRow.focus_locked),
+      seat_locked: lockedSeats.includes(seatNo),
       unit_index: ctx.unitIndex,
       unit_total: ctx.planUnits.length,
       level: ctx.unitCfg.level,
@@ -1505,7 +1523,12 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       .get() as Record<string, unknown> | undefined;
     if (!ses) return { ok: true, session: null };
     const sessionId = String(ses.session_id);
-    const dash = db.buildDashboard(sessionId, getOnlineSeatsMap(sessionId), runningSeatsBySession.get(sessionId) ?? new Set());
+    const dash = db.buildDashboard(
+      sessionId,
+      getOnlineSeatsMap(sessionId),
+      runningSeatsBySession.get(sessionId) ?? new Set(),
+      focusStateBySession.get(sessionId),
+    );
     const ctx = buildUnitContextForSession(ses);
     const cls = db.db.prepare('SELECT name, grade, is_batch, display_mode FROM classes WHERE class_id = ?').get(String(ses.class_id)) as Record<string, unknown>;
     return {
@@ -1513,6 +1536,8 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       session: {
         ...ses,
         paused: Boolean(ses.paused),
+        focus_locked: Boolean(ses.focus_locked),
+        locked_seats: JSON.parse(String(ses.locked_seats_json || '[]')),
         class_name: cls.name,
         grade: cls.grade,
         is_batch: Boolean(cls.is_batch),
@@ -1582,7 +1607,21 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   app.post('/api/v1/sessions/:sessionId/control', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
     const { sessionId } = req.params as { sessionId: string };
     const body = (req.body ?? {}) as {
-      action: 'pause' | 'resume' | 'reset_all' | 'clear_all' | 'dispatch_unit' | 'end' | 'temp_seat' | 'toggle_absent';
+      action:
+        | 'pause'
+        | 'resume'
+        | 'focus_lock'
+        | 'focus_unlock'
+        | 'lock_seat'
+        | 'unlock_seat'
+        | 'recall_seat'
+        | 'recall_all'
+        | 'reset_all'
+        | 'clear_all'
+        | 'dispatch_unit'
+        | 'end'
+        | 'temp_seat'
+        | 'toggle_absent';
       unit_index?: number;
       seat_no?: number;
       student_nos?: string[];
@@ -1603,6 +1642,49 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       case 'resume':
         db.db.prepare('UPDATE sessions SET paused = 0 WHERE session_id = ?').run(sessionId);
         broadcastToStudents(sessionId, { event: 'pause_all', session_id: sessionId, paused: false });
+        break;
+      case 'focus_lock':
+        db.db.prepare('UPDATE sessions SET focus_locked = 1 WHERE session_id = ?').run(sessionId);
+        broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: true });
+        db.logAudit(req.authUser!.username, 'teacher', 'focus_lock', `开启全班防脱离专注锁定：${sessionId}`);
+        break;
+      case 'focus_unlock':
+        db.db.prepare('UPDATE sessions SET focus_locked = 0 WHERE session_id = ?').run(sessionId);
+        broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: false });
+        db.logAudit(req.authUser!.username, 'teacher', 'focus_unlock', `解除全班防脱离专注锁定：${sessionId}`);
+        break;
+      case 'lock_seat':
+      case 'unlock_seat': {
+        const seatNo = Number(body.seat_no);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > 40) {
+          return reply.code(400).send({ ok: false, message: '请指定有效座位号（1–40）' });
+        }
+        const lockedSet = new Set(JSON.parse(String(ses.locked_seats_json || '[]')) as number[]);
+        const locking = body.action === 'lock_seat';
+        if (locking) lockedSet.add(seatNo);
+        else lockedSet.delete(seatNo);
+        db.db
+          .prepare('UPDATE sessions SET locked_seats_json = ? WHERE session_id = ?')
+          .run(JSON.stringify(Array.from(lockedSet).sort((a, b) => a - b)), sessionId);
+        broadcastToStudents(sessionId, { event: 'seat_lock', session_id: sessionId, seat_no: seatNo, locked: locking }, seatNo);
+        db.logAudit(
+          req.authUser!.username,
+          'teacher',
+          body.action,
+          `${locking ? '单独锁定' : '解除锁定'} ${String(seatNo).padStart(2, '0')} 号机位（课堂 ${sessionId}）`,
+        );
+        break;
+      }
+      case 'recall_seat': {
+        const seatNo = Number(body.seat_no);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > 40) {
+          return reply.code(400).send({ ok: false, message: '请指定有效座位号（1–40）' });
+        }
+        broadcastToStudents(sessionId, { event: 'force_recall', session_id: sessionId, seat_no: seatNo, ts: now }, seatNo);
+        break;
+      }
+      case 'recall_all':
+        broadcastToStudents(sessionId, { event: 'force_recall', session_id: sessionId, ts: now });
         break;
       case 'reset_all':
         runningSeatsBySession.get(sessionId)?.clear();
@@ -1660,11 +1742,15 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         db.db
           .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1, saved_at = ? WHERE session_id = ? AND status IN ('editing', 'returned')")
           .run(now, sessionId);
-        db.db.prepare("UPDATE sessions SET status = 'ended', paused = 0, ended_at = ? WHERE session_id = ?").run(now, sessionId);
+        db.db
+          .prepare("UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', ended_at = ? WHERE session_id = ?")
+          .run(now, sessionId);
+        broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: false });
         broadcastToStudents(sessionId, { event: 'session_ended', session_id: sessionId, ts: now });
         db.logAudit(req.authUser!.username, 'teacher', 'end_session', `下课收作品：${sessionId}`);
         activeSeatClaims.delete(sessionId);
         runningSeatsBySession.delete(sessionId);
+        focusStateBySession.delete(sessionId);
         break;
       }
       case 'temp_seat': {

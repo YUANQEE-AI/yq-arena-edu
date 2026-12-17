@@ -144,6 +144,24 @@ function buildAutoLaunchSettings(opts) {
   };
 }
 
+function isTeacherEmergencyUnlockShortcut(input) {
+  if (!input || input.type === 'keyUp') return false;
+  const key = String(input.key || '').toLowerCase();
+  return Boolean(input.control && input.shift && input.alt && key === 'u');
+}
+
+function shouldBlockLockedShortcut(input) {
+  if (!input || input.type === 'keyUp') return false;
+  if (isTeacherEmergencyUnlockShortcut(input)) return false;
+  const key = String(input.key || '').toLowerCase();
+  if (input.alt && key === 'f4') return true;
+  if ((input.control || input.meta) && (key === 'w' || key === 'q' || key === 'r' || key === 'l' || key === 't' || key === 'n')) {
+    return true;
+  }
+  if (key === 'f5' || key === 'f11' || key === 'escape') return true;
+  return false;
+}
+
 module.exports = {
   AUTO_LAUNCH_REG_NAME,
   AUTO_LAUNCH_FLAG,
@@ -154,4 +172,6 @@ module.exports = {
   resolveRendererTarget,
   isLaunchedAtLogin,
   buildAutoLaunchSettings,
+  isTeacherEmergencyUnlockShortcut,
+  shouldBlockLockedShortcut,
 };
