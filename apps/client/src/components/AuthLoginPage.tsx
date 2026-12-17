@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Eye, EyeOff, Lock, User } from 'lucide-react';
+import { ChevronRight, Cpu, Eye, EyeOff, Lock, User, Zap } from 'lucide-react';
 import { getSceneDefinition } from '@yq-edu/curriculum';
 import type { RobotModelId } from '@yq-edu/shared';
 import { AppTopBar } from './AppChrome';
-import { SimViewport3D } from '../sim3d/SimViewport3D';
+import { SceneIllustration } from './SceneIllustration';
 
 const LOGIN_SCENES: Record<'teacher' | 'admin', { sceneId: string; modelId: RobotModelId }> = {
   teacher: { sceneId: 'SCN-XIAOQU-01', modelId: 'QUAD-GO2' },
@@ -73,19 +73,38 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
 
       <div className="relative z-10 flex flex-1 items-center justify-center px-5 py-8 sm:px-8">
         <div className="yq-auth-shell grid w-full max-w-[960px] overflow-hidden rounded-[28px] border border-[#E2E8F0] bg-white md:min-h-[540px] md:grid-cols-[1.2fr_1fr]">
-          <div className="yq-login-vista relative hidden flex-col gap-4 overflow-hidden p-5 md:flex md:border-r md:border-[#E2E8F0]/80 lg:p-6">
-            <div className="relative z-10 min-h-[340px] w-full flex-1 overflow-hidden rounded-2xl border border-white/90 bg-[#EFF3F8] shadow-[0_14px_34px_-18px_rgba(15,23,42,0.22)]">
-              <SimViewport3D
-                scene={previewScene.scene}
-                taskAnchors={previewScene.anchors}
-                modelId={previewScene.modelId}
-                frames={[]}
-                currentTime={0}
-                cameraMode="free"
-                showCameraControls={false}
-                showFpsBadge={false}
-                compact
-              />
+          <div className="yq-login-vista relative hidden flex-col justify-between gap-4 overflow-hidden bg-gradient-to-br from-[#F4F8FF] via-[#F8FAFC] to-[#FFF7F2] p-6 md:flex md:border-r md:border-[#E2E8F0]/80 lg:p-7">
+            <div className="relative z-10 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-[11px] font-extrabold text-[#0E3386]">
+                具身智能教育实训体系
+              </span>
+              <span className="text-[11px] font-bold text-[#64748B]">48 课 · 五维螺旋 · 六阶分龄</span>
+            </div>
+
+            <div className="relative z-10 overflow-hidden rounded-2xl border border-white bg-white p-2 shadow-[0_14px_34px_-18px_rgba(15,23,42,0.18)]">
+              <div className="aspect-[340/216] w-full overflow-hidden rounded-xl bg-[#F1F5FA]">
+                <SceneIllustration
+                  sceneId={previewScene.scene.sceneId}
+                  modelId={previewScene.modelId}
+                  anchors={previewScene.anchors}
+                />
+              </div>
+              <div className="mt-2.5 flex items-center justify-between gap-1 rounded-xl bg-[#F8FAFC] px-3 py-2">
+                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#1D4ED8]">
+                  <Eye className="h-3.5 w-3.5" />
+                  看 · 感知
+                </span>
+                <ChevronRight className="h-3 w-3 text-[#CBD5E1]" />
+                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#6D28D9]">
+                  <Cpu className="h-3.5 w-3.5" />
+                  想 · 决策
+                </span>
+                <ChevronRight className="h-3 w-3 text-[#CBD5E1]" />
+                <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#C2410C]">
+                  <Zap className="h-3.5 w-3.5" />
+                  动 · 执行
+                </span>
+              </div>
             </div>
 
             <div className="relative z-10 flex items-center justify-between gap-3 px-1">
