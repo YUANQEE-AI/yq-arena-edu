@@ -12,8 +12,8 @@ export const AppTopBar: React.FC<{
   rightSlot?: React.ReactNode;
 }> = ({ roleLabel, subtitle, connected = true, onGoHome, rightSlot }) => {
   return (
-    <header className="no-print relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-white/82 px-4 text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:px-5">
-      <div className="flex min-w-0 items-center gap-3">
+    <header className="no-print relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-white/82 px-4 text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:px-5">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
         {onGoHome && (
           <button
             type="button"
@@ -24,13 +24,20 @@ export const AppTopBar: React.FC<{
             <ArrowLeft className="h-4 w-4" />
           </button>
         )}
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex min-w-0 items-center gap-2.5">
           <img src={LOGO_URL} alt="元企科技 | 机器人学校" className="h-7 w-auto shrink-0 object-contain" />
-          <span className="truncate text-[14.5px] font-bold tracking-tight text-[#0F172A]">
-            YQ Arena OS 教育版 · {roleLabel}
+          <span
+            title={`YQ Arena OS 教育版 · ${roleLabel}`}
+            className="min-w-0 truncate lg:shrink-0 text-[14.5px] font-bold tracking-tight text-[#0F172A]"
+          >
+            <span className="hidden xl:inline">YQ Arena OS 教育版 · </span>
+            {roleLabel}
           </span>
           {subtitle && (
-            <span className="hidden md:inline-block truncate text-xs text-[#475569] border-l border-[#E2E8F0] pl-2.5">
+            <span
+              title={subtitle}
+              className="hidden min-w-0 truncate border-l border-[#E2E8F0] pl-2.5 text-xs text-[#475569] md:inline-block"
+            >
               {subtitle}
             </span>
           )}

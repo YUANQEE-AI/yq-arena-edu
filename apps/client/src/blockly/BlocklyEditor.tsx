@@ -267,8 +267,7 @@ function programToWorkspace(
 
     const head = buildChain(program.blocks);
     if (head) {
-      // 预留顶部 44px 空间，避免与编辑区浮标重叠
-      head.moveBy(18, 44);
+      head.moveBy(18, 18);
     }
   } finally {
     Blockly.Events.enable();
@@ -486,7 +485,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
             tail.nextConnection.connect(blk.previousConnection);
           }
         } else {
-          blk.moveBy(18, 44 + tops.length * 60);
+          blk.moveBy(18, 18 + tops.length * 60);
         }
       } finally {
         Blockly.Events.setGroup(false);
@@ -509,7 +508,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       const tops = ws.getTopBlocks(true);
       if (tops[0]) {
         const xy = tops[0].getRelativeToSurfaceXY();
-        tops[0].moveBy(18 - xy.x, 44 - xy.y);
+        tops[0].moveBy(18 - xy.x, 18 - xy.y);
       }
       ws.scroll(0, 0);
     };
@@ -617,7 +616,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
             </div>
 
             {drawerOpen && (
-              <div className="flex w-[184px] flex-col gap-2 overflow-y-auto bg-[#F8FAFC] p-2">
+              <div className="flex w-[168px] xl:w-[184px] flex-col gap-2 overflow-y-auto bg-[#F8FAFC] p-2">
                 <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-[#475569]">
                   <span>点击添加到末尾</span>
                   <span className="rounded-md bg-[#E9EAE4] px-1.5 py-0.5 text-[10px] font-bold text-[#0F172A]">
@@ -679,25 +678,28 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
           </div>
         )}
 
-        {/* 积木拖拽画布 */}
-        <div className="relative h-full min-w-0 flex-1">
-          <div ref={hostRef} className="h-full w-full" />
-          <div className="pointer-events-none absolute top-2 left-2.5 right-2.5 flex items-center justify-between gap-2">
-            <span className="rounded-lg border border-[#E2E8F0] bg-white/90 px-2.5 py-0.5 text-xs font-semibold text-[#475569] backdrop-blur-xs">
+        {/* 积木拖拽画布：顶部独立非遮挡标题栏 + 画布区 */}
+        <div className="flex h-full min-w-0 flex-1 flex-col">
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white/92 px-2.5">
+            <span
+              className="min-w-0 truncate whitespace-nowrap text-xs font-semibold text-[#475569]"
+              title={readOnly ? '积木程序（只读）' : '编辑区 · 拖拽拼接或改选项'}
+            >
               {readOnly ? '积木程序（只读）' : '编辑区 · 拖拽拼接或改选项'}
             </span>
             {!readOnly && (
               <button
                 type="button"
                 onClick={recenterWorkspace}
-                className="yq-btn-secondary yq-btn-sm pointer-events-auto inline-flex items-center gap-1 rounded-lg bg-white/92 backdrop-blur-xs cursor-pointer"
+                className="yq-btn-secondary yq-btn-sm shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-white cursor-pointer"
                 title="整理并复位积木视图"
               >
-                <Crosshair className="h-3 w-3" />
-                复位视图
+                <Crosshair className="h-3 w-3 shrink-0" />
+                <span>复位视图</span>
               </button>
             )}
           </div>
+          <div ref={hostRef} className="min-h-0 w-full flex-1" />
         </div>
       </div>
     );

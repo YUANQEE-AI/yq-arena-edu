@@ -1,0 +1,269 @@
+import { createRequire } from 'node:module';
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_LOCAL_SERVER_URL,
+  normalizeServerUrl,
+  resolveApiBaseUrl,
+  resolveWebSocketUrl,
+} from '../apps/client/src/api/client';
+import { rankLanIpAddresses } from '../apps/server/src/discovery';
+
+const require = createRequire(import.meta.url);
+const netUtils = require('../apps/desktop/src/net-utils.cjs') as {
+  AUTO_LAUNCH_REG_NAME: string;
+  AUTO_LAUNCH_FLAG: string;
+  selectPrimaryMacAddress: (ifaces: Record<string, unknown[]>) => string | null;
+  ipv4BroadcastAddress: (ip: string, netmask: string) => string | null;
+  getDiscoveryTargets: (ifaces: Record<string, unknown[]>) => string[];
+  resolveRendererTarget: (opts: {
+    clientUrl?: string;
+    serverUrl?: string;
+    loadRemote?: boolean;
+    packagedDistPath?: string;
+    devDistPath?: string;
+    existsSync: (p: string) => boolean;
+  }) => { type: 'file' | 'url'; target: string };
+  isLaunchedAtLogin: (argv: string[]) => boolean;
+  buildAutoLaunchSettings: (opts: {
+    enabled: boolean;
+    execPath: string;
+    appPath?: string;
+    isPackaged: boolean;
+    cacheDir?: string;
+    serverUrl?: string;
+  }) => { name: string; openAtLogin: boolean; path: string; args: string[] };
+};
+
+describe('Desktop & Web URL resolution', () => {
+  it('normalizes user-configured server URLs cleanly', () => {
+    expect(normalizeServerUrl('')).toBe('');
+    expect(normalizeServerUrl('   ')).toBe('');
+    expect(normalizeServerUrl('192.168.1.100:8780/')).toBe('http://192.168.1.100:8780');
+    expect(normalizeServerUrl('https://arena.school.local///')).toBe('https://arena.school.local');
+  });
+
+  it('uses relative same-origin paths in Web mode and safe localhost fallback in Electron file:// mode', () => {
+    // Web HTTP / HTTPS defaults to relative ''
+    expect(resolveApiBaseUrl({ storedUrl: '', defaultDesktopUrl: '', protocol: 'http:' })).toBe('');
+    expect(resolveApiBaseUrl({ storedUrl: '', defaultDesktopUrl: '', protocol: 'https:' })).toBe('');
+
+    // Web with explicit override
+    expect(
+      resolveApiBaseUrl({ storedUrl: '192.168.1.88:8780/', defaultDesktopUrl: '', protocol: 'http:' }),
+    ).toBe('http://192.168.1.88:8780');
+
+    // Electron file:// without stored URL falls back to desktop default or 127.0.0.1:8780
+    expect(resolveApiBaseUrl({ storedUrl: '', defaultDesktopUrl: '', protocol: 'file:' })).toBe(
+      DEFAULT_LOCAL_SERVER_URL,
+    );
+    expect(
+      resolveApiBaseUrl({
+        storedUrl: '',
+        defaultDesktopUrl: 'http://192.168.1.100:8780/',
+        protocol: 'file:',
+      }),
+    ).toBe('http://192.168.1.100:8780');
+    expect(
+      resolveApiBaseUrl({
+        storedUrl: 'http://10.0.0.5:8780',
+        defaultDesktopUrl: 'http://192.168.1.100:8780',
+        protocol: 'file:',
+      }),
+    ).toBe('http://10.0.0.5:8780');
+  });
+
+  it('builds valid WebSocket URLs for both Web and Electron file:// origins', () => {
+    expect(resolveWebSocketUrl({ baseUrl: '', protocol: 'http:', host: '127.0.0.1:8780' })).toBe(
+      'ws://127.0.0.1:8780/ws',
+    );
+    expect(resolveWebSocketUrl({ baseUrl: '', protocol: 'https:', host: 'edu.example.com' })).toBe(
+      'wss://edu.example.com/ws',
+    );
+    expect(resolveWebSocketUrl({ baseUrl: '', protocol: 'file:', host: '' })).toBe(
+      'ws://127.0.0.1:8780/ws',
+    );
+    expect(resolveWebSocketUrl({ baseUrl: 'http://192.168.0.110:8780', protocol: 'file:', host: '' })).toBe(
+      'ws://192.168.0.110:8780/ws',
+    );
+  });
+});
+
+describe('Windows multi-NIC ranking & Electron desktop helpers', () => {
+  const sampleWinIfaces = {
+    FlClash: [
+      {
+        address: '198.18.0.1',
+        netmask: '255.255.255.252',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: false,
+        cidr: '198.18.0.1/30',
+      },
+    ],
+    'vEthernet (WSL)': [
+      {
+        address: '172.28.144.1',
+        netmask: '255.255.240.0',
+        family: 'IPv4',
+        mac: '00:15:5d:aa:bb:cc',
+        internal: false,
+        cidr: '172.28.144.1/20',
+      },
+    ],
+    WLAN: [
+      {
+        address: '192.168.0.110',
+        netmask: '255.255.255.0',
+        family: 'IPv4',
+        mac: '6c:1f:f7:f3:dd:e9',
+        internal: false,
+        cidr: '192.168.0.110/24',
+      },
+    ],
+    'Loopback Pseudo-Interface 1': [
+      {
+        address: '127.0.0.1',
+        netmask: '255.0.0.0',
+        family: 'IPv4',
+        mac: '00:00:00:00:00:00',
+        internal: true,
+        cidr: '127.0.0.1/8',
+      },
+    ],
+  };
+
+  it('ranks physical LAN IP ahead of virtual TUN/WSL adapters', () => {
+    const ranked = rankLanIpAddresses(sampleWinIfaces as never);
+    expect(ranked[0]).toBe('192.168.0.110');
+    expect(ranked).toContain('172.28.144.1');
+    expect(rankLanIpAddresses({})).toEqual(['127.0.0.1']);
+  });
+
+  it('selects physical NIC MAC address and computes directed LAN broadcast targets', () => {
+    expect(netUtils.selectPrimaryMacAddress(sampleWinIfaces)).toBe('6C:1F:F7:F3:DD:E9');
+    expect(netUtils.ipv4BroadcastAddress('192.168.0.110', '255.255.255.0')).toBe('192.168.0.255');
+    expect(netUtils.ipv4BroadcastAddress('bad', '255.255.255.0')).toBeNull();
+
+    const targets = netUtils.getDiscoveryTargets(sampleWinIfaces);
+    expect(targets).toEqual(['127.0.0.1', '192.168.0.255', '255.255.255.255']);
+  });
+
+  it('resolves Electron renderer entry for HMR dev, packaged client-dist, workspace dist, and fallback', () => {
+    // 1. Vite HMR URL takes top priority
+    expect(
+      netUtils.resolveRendererTarget({
+        clientUrl: 'http://127.0.0.1:5173',
+        packagedDistPath: '/app/client-dist/index.html',
+        devDistPath: '/repo/apps/client/dist/index.html',
+        existsSync: () => true,
+      }),
+    ).toEqual({ type: 'url', target: 'http://127.0.0.1:5173' });
+
+    // 2. Packaged Electron app picks client-dist/index.html
+    expect(
+      netUtils.resolveRendererTarget({
+        packagedDistPath: '/app/client-dist/index.html',
+        devDistPath: '/repo/apps/client/dist/index.html',
+        existsSync: (p) => p === '/app/client-dist/index.html',
+      }),
+    ).toEqual({ type: 'file', target: '/app/client-dist/index.html' });
+
+    // 3. Dev workspace picks apps/client/dist/index.html
+    expect(
+      netUtils.resolveRendererTarget({
+        packagedDistPath: '/app/client-dist/index.html',
+        devDistPath: '/repo/apps/client/dist/index.html',
+        existsSync: (p) => p === '/repo/apps/client/dist/index.html',
+      }),
+    ).toEqual({ type: 'file', target: '/repo/apps/client/dist/index.html' });
+
+    // 4. Explicit remote load or missing local bundle falls back to server URL
+    expect(
+      netUtils.resolveRendererTarget({
+        serverUrl: 'http://192.168.1.100:8780',
+        loadRemote: true,
+        packagedDistPath: '/app/client-dist/index.html',
+        existsSync: () => true,
+      }),
+    ).toEqual({ type: 'url', target: 'http://192.168.1.100:8780' });
+
+    expect(
+      netUtils.resolveRendererTarget({
+        packagedDistPath: '/app/client-dist/index.html',
+        devDistPath: '/repo/apps/client/dist/index.html',
+        existsSync: () => false,
+      }),
+    ).toEqual({ type: 'url', target: 'http://127.0.0.1:8780' });
+  });
+
+  it('builds consistent Windows auto-launch settings for packaged and dev Electron runs', () => {
+    expect(netUtils.AUTO_LAUNCH_REG_NAME).toBe('YQArenaOSEdu');
+    expect(netUtils.isLaunchedAtLogin(['app.exe', '--autostart'])).toBe(true);
+    expect(netUtils.isLaunchedAtLogin(['app.exe'])).toBe(false);
+
+    expect(
+      netUtils.buildAutoLaunchSettings({
+        enabled: true,
+        execPath: 'C:\\Program Files\\YQ\\YQ Arena OS 教育版.exe',
+        isPackaged: true,
+      }),
+    ).toEqual({
+      name: 'YQArenaOSEdu',
+      openAtLogin: true,
+      path: 'C:\\Program Files\\YQ\\YQ Arena OS 教育版.exe',
+      args: ['--autostart'],
+    });
+
+    expect(
+      netUtils.buildAutoLaunchSettings({
+        enabled: true,
+        execPath: 'C:\\Program Files\\YQ\\YQ Arena OS 教育版.exe',
+        isPackaged: true,
+        cacheDir: 'D:\\YQArenaCache',
+        serverUrl: 'http://192.168.1.100:8780',
+      }),
+    ).toEqual({
+      name: 'YQArenaOSEdu',
+      openAtLogin: true,
+      path: 'C:\\Program Files\\YQ\\YQ Arena OS 教育版.exe',
+      args: ['--autostart', '--cache-dir=D:\\YQArenaCache', '--server-url=http://192.168.1.100:8780'],
+    });
+
+    expect(
+      netUtils.buildAutoLaunchSettings({
+        enabled: false,
+        execPath: 'C:\\node_modules\\electron\\electron.exe',
+        appPath: 'C:\\repo\\apps\\desktop',
+        isPackaged: false,
+      }),
+    ).toEqual({
+      name: 'YQArenaOSEdu',
+      openAtLogin: false,
+      path: 'C:\\node_modules\\electron\\electron.exe',
+      args: ['C:\\repo\\apps\\desktop', '--autostart'],
+    });
+
+    const autoLaunch = require('../apps/desktop/src/auto-launch.cjs') as {
+      formatWindowsAutoLaunchCommand: (opts: {
+        execPath: string;
+        appPath?: string;
+        isPackaged: boolean;
+        cacheDir?: string;
+        serverUrl?: string;
+      }) => string;
+    };
+    expect(
+      autoLaunch.formatWindowsAutoLaunchCommand({
+        execPath: 'C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe',
+        isPackaged: true,
+      }),
+    ).toBe('"C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe" --autostart');
+    expect(
+      autoLaunch.formatWindowsAutoLaunchCommand({
+        execPath: 'C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe',
+        isPackaged: true,
+        cacheDir: 'D:\\YQ Cache',
+      }),
+    ).toBe('"C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe" --autostart "--cache-dir=D:\\YQ Cache"');
+  });
+});

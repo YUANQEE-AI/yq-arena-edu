@@ -34,6 +34,8 @@ import {
   signLicensePayload,
   signUpdatePack,
 } from './crypto.js';
+import { generateOneTimeSetupPassword, getMachineServerSerial } from './machine-id.js';
+import { EMBEDDED_VENDOR_PUBLIC_KEY_PEM } from './vendor-public-key.js';
 
 export const DEFAULT_SERVER_SERIAL = 'YQSRV-24A7-0091';
 export const DEMO_SCHOOL_OPTIONS = ['香洲区暨大未来小学', '金钟小学'] as const;
@@ -60,6 +62,14 @@ export interface ServerConfigRow {
   last_backup_status: string | null;
 }
 
+export interface ArenaDatabaseOptions {
+  freshInstall?: boolean;
+  /** 正式商业发行模式：仅使用厂商内嵌验签公钥、绑定硬件设备序列号、生成随机一次性初始化密码、不生成任何测试私钥或测试体验包 */
+  productionMode?: boolean;
+  vendorPublicKeyPem?: string;
+  serverSerial?: string;
+}
+
 export class ArenaDatabase {
   public db: DatabaseSync;
   public readonly dataDir: string;
@@ -68,24 +78,40 @@ export class ArenaDatabase {
   public readonly sampleDir: string;
   public readonly vendorKeyDir: string;
   public readonly publicKeyPath: string;
+  public readonly firstRunPasswordFile: string;
+  public readonly productionMode: boolean;
   public readonly publicKeyPem: string;
   private readonly vendorPrivateKeyPem: string | null;
 
-  constructor(dataDir: string, options?: { freshInstall?: boolean }) {
+  constructor(dataDir: string, options?: ArenaDatabaseOptions) {
     this.dataDir = dataDir;
+    this.productionMode = Boolean(options?.productionMode);
     this.dbPath = path.join(dataDir, 'arena_edu.sqlite');
     this.backupDir = path.join(dataDir, 'backups');
     this.sampleDir = path.join(dataDir, 'sample-packages');
     this.vendorKeyDir = path.join(dataDir, 'vendor-private');
     this.publicKeyPath = path.join(dataDir, 'yq_vendor_public.pem');
+    this.firstRunPasswordFile = path.join(dataDir, 'FIRST_RUN_SETUP_PASSWORD.txt');
 
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(this.backupDir, { recursive: true });
-    fs.mkdirSync(this.sampleDir, { recursive: true });
 
-    const kp = ensureVendorKeyPair(this.vendorKeyDir, this.publicKeyPath);
-    this.publicKeyPem = kp.publicKeyPem;
-    this.vendorPrivateKeyPem = kp.privateKeyPem;
+    if (this.productionMode) {
+      // 正式商业版严禁在客户机器生成或持有厂商私钥（SV-16）
+      const externalPubPath = process.env.YQ_VENDOR_PUBLIC_KEY_PATH?.trim();
+      const loadedPub =
+        options?.vendorPublicKeyPem ??
+        (externalPubPath && fs.existsSync(externalPubPath)
+          ? fs.readFileSync(externalPubPath, 'utf8')
+          : EMBEDDED_VENDOR_PUBLIC_KEY_PEM);
+      this.publicKeyPem = loadedPub;
+      this.vendorPrivateKeyPem = null;
+    } else {
+      fs.mkdirSync(this.sampleDir, { recursive: true });
+      const kp = ensureVendorKeyPair(this.vendorKeyDir, this.publicKeyPath);
+      this.publicKeyPem = options?.vendorPublicKeyPem ?? kp.publicKeyPem;
+      this.vendorPrivateKeyPem = kp.privateKeyPem;
+    }
 
     const isNew = !fs.existsSync(this.dbPath);
     this.db = new DatabaseSync(this.dbPath);
@@ -94,12 +120,27 @@ export class ArenaDatabase {
 
     const cfgCount = (this.db.prepare('SELECT COUNT(*) as c FROM server_config').get() as { c: number }).c;
     if (isNew || cfgCount === 0) {
-      this.bootstrap(Boolean(options?.freshInstall));
-    } else if (this.getConfig().school_name === LEGACY_DEMO_SCHOOL) {
+      const serial = this.productionMode
+        ? (options?.serverSerial ?? getMachineServerSerial(dataDir))
+        : (options?.serverSerial ?? DEFAULT_SERVER_SERIAL);
+      this.bootstrap(this.productionMode ? true : Boolean(options?.freshInstall), serial);
+    } else if (!this.productionMode && this.getConfig().school_name === LEGACY_DEMO_SCHOOL) {
       // 平滑迁移旧测试库默认校名至新测试列表首项
       this.switchDemoSchool(DEFAULT_DEMO_SCHOOL, false);
     }
-    this.ensureSamplePackages();
+    if (!this.productionMode) {
+      this.ensureSamplePackages();
+    }
+  }
+
+  public clearFirstRunPasswordFile(): void {
+    try {
+      if (fs.existsSync(this.firstRunPasswordFile)) {
+        fs.unlinkSync(this.firstRunPasswordFile);
+      }
+    } catch {
+      // ignore cleanup error
+    }
   }
 
   /**
@@ -561,11 +602,11 @@ export class ArenaDatabase {
     }
   }
 
-  private bootstrap(freshInstall: boolean): void {
+  private bootstrap(freshInstall: boolean, serverSerial = DEFAULT_SERVER_SERIAL): void {
     const now = new Date().toISOString();
     const masterKey = generateMasterKeyHex();
     const tokenSecret = generateMasterKeyHex();
-    const initialOtp = 'YQ-INIT-2027';
+    const initialOtp = this.productionMode ? generateOneTimeSetupPassword() : 'YQ-INIT-2027';
 
     this.db
       .prepare(
@@ -577,7 +618,7 @@ export class ArenaDatabase {
         ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
       )
       .run(
-        DEFAULT_SERVER_SERIAL,
+        serverSerial,
         freshInstall ? '未设置学校' : DEFAULT_DEMO_SCHOOL,
         freshInstall ? '未设置场地' : '信息科技教室 1',
         'http://127.0.0.1:8780',
@@ -615,7 +656,28 @@ export class ArenaDatabase {
       );
 
     if (freshInstall) {
-      this.logAudit('system', 'admin', 'factory_preinstall', `出厂预装完成，序列号 ${DEFAULT_SERVER_SERIAL}，等待首次设置向导`);
+      if (this.productionMode) {
+        try {
+          const guide = [
+            '==============================================================',
+            'YQ Arena OS 教育版 · 正式商业版首次初始化一次性凭据',
+            '==============================================================',
+            `设备序列号：${serverSerial}`,
+            `管理员账号：admin`,
+            `一次性初始密码：${initialOtp}`,
+            '',
+            '激活步骤：',
+            '1. 将上方「设备序列号」发给元企科技获取本机专属 .yqlic.json 离线授权文件。',
+            '2. 打开软件进入「首次设置向导」，输入一次性初始密码、设置新管理员密码并导入授权文件。',
+            '3. 完成初始化后，本文件将自动销毁以确保安全。',
+            '==============================================================',
+          ].join('\n');
+          fs.writeFileSync(this.firstRunPasswordFile, guide, { encoding: 'utf8', mode: 0o600 });
+        } catch {
+          // ignore file write issues
+        }
+      }
+      this.logAudit('system', 'admin', 'factory_preinstall', `出厂预装完成，序列号 ${serverSerial}，等待首次设置向导`);
       return;
     }
 
@@ -624,7 +686,7 @@ export class ArenaDatabase {
       license_id: 'YQEDU-2027-000123',
       school_name: DEFAULT_DEMO_SCHOOL,
       venue_name: '信息科技教室 1',
-      server_serial: DEFAULT_SERVER_SERIAL,
+      server_serial: serverSerial,
       tier: 'maker_classroom',
       tier_label: '科创教室',
       modes: ['guided'],

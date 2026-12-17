@@ -70,9 +70,12 @@ import {
   ApiError,
   apiRequest,
   getClientId,
+  getDesktopBridge,
   getServerBaseUrl,
   getSimulatedOffline,
+  isDemoMode,
   openClassroomWebSocket,
+  setRuntimeMode,
   setSimulatedOffline,
 } from '../../api/client';
 import {
@@ -212,7 +215,8 @@ export const StudentFlow: React.FC<{
   const isPreview = Boolean(preview);
 
   const [screen, setScreen] = useState<StudentScreen>(isPreview ? 'task_card' : 'start');
-  const [simSeatMac, setSimSeatMac] = useState('00:1A:2B:07:01:07'); // 默认 07 号座（张同学、李同学，对应线框图 W01）
+  const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
+  const [simSeatMac, setSimSeatMac] = useState('00:1A:2B:07:01:07'); // 仅演示模式使用
   const [simMacManual, setSimMacManual] = useState(false);
   const [seatCapacity, setSeatCapacity] = useState(20);
   const [identify, setIdentify] = useState<SeatIdentifyResp | null>(null);
@@ -391,11 +395,14 @@ export const StudentFlow: React.FC<{
     }
   }, [screen]);
 
-  // 拉取授权机位上限（支持 20 / 40 座扩容）
+  // 拉取授权机位上限与运行模式（支持 20 / 40 座扩容）
   useEffect(() => {
     if (isPreview) return;
-    void apiRequest<{ seat_capacity?: number }>('/api/v1/discovery')
+    void apiRequest<{ seat_capacity?: number; runtime_mode?: 'production' | 'demo' }>('/api/v1/discovery')
       .then((d) => {
+        const isD = d.runtime_mode === 'demo';
+        setRuntimeMode(isD ? 'demo' : 'production');
+        setDemoMode(isD);
         if (typeof d.seat_capacity === 'number' && d.seat_capacity >= 1) {
           setSeatCapacity(Math.min(40, Math.max(20, d.seat_capacity)));
         }
@@ -403,15 +410,17 @@ export const StudentFlow: React.FC<{
       .catch(() => {});
   }, [isPreview]);
 
-  // 自动机位识别（IF-02 / ST-01）：Electron 真机优先真实 MAC，演示模式支持手动下拉覆盖
+  // 自动机位识别（IF-02 / ST-01）：正式版仅使用真机网卡 MAC；演示模式支持模拟机位下拉覆盖
   const refreshIdentify = useCallback(async (mac: string, manualOverride = false) => {
     if (isPreview) return;
     setStartError(null);
     try {
-      const desktop = (window as unknown as { yqDesktop?: { getMacAddress: () => Promise<string | null> } }).yqDesktop;
+      const desktop = getDesktopBridge();
       const realMac = desktop ? await desktop.getMacAddress() : null;
-      const useMac = (manualOverride ? mac : realMac || mac) || '00:1A:2B:07:01:07';
-      const reportedVer = useMac.toUpperCase() === '00:1A:2B:07:01:12' ? '1.0.2' : APP_VERSION;
+      const useMac = demoMode
+        ? (manualOverride ? mac : realMac || mac) || '00:1A:2B:07:01:07'
+        : realMac || '';
+      const reportedVer = demoMode && useMac.toUpperCase() === '00:1A:2B:07:01:12' ? '1.0.2' : APP_VERSION;
       const resp = await apiRequest<SeatIdentifyResp & { ok: boolean }>('/api/v1/seats/identify', {
         method: 'POST',
         body: { mac_address: useMac, client_version: reportedVer },
@@ -422,7 +431,7 @@ export const StudentFlow: React.FC<{
       setIdentify(null);
       setStartError(formatErrorMessage('E101', 'student'));
     }
-  }, [isPreview]);
+  }, [isPreview, demoMode]);
 
   useEffect(() => {
     if (!isPreview && screen === 'start') {
@@ -1185,29 +1194,33 @@ export const StudentFlow: React.FC<{
           connected={wsConnected && !startError}
           onGoHome={onGoHome}
           rightSlot={
-            <label className="flex items-center gap-1.5 text-xs text-[#475569]">
-              <span>模拟机位:</span>
-              <Select
-                value={simSeatMac}
-                onValueChange={(next) => {
-                  setSimMacManual(true);
-                  setSimSeatMac(next);
-                }}
-              >
-                <SelectTrigger className="rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-xs text-[#0F172A]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="00:1A:2B:07:01:07">07 号座（张同学 李同学）</SelectItem>
-                  <SelectItem value="00:1A:2B:07:01:01">01 号座（王同学）</SelectItem>
-                  <SelectItem value="00:1A:2B:07:01:02">02 号座（赵同学 钱同学）</SelectItem>
-                  <SelectItem value="00:1A:2B:07:01:05">05 号座（吴同学）</SelectItem>
-                  <SelectItem value="00:1A:2B:07:01:12">18 号座（旧版软件）</SelectItem>
-                  <SelectItem value="00:1A:2B:07:01:13">19 号座（空座位）</SelectItem>
-                  <SelectItem value="FF:FF:FF:00:00:99">未登记电脑（需班级码）</SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
+            demoMode ? (
+              <label className="flex items-center gap-1.5 text-xs text-[#475569]">
+                <span>模拟机位:</span>
+                <Select
+                  value={simSeatMac}
+                  onValueChange={(next) => {
+                    setSimMacManual(true);
+                    setSimSeatMac(next);
+                  }}
+                >
+                  <SelectTrigger className="rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-xs text-[#0F172A]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="00:1A:2B:07:01:07">07 号座（张同学 李同学）</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:01">01 号座（王同学）</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:02">02 号座（赵同学 钱同学）</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:05">05 号座（吴同学）</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:12">18 号座（旧版软件）</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:13">19 号座（空座位）</SelectItem>
+                    <SelectItem value="FF:FF:FF:00:00:99">未登记电脑（需班级码）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </label>
+            ) : (
+              <AudioSettingsPopover />
+            )
           }
         />
 
@@ -1763,19 +1776,21 @@ export const StudentFlow: React.FC<{
                 <button
                   type="button"
                   onClick={() => readOne('safety', `安全规则：${ctx.task.meta.safety}`)}
-                  className={`group flex w-full items-center justify-between gap-3 rounded-2xl border-l-4 border-l-[#EA5B18] px-5 py-3.5 text-left transition cursor-pointer ${
+                  className={`group flex w-full items-start justify-between gap-3 rounded-2xl border-l-4 border-l-[#EA5B18] px-5 py-3.5 text-left transition cursor-pointer ${
                     readingKey === 'safety'
                       ? 'bg-[#FFF3EC] ring-2 ring-[#EA5B18]/30'
                       : 'bg-[#FFF9F5] hover:bg-[#FFF3EC]'
                   }`}
                 >
-                  <div className="flex min-w-0 items-center gap-2.5 text-[14.5px] leading-snug">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-[#EA5B18]" />
-                    <span className="shrink-0 font-extrabold text-[#9A3412]">安全规则</span>
-                    <span className="truncate font-semibold text-[#334155]">{ctx.task.meta.safety}</span>
+                  <div className="flex min-w-0 items-start gap-2.5 text-[14.5px] leading-snug">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EA5B18]" />
+                    <div className="min-w-0">
+                      <span className="mr-2 font-extrabold text-[#9A3412]">安全规则</span>
+                      <span className="font-semibold text-[#334155] break-words">{ctx.task.meta.safety}</span>
+                    </div>
                   </div>
                   <Volume2
-                    className={`h-4 w-4 shrink-0 transition ${
+                    className={`mt-0.5 h-4 w-4 shrink-0 transition ${
                       readingKey === 'safety'
                         ? 'animate-pulse text-[#EA5B18]'
                         : 'text-[#F4C4AC] group-hover:text-[#EA5B18]'
@@ -1819,7 +1834,7 @@ export const StudentFlow: React.FC<{
                             }`}
                             strokeWidth={2.2}
                           />
-                          <span className="truncate text-[15px] font-bold text-[#0F172A]">{st}</span>
+                          <span className="text-[15px] font-bold leading-snug text-[#0F172A]">{st}</span>
                         </div>
                         <Volume2
                           className={`h-3.5 w-3.5 shrink-0 transition ${
@@ -2054,7 +2069,7 @@ export const StudentFlow: React.FC<{
         rightSlot={
           <div className="flex items-center gap-2">
             <AudioSettingsPopover />
-            {!isPreview && (
+            {!isPreview && demoMode && (
               <button
                 type="button"
                 onClick={toggleSimulatedOffline}
@@ -2101,7 +2116,7 @@ export const StudentFlow: React.FC<{
           )}
         </div>
 
-        <div className="yq-btn-group flex items-center gap-3">
+        <div className="yq-btn-group flex flex-wrap items-center gap-2 lg:gap-3">
           {ctx.enable_python_view && (
             <button
               type="button"
@@ -2179,12 +2194,15 @@ export const StudentFlow: React.FC<{
         </div>
       </div>
 
-      {/* 主体可拖拽双栏区：左 积木工具箱+Blockly 编辑区，右 3D 视窗+单行运行控制+参数滑块 */}
-      <div ref={splitContainerRef} className="flex flex-1 min-h-0 flex-col gap-2.5 p-3 md:flex-row md:gap-0">
+      {/* 主体可拖拽双栏区：大屏左右分栏，窄桌面窗口（<1024px）自动上下排布避免积木画布过窄 */}
+      <div
+        ref={splitContainerRef}
+        className="flex flex-1 min-h-0 flex-col gap-2.5 overflow-y-auto p-3 lg:flex-row lg:gap-0 lg:overflow-hidden"
+      >
         {/* 左侧：积木编辑区 + 撤销/重做/清空 */}
         <div
-          className="flex flex-col gap-2.5 min-h-0 min-w-0 flex-1 md:flex-none"
-          style={{ flexBasis: `${splitPct}%` }}
+          className="flex min-h-[380px] min-w-0 flex-1 flex-col gap-2.5 lg:min-h-0 lg:flex-none lg:basis-[var(--split-pct)]"
+          style={{ '--split-pct': `${splitPct}%` } as React.CSSProperties}
         >
           <div className="flex-1 min-h-0">
             <BlocklyEditor
@@ -2246,13 +2264,13 @@ export const StudentFlow: React.FC<{
           onPointerDown={startSplitDrag}
           onDoubleClick={() => setSplitPct(51)}
           title="左右拖拽调整编辑区与 3D 视窗宽度（双击恢复默认）"
-          className="group hidden md:flex w-3 shrink-0 cursor-col-resize items-center justify-center"
+          className="group hidden lg:flex w-3 shrink-0 cursor-col-resize items-center justify-center"
         >
           <div className="h-12 w-1 rounded-full bg-[#CBD5E1] transition group-hover:h-20 group-hover:bg-[#0E3386]" />
         </div>
 
         {/* 右侧：3D 仿真视窗（或 P1 Python 对照 W06）+ 单行运行控制 + 开放参数滑块 */}
-        <div className="flex flex-1 min-h-0 min-w-0 flex-col gap-2.5">
+        <div className="flex min-h-[380px] flex-1 min-w-0 flex-col gap-2.5 lg:min-h-0">
           <div className={`grid flex-1 min-h-0 gap-2.5 ${showPython ? 'grid-rows-2' : 'grid-rows-1'}`}>
             <div className="min-h-0">
               <SimViewport3D

@@ -13,17 +13,50 @@ export interface DiscoveryServiceOptions {
   };
 }
 
-export function getLanIpAddresses(): string[] {
-  const ifaces = os.networkInterfaces();
-  const ips: string[] = [];
-  for (const list of Object.values(ifaces)) {
+const VIRTUAL_INTERFACE_PATTERN =
+  /clash|flclash|mihomo|meta|wintun|tun\b|tap\b|vethernet|wsl|docker|vmware|virtualbox|vbox|tailscale|zerotier|wireguard|wg\d|utun|loopback|hamachi|npcap|hyper-v/i;
+
+function isPrivateLanIpv4(ip: string): boolean {
+  if (ip.startsWith('192.168.') || ip.startsWith('10.')) return true;
+  const m = /^172\.(\d+)\./.exec(ip);
+  if (m) {
+    const second = Number(m[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
+function isLinkLocalOrBenchmarkIpv4(ip: string): boolean {
+  return ip.startsWith('169.254.') || ip.startsWith('198.18.') || ip.startsWith('198.19.');
+}
+
+/**
+ * 对本机非回环 IPv4 地址按局域网可达性排序：
+ * 优先物理网卡的私有局域网段（192.168/10/172.16-31），将 Clash/TUN/vEthernet/WSL 等虚拟网卡后置。
+ */
+export function rankLanIpAddresses(
+  ifaces: NodeJS.Dict<os.NetworkInterfaceInfo[]>,
+): string[] {
+  const candidates: Array<{ address: string; score: number }> = [];
+  for (const [name, list] of Object.entries(ifaces)) {
+    const isVirtualName = VIRTUAL_INTERFACE_PATTERN.test(name);
     for (const item of list ?? []) {
-      if (item.family === 'IPv4' && !item.internal) {
-        ips.push(item.address);
-      }
+      if (item.family !== 'IPv4' || item.internal) continue;
+      let score = 0;
+      if (isPrivateLanIpv4(item.address)) score += 100;
+      if (!isLinkLocalOrBenchmarkIpv4(item.address)) score += 40;
+      if (!isVirtualName) score += 50;
+      if (item.mac && item.mac !== '00:00:00:00:00:00') score += 20;
+      candidates.push({ address: item.address, score });
     }
   }
-  return ips.length > 0 ? ips : ['127.0.0.1'];
+  candidates.sort((a, b) => b.score - a.score);
+  const unique = Array.from(new Set(candidates.map((c) => c.address)));
+  return unique.length > 0 ? unique : ['127.0.0.1'];
+}
+
+export function getLanIpAddresses(): string[] {
+  return rankLanIpAddresses(os.networkInterfaces());
 }
 
 /**

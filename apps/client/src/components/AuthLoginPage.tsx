@@ -27,9 +27,9 @@ export interface AuthLoginPageProps {
   submitLabel: string;
   errorMsg: string | null;
   onSubmit: (e: React.FormEvent) => void;
-  demoUser: string;
-  demoPass: string;
-  onFillDemo: () => void;
+  demoUser?: string;
+  demoPass?: string;
+  onFillDemo?: () => void;
 }
 
 export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
@@ -158,21 +158,23 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
                 </button>
               </div>
 
-              <div className="mt-6 flex items-center justify-between gap-2 border-t border-[#F1F5F9] pt-4 text-xs text-[#64748B]">
-                <span className="truncate">
-                  测试：
-                  <code className="font-mono font-semibold text-[#334155]">
-                    {demoUser} / {demoPass}
-                  </code>
-                </span>
-                <button
-                  type="button"
-                  onClick={onFillDemo}
-                  className="shrink-0 whitespace-nowrap font-bold text-[#0E3386] transition hover:text-[#EA5B18] cursor-pointer"
-                >
-                  一键填入
-                </button>
-              </div>
+              {demoUser && demoPass && onFillDemo && (
+                <div className="mt-6 flex items-center justify-between gap-2 border-t border-[#F1F5F9] pt-4 text-xs text-[#64748B]">
+                  <span className="truncate">
+                    测试：
+                    <code className="font-mono font-semibold text-[#334155]">
+                      {demoUser} / {demoPass}
+                    </code>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onFillDemo}
+                    className="shrink-0 whitespace-nowrap font-bold text-[#0E3386] transition hover:text-[#EA5B18] cursor-pointer"
+                  >
+                    一键填入
+                  </button>
+                </div>
+              )}
             </div>
           </form>
         </div>

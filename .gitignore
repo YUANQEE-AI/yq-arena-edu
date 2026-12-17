@@ -6,15 +6,22 @@ node_modules/
 # Build outputs
 dist/
 **/dist/
+server-dist/
+**/server-dist/
+dist-installers/
+**/dist-installers/
 out/
 release/
 build/
+!apps/desktop/build/
+!apps/desktop/build/**
 coverage/
 .vite/
 *.tsbuildinfo
 
 # Runtime server data, databases, encrypted backups & vendor signing keys (auto-bootstrapped on first start)
 data/
+vendor-secrets/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

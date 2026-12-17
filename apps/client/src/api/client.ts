@@ -2,19 +2,146 @@ import { APP_VERSION } from '@yq-edu/shared';
 
 const SERVER_URL_KEY = 'yq_server_base_url';
 const TOKEN_KEY_PREFIX = 'yq_auth_token_';
+export const DEFAULT_LOCAL_SERVER_URL = 'http://127.0.0.1:8780';
 
-export function getServerBaseUrl(): string {
+export interface DesktopDiscoveryResult {
+  service?: string;
+  url?: string;
+  ips?: string[];
+  port?: number;
+  server_serial?: string;
+  school_name?: string;
+  venue_name?: string;
+  version?: string;
+  setup_completed?: boolean;
+}
+
+export type RuntimeMode = 'production' | 'demo';
+
+const RUNTIME_MODE_KEY = 'yq_runtime_mode';
+
+export function getRuntimeMode(): RuntimeMode {
+  if (typeof sessionStorage === 'undefined') return 'production';
+  return sessionStorage.getItem(RUNTIME_MODE_KEY) === 'demo' ? 'demo' : 'production';
+}
+
+export function setRuntimeMode(mode: RuntimeMode): void {
+  if (typeof sessionStorage === 'undefined') return;
+  sessionStorage.setItem(RUNTIME_MODE_KEY, mode);
+}
+
+export function isDemoMode(): boolean {
+  return getRuntimeMode() === 'demo';
+}
+
+export interface DesktopHostStatus {
+  mode: 'host' | 'client';
+  bundledServerAvailable: boolean;
+  running: boolean;
+  port: number;
+  localUrl: string;
+  lanUrl: string;
+  dataDir: string;
+  firstRunOtp: string | null;
+  lastError?: string | null;
+}
+
+export interface DesktopAutoLaunchStatus {
+  supported: boolean;
+  openAtLogin: boolean;
+  launchedAtLogin: boolean;
+  isPackaged: boolean;
+  registryName: string;
+  executablePath: string;
+}
+
+export interface DesktopBridge {
+  isElectron: boolean;
+  isPackaged?: boolean;
+  launchedAtLogin?: boolean;
+  platform?: string;
+  defaultServerUrl?: string;
+  getMacAddress: () => Promise<string | null>;
+  discoverServer: () => Promise<DesktopDiscoveryResult | null>;
+  getCacheDir: () => Promise<string | null>;
+  getAutoLaunch?: () => Promise<DesktopAutoLaunchStatus>;
+  setAutoLaunch?: (enabled: boolean) => Promise<DesktopAutoLaunchStatus>;
+  getHostStatus?: () => Promise<DesktopHostStatus>;
+  setDeploymentMode?: (mode: 'host' | 'client') => Promise<DesktopHostStatus>;
+}
+
+export function getDesktopBridge(): DesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const desktop = (window as Window & { yqDesktop?: DesktopBridge }).yqDesktop;
+  return desktop?.isElectron ? desktop : null;
+}
+
+export function isDesktopClient(): boolean {
+  return Boolean(getDesktopBridge());
+}
+
+export function normalizeServerUrl(url: string): string {
+  let clean = url.trim().replace(/\/+$/, '');
+  if (!clean) return '';
+  if (!/^https?:\/\//i.test(clean)) {
+    clean = `http://${clean}`;
+  }
+  return clean;
+}
+
+export function resolveApiBaseUrl(options: {
+  storedUrl?: string | null;
+  defaultDesktopUrl?: string | null;
+  protocol?: string;
+}): string {
+  const stored = normalizeServerUrl(options.storedUrl ?? '');
+  if (stored) return stored;
+  if (options.protocol === 'file:') {
+    const desktopDefault = normalizeServerUrl(options.defaultDesktopUrl ?? '');
+    return desktopDefault || DEFAULT_LOCAL_SERVER_URL;
+  }
+  return '';
+}
+
+export function resolveWebSocketUrl(options: {
+  baseUrl?: string | null;
+  protocol?: string;
+  host?: string;
+}): string {
+  const base = normalizeServerUrl(options.baseUrl ?? '');
+  if (base) {
+    return base.replace(/^http/i, 'ws') + '/ws';
+  }
+  if (options.protocol === 'file:' || !options.host) {
+    return DEFAULT_LOCAL_SERVER_URL.replace(/^http/i, 'ws') + '/ws';
+  }
+  const proto = options.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${options.host}/ws`;
+}
+
+/** 返回用户在本地手工保存或自动发现后持久化的服务器地址（未设置时返回空串） */
+export function getRawConfiguredServerUrl(): string {
+  if (typeof localStorage === 'undefined') return '';
   return localStorage.getItem(SERVER_URL_KEY) || '';
 }
 
+/**
+ * 返回当前生效的 API 基地址：
+ * - 浏览器 HTTP/HTTPS 访问且未指定自定义地址时返回空串（走同源相对路径）
+ * - Electron 桌面端加载本地离线包（file://）且未指定地址时回退到默认本机地址，避免 fetch('/api/...') 命中 file:///
+ */
+export function getServerBaseUrl(): string {
+  const stored = getRawConfiguredServerUrl();
+  const protocol = typeof window !== 'undefined' ? window.location.protocol : '';
+  const defaultDesktopUrl = getDesktopBridge()?.defaultServerUrl ?? '';
+  return resolveApiBaseUrl({ storedUrl: stored, defaultDesktopUrl, protocol });
+}
+
 export function setServerBaseUrl(url: string): void {
-  let clean = url.trim().replace(/\/+$/, '');
+  const clean = normalizeServerUrl(url);
   if (!clean) {
     localStorage.removeItem(SERVER_URL_KEY);
     return;
-  }
-  if (!/^https?:\/\//i.test(clean)) {
-    clean = `http://${clean}`;
   }
   localStorage.setItem(SERVER_URL_KEY, clean);
 }
@@ -139,13 +266,11 @@ export function openClassroomWebSocket(params: {
       return;
     }
     const base = getServerBaseUrl();
-    let wsUrl: string;
-    if (base) {
-      wsUrl = base.replace(/^http/i, 'ws') + '/ws';
-    } else {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      wsUrl = `${proto}//${window.location.host}/ws`;
-    }
+    const wsUrl = resolveWebSocketUrl({
+      baseUrl: base,
+      protocol: window.location.protocol,
+      host: window.location.host,
+    });
     const qs = new URLSearchParams({
       role: params.role,
       client_version: params.clientVersion ?? APP_VERSION,

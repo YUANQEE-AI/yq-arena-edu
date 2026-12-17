@@ -64,6 +64,9 @@ declare module 'fastify' {
 export interface CreateServerOptions {
   dataDir: string;
   freshInstall?: boolean;
+  productionMode?: boolean;
+  vendorPublicKeyPem?: string;
+  serverSerial?: string;
   staticClientDir?: string;
   logger?: boolean;
 }
@@ -98,7 +101,12 @@ function apiError(
 }
 
 export async function createArenaServer(opts: CreateServerOptions): Promise<ServerBundle> {
-  const db = new ArenaDatabase(opts.dataDir, { freshInstall: opts.freshInstall });
+  const db = new ArenaDatabase(opts.dataDir, {
+    freshInstall: opts.freshInstall,
+    productionMode: opts.productionMode,
+    vendorPublicKeyPem: opts.vendorPublicKeyPem,
+    serverSerial: opts.serverSerial,
+  });
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024 });
 
   await app.register(cors, { origin: true, credentials: true });
@@ -152,9 +160,15 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   };
 
   const broadcastDashboard = (sessionId: string) => {
-    const online = getOnlineSeatsMap(sessionId);
-    const running = runningSeatsBySession.get(sessionId) ?? new Set<number>();
-    const dash = db.buildDashboard(sessionId, online, running);
+    let dash: ReturnType<ArenaDatabase['buildDashboard']>;
+    try {
+      const online = getOnlineSeatsMap(sessionId);
+      const running = runningSeatsBySession.get(sessionId) ?? new Set<number>();
+      dash = db.buildDashboard(sessionId, online, running);
+    } catch {
+      // 服务关闭或加密备份恢复期间数据库连接可能短暂关闭，忽略瞬态断开推送
+      return;
+    }
     if (!dash) return;
     const msg: ClassroomPushEvent = {
       event: 'dashboard_refresh',
@@ -330,9 +344,10 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     return {
       ok: true,
       service: 'yq-arena-os-edu',
+      runtime_mode: db.productionMode ? ('production' as const) : ('demo' as const),
       server_serial: cfg.server_serial,
       school_name: cfg.school_name,
-      demo_schools: [...DEMO_SCHOOL_OPTIONS],
+      ...(db.productionMode ? {} : { demo_schools: [...DEMO_SCHOOL_OPTIONS] }),
       venue_name: cfg.venue_name,
       network_address: cfg.network_address,
       lan_ips: getLanIpAddresses(),
@@ -350,6 +365,13 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   app.get('/api/v1/discovery', async () => buildDiscoveryPayload());
 
   app.post('/api/v1/demo/school', async (req, reply) => {
+    if (db.productionMode) {
+      return reply.status(403).send({
+        ok: false,
+        code: 'DEMO_DISABLED',
+        message: '正式商业版不支持测试学校切换，请通过正版授权文件更新学校信息',
+      });
+    }
     const body = (req.body ?? {}) as { school_name?: unknown };
     const requested = typeof body.school_name === 'string' ? body.school_name.trim() : '';
     if (!(DEMO_SCHOOL_OPTIONS as readonly string[]).includes(requested)) {
@@ -560,7 +582,14 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       return reply.code(400).send({ ok: false, message: '请填写学校名称与教学场地' });
     }
     const newPass = body.new_admin_password?.trim();
-    if (newPass && newPass.length < 6) {
+    if (db.productionMode && !cfg.setup_completed) {
+      if (!newPass || newPass.length < 8) {
+        return reply.code(400).send({ ok: false, message: '正式版首次初始化请设置至少 8 位管理员新密码' });
+      }
+      if (newPass === body.initial_password) {
+        return reply.code(400).send({ ok: false, message: '管理员新密码不能与出厂一次性初始密码相同' });
+      }
+    } else if (newPass && newPass.length < 6) {
       return reply.code(400).send({ ok: false, message: '管理员新密码至少 6 位' });
     }
 
@@ -586,6 +615,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         `UPDATE server_config SET school_name = ?, venue_name = ?, network_address = ?, setup_completed = 1, initial_admin_otp = NULL WHERE id = 1`,
       )
       .run(body.school_name.trim(), body.venue_name.trim(), (body.network_address ?? cfg.network_address).trim());
+    db.clearFirstRunPasswordFile();
 
     db.logAudit('admin', 'admin', 'setup_wizard', `完成首次设置向导：${body.school_name} · ${body.venue_name}`);
     const token = createAuthToken(
@@ -1655,6 +1685,8 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         db.db.prepare('UPDATE sessions SET absent_nos_json = ? WHERE session_id = ?').run(JSON.stringify(Array.from(set)), sessionId);
         break;
       }
+      default:
+        return reply.code(400).send({ ok: false, message: '不支持的课堂控制指令' });
     }
 
     broadcastDashboard(sessionId);
@@ -1944,10 +1976,12 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     const today = new Date().toISOString().slice(0, 10);
     const serviceExpired = lic ? today > lic.payload.service_end_date : false;
     const installedPacks = db.db.prepare('SELECT * FROM installed_packs').all() as Array<Record<string, unknown>>;
-    const sampleFiles = fs.existsSync(db.sampleDir) ? fs.readdirSync(db.sampleDir).sort() : [];
+    const sampleFiles =
+      !db.productionMode && fs.existsSync(db.sampleDir) ? fs.readdirSync(db.sampleDir).sort() : [];
 
     return {
       ok: true,
+      runtime_mode: db.productionMode ? ('production' as const) : ('demo' as const),
       server_serial: cfg.server_serial,
       school_name: cfg.school_name,
       venue_name: cfg.venue_name,
@@ -1976,8 +2010,11 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     };
   });
 
-  // 下载内置示例签名文件（方便测试/验收离线导入）
+  // 下载内置示例签名文件（仅演示模式开放，正式商业版严格关闭）
   app.get('/api/v1/admin/samples/:filename', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+    if (db.productionMode) {
+      return reply.code(403).send({ ok: false, message: '正式商业版不提供内置测试体验包' });
+    }
     const { filename } = req.params as { filename: string };
     const safe = path.basename(filename);
     const full = path.join(db.sampleDir, safe);
@@ -2001,6 +2038,9 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         return apiError(reply, 400, 'E401', 'staff');
       }
     } else if (typeof rawJson === 'object' && rawJson !== null && 'sample_filename' in rawJson) {
+      if (db.productionMode) {
+        return reply.code(403).send({ ok: false, message: '正式商业版请上传元企科技签发的正式 .yqlic.json 授权文件' });
+      }
       const safe = path.basename(String((rawJson as { sample_filename: string }).sample_filename));
       const full = path.join(db.sampleDir, safe);
       if (!fs.existsSync(full)) return reply.code(404).send({ ok: false, message: '示例授权文件不存在' });
@@ -2042,6 +2082,9 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         return apiError(reply, 400, 'E401', 'staff');
       }
     } else if (typeof rawJson === 'object' && rawJson !== null && 'sample_filename' in rawJson) {
+      if (db.productionMode) {
+        return reply.code(403).send({ ok: false, message: '正式商业版请上传正版离线课程包或更新包文件' });
+      }
       const safe = path.basename(String((rawJson as { sample_filename: string }).sample_filename));
       const full = path.join(db.sampleDir, safe);
       if (!fs.existsSync(full)) return reply.code(404).send({ ok: false, message: '示例授权文件不存在' });
@@ -2491,6 +2534,17 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       return reply.sendFile('index.html');
     });
   }
+
+  app.addHook('onClose', async () => {
+    for (const c of Array.from(wsClients)) {
+      try {
+        c.socket.close?.(1001, 'Server shutting down');
+      } catch {
+        // ignore
+      }
+    }
+    wsClients.clear();
+  });
 
   return { app, db };
 }

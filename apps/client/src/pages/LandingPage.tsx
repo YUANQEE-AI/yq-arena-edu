@@ -10,7 +10,16 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { APP_VERSION, formatErrorMessage } from '@yq-edu/shared';
-import { apiRequest, getServerBaseUrl, setServerBaseUrl } from '../api/client';
+import {
+  apiRequest,
+  getDesktopBridge,
+  getRawConfiguredServerUrl,
+  getServerBaseUrl,
+  isDesktopClient,
+  setRuntimeMode,
+  setServerBaseUrl,
+  type DesktopHostStatus,
+} from '../api/client';
 import heroHandsPlate from '../assets/hero-hands-child-v11.png';
 import {
   Select,
@@ -21,6 +30,7 @@ import {
 } from '@/components/ui/select';
 
 export interface DiscoveryInfo {
+  runtime_mode?: 'production' | 'demo';
   server_serial: string;
   school_name: string;
   demo_schools?: string[];
@@ -56,8 +66,68 @@ export const LandingPage: React.FC<{
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [switchingSchool, setSwitchingSchool] = useState(false);
   const [showAddrModal, setShowAddrModal] = useState(false);
-  const [addrInput, setAddrInput] = useState(getServerBaseUrl());
+  const [addrInput, setAddrInput] = useState(getRawConfiguredServerUrl());
+  const [cacheDir, setCacheDir] = useState<string | null>(null);
+  const [autoLaunch, setAutoLaunch] = useState<{ supported: boolean; openAtLogin: boolean; launchedAtLogin: boolean } | null>(null);
+  const [savingAutoLaunch, setSavingAutoLaunch] = useState(false);
+  const [hostStatus, setHostStatus] = useState<DesktopHostStatus | null>(null);
+  const [switchingHostMode, setSwitchingHostMode] = useState(false);
+  const desktopMode = isDesktopClient();
   const heroStageRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (!desktop) return;
+    void desktop.getCacheDir().then((dir) => setCacheDir(dir)).catch(() => {});
+    if (desktop.getAutoLaunch) {
+      void desktop
+        .getAutoLaunch()
+        .then((st) => setAutoLaunch({ supported: st.supported, openAtLogin: st.openAtLogin, launchedAtLogin: st.launchedAtLogin }))
+        .catch(() => {});
+    }
+    if (desktop.getHostStatus) {
+      void desktop
+        .getHostStatus()
+        .then((hs) => setHostStatus(hs))
+        .catch(() => {});
+    }
+  }, []);
+
+  const handleSwitchDeploymentMode = async (mode: 'host' | 'client') => {
+    const desktop = getDesktopBridge();
+    if (!desktop?.setDeploymentMode || switchingHostMode) return;
+    setSwitchingHostMode(true);
+    try {
+      const next = await desktop.setDeploymentMode(mode);
+      setHostStatus(next);
+      if (mode === 'host') {
+        setServerBaseUrl(next.localUrl);
+        setAddrInput('');
+      } else {
+        setServerBaseUrl('');
+        setAddrInput('');
+      }
+      void discover(true);
+    } finally {
+      setSwitchingHostMode(false);
+    }
+  };
+
+  const handleToggleAutoLaunch = async () => {
+    const desktop = getDesktopBridge();
+    if (!desktop?.setAutoLaunch || !autoLaunch || savingAutoLaunch) return;
+    setSavingAutoLaunch(true);
+    try {
+      const next = await desktop.setAutoLaunch(!autoLaunch.openAtLogin);
+      setAutoLaunch({
+        supported: next.supported,
+        openAtLogin: next.openAtLogin,
+        launchedAtLogin: next.launchedAtLogin,
+      });
+    } finally {
+      setSavingAutoLaunch(false);
+    }
+  };
 
   const handleHeroPointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.pointerType === 'touch' || !heroStageRef.current) return;
@@ -75,21 +145,39 @@ export const LandingPage: React.FC<{
     heroStageRef.current.style.setProperty('--py', '0');
   };
 
-  const discover = async () => {
+  const discover = async (forceRediscover = false) => {
     setLoading(true);
     setErrorMsg(null);
+    const desktop = getDesktopBridge();
     try {
-      // 若在 Electron 桌面端，先尝试 UDP 局域网广播发现（SV-03）
-      const desktop = (window as unknown as { yqDesktop?: { discoverServer: () => Promise<{ url?: string } | null> } }).yqDesktop;
-      if (desktop && !getServerBaseUrl()) {
+      // 若在 Electron 桌面端，首次无固定地址或点击“重新发现”时执行局域网 UDP 广播与本机探测（SV-03）
+      if (desktop && (forceRediscover || !getRawConfiguredServerUrl())) {
         const found = await desktop.discoverServer();
         if (found?.url) setServerBaseUrl(found.url);
       }
       const res = await apiRequest<DiscoveryInfo & { ok: boolean }>('/api/v1/discovery', {
         allowWhenSimOffline: true,
       });
+      setRuntimeMode(res.runtime_mode === 'demo' ? 'demo' : 'production');
       setInfo(res);
     } catch {
+      // 若保存的旧局域网地址已失效，桌面端自动触发一次局域网重探测
+      if (desktop && !forceRediscover && getRawConfiguredServerUrl()) {
+        try {
+          const found = await desktop.discoverServer();
+          if (found?.url) {
+            setServerBaseUrl(found.url);
+            const retryRes = await apiRequest<DiscoveryInfo & { ok: boolean }>('/api/v1/discovery', {
+              allowWhenSimOffline: true,
+            });
+            setRuntimeMode(retryRes.runtime_mode === 'demo' ? 'demo' : 'production');
+            setInfo(retryRes);
+            return;
+          }
+        } catch {
+          // fall through to error state below
+        }
+      }
       setInfo(null);
       setErrorMsg(formatErrorMessage('E101', 'staff'));
     } finally {
@@ -125,13 +213,14 @@ export const LandingPage: React.FC<{
     }
   };
 
+  const isDemo = info?.runtime_mode === 'demo';
   const schoolOptions = React.useMemo(() => {
-    const base = info?.demo_schools?.length ? info.demo_schools : ['香洲区暨大未来小学', '金钟小学'];
-    if (info?.school_name && !base.includes(info.school_name)) {
-      return [info.school_name, ...base];
+    if (!isDemo || !info?.demo_schools?.length) return [];
+    if (info.school_name && !info.demo_schools.includes(info.school_name)) {
+      return [info.school_name, ...info.demo_schools];
     }
-    return base;
-  }, [info]);
+    return info.demo_schools;
+  }, [info, isDemo]);
 
   const needsSetup = info && (!info.setup_completed || !info.has_valid_license);
 
@@ -147,7 +236,7 @@ export const LandingPage: React.FC<{
           />
           <span className="hidden h-3.5 w-px shrink-0 bg-[#0F172A]/18 sm:inline-block" />
           <span className="truncate text-xs font-semibold text-[#475569] sm:text-[13px]">
-            YQ Arena OS 教育版 · 统一客户端{' '}
+            YQ Arena OS 教育版 · {desktopMode ? '桌面客户端' : '网页端'}{' '}
             <span className="yq-font-archivo font-bold tabular-nums text-[#0F172A]">v{APP_VERSION}</span>
           </span>
         </div>
@@ -166,7 +255,7 @@ export const LandingPage: React.FC<{
         <button
           type="button"
           onClick={() => {
-            setAddrInput(getServerBaseUrl());
+            setAddrInput(getRawConfiguredServerUrl());
             setShowAddrModal(true);
           }}
           className="group inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/65 px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1),0_6px_16px_-8px_rgba(15,23,42,0.14)] backdrop-blur-md transition duration-200 hover:bg-[#EA5B18] hover:text-white hover:shadow-[0_8px_18px_-6px_rgba(234,91,24,0.42)] active:scale-[0.98] cursor-pointer 2xl:justify-self-end"
@@ -240,9 +329,11 @@ export const LandingPage: React.FC<{
                 <div className="flex items-center gap-3">
                   <AlertTriangle className="size-5 shrink-0 text-[#EA5B18]" />
                   <div>
-                    <div className="text-sm font-bold text-[#9A3412]">服务器尚未完成初始化配置</div>
+                    <div className="text-sm font-bold text-[#9A3412]">
+                      服务器尚未完成出厂初始化与正版授权激活（序列号：{info.server_serial}）
+                    </div>
                     <div className="text-xs text-[#7C2D12]">
-                      请实验室管理员使用随箱初始密码完成设置向导，并导入学校授权文件后即可开课。
+                      请实验室管理员使用首次初始化密码完成配置向导，并导入元企科技针对本机序列号签发的 .yqlic.json 离线授权文件。
                     </div>
                   </div>
                 </div>
@@ -284,7 +375,7 @@ export const LandingPage: React.FC<{
                     action: '教师身份登录',
                     badge: (
                       <span className="rounded-full bg-white/55 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(255,255,255,0.5)] backdrop-blur-md">
-                        测试：teacher / teacher123
+                        {isDemo ? '测试：teacher / teacher123' : '教师控制台 · 账号登录'}
                       </span>
                     ),
                   },
@@ -296,7 +387,7 @@ export const LandingPage: React.FC<{
                     action: '管理员登录',
                     badge: (
                       <span className="rounded-full bg-white/55 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(255,255,255,0.5)] backdrop-blur-md">
-                        测试：admin / admin123
+                        {isDemo ? '测试：admin / admin123' : '授权与运维 · 管理员登录'}
                       </span>
                     ),
                   },
@@ -358,29 +449,37 @@ export const LandingPage: React.FC<{
                 <>
                   <div className="inline-flex items-center gap-1.5">
                     <Wifi className="size-3.5 shrink-0 text-[#1D5C3B]" />
-                    <Select
-                      value={info.school_name}
-                      disabled={switchingSchool}
-                      onValueChange={(val) => void handleSwitchSchool(val)}
-                    >
-                      <SelectTrigger
-                        aria-label="选择测试学校"
-                        size="sm"
-                        className="rounded-full border border-[#CFE6D8] bg-[#E9F5EE]/90 px-2.5 py-0.5 text-xs font-bold text-[#1D5C3B] shadow-[inset_0_1px_0_rgba(255,255,255,0.85)]"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {schoolOptions.map((name) => (
-                          <SelectItem key={name} value={name}>
-                            {name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <span className="rounded-full bg-[#EAEFFA] px-2 py-0.5 text-[10px] font-semibold text-[#0E3386]">
-                      {switchingSchool ? '切换中…' : '测试可切换'}
-                    </span>
+                    {isDemo && schoolOptions.length > 0 ? (
+                      <>
+                        <Select
+                          value={info.school_name}
+                          disabled={switchingSchool}
+                          onValueChange={(val) => void handleSwitchSchool(val)}
+                        >
+                          <SelectTrigger
+                            aria-label="选择测试学校"
+                            size="sm"
+                            className="rounded-full border border-[#CFE6D8] bg-[#E9F5EE]/90 px-2.5 py-0.5 text-xs font-bold text-[#1D5C3B] shadow-[inset_0_1px_0_rgba(255,255,255,0.85)]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {schoolOptions.map((name) => (
+                              <SelectItem key={name} value={name}>
+                                {name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <span className="rounded-full bg-[#EAEFFA] px-2 py-0.5 text-[10px] font-semibold text-[#0E3386]">
+                          {switchingSchool ? '切换中…' : '测试可切换'}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="rounded-full border border-[#CFE6D8] bg-[#E9F5EE]/90 px-2.5 py-0.5 text-xs font-bold text-[#1D5C3B]">
+                        {info.setup_completed ? info.school_name : '待激活 · 请完成首次设置'}
+                      </span>
+                    )}
                   </div>
                   <span className="text-[#475569] tabular-nums">
                     {info.venue_name} · 序列号 {info.server_serial}
@@ -401,7 +500,7 @@ export const LandingPage: React.FC<{
                   <button
                     type="button"
                     onClick={() => {
-                      setAddrInput(getServerBaseUrl());
+                      setAddrInput(getRawConfiguredServerUrl());
                       setShowAddrModal(true);
                     }}
                     className="font-bold text-[#0F172A] underline underline-offset-4 hover:text-[#EA5B18] cursor-pointer"
@@ -414,7 +513,7 @@ export const LandingPage: React.FC<{
 
             <button
               type="button"
-              onClick={() => void discover()}
+              onClick={() => void discover(true)}
               className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded-full bg-white/60 px-3 py-1 text-xs font-bold text-[#1E293B] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.1)] backdrop-blur-md transition hover:bg-[#EA5B18] hover:text-white active:scale-95 cursor-pointer"
             >
               <RefreshCw className={`size-3 transition-transform ${loading ? 'animate-spin' : ''}`} />
@@ -457,30 +556,136 @@ export const LandingPage: React.FC<{
           <div className="yq-scale-in w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl ring-1 ring-black/5">
             <h3 className="text-lg font-black text-[#0F172A]">手工设置校内服务器地址</h3>
             <p className="mt-1 text-sm text-[#475569]">
-              未能自动连接到校内服务器时，可手动填写服务器局域网地址（留空则自动连接当前地址）。
+              未能自动连接到校内服务器时，可手动填写服务器局域网地址（留空则{desktopMode ? '自动发现或连接本机 127.0.0.1:8780' : '自动连接当前网页地址'}）。
             </p>
+            <div className="mt-3 space-y-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
+              <div>
+                当前运行模式：<span className="font-bold text-[#0F172A]">{desktopMode ? 'Windows/macOS 桌面客户端 (Electron)' : '桌面浏览器网页端'}</span>
+              </div>
+              <div className="truncate">
+                当前连接目标：<span className="font-mono font-semibold text-[#0F172A]">{getServerBaseUrl() || window.location.origin}</span>
+              </div>
+              {cacheDir && (
+                <div className="truncate" title={cacheDir}>
+                  离线缓存目录：<span className="font-mono text-[#334155]">{cacheDir}</span>
+                </div>
+              )}
+            </div>
+            {desktopMode && hostStatus?.bundledServerAvailable && (
+              <div className="mt-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#0F172A]">本机部署模式</span>
+                  <div className="inline-flex rounded-lg border border-[#CBD5E1] bg-white p-0.5">
+                    <button
+                      type="button"
+                      disabled={switchingHostMode}
+                      onClick={() => void handleSwitchDeploymentMode('host')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                        hostStatus.mode === 'host'
+                          ? 'bg-[#0E3386] text-white'
+                          : 'text-[#475569] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      校内主机（含服务端）
+                    </button>
+                    <button
+                      type="button"
+                      disabled={switchingHostMode}
+                      onClick={() => void handleSwitchDeploymentMode('client')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                        hostStatus.mode === 'client'
+                          ? 'bg-[#0E3386] text-white'
+                          : 'text-[#475569] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      教室机位（纯客户端）
+                    </button>
+                  </div>
+                </div>
+                {hostStatus.mode === 'host' && (
+                  <div className="mt-2 space-y-1 text-[11px] text-[#475569]">
+                    <div>
+                      内置服务状态：
+                      <span className={hostStatus.running ? 'font-bold text-[#1D5C3B]' : 'font-bold text-[#EA5B18]'}>
+                        {hostStatus.running ? '运行中（同局域网浏览器与客户端均可连接）' : '未运行'}
+                      </span>
+                    </div>
+                    <div className="truncate">
+                      局域网网页/机位访问：<span className="font-mono font-semibold text-[#0F172A]">{hostStatus.lanUrl}</span>
+                    </div>
+                    {hostStatus.firstRunOtp && (
+                      <div className="mt-1.5 rounded-lg border border-[#F4C4AC] bg-[#FFF3EC] px-2.5 py-1.5 text-[#9A3412]">
+                        本机首次初始化一次性密码：<span className="font-mono font-extrabold select-all">{hostStatus.firstRunOtp}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            {desktopMode && autoLaunch?.supported && (
+              <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#0F172A]">开机自动启动</div>
+                  <div className="mt-0.5 text-[11px] text-[#475569]">
+                    {autoLaunch.openAtLogin
+                      ? '已开启：Windows 登录后自动打开客户端（免管理员权限）'
+                      : '已关闭：仅手动通过桌面图标启动'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoLaunch.openAtLogin}
+                  disabled={savingAutoLaunch}
+                  onClick={() => void handleToggleAutoLaunch()}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition cursor-pointer disabled:opacity-50 ${
+                    autoLaunch.openAtLogin ? 'bg-[#1D5C3B]' : 'bg-[#CBD5E1]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition ${
+                      autoLaunch.openAtLogin ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
             <input
               type="text"
               value={addrInput}
               onChange={(e) => setAddrInput(e.target.value)}
               placeholder="例如 http://192.168.1.100:8780"
-              className="mt-4 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3183] focus:bg-white"
+              className="mt-3 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3183] focus:bg-white"
             />
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setShowAddrModal(false)}
-                className="rounded-xl border border-[#CBD5E1] px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
+                onClick={() => {
+                  setAddrInput('');
+                  setServerBaseUrl('');
+                  setShowAddrModal(false);
+                  void discover(true);
+                }}
+                className="rounded-xl border border-[#CBD5E1] px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
               >
-                取消
+                恢复自动发现
               </button>
-              <button
-                type="button"
-                onClick={handleSaveAddress}
-                className="yq-btn-action rounded-xl px-4 py-2 text-sm font-bold cursor-pointer"
-              >
-                保存并连接
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddrModal(false)}
+                  className="rounded-xl border border-[#CBD5E1] px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveAddress}
+                  className="yq-btn-action rounded-xl px-4 py-2 text-sm font-bold cursor-pointer"
+                >
+                  保存并连接
+                </button>
+              </div>
             </div>
           </div>
         </div>

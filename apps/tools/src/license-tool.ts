@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 /**
- * SV-16　元企内部离线授权签发工具（yq-license-tool）
- * 功能：登记服务器序列号、使用 Ed25519 私钥签发/重签离线授权文件、记录可追溯台账（JSONL）。
+ * SV-16 元企内部离线授权签发与发布密钥管理工具（yq-license-tool）
+ * ⚠️ 此工具仅供厂商离线环境使用，严禁随客户安装包一起分发！
+ *
+ * 命令：
+ *   keygen           生成/初始化厂商发布用 Ed25519 密钥对（私钥存入 vendor-secrets/，公钥写入服务端内嵌模块）
+ *   issue            按客户设备序列号签发正式或试用 .yqlic.json 授权文件，并记录 JSONL 追溯台账
+ *   ledger           查看历史签发台账
+ *   generate-samples 兼容测试模式示例生成
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -11,27 +17,75 @@ import { canonicalJson, LicensePayloadSchema, type LicensePayload } from '@yq-ed
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../../..');
-const keyDir = path.join(rootDir, 'data/server/vendor-private');
-const pubPath = path.join(rootDir, 'data/server/yq_vendor_public.pem');
+const releaseSecretDir = path.join(rootDir, 'vendor-secrets');
+const releasePrivPath = path.join(releaseSecretDir, 'vendor_ed25519_private.pem');
+const releasePubPath = path.join(releaseSecretDir, 'vendor_ed25519_public.pem');
+const embeddedPubTsPath = path.join(rootDir, 'apps/server/src/vendor-public-key.ts');
+
+const demoKeyDir = path.join(rootDir, 'data/server/vendor-private');
+const demoPubPath = path.join(rootDir, 'data/server/yq_vendor_public.pem');
 const ledgerPath = path.join(rootDir, 'data/vendor-ledger/issuance-ledger.jsonl');
 const outDir = path.join(rootDir, 'data/issued-licenses');
 
-function ensureKeys(): { priv: string; pub: string } {
-  fs.mkdirSync(keyDir, { recursive: true });
-  fs.mkdirSync(path.dirname(pubPath), { recursive: true });
-  const privFile = path.join(keyDir, 'vendor_ed25519_private.pem');
-  if (fs.existsSync(privFile) && fs.existsSync(pubPath)) {
+function writeEmbeddedPublicKeyTs(pubPem: string): void {
+  const escaped = pubPem.trim().replace(/`/g, '\\`');
+  const content = `/**
+ * 元企科技官方发布 Ed25519 验签公钥（只读内嵌于商业版校内服务端）
+ * - 商业版客户端/校内服务端仅持有此公钥用于校验 .yqlic.json / .yqpack.json / .yqupd.json
+ * - 对应的 Ed25519 私钥仅保存在厂商离线环境 vendor-secrets/vendor_ed25519_private.pem（严禁打包分发）
+ * - 可通过 pnpm tools:keygen 重新轮换生成发布密钥对
+ */
+export const EMBEDDED_VENDOR_PUBLIC_KEY_PEM = \`${escaped}
+\`;
+`;
+  fs.writeFileSync(embeddedPubTsPath, content, 'utf8');
+}
+
+function generateReleaseKeyPair(force = false): { priv: string; pub: string; created: boolean } {
+  fs.mkdirSync(releaseSecretDir, { recursive: true });
+  if (!force && fs.existsSync(releasePrivPath) && fs.existsSync(releasePubPath)) {
+    const priv = fs.readFileSync(releasePrivPath, 'utf8');
+    const pub = fs.readFileSync(releasePubPath, 'utf8');
+    writeEmbeddedPublicKeyTs(pub);
+    return { priv, pub, created: false };
+  }
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const priv = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const pub = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  fs.writeFileSync(releasePrivPath, priv, { mode: 0o600 });
+  fs.writeFileSync(releasePubPath, pub, { mode: 0o644 });
+  writeEmbeddedPublicKeyTs(pub);
+  return { priv, pub, created: true };
+}
+
+function loadSigningKey(useDemoKey: boolean): { priv: string; pub: string; keySource: string } {
+  if (!useDemoKey) {
+    if (fs.existsSync(releasePrivPath) && fs.existsSync(releasePubPath)) {
+      return {
+        priv: fs.readFileSync(releasePrivPath, 'utf8'),
+        pub: fs.readFileSync(releasePubPath, 'utf8'),
+        keySource: releasePrivPath,
+      };
+    }
+    const created = generateReleaseKeyPair(false);
+    return { priv: created.priv, pub: created.pub, keySource: releasePrivPath };
+  }
+  fs.mkdirSync(demoKeyDir, { recursive: true });
+  fs.mkdirSync(path.dirname(demoPubPath), { recursive: true });
+  const privFile = path.join(demoKeyDir, 'vendor_ed25519_private.pem');
+  if (fs.existsSync(privFile) && fs.existsSync(demoPubPath)) {
     return {
       priv: fs.readFileSync(privFile, 'utf8'),
-      pub: fs.readFileSync(pubPath, 'utf8'),
+      pub: fs.readFileSync(demoPubPath, 'utf8'),
+      keySource: privFile,
     };
   }
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   const priv = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   const pub = publicKey.export({ type: 'spki', format: 'pem' }).toString();
   fs.writeFileSync(privFile, priv, { mode: 0o600 });
-  fs.writeFileSync(pubPath, pub, { mode: 0o644 });
-  return { priv, pub };
+  fs.writeFileSync(demoPubPath, pub, { mode: 0o644 });
+  return { priv, pub, keySource: privFile };
 }
 
 function appendLedger(entry: Record<string, unknown>) {
@@ -51,20 +105,51 @@ function parseArgs(argv: string[]): Record<string, string> {
   return map;
 }
 
+function formatDateIso(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
 const [, , cmd, ...rest] = process.argv;
 const args = parseArgs(rest);
 
-if (cmd === 'issue') {
-  const { priv } = ensureKeys();
-  const serial = args.serial ?? 'YQSRV-24A7-0091';
-  const school = args.school ?? '香洲区暨大未来小学';
+if (cmd === 'keygen') {
+  const force = args.force === 'true';
+  const res = generateReleaseKeyPair(force);
+  const pubFingerprint = crypto.createHash('sha256').update(res.pub).digest('hex').slice(0, 16).toUpperCase();
+  console.log(res.created ? '✅ 已生成新的厂商发布 Ed25519 密钥对：' : 'ℹ️ 已存在厂商发布密钥对（已同步内嵌公钥；加 --force 可强制轮换）：');
+  console.log(`   私钥（严禁外泄/严禁打包）：${releasePrivPath}`);
+  console.log(`   公钥（已自动写入服务端）：  ${embeddedPubTsPath}`);
+  console.log(`   公钥指纹（SHA-256 前16位）：${pubFingerprint}`);
+} else if (cmd === 'issue') {
+  const useDemoKey = args.demo === 'true';
+  const { priv, keySource } = loadSigningKey(useDemoKey);
+  const serial = (args.serial ?? '').trim();
+  if (!serial) {
+    console.error('❌ 请通过 --serial 指定目标校内服务器的设备序列号（例如 --serial YQSRV-8F3A-C219）');
+    process.exit(1);
+  }
+  const school = args.school ?? '示例学校';
   const venue = args.venue ?? '信息科技教室 1';
   const seats = Number(args.seats ?? 20);
   const teachers = Number(args.teachers ?? 1);
-  const packIds = (args.packs ?? 'PACK-BASE-1.0').split(',').map((s) => s.trim()).filter(Boolean);
-  const start = args.start ?? '2026-09-01';
-  const end = args.end ?? '2027-08-31';
-  const licId = args.id ?? `YQEDU-2027-${String(crypto.randomInt(100000, 999999))}`;
+  const packIds = (args.packs ?? 'PACK-BASE-1.0')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const now = new Date();
+  const trialDays = args['trial-days'] ? Number(args['trial-days']) : 0;
+  const start = args.start ?? formatDateIso(now);
+  const end =
+    args.end ??
+    formatDateIso(
+      new Date(
+        now.getTime() + (trialDays > 0 ? trialDays : 365) * 24 * 60 * 60 * 1000,
+      ),
+    );
+  const licId =
+    args.id ??
+    `${trialDays > 0 ? 'YQTRIAL' : 'YQEDU'}-${now.getFullYear()}-${String(crypto.randomInt(100000, 999999))}`;
+  const tierLabel = args['tier-label'] ?? (trialDays > 0 ? `科创教室（${trialDays}天试用）` : '科创教室（正式商业授权）');
 
   const payload: LicensePayload = LicensePayloadSchema.parse({
     license_id: licId,
@@ -72,14 +157,14 @@ if (cmd === 'issue') {
     venue_name: venue,
     server_serial: serial,
     tier: 'maker_classroom',
-    tier_label: '科创教室',
+    tier_label: tierLabel,
     modes: ['guided'],
     student_seats: seats,
     teacher_accounts: teachers,
     packs: packIds.map((pid) => ({ pack_id: pid, version: '1.0.0' })),
     service_start_date: start,
     service_end_date: end,
-    issued_at: new Date().toISOString(),
+    issued_at: now.toISOString(),
   });
 
   const sig = crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), priv).toString('base64');
@@ -90,22 +175,27 @@ if (cmd === 'issue') {
   fs.writeFileSync(target, JSON.stringify(signed, null, 2), 'utf8');
 
   appendLedger({
-    timestamp: new Date().toISOString(),
-    action: 'issue_license',
+    timestamp: now.toISOString(),
+    action: trialDays > 0 ? 'issue_trial_license' : 'issue_commercial_license',
     operator: args.operator ?? 'yq-ops',
     license_id: licId,
     server_serial: serial,
     school_name: school,
+    venue_name: venue,
     seats,
     teachers,
     packs: packIds,
+    service_start_date: start,
     service_end_date: end,
+    key_source: path.basename(keySource),
     output_file: target,
     sha256: crypto.createHash('sha256').update(JSON.stringify(signed)).digest('hex'),
   });
 
   console.log(`✅ 已签发离线授权文件：${target}`);
-  console.log(`   授权编号：${licId} | 绑定序列号：${serial} | 席位：${seats} | 教师：${teachers}`);
+  console.log(`   授权编号：${licId} | 类型：${tierLabel}`);
+  console.log(`   绑定序列号：${serial} | 学校：${school}（${venue}）`);
+  console.log(`   席位：${seats} | 教师：${teachers} | 服务期：${start} ~ ${end}`);
   console.log(`   已写入追溯台账：${ledgerPath}`);
 } else if (cmd === 'ledger') {
   if (!fs.existsSync(ledgerPath)) {
@@ -119,7 +209,7 @@ if (cmd === 'issue') {
     }
   }
 } else if (cmd === 'generate-samples') {
-  const { priv } = ensureKeys();
+  const { priv } = loadSigningKey(true);
   const sampleOut = path.join(rootDir, 'data/issued-licenses');
   fs.mkdirSync(sampleOut, { recursive: true });
   const payload: LicensePayload = {
@@ -150,7 +240,8 @@ if (cmd === 'issue') {
   console.log(`✅ 已生成示例扩展授权：${out}`);
 } else {
   console.log(`用法：
-  tsx src/license-tool.ts issue --serial YQSRV-24A7-0091 --school "某某小学" --venue "信息科技教室1" --seats 20 --teachers 1 --packs "PACK-BASE-1.0,PACK-SCN-PARK-1.0" --start 2027-01-01 --end 2027-12-31
-  tsx src/license-tool.ts ledger
-  tsx src/license-tool.ts generate-samples`);
+  pnpm tools:keygen [--force]
+  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --school "某某实验小学" --venue "科创教室1" --seats 40 --teachers 3 --packs "PACK-BASE-1.0,PACK-SCN-PARK-1.0"
+  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --school "某某小学" --trial-days 30
+  pnpm tools:ledger`);
 }

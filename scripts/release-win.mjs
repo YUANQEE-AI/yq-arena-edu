@@ -1,0 +1,86 @@
+import crypto from 'node:crypto';
+import { execSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const isWin = process.platform === 'win32';
+const pnpmCmd = isWin ? 'pnpm.cmd' : 'pnpm';
+const npmCmd = isWin ? 'npm.cmd' : 'npm';
+
+function run(cmd) {
+  console.log(`\n▶ ${cmd}`);
+  execSync(cmd, { cwd: rootDir, stdio: 'inherit' });
+}
+
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex').toUpperCase();
+}
+
+function auditResourcesDir(dirPath) {
+  if (!fs.existsSync(dirPath)) return;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'vendor-private' || entry.name === 'vendor-secrets' || entry.name === 'sample-packages') {
+        throw new Error(`安全审计失败：发布目录禁止包含敏感目录 ${full}`);
+      }
+      auditResourcesDir(full);
+    } else if (/private\.pem$/i.test(entry.name) || /\.yqlic\.json$/i.test(entry.name)) {
+      throw new Error(`安全审计失败：发布目录禁止包含私钥或示例授权文件 ${full}`);
+    }
+  }
+}
+
+console.log('══════════════════════════════════════════════════════════════');
+console.log('  YQ Arena OS 教育版 · Windows 正式商业版打包与安全审计流程');
+console.log('══════════════════════════════════════════════════════════════');
+
+// 1. 全量编译所有工作区包与前端
+run(`${pnpmCmd} build`);
+
+// 2. 打包独立内置校内服务端（自动校验已内嵌厂商公钥且零私钥泄漏）
+run('node scripts/bundle-desktop-server.mjs');
+
+// 3. 构建 Windows NSIS 正式商业安装包
+run(`${npmCmd} --prefix apps/desktop run dist:win`);
+
+// 4. 审计打包输出目录，确保不含任何厂商私钥或示例授权文件
+const unpackedResources = path.join(rootDir, 'apps/desktop/dist-installers/win-unpacked/resources');
+auditResourcesDir(unpackedResources);
+
+const serverBundleOut = path.join(unpackedResources, 'server-dist/server.cjs');
+const clientIndexOut = path.join(unpackedResources, 'client-dist/index.html');
+if (!fs.existsSync(serverBundleOut)) {
+  throw new Error(`构建校验失败：缺少内置服务端产物 ${serverBundleOut}`);
+}
+if (!fs.existsSync(clientIndexOut)) {
+  throw new Error(`构建校验失败：缺少客户端静态资源 ${clientIndexOut}`);
+}
+
+// 5. 生成交付校验文件 SHA256SUMS.txt
+const distDir = path.join(rootDir, 'apps/desktop/dist-installers');
+const installers = fs
+  .readdirSync(distDir)
+  .filter((f) => /^YQ-Arena-OS-Edu-Setup-.*\.exe$/i.test(f))
+  .sort();
+if (installers.length === 0) {
+  throw new Error('未找到生成的 Windows NSIS 安装包 (.exe)');
+}
+
+const lines = installers.map((name) => {
+  const full = path.join(distDir, name);
+  const digest = sha256File(full);
+  const mb = (fs.statSync(full).size / (1024 * 1024)).toFixed(2);
+  console.log(`\n📦 安装包就绪：${full}`);
+  console.log(`   大小：${mb} MB | SHA-256：${digest}`);
+  return `${digest}  ${name}`;
+});
+const sumsPath = path.join(distDir, 'SHA256SUMS.txt');
+fs.writeFileSync(sumsPath, lines.join('\n') + '\n', 'utf8');
+console.log(`✅ 校验清单已生成：${sumsPath}`);
+console.log('✅ 安全审计通过：安装包仅含厂商验签公钥，零私钥/零测试授权，默认正式商业模式。');

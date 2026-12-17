@@ -28,11 +28,18 @@ pnpm build
 pnpm start
 # 访问 http://127.0.0.1:8780
 
-# 如需开发热更新模式（前后端并行）
+# 如需开发热更新模式（前后端并行，浏览器访问 http://127.0.0.1:5173）
 pnpm dev
 
-# 如需测试出厂首次设置向导模式（SV-02，一次性初始密码 YQ-INIT-2027）
-YQ_DATA_DIR=./data/fresh-demo FRESH_INSTALL=1 pnpm dev:server
+# 如需开发/运行 Windows/macOS Electron 桌面客户端
+pnpm desktop:install     # 首次安装 Electron 依赖
+pnpm dev:desktop         # 同步启动服务端 + 前端热更新 + Electron 桌面端
+pnpm start:desktop       # 使用已构建本地离线包启动 Electron 桌面端（需先 pnpm build 且启动服务端）
+pnpm desktop:pack:win    # 生成 Windows 免安装目录 apps/desktop/dist-installers/win-unpacked/
+pnpm desktop:dist:win    # 生成 Windows NSIS 安装包 YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe
+
+# 如需测试出厂首次设置向导模式（SV-02，一次性初始密码 YQ-INIT-2027，跨平台兼容 Windows）
+pnpm dev:server:fresh
 ```
 
 ### 默认演示账号与课堂

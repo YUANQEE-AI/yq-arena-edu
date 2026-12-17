@@ -211,14 +211,20 @@ export function verifyPassword(password: string, stored: string): boolean {
   const parts = stored.split('$');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
   const [, nStr, rStr, pStr, salt, expectedHex] = parts;
-  const derived = crypto.scryptSync(password, salt, 64, {
-    N: Number(nStr),
-    r: Number(rStr),
-    p: Number(pStr),
-  });
-  const expected = Buffer.from(expectedHex, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+  const N = Number(nStr);
+  const r = Number(rStr);
+  const p = Number(pStr);
+  if (!Number.isInteger(N) || !Number.isInteger(r) || !Number.isInteger(p) || N <= 0 || r <= 0 || p <= 0) {
+    return false;
+  }
+  try {
+    const derived = crypto.scryptSync(password, salt, 64, { N, r, p });
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -76,8 +76,10 @@ import {
   apiRequest,
   buildDownloadUrl,
   getAuthToken,
+  isDemoMode,
   openClassroomWebSocket,
   setAuthToken,
+  setRuntimeMode,
 } from '../../api/client';
 
 type TeacherTab = 'classes' | 'library' | 'prep' | 'classroom' | 'portfolio' | 'batch' | 'settings';
@@ -206,10 +208,27 @@ const CAT_ORDER: BlockCategory[] = ['task', 'motion', 'manipulation', 'transport
 
 export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) => {
   const [authed, setAuthed] = useState(Boolean(getAuthToken('teacher')));
-  const [teacherName, setTeacherName] = useState(sessionStorage.getItem('yq_teacher_name') || '陈老师');
-  const [loginUser, setLoginUser] = useState('teacher');
-  const [loginPass, setLoginPass] = useState('teacher123');
+  const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
+  const [teacherName, setTeacherName] = useState(sessionStorage.getItem('yq_teacher_name') || '教师');
+  const [loginUser, setLoginUser] = useState(() => (isDemoMode() ? 'teacher' : ''));
+  const [loginPass, setLoginPass] = useState(() => (isDemoMode() ? 'teacher123' : ''));
   const [loginErr, setLoginErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    void apiRequest<{ runtime_mode?: 'production' | 'demo' }>('/api/v1/discovery', {
+      allowWhenSimOffline: true,
+    })
+      .then((d) => {
+        const isD = d.runtime_mode === 'demo';
+        setRuntimeMode(isD ? 'demo' : 'production');
+        setDemoMode(isD);
+        if (isD) {
+          setLoginUser((cur) => cur || 'teacher');
+          setLoginPass((cur) => cur || 'teacher123');
+        }
+      })
+      .catch(() => {});
+  }, []);
   const [tab, setTab] = useState<TeacherTab>('classroom');
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'warn' | 'info' } | null>(null);
   const [previewInput, setPreviewInput] = useState<StudentPreviewInput | null>(null);
@@ -657,13 +676,17 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         submitLabel="登录教师端"
         errorMsg={loginErr}
         onSubmit={(e) => void handleLogin(e)}
-        demoUser="teacher"
-        demoPass="teacher123"
-        onFillDemo={() => {
-          setLoginUser('teacher');
-          setLoginPass('teacher123');
-          setLoginErr(null);
-        }}
+        {...(demoMode
+          ? {
+              demoUser: 'teacher',
+              demoPass: 'teacher123',
+              onFillDemo: () => {
+                setLoginUser('teacher');
+                setLoginPass('teacher123');
+                setLoginErr(null);
+              },
+            }
+          : {})}
       />
     );
   }

@@ -35,12 +35,16 @@ import {
   apiRequest,
   buildDownloadUrl,
   getAuthToken,
+  getDesktopBridge,
+  isDemoMode,
   setAuthToken,
+  setRuntimeMode,
 } from '../../api/client';
 
 type AdminTab = 'license' | 'teachers' | 'seats' | 'packs' | 'backup' | 'data' | 'logs';
 
 interface LicenseStatusResp {
+  runtime_mode?: 'production' | 'demo';
   server_serial: string;
   school_name: string;
   venue_name: string;
@@ -82,19 +86,53 @@ export const AdminPortal: React.FC<{
     setWizardMode(startInWizard);
   }, [startInWizard]);
   const [authed, setAuthed] = useState(Boolean(getAuthToken('admin')));
+  const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
+  const [discoveredSerial, setDiscoveredSerial] = useState<string>('');
+  const [localFirstRunOtp, setLocalFirstRunOtp] = useState<string | null>(null);
   const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [password, setPassword] = useState(() => (isDemoMode() ? 'admin123' : ''));
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>('license');
   const [banner, setBanner] = useState<{ text: string; tone: 'ok' | 'err' | 'warn' } | null>(null);
 
   // 首次设置向导字段（SV-02）
-  const [wizOtp, setWizOtp] = useState('YQ-INIT-2027');
-  const [wizNewPass, setWizNewPass] = useState('admin123');
-  const [wizSchool, setWizSchool] = useState('香洲区暨大未来小学');
-  const [wizVenue, setWizVenue] = useState('信息科技教室 1');
-  const [wizNet, setWizNet] = useState('http://192.168.1.100:8780');
+  const [wizOtp, setWizOtp] = useState(() => (isDemoMode() ? 'YQ-INIT-2027' : ''));
+  const [wizNewPass, setWizNewPass] = useState(() => (isDemoMode() ? 'admin123' : ''));
+  const [wizSchool, setWizSchool] = useState(() => (isDemoMode() ? '香洲区暨大未来小学' : ''));
+  const [wizVenue, setWizVenue] = useState(() => (isDemoMode() ? '信息科技教室 1' : '信息科技教室 1'));
+  const [wizNet, setWizNet] = useState('http://127.0.0.1:8780');
   const [wizLicText, setWizLicText] = useState('');
+  const wizLicFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    void apiRequest<{
+      runtime_mode?: 'production' | 'demo';
+      server_serial?: string;
+      lan_ips?: string[];
+    }>('/api/v1/discovery', { allowWhenSimOffline: true })
+      .then((d) => {
+        const isD = d.runtime_mode === 'demo';
+        setRuntimeMode(isD ? 'demo' : 'production');
+        setDemoMode(isD);
+        if (d.server_serial) setDiscoveredSerial(d.server_serial);
+        if (d.lan_ips && d.lan_ips[0]) setWizNet(`http://${d.lan_ips[0]}:8780`);
+        if (isD) {
+          setPassword((cur) => cur || 'admin123');
+          setWizOtp((cur) => cur || 'YQ-INIT-2027');
+        }
+      })
+      .catch(() => {});
+
+    const desktop = getDesktopBridge();
+    if (desktop?.getHostStatus) {
+      void desktop
+        .getHostStatus()
+        .then((hs) => {
+          if (hs.firstRunOtp) setLocalFirstRunOtp(hs.firstRunOtp);
+        })
+        .catch(() => {});
+    }
+  }, []);
 
   // 管理数据
   const [status, setStatus] = useState<LicenseStatusResp | null>(null);
@@ -320,22 +358,80 @@ export const AdminPortal: React.FC<{
                 </p>
               </div>
               <div className="space-y-3 text-sm">
+                {discoveredSerial && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-[#64748B]">本机设备序列号（用于向元企科技申请专属授权）</div>
+                      <div className="font-mono text-sm font-black tracking-wide text-[#0F172A] select-all">
+                        {discoveredSerial}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(discoveredSerial);
+                        flash(`已复制设备序列号：${discoveredSerial}`, 'ok');
+                      }}
+                      className="yq-btn-secondary yq-btn-sm shrink-0 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      复制
+                    </button>
+                  </div>
+                )}
                 <div>
-                  <label className="font-bold text-[#334155]">初始密码（或当前管理员密码）</label>
-                  <input value={wizOtp} onChange={(e) => setWizOtp(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-bold text-[#334155]">初始密码（或当前管理员密码）</label>
+                    {localFirstRunOtp && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWizOtp(localFirstRunOtp);
+                          flash('已读取本机一次性初始化密码，激活完成后该凭据文件将自动销毁', 'ok');
+                        }}
+                        className="text-xs font-bold text-[#0E3386] hover:text-[#EA5B18] cursor-pointer"
+                      >
+                        读取本机初始密码
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    value={wizOtp}
+                    onChange={(e) => setWizOtp(e.target.value)}
+                    placeholder="请输入一次性初始密码（例如 YQ-XXXX-XXXX）"
+                    className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 font-mono outline-none focus:border-[#0E3386] focus:bg-white"
+                  />
                 </div>
                 <div>
-                  <label className="font-bold text-[#334155]">设置新管理员密码（至少 6 位）</label>
-                  <input type="password" value={wizNewPass} onChange={(e) => setWizNewPass(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <label className="font-bold text-[#334155]">
+                    设置新管理员密码（{demoMode ? '至少 6 位' : '至少 8 位，且不能与初始密码相同'}）
+                  </label>
+                  <input
+                    type="password"
+                    value={wizNewPass}
+                    onChange={(e) => setWizNewPass(e.target.value)}
+                    placeholder="请输入新的管理员登录密码"
+                    className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white"
+                  />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="font-bold text-[#334155]">学校名称</label>
-                    <input value={wizSchool} onChange={(e) => setWizSchool(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                    <input
+                      value={wizSchool}
+                      onChange={(e) => setWizSchool(e.target.value)}
+                      placeholder="例如 某某实验小学"
+                      className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white"
+                    />
                   </div>
                   <div>
                     <label className="font-bold text-[#334155]">教学场地</label>
-                    <input value={wizVenue} onChange={(e) => setWizVenue(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
+                    <input
+                      value={wizVenue}
+                      onChange={(e) => setWizVenue(e.target.value)}
+                      placeholder="例如 信息科技教室 1"
+                      className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white"
+                    />
                   </div>
                 </div>
                 <div>
@@ -343,8 +439,44 @@ export const AdminPortal: React.FC<{
                   <input value={wizNet} onChange={(e) => setWizNet(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
                 <div>
-                  <label className="font-bold text-[#334155]">离线授权内容（可选，也可进入后台后直接上传文件）</label>
-                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="可粘贴授权文件内容，或留空稍后导入" className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-bold text-[#334155]">离线授权文件（.yqlic.json）</label>
+                    <input
+                      ref={wizLicFileRef}
+                      type="file"
+                      accept=".json,.yqlic.json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        void f.text().then((txt) => {
+                          setWizLicText(txt);
+                          try {
+                            const parsed = JSON.parse(txt) as { payload?: { school_name?: string; venue_name?: string } };
+                            if (parsed.payload?.school_name && !wizSchool.trim()) {
+                              setWizSchool(parsed.payload.school_name);
+                            }
+                            if (parsed.payload?.venue_name) {
+                              setWizVenue(parsed.payload.venue_name);
+                            }
+                          } catch {
+                            // let server validate JSON
+                          }
+                          flash(`已加载授权文件：${f.name}`, 'ok');
+                        });
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => wizLicFileRef.current?.click()}
+                      className="inline-flex items-center gap-1 text-xs font-bold text-[#0E3386] hover:text-[#EA5B18] cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      选择本地授权文件
+                    </button>
+                  </div>
+                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="点击右上角选择 .yqlic.json 文件，或直接粘贴授权内容" className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
                 {banner && (
                   <div className={`rounded-xl px-3.5 py-2 text-xs font-bold ${banner.tone === 'err' ? 'bg-[#FEECEB] text-[#B91C1C]' : 'bg-[#E9F5EE] text-[#1D5C3B]'}`}>
@@ -412,13 +544,17 @@ export const AdminPortal: React.FC<{
         submitLabel="登录管理台"
         errorMsg={loginErr}
         onSubmit={(e) => void handleLogin(e)}
-        demoUser="admin"
-        demoPass="admin123"
-        onFillDemo={() => {
-          setUsername('admin');
-          setPassword('admin123');
-          setLoginErr(null);
-        }}
+        {...(demoMode
+          ? {
+              demoUser: 'admin',
+              demoPass: 'admin123',
+              onFillDemo: () => {
+                setUsername('admin');
+                setPassword('admin123');
+                setLoginErr(null);
+              },
+            }
+          : {})}
       />
     );
   }
@@ -560,14 +696,35 @@ export const AdminPortal: React.FC<{
                       {[
                         ['授权编号', lic?.license_id ?? '未导入（请先导入授权文件）'],
                         ['学校与教学场地', `${lic?.school_name ?? status.school_name} · ${lic?.venue_name ?? status.venue_name}`],
-                        ['服务器序列号', status.server_serial],
-                        ['档位与开放模式', lic ? `${lic.tier_label} · 引导模式` : '—'],
                       ].map(([k, v]) => (
                         <tr key={k}>
                           <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">{k}</td>
                           <td className="px-5 py-3.5 font-medium text-[#0F172A]">{v}</td>
                         </tr>
                       ))}
+                      <tr>
+                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">服务器序列号</td>
+                        <td className="px-5 py-3.5 font-medium text-[#0F172A]">
+                          <div className="flex items-center gap-2.5">
+                            <span className="font-mono font-bold select-all">{status.server_serial}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(status.server_serial);
+                                flash(`已复制服务器序列号：${status.server_serial}`);
+                              }}
+                              className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Copy className="h-3 w-3" />
+                              复制
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">档位与开放模式</td>
+                        <td className="px-5 py-3.5 font-medium text-[#0F172A]">{lic ? `${lic.tier_label} · 引导模式` : '—'}</td>
+                      </tr>
                       <tr>
                         <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">学生席位</td>
                         <td className="px-5 py-3.5">
@@ -647,7 +804,8 @@ export const AdminPortal: React.FC<{
                   </button>
                 </div>
 
-                {/* 离线授权与升级体验包（默认折叠，保持正式管理台清爽） */}
+                {/* 离线授权与升级体验包：仅演示模式展示，正式商业版彻底隐藏 */}
+                {status.runtime_mode === 'demo' && status.sample_packages.length > 0 && (
                 <details className="yq-panel p-4">
                   <summary className="cursor-pointer select-none text-sm font-bold text-[#334155] hover:text-[#0E3386]">
                     离线授权与升级体验包（测试环境快捷体验）
@@ -688,6 +846,7 @@ export const AdminPortal: React.FC<{
                     ))}
                   </div>
                 </details>
+                )}
               </div>
 
               {/* 右侧三张快捷操作卡 */}
