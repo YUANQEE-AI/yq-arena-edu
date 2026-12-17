@@ -52,9 +52,16 @@ import {
   Target,
   PartyPopper,
   ChevronRight,
+  ChevronLeft,
   Volume2,
   Lock,
   ShieldCheck,
+  Eye,
+  Cpu,
+  Zap,
+  Lightbulb,
+  Award,
+  Compass,
 } from 'lucide-react';
 import { AppTopBar, SpeakButton, StatusPill } from '../../components/AppChrome';
 import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
@@ -230,6 +237,38 @@ function hasGuardBlock(blocks: Program['blocks'], depth = 0): boolean {
   return false;
 }
 
+function findBlockTypeById(blocks: Program['blocks'], targetId: string | null, depth = 0): string | null {
+  if (!targetId || depth > 8) return null;
+  for (const b of blocks) {
+    if (b.id === targetId) return b.type;
+    if (b.children?.length) {
+      const hit = findBlockTypeById(b.children, targetId, depth + 1);
+      if (hit) return hit;
+    }
+    if (b.elseChildren?.length) {
+      const hit = findBlockTypeById(b.elseChildren, targetId, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+type BrainStage = 'see' | 'think' | 'act';
+
+function classifyBrainStage(blockType: string | null, eventType: string | null): BrainStage | null {
+  if (eventType && ['photo', 'recognize', 'read_meter', 'obstacle_wait'].includes(eventType)) {
+    return 'see';
+  }
+  if (!blockType) return null;
+  if (['guard_obstacle_stop', 'recognize', 'read_meter', 'photo'].includes(blockType)) {
+    return 'see';
+  }
+  if (['if_do', 'if_else', 'repeat'].includes(blockType)) {
+    return 'think';
+  }
+  return 'act';
+}
+
 function formatClock(sec: number): string {
   const s = Math.max(0, Math.round(sec));
   const mm = String(Math.floor(s / 60)).padStart(2, '0');
@@ -356,6 +395,21 @@ export const StudentFlow: React.FC<{
   const [replayRunId, setReplayRunId] = useState<string | null>(null);
   const [replayTime, setReplayTime] = useState(0);
   const [replayPlaying, setReplayPlaying] = useState(true);
+
+  // 具身智能课程学习旅程状态（课前情境 -> 原理 -> 预测、工作台原理抽屉、课后快答与徽章）
+  const [cardStep, setCardStep] = useState<'story' | 'principles' | 'mission'>(() =>
+    preview?.task.meta.lesson ? 'story' : 'mission',
+  );
+  const [predictChoice, setPredictChoice] = useState<number | null>(null);
+  const [showLessonDrawer, setShowLessonDrawer] = useState(false);
+  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
+
+  useEffect(() => {
+    setCardStep(ctx?.task.meta.lesson ? 'story' : 'mission');
+    setPredictChoice(null);
+    setQuizAnswers({});
+    setShowLessonDrawer(false);
+  }, [ctx?.task.unit_id, ctx?.task.meta.lesson]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'warn' | 'ok' = 'info') => {
     setToast({ text, tone });
@@ -1359,6 +1413,19 @@ export const StudentFlow: React.FC<{
 
   const pythonLines = useMemo(() => programToPythonLines(program, params), [program, params]);
   const highlightedBlockId = activeBlockId ?? selectedBlockId;
+
+  const activeBrainEventType = useMemo(() => {
+    if (!simResult || !isPlaying) return null;
+    const recentEv = [...simResult.events]
+      .reverse()
+      .find((e) => e.t <= playTime && playTime - e.t < 1.5);
+    return recentEv?.type ?? null;
+  }, [simResult, isPlaying, playTime]);
+
+  const activeBrainStage = useMemo<BrainStage | null>(() => {
+    const blockType = findBlockTypeById(program.blocks, highlightedBlockId);
+    return classifyBrainStage(blockType, activeBrainEventType);
+  }, [program.blocks, highlightedBlockId, activeBrainEventType]);
   // 对比表展示全部运行记录（不再只截取最近 3 次），便于孩子观察每次改参数后的变化
   const compareRuns = recentRuns;
   const totalBlockCount = useMemo(() => countAllBlocks(program.blocks), [program]);
@@ -1870,17 +1937,40 @@ export const StudentFlow: React.FC<{
   if (!ctx) return null;
 
   // ============================================================================
-  // 页面 2：W02 今日任务卡（点击任意段落朗读 + 全篇连读 + 果冻波浪出发按钮）
+  // 页面 2：W02 课前引导学习卡（① 情境故事 → ② 看·想·动原理 → ③ 任务与先预测）
   // ============================================================================
   if (screen === 'task_card') {
+    const lesson = ctx.task.meta.lesson;
+    const activeCardStep: 'story' | 'principles' | 'mission' = lesson ? cardStep : 'mission';
     const steps = ctx.task.meta.steps ?? ['拼积木', '点运行', '看结果，再改一改'];
     const goalText = ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，');
     const stepIcons = [Code2, Play, Trophy];
-    const readQueue = [
-      { key: 'goal', text: `目标：${goalText}` },
-      ...steps.map((st, idx) => ({ key: `step-${idx}`, text: `第${idx + 1}步，${st}` })),
-      { key: 'safety', text: `安全规则：${ctx.task.meta.safety}` },
-    ];
+
+    const readQueue: Array<{ key: string; text: string }> =
+      activeCardStep === 'story' && lesson
+        ? [
+            { key: 'story-hook', text: `${lesson.story.title}。${lesson.story.scene_hook}` },
+            { key: 'story-q', text: `思考问题：${lesson.story.question}` },
+          ]
+        : activeCardStep === 'principles' && lesson
+          ? [
+              {
+                key: 'loop',
+                text: `机器人怎样完成任务？第一步看，${lesson.loop_breakdown.see}；第二步想，${lesson.loop_breakdown.think}；第三步动，${lesson.loop_breakdown.act}；第四步反馈，${lesson.loop_breakdown.feedback}`,
+              },
+              ...lesson.concepts.map((c, idx) => ({
+                key: `concept-${idx}`,
+                text: `${c.title}。${c.explain}`,
+              })),
+            ]
+          : [
+              { key: 'goal', text: `目标：${goalText}` },
+              ...steps.map((st, idx) => ({ key: `step-${idx}`, text: `第${idx + 1}步，${st}` })),
+              { key: 'safety', text: `安全规则：${ctx.task.meta.safety}` },
+              ...(lesson
+                ? [{ key: 'predict', text: `动手前先想一想：${lesson.predict_prompt.question}` }]
+                : []),
+            ];
 
     const cancelRead = () => {
       readTokenRef.current += 1;
@@ -1927,10 +2017,15 @@ export const StudentFlow: React.FC<{
       playAt(0);
     };
 
+    const switchCardStep = (next: 'story' | 'principles' | 'mission') => {
+      cancelRead();
+      setCardStep(next);
+    };
+
     return (
       <div className="flex min-h-screen flex-col yq-page-canvas">
         <AppTopBar
-          roleLabel={isPreview ? '教师预览 · 任务卡' : `学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座`}
+          roleLabel={isPreview ? '教师预览 · 课前引导卡' : `学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座`}
           subtitle={isPreview ? ctx.task.title : ctx.display_names.join(' ')}
           connected={wsConnected && !simOffline}
           onGoHome={
@@ -1958,25 +2053,30 @@ export const StudentFlow: React.FC<{
           }
         />
 
-        <div className="mx-auto flex w-full max-w-[940px] flex-1 items-center justify-center p-5 sm:p-8">
+        <div className="mx-auto flex w-full max-w-[980px] flex-1 items-center justify-center p-4 sm:p-7">
           <div className="w-full overflow-hidden rounded-[28px] border border-white bg-white shadow-[0_26px_64px_-32px_rgba(15,23,42,0.22),0_2px_6px_-2px_rgba(15,23,42,0.05),0_0_0_1px_#E2E8F0]">
-            {/* 头部：今日任务标题 + 打印 + 全篇点读 */}
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EEF2F6] px-7 py-5 sm:px-9">
-              <div className="flex min-w-0 items-center gap-4">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#0E3386] text-white shadow-[0_8px_18px_-8px_rgba(14,51,134,0.58)]">
+            {/* 头部：课程标题 + 维度学段标签 + 打印 + 点读 */}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EEF2F6] px-6 py-4 sm:px-8">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#0E3386] text-white shadow-[0_8px_18px_-8px_rgba(14,51,134,0.58)]">
                   <Bot className="h-6 w-6" strokeWidth={2.2} />
                 </div>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="shrink-0 rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold tracking-wide text-[#0E3386]">
-                      今日任务
+                      {lesson ? lesson.module_name : '今日任务'}
                     </span>
-                    <h1 className="truncate text-[25px] font-black leading-tight tracking-tight text-[#0F172A]">
+                    {lesson && (
+                      <span className="shrink-0 rounded-md bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
+                        {lesson.tier_label}
+                      </span>
+                    )}
+                    <h1 className="truncate text-[22px] font-black leading-tight tracking-tight text-[#0F172A] sm:text-[24px]">
                       {ctx.task.title}
                     </h1>
                   </div>
                   <p className="mt-1 truncate text-[13px] font-medium text-[#64748B]">
-                    {ctx.scene.name} · 第 {ctx.level} 档 · 点击文字即可朗读
+                    {ctx.scene.name} · 第 {ctx.level} 档 · 点击文字可朗读
                   </p>
                 </div>
               </div>
@@ -1985,176 +2085,553 @@ export const StudentFlow: React.FC<{
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  title="打印任务卡"
-                  aria-label="打印任务卡"
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#64748B] transition hover:border-[#CBD5E1] hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
+                  title="打印学习卡"
+                  aria-label="打印学习卡"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#64748B] transition hover:border-[#CBD5E1] hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
                 >
                   <Printer className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
                   onClick={toggleFullRead}
-                  className={`inline-flex h-10 items-center gap-2 rounded-full border px-4 text-sm font-bold transition cursor-pointer ${
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold transition cursor-pointer ${
                     readingKey
                       ? 'border-[#0E3386] bg-[#0E3386] text-white shadow-sm'
                       : 'border-[#CBD5E1] bg-white text-[#0F172A] hover:border-[#0E3386] hover:text-[#0E3386]'
                   }`}
                 >
-                  <Volume2 className={`h-4 w-4 ${readingKey ? 'animate-pulse' : ''}`} />
-                  {readingKey ? '停止朗读' : '全篇点读'}
+                  <Volume2 className={`h-3.5 w-3.5 ${readingKey ? 'animate-pulse' : ''}`} />
+                  {readingKey ? '停止朗读' : '朗读本页'}
                 </button>
               </div>
             </div>
 
-            {/* 中段：左 6 列动态路径示意 + 右 6 列任务目标与安全规则 */}
-            <div className="grid items-stretch gap-6 px-7 pt-7 pb-6 sm:px-9 md:grid-cols-12">
-              <div className="relative flex overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F1F5FA] md:col-span-6">
-                <div className="aspect-[340/216] h-full w-full">
-                  <SceneIllustration
-                    sceneId={ctx.task.scene.scene_id}
-                    modelId={ctx.task.robot.model_id}
-                    anchors={ctx.task.scene.anchors}
-                    goalAnchors={ctx.task.goal.anchors}
-                  />
-                </div>
-                <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[10.5px] font-semibold text-[#475569] shadow-2xs ring-1 ring-[#E2E8F0] backdrop-blur-xs">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
-                  推荐路径
-                </span>
-              </div>
-
-              <div className="flex flex-col justify-between gap-4 md:col-span-6">
-                <button
-                  type="button"
-                  onClick={() => readOne('goal', `目标：${goalText}`)}
-                  className={`group flex flex-1 flex-col justify-center rounded-2xl p-6 text-left transition cursor-pointer ${
-                    readingKey === 'goal'
-                      ? 'bg-[#EEF3FD] ring-2 ring-[#0E3386]/40'
-                      : 'bg-[#F8FAFC] hover:bg-[#F2F6FC]'
-                  }`}
-                >
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wider text-[#0E3386]">
-                      <Target className="h-4 w-4" />
-                      任务目标
-                    </span>
-                    <Volume2
-                      className={`h-4 w-4 transition ${
-                        readingKey === 'goal'
-                          ? 'animate-pulse text-[#0E3386]'
-                          : 'text-[#CBD5E1] group-hover:text-[#0E3386]'
-                      }`}
-                    />
-                  </div>
-                  <p className="text-[22px] font-extrabold leading-snug tracking-tight text-[#0F172A]">
-                    {goalText}
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => readOne('safety', `安全规则：${ctx.task.meta.safety}`)}
-                  className={`group flex w-full items-start justify-between gap-3 rounded-2xl border-l-4 border-l-[#EA5B18] px-5 py-3.5 text-left transition cursor-pointer ${
-                    readingKey === 'safety'
-                      ? 'bg-[#FFF3EC] ring-2 ring-[#EA5B18]/30'
-                      : 'bg-[#FFF9F5] hover:bg-[#FFF3EC]'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-start gap-2.5 text-[14.5px] leading-snug">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EA5B18]" />
-                    <div className="min-w-0">
-                      <span className="mr-2 font-extrabold text-[#9A3412]">安全规则</span>
-                      <span className="font-semibold text-[#334155] break-words">{ctx.task.meta.safety}</span>
-                    </div>
-                  </div>
-                  <Volume2
-                    className={`mt-0.5 h-4 w-4 shrink-0 transition ${
-                      readingKey === 'safety'
-                        ? 'animate-pulse text-[#EA5B18]'
-                        : 'text-[#F4C4AC] group-hover:text-[#EA5B18]'
-                    }`}
-                  />
-                </button>
-              </div>
-            </div>
-
-            {/* 三步操作条（水平排布，每步可单独点读） */}
-            <div className="border-t border-[#EEF2F6] px-7 py-5 sm:px-9">
-              <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-2">
-                {steps.map((st, idx) => {
-                  const key = `step-${idx}`;
-                  const active = readingKey === key;
-                  const StepIcon = stepIcons[idx % stepIcons.length];
-                  return (
-                    <React.Fragment key={idx}>
-                      <button
-                        type="button"
-                        onClick={() => readOne(key, `第${idx + 1}步，${st}`)}
-                        className={`group flex flex-1 items-center justify-between gap-2.5 rounded-xl px-4 py-3 text-left transition cursor-pointer ${
-                          active
-                            ? 'bg-[#EEF3FD] ring-2 ring-[#0E3386]/40'
-                            : 'bg-[#F8FAFC] hover:bg-[#F1F5FA]'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
+            {/* 三步课前引导标签栏（仅当单元含结构化教案时显示） */}
+            {lesson && (
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F6] bg-[#F8FAFC] px-6 py-2.5 sm:px-8">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'story', num: '1', label: '情境故事' },
+                      { id: 'principles', num: '2', label: '看·想·动原理' },
+                      { id: 'mission', num: '3', label: '任务与先预测' },
+                    ] as const
+                  ).map((tab, idx) => {
+                    const active = activeCardStep === tab.id;
+                    return (
+                      <React.Fragment key={tab.id}>
+                        <button
+                          type="button"
+                          onClick={() => switchCardStep(tab.id)}
+                          className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[13px] font-extrabold transition cursor-pointer ${
+                            active
+                              ? 'bg-[#0E3386] text-white shadow-xs'
+                              : 'bg-white text-[#475569] ring-1 ring-[#E2E8F0] hover:bg-[#EFF3F8] hover:text-[#0F172A]'
+                          }`}
+                        >
                           <span
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-black tabular-nums transition ${
-                              active
-                                ? 'bg-[#0E3386] text-white'
-                                : 'bg-[#0F172A] text-white group-hover:bg-[#0E3386]'
+                            className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-black ${
+                              active ? 'bg-white text-[#0E3386]' : 'bg-[#EEF2F6] text-[#475569]'
                             }`}
                           >
-                            {idx + 1}
+                            {tab.num}
                           </span>
-                          <StepIcon
-                            className={`h-4 w-4 shrink-0 transition ${
-                              active ? 'text-[#0E3386]' : 'text-[#64748B]'
-                            }`}
-                            strokeWidth={2.2}
-                          />
-                          <span className="text-[15px] font-bold leading-snug text-[#0F172A]">{st}</span>
-                        </div>
+                          {tab.label}
+                        </button>
+                        {idx < 2 && <ChevronRight className="hidden h-3.5 w-3.5 text-[#CBD5E1] sm:block" />}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelRead();
+                    setScreen('workspace');
+                  }}
+                  className="text-xs font-bold text-[#64748B] transition hover:text-[#0E3386] cursor-pointer"
+                >
+                  直接进入实训 →
+                </button>
+              </div>
+            )}
+
+            {/* 步骤 1：情境故事与现实联结 */}
+            {activeCardStep === 'story' && lesson && (
+              <>
+                <div className="grid items-stretch gap-6 px-6 py-6 sm:px-8 md:grid-cols-12">
+                  <div className="flex flex-col gap-3 md:col-span-5">
+                    <div className="relative flex flex-1 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F1F5FA]">
+                      <div className="aspect-[340/216] h-full w-full">
+                        <SceneIllustration
+                          sceneId={ctx.task.scene.scene_id}
+                          modelId={ctx.task.robot.model_id}
+                          anchors={ctx.task.scene.anchors}
+                          goalAnchors={ctx.task.goal.anchors}
+                        />
+                      </div>
+                      <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[10.5px] font-semibold text-[#475569] shadow-2xs ring-1 ring-[#E2E8F0]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
+                        本课实景
+                      </span>
+                    </div>
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#64748B]">
+                        <Compass className="h-3.5 w-3.5 text-[#0E3386]" />
+                        现实生活中的同款机器人
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {lesson.real_world.cases.map((c, i) => (
+                          <span
+                            key={i}
+                            className="rounded-lg bg-white px-2.5 py-1 text-xs font-bold text-[#334155] ring-1 ring-[#E2E8F0]"
+                          >
+                            {c}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-4 md:col-span-7">
+                    <button
+                      type="button"
+                      onClick={() => readOne('story-hook', `${lesson.story.title}。${lesson.story.scene_hook}`)}
+                      className={`group flex-1 rounded-2xl p-5 text-left transition cursor-pointer ${
+                        readingKey === 'story-hook'
+                          ? 'bg-[#EEF3FD] ring-2 ring-[#0E3386]/40'
+                          : 'bg-[#F8FAFC] hover:bg-[#F2F6FC]'
+                      }`}
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wide text-[#0E3386]">
+                          <BookOpen className="h-4 w-4" />
+                          情境导入
+                        </span>
                         <Volume2
-                          className={`h-3.5 w-3.5 shrink-0 transition ${
-                            active
+                          className={`h-4 w-4 ${
+                            readingKey === 'story-hook' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1] group-hover:text-[#0E3386]'
+                          }`}
+                        />
+                      </div>
+                      <h2 className="text-[21px] font-black leading-snug text-[#0F172A]">
+                        {lesson.story.title}
+                      </h2>
+                      <p className="mt-3 text-[15.5px] leading-relaxed font-medium text-[#334155]">
+                        {lesson.story.scene_hook}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => readOne('story-q', `思考问题：${lesson.story.question}`)}
+                      className={`group flex items-start justify-between gap-3 rounded-2xl border-l-4 border-l-[#EA5B18] px-5 py-4 text-left transition cursor-pointer ${
+                        readingKey === 'story-q'
+                          ? 'bg-[#FFF3EC] ring-2 ring-[#EA5B18]/35'
+                          : 'bg-[#FFF9F5] hover:bg-[#FFF3EC]'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-xs font-extrabold text-[#9A3412]">带着问题去探索</div>
+                        <p className="mt-1 text-[16px] font-extrabold leading-snug text-[#0F172A]">
+                          {lesson.story.question}
+                        </p>
+                      </div>
+                      <Volume2
+                        className={`mt-0.5 h-4 w-4 shrink-0 ${
+                          readingKey === 'story-q' ? 'animate-pulse text-[#EA5B18]' : 'text-[#F4C4AC] group-hover:text-[#EA5B18]'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="no-print flex items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-6 py-4 sm:px-8">
+                  <span className="text-xs font-semibold text-[#64748B]">
+                    核心主线：{lesson.theme_line}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => switchCardStep('principles')}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#0E3386] px-6 py-3 text-[15px] font-extrabold text-white shadow-sm transition hover:bg-[#0B286B] cursor-pointer"
+                  >
+                    下一步：看懂「看·想·动」原理
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* 步骤 2：看·想·动原理与知识卡 */}
+            {activeCardStep === 'principles' && lesson && (
+              <>
+                <div className="space-y-5 px-6 py-6 sm:px-8">
+                  {/* 四步具身闭环图示 */}
+                  <div
+                    onClick={() =>
+                      readOne(
+                        'loop',
+                        `第一步看，${lesson.loop_breakdown.see}；第二步想，${lesson.loop_breakdown.think}；第三步动，${lesson.loop_breakdown.act}；第四步反馈，${lesson.loop_breakdown.feedback}`,
+                      )
+                    }
+                    className={`rounded-2xl border p-4 transition cursor-pointer ${
+                      readingKey === 'loop'
+                        ? 'border-[#0E3386] bg-[#EEF3FD]'
+                        : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#CBD5E1]'
+                    }`}
+                  >
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-[#0E3386]">
+                        本课机器人的「看 · 想 · 动 · 反馈」工作闭环
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#64748B]">
+                        <Volume2 className="h-3.5 w-3.5" />
+                        点击朗读闭环
+                      </span>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                      {[
+                        {
+                          key: 'see',
+                          badge: '看 · 感知',
+                          text: lesson.loop_breakdown.see,
+                          icon: Eye,
+                          cls: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]',
+                        },
+                        {
+                          key: 'think',
+                          badge: '想 · 决策',
+                          text: lesson.loop_breakdown.think,
+                          icon: Cpu,
+                          cls: 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]',
+                        },
+                        {
+                          key: 'act',
+                          badge: '动 · 执行',
+                          text: lesson.loop_breakdown.act,
+                          icon: Zap,
+                          cls: 'border-[#FED7AA] bg-[#FFF7ED] text-[#C2410C]',
+                        },
+                        {
+                          key: 'feedback',
+                          badge: '再看 · 反馈',
+                          text: lesson.loop_breakdown.feedback,
+                          icon: RotateCcw,
+                          cls: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]',
+                        },
+                      ].map((node) => {
+                        const NIcon = node.icon;
+                        return (
+                          <div key={node.key} className={`rounded-xl border p-3 ${node.cls}`}>
+                            <div className="flex items-center gap-1.5 text-xs font-black">
+                              <NIcon className="h-3.5 w-3.5 shrink-0" />
+                              {node.badge}
+                            </div>
+                            <p className="mt-1.5 text-[13px] leading-snug font-semibold text-[#1E293B]">
+                              {node.text}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 核心原理知识卡 */}
+                  <div>
+                    <div className="mb-2.5 flex items-center gap-1.5 text-xs font-extrabold text-[#475569]">
+                      <Lightbulb className="h-4 w-4 text-[#EA5B18]" />
+                      核心原理卡片（点击任意卡片朗读）
+                    </div>
+                    <div className={`grid gap-3 ${lesson.concepts.length >= 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+                      {lesson.concepts.map((card, idx) => {
+                        const key = `concept-${idx}`;
+                        const active = readingKey === key;
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => readOne(key, `${card.title}。${card.explain}`)}
+                            className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition cursor-pointer ${
+                              active
+                                ? 'border-[#0E3386] bg-[#EEF3FD]'
+                                : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1] hover:bg-[#F8FAFC]'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <h3 className="text-[15.5px] font-black text-[#0F172A]">{card.title}</h3>
+                                <Volume2 className={`h-3.5 w-3.5 shrink-0 ${active ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1]'}`} />
+                              </div>
+                              <p className="mt-2 text-[13.5px] leading-relaxed font-medium text-[#334155]">
+                                {card.explain}
+                              </p>
+                              {card.analogy && (
+                                <p className="mt-2 rounded-lg bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#475569]">
+                                  生活类比：{card.analogy}
+                                </p>
+                              )}
+                            </div>
+                            {card.subject_link && (
+                              <div className="mt-3 pt-2 border-t border-[#EEF2F6] text-[11px] font-bold text-[#0E3386]">
+                                课标衔接：{card.subject_link}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="no-print flex items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-6 py-4 sm:px-8">
+                  <button
+                    type="button"
+                    onClick={() => switchCardStep('story')}
+                    className="inline-flex items-center gap-1.5 rounded-2xl border border-[#CBD5E1] bg-white px-4 py-2.5 text-sm font-bold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    返回情境故事
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchCardStep('mission')}
+                    className="inline-flex items-center gap-2 rounded-2xl bg-[#0E3386] px-6 py-3 text-[15px] font-extrabold text-white shadow-sm transition hover:bg-[#0B286B] cursor-pointer"
+                  >
+                    下一步：看任务并先预测
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* 步骤 3：今日任务、安全规则与动手前先预测 */}
+            {activeCardStep === 'mission' && (
+              <>
+                <div className="grid items-stretch gap-5 px-6 pt-5 pb-5 sm:px-8 md:grid-cols-12">
+                  <div className="relative flex overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F1F5FA] md:col-span-5">
+                    <div className="aspect-[340/216] h-full w-full">
+                      <SceneIllustration
+                        sceneId={ctx.task.scene.scene_id}
+                        modelId={ctx.task.robot.model_id}
+                        anchors={ctx.task.scene.anchors}
+                        goalAnchors={ctx.task.goal.anchors}
+                      />
+                    </div>
+                    <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[10.5px] font-semibold text-[#475569] shadow-2xs ring-1 ring-[#E2E8F0]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
+                      推荐路径
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-3 md:col-span-7">
+                    <button
+                      type="button"
+                      onClick={() => readOne('goal', `目标：${goalText}`)}
+                      className={`group flex flex-1 flex-col justify-center rounded-2xl p-5 text-left transition cursor-pointer ${
+                        readingKey === 'goal'
+                          ? 'bg-[#EEF3FD] ring-2 ring-[#0E3386]/40'
+                          : 'bg-[#F8FAFC] hover:bg-[#F2F6FC]'
+                      }`}
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-3">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-extrabold tracking-wider text-[#0E3386]">
+                          <Target className="h-4 w-4" />
+                          今日实训目标
+                        </span>
+                        <Volume2
+                          className={`h-4 w-4 transition ${
+                            readingKey === 'goal'
                               ? 'animate-pulse text-[#0E3386]'
                               : 'text-[#CBD5E1] group-hover:text-[#0E3386]'
                           }`}
                         />
-                      </button>
-                      {idx < steps.length - 1 && (
-                        <ChevronRight
-                          aria-hidden="true"
-                          className="hidden h-4 w-4 shrink-0 text-[#CBD5E1] sm:block"
-                        />
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </div>
-            </div>
+                      </div>
+                      <p className="text-[20px] font-extrabold leading-snug tracking-tight text-[#0F172A]">
+                        {goalText}
+                      </p>
+                    </button>
 
-            {/* 页脚：果冻波浪箭头出发主按钮 */}
-            <div className="no-print flex items-center justify-center border-t border-[#E2E8F0] bg-[#F8FAFC] px-7 py-5">
-              <button
-                type="button"
-                onClick={() => {
-                  cancelRead();
-                  setScreen('workspace');
-                }}
-                className="yq-start-btn"
-              >
-                <span className="yq-start-btn__text">我看懂了，出发！</span>
-                <span className="yq-start-btn__svg" aria-hidden="true">
-                  <svg xmlns="http://www.w3.org/2000/svg" width="50" height="20" viewBox="0 0 38 15" fill="none">
-                    <path
-                      fill="white"
-                      d="M10 7.519l-.939-.344h0l.939.344zm14.386-1.205l-.981-.192.981.192zm1.276 5.509l.537.843.148-.094.107-.139-.792-.611zm4.819-4.304l-.385-.923h0l.385.923zm7.227.707a1 1 0 0 0 0-1.414L31.343.448a1 1 0 0 0-1.414 0 1 1 0 0 0 0 1.414l5.657 5.657-5.657 5.657a1 1 0 0 0 1.414 1.414l6.364-6.364zM1 7.519l.554.833.029-.019.094-.061.361-.23 1.277-.77c1.054-.609 2.397-1.32 3.629-1.787.617-.234 1.17-.392 1.623-.455.477-.066.707-.008.788.034.025.013.031.021.039.034a.56.56 0 0 1 .058.235c.029.327-.047.906-.39 1.842l1.878.689c.383-1.044.571-1.949.505-2.705-.072-.815-.45-1.493-1.16-1.865-.627-.329-1.358-.332-1.993-.244-.659.092-1.367.305-2.056.566-1.381.523-2.833 1.297-3.921 1.925l-1.341.808-.385.245-.104.068-.028.018c-.011.007-.011.007.543.84zm8.061-.344c-.198.54-.328 1.038-.36 1.484-.032.441.024.94.325 1.364.319.45.786.64 1.21.697.403.054.824-.001 1.21-.09.775-.179 1.694-.566 2.633-1.014l3.023-1.554c2.115-1.122 4.107-2.168 5.476-2.524.329-.086.573-.117.742-.115s.195.038.161.014c-.15-.105.085-.139-.076.685l1.963.384c.192-.98.152-2.083-.74-2.707-.405-.283-.868-.37-1.28-.376s-.849.069-1.274.179c-1.65.43-3.888 1.621-5.909 2.693l-2.948 1.517c-.92.439-1.673.743-2.221.87-.276.064-.429.065-.492.057-.043-.006.066.003.155.127.07.099.024.131.038-.063.014-.187.078-.49.243-.94l-1.878-.689zm14.343-1.053c-.361 1.844-.474 3.185-.413 4.161.059.95.294 1.72.811 2.215.567.544 1.242.546 1.664.459a2.34 2.34 0 0 0 .502-.167l.15-.076.049-.028.018-.011c.013-.008.013-.008-.524-.852l-.536-.844.019-.012c-.038.018-.064.027-.084.032-.037.008.053-.013.125.056.021.02-.151-.135-.198-.895-.046-.734.034-1.887.38-3.652l-1.963-.384zm2.257 5.701l.791.611.024-.031.08-.101.311-.377 1.093-1.213c.922-.954 2.005-1.894 2.904-2.27l-.771-1.846c-1.31.547-2.637 1.758-3.572 2.725l-1.184 1.314-.341.414-.093.117-.025.032c-.01.013-.01.013.781.624zm5.204-3.381c.989-.413 1.791-.42 2.697-.307.871.108 2.083.385 3.437.385v-2c-1.197 0-2.041-.226-3.19-.369-1.114-.139-2.297-.146-3.715.447l.771 1.846z"
-                    />
-                  </svg>
-                </span>
-              </button>
-            </div>
+                    <button
+                      type="button"
+                      onClick={() => readOne('safety', `安全规则：${ctx.task.meta.safety}`)}
+                      className={`group flex w-full items-start justify-between gap-3 rounded-2xl border-l-4 border-l-[#EA5B18] px-4 py-3 text-left transition cursor-pointer ${
+                        readingKey === 'safety'
+                          ? 'bg-[#FFF3EC] ring-2 ring-[#EA5B18]/30'
+                          : 'bg-[#FFF9F5] hover:bg-[#FFF3EC]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-start gap-2 text-[14px] leading-snug">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EA5B18]" />
+                        <div className="min-w-0">
+                          <span className="mr-2 font-extrabold text-[#9A3412]">安全规则</span>
+                          <span className="font-semibold text-[#334155] break-words">{ctx.task.meta.safety}</span>
+                        </div>
+                      </div>
+                      <Volume2
+                        className={`mt-0.5 h-4 w-4 shrink-0 transition ${
+                          readingKey === 'safety'
+                            ? 'animate-pulse text-[#EA5B18]'
+                            : 'text-[#F4C4AC] group-hover:text-[#EA5B18]'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 动手前先猜一猜（先预测、再动手、再比较） */}
+                {lesson && (
+                  <div className="border-t border-[#EEF2F6] bg-[#FAFBFD] px-6 py-4 sm:px-8">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="inline-flex items-center gap-1.5 rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold text-[#0E3386]">
+                          <Lightbulb className="h-3.5 w-3.5" />
+                          动手前先猜一猜
+                        </span>
+                        <p className="mt-1.5 text-[15px] font-extrabold text-[#0F172A]">
+                          {lesson.predict_prompt.question}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => readOne('predict', lesson.predict_prompt.question)}
+                        className="shrink-0 rounded-full p-1.5 text-[#64748B] hover:bg-white hover:text-[#0E3386] cursor-pointer"
+                        aria-label="朗读预测题"
+                      >
+                        <Volume2 className={`h-4 w-4 ${readingKey === 'predict' ? 'animate-pulse text-[#0E3386]' : ''}`} />
+                      </button>
+                    </div>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                      {lesson.predict_prompt.options.map((opt, idx) => {
+                        const chosen = predictChoice === idx;
+                        const isCorrect = idx === lesson.predict_prompt.answer_index;
+                        let style = 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#0E3386]/50 hover:bg-[#F8FAFC]';
+                        if (predictChoice !== null) {
+                          if (chosen && isCorrect) style = 'border-[#236B46] bg-[#E9F5EE] text-[#1D5C3B]';
+                          else if (chosen && !isCorrect) style = 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412]';
+                          else if (isCorrect) style = 'border-[#236B46]/50 bg-[#F0FDF4] text-[#1D5C3B]';
+                        }
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              playTapSound();
+                              setPredictChoice(idx);
+                            }}
+                            className={`rounded-xl border-2 px-3.5 py-2.5 text-left text-[13px] font-bold transition cursor-pointer ${style}`}
+                          >
+                            <span className="mr-1.5 font-mono text-xs opacity-70">{String.fromCharCode(65 + idx)}.</span>
+                            {opt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {predictChoice !== null && (
+                      <div
+                        className={`mt-2.5 rounded-xl px-3.5 py-2 text-xs font-semibold leading-relaxed ${
+                          predictChoice === lesson.predict_prompt.answer_index
+                            ? 'bg-[#E9F5EE] text-[#1D5C3B]'
+                            : 'bg-[#FFF3EC] text-[#9A3412]'
+                        }`}
+                      >
+                        {predictChoice === lesson.predict_prompt.answer_index ? '预测思路一致：' : '可以进仿真验证一下：'}
+                        {lesson.predict_prompt.hint}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 三步操作条（水平排布，每步可单独点读） */}
+                <div className="border-t border-[#EEF2F6] px-6 py-4 sm:px-8">
+                  <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-2">
+                    {steps.map((st, idx) => {
+                      const key = `step-${idx}`;
+                      const active = readingKey === key;
+                      const StepIcon = stepIcons[idx % stepIcons.length];
+                      return (
+                        <React.Fragment key={idx}>
+                          <button
+                            type="button"
+                            onClick={() => readOne(key, `第${idx + 1}步，${st}`)}
+                            className={`group flex flex-1 items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left transition cursor-pointer ${
+                              active
+                                ? 'bg-[#EEF3FD] ring-2 ring-[#0E3386]/40'
+                                : 'bg-[#F8FAFC] hover:bg-[#F1F5FA]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-black tabular-nums transition ${
+                                  active
+                                    ? 'bg-[#0E3386] text-white'
+                                    : 'bg-[#0F172A] text-white group-hover:bg-[#0E3386]'
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <StepIcon
+                                className={`h-3.5 w-3.5 shrink-0 transition ${
+                                  active ? 'text-[#0E3386]' : 'text-[#64748B]'
+                                }`}
+                                strokeWidth={2.2}
+                              />
+                              <span className="text-[14px] font-bold leading-snug text-[#0F172A]">{st}</span>
+                            </div>
+                            <Volume2
+                              className={`h-3.5 w-3.5 shrink-0 transition ${
+                                active
+                                  ? 'animate-pulse text-[#0E3386]'
+                                  : 'text-[#CBD5E1] group-hover:text-[#0E3386]'
+                              }`}
+                            />
+                          </button>
+                          {idx < steps.length - 1 && (
+                            <ChevronRight
+                              aria-hidden="true"
+                              className="hidden h-4 w-4 shrink-0 text-[#CBD5E1] sm:block"
+                            />
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 页脚：返回原理 + 果冻波浪出发按钮 */}
+                <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-6 py-4 sm:px-8">
+                  {lesson ? (
+                    <button
+                      type="button"
+                      onClick={() => switchCardStep('principles')}
+                      className="inline-flex items-center gap-1.5 rounded-2xl border border-[#CBD5E1] bg-white px-4 py-2.5 text-sm font-bold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      回顾原理
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelRead();
+                      setScreen('workspace');
+                    }}
+                    className="yq-start-btn"
+                  >
+                    <span className="yq-start-btn__text">我看懂了，出发！</span>
+                    <span className="yq-start-btn__svg" aria-hidden="true">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="50" height="20" viewBox="0 0 38 15" fill="none">
+                        <path
+                          fill="white"
+                          d="M10 7.519l-.939-.344h0l.939.344zm14.386-1.205l-.981-.192.981.192zm1.276 5.509l.537.843.148-.094.107-.139-.792-.611zm4.819-4.304l-.385-.923h0l.385.923zm7.227.707a1 1 0 0 0 0-1.414L31.343.448a1 1 0 0 0-1.414 0 1 1 0 0 0 0 1.414l5.657 5.657-5.657 5.657a1 1 0 0 0 1.414 1.414l6.364-6.364zM1 7.519l.554.833.029-.019.094-.061.361-.23 1.277-.77c1.054-.609 2.397-1.32 3.629-1.787.617-.234 1.17-.392 1.623-.455.477-.066.707-.008.788.034.025.013.031.021.039.034a.56.56 0 0 1 .058.235c.029.327-.047.906-.39 1.842l1.878.689c.383-1.044.571-1.949.505-2.705-.072-.815-.45-1.493-1.16-1.865-.627-.329-1.358-.332-1.993-.244-.659.092-1.367.305-2.056.566-1.381.523-2.833 1.297-3.921 1.925l-1.341.808-.385.245-.104.068-.028.018c-.011.007-.011.007.543.84zm8.061-.344c-.198.54-.328 1.038-.36 1.484-.032.441.024.94.325 1.364.319.45.786.64 1.21.697.403.054.824-.001 1.21-.09.775-.179 1.694-.566 2.633-1.014l3.023-1.554c2.115-1.122 4.107-2.168 5.476-2.524.329-.086.573-.117.742-.115s.195.038.161.014c-.15-.105.085-.139-.076.685l1.963.384c.192-.98.152-2.083-.74-2.707-.405-.283-.868-.37-1.28-.376s-.849.069-1.274.179c-1.65.43-3.888 1.621-5.909 2.693l-2.948 1.517c-.92.439-1.673.743-2.221.87-.276.064-.429.065-.492.057-.043-.006.066.003.155.127.07.099.024.131.038-.063.014-.187.078-.49.243-.94l-1.878-.689zm14.343-1.053c-.361 1.844-.474 3.185-.413 4.161.059.95.294 1.72.811 2.215.567.544 1.242.546 1.664.459a2.34 2.34 0 0 0 .502-.167l.15-.076.049-.028.018-.011c.013-.008.013-.008-.524-.852l-.536-.844.019-.012c-.038.018-.064.027-.084.032-.037.008.053-.013.125.056.021.02-.151-.135-.198-.895-.046-.734.034-1.887.38-3.652l-1.963-.384zm2.257 5.701l.791.611.024-.031.08-.101.311-.377 1.093-1.213c.922-.954 2.005-1.894 2.904-2.27l-.771-1.846c-1.31.547-2.637 1.758-3.572 2.725l-1.184 1.314-.341.414-.093.117-.025.032c-.01.013-.01.013.781.624zm5.204-3.381c.989-.413 1.791-.42 2.697-.307.871.108 2.083.385 3.437.385v-2c-1.197 0-2.041-.226-3.19-.369-1.114-.139-2.297-.146-3.715.447l.771 1.846z"
+                        />
+                      </svg>
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -2237,6 +2714,132 @@ export const StudentFlow: React.FC<{
                   </div>
                 </div>
               </div>
+
+              {/* 课后原理快问快答 + 素养徽章 + 安全与生活反思 */}
+              {ctx.task.meta.lesson && (() => {
+                const lesson = ctx.task.meta.lesson;
+                const allCorrect =
+                  lesson.quiz.length > 0 &&
+                  lesson.quiz.every((q, idx) => quizAnswers[idx] === q.answer_index);
+                const correctCount = lesson.quiz.filter((q, idx) => quizAnswers[idx] === q.answer_index).length;
+                return (
+                  <div className="space-y-4">
+                    {/* 素养徽章卡 */}
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4 transition ${
+                        allCorrect
+                          ? 'border-[#B6DFC7] bg-gradient-to-r from-[#E9F5EE] to-[#F0FDF4]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3.5">
+                        <div
+                          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
+                            allCorrect
+                              ? 'bg-[#236B46] text-white shadow-sm'
+                              : 'bg-[#E2E8F0] text-[#64748B]'
+                          }`}
+                        >
+                          <Award className="h-6 w-6" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[15px] font-black text-[#0F172A]">
+                              {lesson.badge.name}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                                allCorrect
+                                  ? 'bg-[#236B46] text-white'
+                                  : 'bg-white text-[#64748B] ring-1 ring-[#CBD5E1]'
+                              }`}
+                            >
+                              {allCorrect ? '已点亮' : `进度 ${correctCount}/${lesson.quiz.length}`}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs font-semibold text-[#475569]">
+                            {allCorrect
+                              ? lesson.badge.tagline
+                              : '答对下方 2 道本课原理快答即可点亮本课素养徽章'}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="rounded-lg bg-white/80 px-2.5 py-1 text-[11px] font-bold text-[#0E3386] ring-1 ring-[#E2E8F0]">
+                        {lesson.module_name}
+                      </span>
+                    </div>
+
+                    {/* 2 题原理快答 */}
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5">
+                      <div className="mb-3 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-sm font-black text-[#0F172A]">
+                          <Lightbulb className="h-4 w-4 text-[#EA5B18]" />
+                          本课原理快问快答
+                        </span>
+                        <span className="text-xs font-semibold text-[#64748B]">
+                          不计入扣分，用于巩固本课原理
+                        </span>
+                      </div>
+                      <div className="space-y-4">
+                        {lesson.quiz.map((q, qIdx) => {
+                          const picked = quizAnswers[qIdx];
+                          const isRight = picked === q.answer_index;
+                          return (
+                            <div key={qIdx} className="rounded-xl border border-[#EEF2F6] bg-[#FAFBFD] p-4">
+                              <div className="text-[14px] font-extrabold text-[#0F172A]">
+                                {qIdx + 1}. {q.question}
+                              </div>
+                              <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
+                                {q.options.map((opt, oIdx) => {
+                                  const selected = picked === oIdx;
+                                  let cls = 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#0E3386]/50';
+                                  if (selected && oIdx === q.answer_index) {
+                                    cls = 'border-[#236B46] bg-[#E9F5EE] text-[#1D5C3B]';
+                                  } else if (selected && oIdx !== q.answer_index) {
+                                    cls = 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412]';
+                                  }
+                                  return (
+                                    <button
+                                      key={oIdx}
+                                      type="button"
+                                      onClick={() => {
+                                        if (oIdx === q.answer_index) playSuccessChord();
+                                        else playTapSound();
+                                        setQuizAnswers((prev) => ({ ...prev, [qIdx]: oIdx }));
+                                      }}
+                                      className={`rounded-xl border-2 px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${cls}`}
+                                    >
+                                      <span className="mr-1 font-mono opacity-70">{String.fromCharCode(65 + oIdx)}.</span>
+                                      {opt}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {picked !== undefined && (
+                                <div
+                                  className={`mt-2.5 rounded-lg px-3 py-2 text-xs font-semibold leading-relaxed ${
+                                    isRight ? 'bg-[#E9F5EE] text-[#1D5C3B]' : 'bg-[#FFF3EC] text-[#9A3412]'
+                                  }`}
+                                >
+                                  {isRight ? '答对了：' : '再想想看：'}
+                                  {q.explanation}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 生活与安全思考 */}
+                    <div className="rounded-2xl border border-[#F4C4AC] bg-[#FFF9F5] px-5 py-4 text-xs leading-relaxed">
+                      <div className="font-extrabold text-[#9A3412]">生活与安全思考</div>
+                      <p className="mt-1 font-semibold text-[#334155]">{lesson.reflection}</p>
+                      <p className="mt-1.5 text-[#64748B]">安全边界：{lesson.real_world.safety_ethics}</p>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* 课堂等待状态指引（保持在线不掉线） */}
               <div className="flex items-start gap-3 rounded-2xl border border-[#C5D6F5] bg-[#EAEFFA]/70 px-5 py-4 text-sm text-[#0E3386]">
@@ -2694,6 +3297,20 @@ export const StudentFlow: React.FC<{
               看回放
             </button>
           )}
+          {ctx.task.meta.lesson && (
+            <button
+              type="button"
+              onClick={() => setShowLessonDrawer((v) => !v)}
+              className={`yq-btn-secondary student-btn inline-flex items-center gap-2 rounded-xl border-2 px-4 font-bold transition cursor-pointer ${
+                showLessonDrawer
+                  ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
+                  : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
+              }`}
+            >
+              <Lightbulb className="h-5 w-5 text-[#EA5B18]" />
+              原理课堂
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setScreen('task_card')}
@@ -2804,8 +3421,64 @@ export const StudentFlow: React.FC<{
           <div className="h-12 w-1 rounded-full bg-[#CBD5E1] transition group-hover:h-20 group-hover:bg-[#0E3386]" />
         </div>
 
-        {/* 右侧：3D 仿真视窗（或 P1 Python 对照 W06）+ 单行运行控制 + 开放参数滑块 */}
-        <div className="flex min-h-[380px] flex-1 min-w-0 flex-col gap-2.5 lg:min-h-0">
+        {/* 右侧：机器人大脑三格状态灯 + 3D 仿真视窗（或 Python 对照）+ 运行控制 + 参数滑块 */}
+        <div className="flex min-h-[380px] flex-1 min-w-0 flex-col gap-2 lg:min-h-0">
+          {ctx.task.meta.lesson && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#E2E8F0] bg-white/90 px-3 py-1.5 shadow-2xs">
+              <div className="flex items-center gap-1.5">
+                <span className="hidden text-[11px] font-extrabold text-[#64748B] sm:inline">机器人大脑</span>
+                {(
+                  [
+                    {
+                      id: 'see',
+                      label: '看 · 感知',
+                      icon: Eye,
+                      activeCls: 'border-[#3B82F6] bg-[#EFF6FF] text-[#1D4ED8] shadow-xs',
+                    },
+                    {
+                      id: 'think',
+                      label: '想 · 决策',
+                      icon: Cpu,
+                      activeCls: 'border-[#8B5CF6] bg-[#F5F3FF] text-[#6D28D9] shadow-xs',
+                    },
+                    {
+                      id: 'act',
+                      label: '动 · 执行',
+                      icon: Zap,
+                      activeCls: 'border-[#EA5B18] bg-[#FFF7ED] text-[#C2410C] shadow-xs',
+                    },
+                  ] as const
+                ).map((lamp, idx) => {
+                  const LIcon = lamp.icon;
+                  const on = activeBrainStage === lamp.id;
+                  return (
+                    <React.Fragment key={lamp.id}>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-extrabold transition ${
+                          on
+                            ? lamp.activeCls
+                            : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#94A3B8]'
+                        }`}
+                      >
+                        <LIcon className={`h-3 w-3 ${on && isPlaying ? 'animate-pulse' : ''}`} />
+                        {lamp.label}
+                      </span>
+                      {idx < 2 && <ChevronRight className="h-3 w-3 text-[#CBD5E1]" />}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+              <span className="truncate text-[11.5px] font-semibold text-[#64748B]">
+                {activeBrainStage === 'see'
+                  ? '正在采集环境信息或检测前方安全'
+                  : activeBrainStage === 'think'
+                    ? '正在按条件与循环规则做决策'
+                    : activeBrainStage === 'act'
+                      ? '正在执行移动、抓取或拍照动作'
+                      : '点击「运行」或选中积木查看对应阶段'}
+              </span>
+            </div>
+          )}
           <div className={`grid flex-1 min-h-0 gap-2.5 ${showPython ? 'grid-rows-2' : 'grid-rows-1'}`}>
             <div className="min-h-0">
               <SimViewport3D
@@ -3122,7 +3795,7 @@ export const StudentFlow: React.FC<{
                             )}
                           </div>
                           <div className="mt-0.5 text-xs font-semibold text-white/85">
-                            {outcome === 'completed' ? '机器人小伙伴为你欢呼，任务完成啦！' : '机器人小伙伴和你一起再接再厉！'}
+                            {outcome === 'completed' ? '本次仿真已完成全部任务目标' : '对照下方的原理发现调整后再试一次'}
                           </div>
                         </div>
                       </div>
@@ -3164,6 +3837,30 @@ export const StudentFlow: React.FC<{
                       )}
                     </div>
                   </div>
+
+                  {/* 具身原理小发现（按本次运行错误码/成功结果给出物理与逻辑解释） */}
+                  {ctx.task.meta.lesson && (() => {
+                    const insights = ctx.task.meta.lesson.failure_insights;
+                    const insight =
+                      insights[errCode] ??
+                      (outcome === 'completed' ? insights['E000'] : insights['E206'] ?? Object.values(insights)[0]);
+                    if (!insight) return null;
+                    return (
+                      <div className="mt-3 flex items-start gap-2.5 rounded-2xl border border-[#C5D6F5] bg-[#F3F7FE] px-4 py-3">
+                        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#0E3386] text-white">
+                          <Lightbulb className="h-3.5 w-3.5" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[13.5px] font-extrabold text-[#0E3386]">
+                            原理小发现 · {insight.title.replace(/^原理小发现[：:]\s*/, '')}
+                          </div>
+                          <p className="mt-0.5 text-xs leading-relaxed font-semibold text-[#334155]">
+                            {insight.body}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* 目标完成度：独立卡片 + 进度徽章 */}
                   {latest && (
@@ -3382,6 +4079,97 @@ export const StudentFlow: React.FC<{
           </div>
         </div>
       )}
+
+      {/* 原理小课堂侧边抽屉（工作台随时回看情境、闭环、原理卡与安全边界） */}
+      {showLessonDrawer && ctx.task.meta.lesson && (() => {
+        const lesson = ctx.task.meta.lesson;
+        return (
+          <div
+            className="yq-fade-in fixed inset-0 z-40 flex justify-end bg-[#0F172A]/35 backdrop-blur-[1px]"
+            onClick={() => setShowLessonDrawer(false)}
+          >
+            <div
+              className="flex h-full w-full max-w-md flex-col overflow-hidden border-l border-[#E2E8F0] bg-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 py-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold text-[#0E3386]">
+                      {lesson.module_name}
+                    </span>
+                    <span className="rounded bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
+                      {lesson.tier_label}
+                    </span>
+                  </div>
+                  <h2 className="mt-1 truncate text-lg font-black text-[#0F172A]">原理小课堂</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLessonDrawer(false)}
+                  aria-label="关闭原理小课堂"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#EFF3F8] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-4 overflow-y-auto p-5">
+                <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                  <div className="text-xs font-extrabold text-[#0E3386]">本课情境 · {lesson.story.title}</div>
+                  <p className="mt-1.5 text-xs leading-relaxed font-medium text-[#334155]">
+                    {lesson.story.scene_hook}
+                  </p>
+                  <p className="mt-2 text-xs font-extrabold text-[#9A3412]">思考：{lesson.story.question}</p>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-extrabold text-[#475569]">看 · 想 · 动 · 反馈 闭环</div>
+                  {[
+                    { label: '看 · 感知', text: lesson.loop_breakdown.see, cls: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]' },
+                    { label: '想 · 决策', text: lesson.loop_breakdown.think, cls: 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]' },
+                    { label: '动 · 执行', text: lesson.loop_breakdown.act, cls: 'border-[#FED7AA] bg-[#FFF7ED] text-[#C2410C]' },
+                    { label: '再看 · 反馈', text: lesson.loop_breakdown.feedback, cls: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]' },
+                  ].map((item) => (
+                    <div key={item.label} className={`rounded-xl border px-3.5 py-2.5 ${item.cls}`}>
+                      <div className="text-[11px] font-black">{item.label}</div>
+                      <div className="mt-0.5 text-xs font-semibold text-[#1E293B]">{item.text}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="text-xs font-extrabold text-[#475569]">核心原理卡片</div>
+                  {lesson.concepts.map((c, idx) => (
+                    <div key={idx} className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+                      <div className="text-sm font-black text-[#0F172A]">{c.title}</div>
+                      <p className="mt-1 text-xs leading-relaxed text-[#334155]">{c.explain}</p>
+                      {c.analogy && (
+                        <p className="mt-1.5 text-[11px] font-semibold text-[#64748B]">类比：{c.analogy}</p>
+                      )}
+                      {c.subject_link && (
+                        <div className="mt-1.5 text-[11px] font-bold text-[#0E3386]">课标衔接：{c.subject_link}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="rounded-2xl border border-[#F4C4AC] bg-[#FFF9F5] p-4 text-xs">
+                  <div className="font-extrabold text-[#9A3412]">现实应用与安全边界</div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {lesson.real_world.cases.map((cs, i) => (
+                      <span key={i} className="rounded-md bg-white px-2 py-0.5 text-[11px] font-bold text-[#334155] ring-1 ring-[#F4C4AC]">
+                        {cs}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="mt-2 leading-relaxed font-medium text-[#475569]">{lesson.real_world.safety_ethics}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 清空二次确认弹窗（ST-05） */}
       {showClearConfirm && (

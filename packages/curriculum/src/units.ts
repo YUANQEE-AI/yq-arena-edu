@@ -7,6 +7,7 @@ import type {
 } from '@yq-edu/shared';
 import { LightweightKinematicBackend } from '@yq-edu/sim-engine';
 import { getSceneDefinition } from './scenes.js';
+import { buildUnitLessonContent } from './lesson-content.js';
 
 export interface UnitBundle {
   task: TaskDescription;
@@ -176,6 +177,21 @@ function buildUnit(cfg: QuickUnitCfg): UnitBundle {
   const curriculumStandards = deriveCurriculumStandards(cfg);
   const gd2Plus1Grade = deriveGd2Plus1Grade(cfg);
   const competitionTags = deriveCompetitionTags(cfg);
+  const lesson = buildUnitLessonContent({
+    id: cfg.id,
+    title: cfg.title,
+    sceneId: cfg.sceneId,
+    modelId: cfg.modelId,
+    level: cfg.level,
+    domain: cfg.domain,
+    summary: cfg.summary,
+    objectives: cfg.objectives,
+    safety: cfg.safety,
+    goal: cfg.goal,
+    hasSafetyParam: cfg.params.some((p) => p.name === 'safety_distance'),
+    hasSpeedParam: cfg.params.some((p) => p.name === 'speed'),
+    hasHeightParam: cfg.params.some((p) => p.name === 'grasp_height_cm'),
+  });
   const task: TaskDescription = {
     schema_version: '1.0',
     unit_id: cfg.id,
@@ -200,6 +216,7 @@ function buildUnit(cfg: QuickUnitCfg): UnitBundle {
       curriculum_standards: curriculumStandards,
       gd_2plus1_grade: gd2Plus1Grade,
       competition_tags: competitionTags,
+      lesson,
       copyright: '珠海元企科技有限公司 © 2026–2027（原创教学资源）',
     },
     scene: {
@@ -262,20 +279,32 @@ function buildUnit(cfg: QuickUnitCfg): UnitBundle {
       view: 'blocks',
       blocks: cfg.refBlocks,
     },
-    teacherGuideMd: makeGuide(cfg.title, cfg.summary, cfg.safety, [
-      `展示任务卡，点读目标：「${cfg.summary}」。`,
-      `引导学生认识本节开放的积木与参数（默认第 ${cfg.level} 档）。`,
-      '学生动手编排并至少运行 2–3 次，观察最近三次对比表中的橙色参数变化。',
-      '选取 1–2 个典型座位大屏 3D 重放，师生共同总结改进方法。',
-      '提交作品并按量规完成课后评价。',
-    ]),
+    teacherGuideMd: [
+      makeGuide(cfg.title, cfg.summary, cfg.safety, lesson.classroom_pacing.map((p) => `【${p.phase}｜${p.minutes}】${p.teacher_action}`)),
+      '',
+      `## 五、情境导入：${lesson.story.title}`,
+      lesson.story.scene_hook,
+      `- 核心提问：${lesson.story.question}`,
+      '',
+      '## 六、具身原理与「看·想·动」闭环',
+      `- 看（感知）：${lesson.loop_breakdown.see}`,
+      `- 想（决策）：${lesson.loop_breakdown.think}`,
+      `- 动（执行）：${lesson.loop_breakdown.act}`,
+      `- 反馈改进：${lesson.loop_breakdown.feedback}`,
+      ...lesson.concepts.map((c) => `- **${c.title}**：${c.explain}${c.subject_link ? `（${c.subject_link}）` : ''}`),
+      '',
+      '## 七、现实应用与伦理思考',
+      `- 行业应用：${lesson.real_world.cases.join('、')}`,
+      `- 安全与伦理：${lesson.real_world.safety_ethics}`,
+      `- 课堂思辨题：${lesson.reflection}`,
+    ].join('\n'),
     slideOutline: [
-      `封面：${cfg.title}（${gradeText(cfg.level)} · 约 ${cfg.durationMin ?? 40} 分钟）`,
-      `情境导入：${cfg.domain}中的机器人小帮手`,
-      `任务目标：${cfg.summary}`,
-      `安全规则：${cfg.safety}`,
-      '动手探究：先跑一次，再每次只改一个数字',
-      '对比复盘：与训练好的结果同步看回放',
+      `封面：${cfg.title}（${lesson.module_name} · ${lesson.tier_label}）`,
+      `情境导入：${lesson.story.title} — ${lesson.story.question}`,
+      `看·想·动原理：${lesson.concepts.map((c) => c.title).join(' / ')}`,
+      `动手前先预测：${lesson.predict_prompt.question}`,
+      `任务与安全：${cfg.summary}（${cfg.safety}）`,
+      `复盘与伦理思辨：${lesson.reflection}`,
     ],
   };
 }

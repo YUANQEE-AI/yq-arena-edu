@@ -28,6 +28,7 @@ import {
   ALL_UNITS,
   canSwitchUnitToScene,
   COURSE_PACK_CATALOG,
+  CURRICULUM_FRAMEWORK,
   getSceneDefinition,
   getSceneFamilyName,
   getSemesterPlanTemplate,
@@ -1286,6 +1287,8 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         curriculum_standards: u.task.meta.curriculum_standards ?? [],
         gd_2plus1_grade: u.task.meta.gd_2plus1_grade ?? '',
         competition_tags: u.task.meta.competition_tags ?? [],
+        module_id: u.task.meta.lesson?.module_id ?? 'control',
+        module_name: u.task.meta.lesson?.module_name ?? '规划与控制决策',
       };
       if (!unlocked) {
         // TE-06：未开通课程包只显示名称与简介，不能选用
@@ -1301,6 +1304,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         rubric: u.task.rubric,
         anchors: u.task.scene.anchors,
         assets: u.task.assets,
+        lesson: u.task.meta.lesson ?? null,
         teacher_guide_md: u.teacherGuideMd,
         slide_outline: u.slideOutline,
       };
@@ -1331,7 +1335,11 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         authorized: authPacks.has(s.packId),
       }));
 
-    return { ok: true, packs, units, custom_scenes: customScenes };
+    return { ok: true, packs, units, custom_scenes: customScenes, framework: CURRICULUM_FRAMEWORK };
+  });
+
+  app.get('/api/v1/curriculum/framework', async () => {
+    return { ok: true, framework: CURRICULUM_FRAMEWORK };
   });
 
   app.get('/api/v1/curriculum/check-scene-switch', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
@@ -3400,11 +3408,14 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     await app.register(staticPlugin, {
       root: opts.staticClientDir,
       prefix: '/',
+      cacheControl: false,
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('index.html')) {
           res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=3600');
         }
       },
     });

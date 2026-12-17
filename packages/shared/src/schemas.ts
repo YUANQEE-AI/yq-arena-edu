@@ -93,6 +93,79 @@ export const GoalSpecSchema = z.object({
 });
 export type GoalSpec = z.infer<typeof GoalSpecSchema>;
 
+export const EmbodiedModuleIdSchema = z.enum([
+  'embodiment',
+  'perception',
+  'control',
+  'learning',
+  'ethics',
+]);
+export type EmbodiedModuleId = z.infer<typeof EmbodiedModuleIdSchema>;
+
+export const LessonConceptCardSchema = z.object({
+  title: z.string().min(1),
+  explain: z.string().min(1),
+  analogy: z.string().optional(),
+  subject_link: z.string().optional(),
+});
+
+export const LessonQuizItemSchema = z.object({
+  question: z.string().min(1),
+  options: z.array(z.string().min(1)).min(2),
+  answer_index: z.number().int().min(0),
+  explanation: z.string().min(1),
+});
+
+export const LessonPacingStepSchema = z.object({
+  phase: z.string().min(1),
+  minutes: z.string().min(1),
+  teacher_action: z.string().min(1),
+  student_action: z.string().min(1),
+});
+
+export const LessonContentSchema = z.object({
+  module_id: EmbodiedModuleIdSchema,
+  module_name: z.string().min(1),
+  tier_label: z.string().min(1),
+  theme_line: z.string().min(1),
+  story: z.object({
+    title: z.string().min(1),
+    scene_hook: z.string().min(1),
+    question: z.string().min(1),
+  }),
+  loop_breakdown: z.object({
+    see: z.string().min(1),
+    think: z.string().min(1),
+    act: z.string().min(1),
+    feedback: z.string().min(1),
+  }),
+  concepts: z.array(LessonConceptCardSchema).min(2),
+  predict_prompt: z.object({
+    question: z.string().min(1),
+    options: z.array(z.string().min(1)).min(2),
+    answer_index: z.number().int().min(0),
+    hint: z.string().min(1),
+  }),
+  failure_insights: z.record(
+    z.object({
+      title: z.string().min(1),
+      body: z.string().min(1),
+    }),
+  ),
+  real_world: z.object({
+    cases: z.array(z.string().min(1)).min(1),
+    safety_ethics: z.string().min(1),
+  }),
+  quiz: z.array(LessonQuizItemSchema).min(2),
+  reflection: z.string().min(1),
+  badge: z.object({
+    name: z.string().min(1),
+    tagline: z.string().min(1),
+  }),
+  classroom_pacing: z.array(LessonPacingStepSchema).min(3),
+});
+export type LessonContent = z.infer<typeof LessonContentSchema>;
+
 /**
  * 表 9-1　统一任务描述 JSON（schema_version = "1.0"）
  * 一期用于引导模式，预留 views / training / robot_hw 供二期三期使用。
@@ -118,12 +191,10 @@ export const TaskDescriptionSchema = z.object({
     summary: z.string().optional(),
     steps: z.array(z.string()).optional(),
     curriculum_standard: z.string().optional(),
-    /** PRD V2.0 TE-21：教育部义务教育信息科技新课标学段条文映射 */
     curriculum_standards: z.array(z.string()).optional(),
-    /** PRD V2.0 TE-21：广东省中小学人工智能教育“2+1”方案推荐年级与课时 */
     gd_2plus1_grade: z.string().optional(),
-    /** PRD V2.0 TE-21：教育部白名单机器人/AI 赛事训练能力点标签 */
     competition_tags: z.array(z.string()).optional(),
+    lesson: LessonContentSchema.optional(),
     copyright: z.string().optional(),
   }),
   scene: z.object({

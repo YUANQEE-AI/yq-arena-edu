@@ -15,6 +15,7 @@ import {
   type BlockType,
   type DifficultyLevel,
   type HelpRecord,
+  type LessonContent,
   type LessonPlanUnitConfig,
   type MeterBillingMode,
   type RubricGrade,
@@ -23,7 +24,7 @@ import {
   type TaskDescription,
 } from '@yq-edu/shared';
 import { LightweightKinematicBackend, type SceneDefinition } from '@yq-edu/sim-engine';
-import type { TrainedReplayData } from '@yq-edu/curriculum';
+import type { CURRICULUM_FRAMEWORK, TrainedReplayData } from '@yq-edu/curriculum';
 import {
   Users,
   Library,
@@ -64,6 +65,15 @@ import {
   Search,
   RefreshCw,
   MoreHorizontal,
+  Lightbulb,
+  Cpu,
+  Zap,
+  Award,
+  ChevronLeft,
+  ChevronRight,
+  Layers,
+  GraduationCap,
+  ShieldCheck,
 } from 'lucide-react';
 import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
@@ -137,6 +147,9 @@ interface CatalogUnit {
   anchors?: TaskDescription['scene']['anchors'];
   teacher_guide_md?: string;
   slide_outline?: string[];
+  module_id?: string;
+  module_name?: string;
+  lesson?: LessonContent;
 }
 
 interface PlanRow {
@@ -322,6 +335,30 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   const [filters, setFilters] = useState({ level: 'all', grade: 'all', scene: 'all', robot: 'all', domain: 'all', duration: 'all', search: '' });
   const [selectedUnitId, setSelectedUnitId] = useState<string>('BASE-XQ-03');
   const [docModal, setDocModal] = useState<{ title: string; content: string } | null>(null);
+  const [curriculumFramework, setCurriculumFramework] = useState<typeof CURRICULUM_FRAMEWORK | null>(null);
+  const [libraryView, setLibraryView] = useState<'units' | 'framework'>('units');
+  const [moduleFilter, setModuleFilter] = useState<string>('all');
+  const [lectureModal, setLectureModal] = useState<{
+    unit: CatalogUnit;
+    slideIndex: number;
+    revealedPredict: boolean;
+    revealedQuiz: Record<number, boolean>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!lectureModal) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setLectureModal(null);
+      } else if (ev.key === 'ArrowRight' || ev.key === 'PageDown') {
+        setLectureModal((cur) => (cur ? { ...cur, slideIndex: Math.min(3, cur.slideIndex + 1) } : null));
+      } else if (ev.key === 'ArrowLeft' || ev.key === 'PageUp') {
+        setLectureModal((cur) => (cur ? { ...cur, slideIndex: Math.max(0, cur.slideIndex - 1) } : null));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lectureModal]);
 
   // 备课（W09）
   const [plans, setPlans] = useState<PlanRow[]>([]);
@@ -437,9 +474,11 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
     const r = await apiRequest<{
       units: CatalogUnit[];
       custom_scenes: Array<{ scene_id: string; name: string; authorized: boolean }>;
+      framework?: typeof CURRICULUM_FRAMEWORK;
     }>('/api/v1/curriculum/catalog', { role: 'teacher' });
     setAllCatalogUnits(r.units);
     setCustomScenes(r.custom_scenes);
+    if (r.framework) setCurriculumFramework(r.framework);
   }, []);
 
   const loadCatalog = useCallback(async () => {
@@ -1372,280 +1411,590 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             </div>
           )}
 
-          {/* ================= W08 课程库（48 单元 + 授权按包解锁） ================= */}
-          {tab === 'library' && (
-            <div className="grid h-full gap-5 lg:grid-cols-12">
-              <div className="flex flex-col gap-4 min-w-0 lg:col-span-8">
-                {/* 搜索与多维筛选胶囊栏（W08） */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative min-w-[190px] flex-1 max-w-[260px]">
-                    <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#616E7C]" />
-                    <input
-                      value={filters.search}
-                      onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
-                      placeholder="搜索单元名、编号或关键词…"
-                      className="w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] py-1.5 pr-7 pl-9 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
-                    />
-                    {filters.search && (
-                      <button
-                        type="button"
-                        onClick={() => setFilters((f) => ({ ...f, search: '' }))}
-                        className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#616E7C] hover:text-[#0F172A] cursor-pointer"
-                        aria-label="清除搜索"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+          {/* ================= W08 课程库（具身智能课程体系总览 + 48 课实训目录） ================= */}
+          {tab === 'library' && (() => {
+            const visibleCatalogUnits = catalogUnits.filter((u) => {
+              if (onlyUnlocked && !u.authorized) return false;
+              if (moduleFilter !== 'all' && u.module_id !== moduleFilter) return false;
+              return true;
+            });
+            return (
+              <div className="space-y-4">
+                {/* 顶部视图切换条：48 课实训目录 vs 具身智能课程体系总览 */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2F6] pb-3">
+                  <div className="inline-flex rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setLibraryView('units')}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-extrabold transition cursor-pointer ${
+                        libraryView === 'units'
+                          ? 'bg-[#0E3386] text-white shadow-xs'
+                          : 'text-[#475569] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      <Library className="h-4 w-4" />
+                      48 课实训目录
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLibraryView('framework')}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-extrabold transition cursor-pointer ${
+                        libraryView === 'framework'
+                          ? 'bg-[#0E3386] text-white shadow-xs'
+                          : 'text-[#475569] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      <GraduationCap className="h-4 w-4" />
+                      具身智能课程体系总览
+                    </button>
                   </div>
-                  <Select
-                    value={filters.level}
-                    onValueChange={(next) => setFilters((f) => ({ ...f, level: next }))}
-                  >
-                    <SelectTrigger className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-sm font-semibold">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">难度档 全部</SelectItem>
-                      <SelectItem value="1">第一档（三四年级）</SelectItem>
-                      <SelectItem value="2">第二档（五六年级）</SelectItem>
-                      <SelectItem value="3">第三档（初中）</SelectItem>
-                      <SelectItem value="4">第四档（高中）</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={filters.scene}
-                    onValueChange={(next) => setFilters((f) => ({ ...f, scene: next }))}
-                  >
-                    <SelectTrigger className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-sm font-semibold">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">场景 全部</SelectItem>
-                      <SelectItem value="仓储分拣">仓储分拣</SelectItem>
-                      <SelectItem value="家庭客厅">家庭客厅</SelectItem>
-                      <SelectItem value="小区巡检">小区巡检</SelectItem>
-                      <SelectItem value="校园巡检">校园巡检</SelectItem>
-                      <SelectItem value="公园巡检">公园巡检（扩展包）</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={filters.robot}
-                    onValueChange={(next) => setFilters((f) => ({ ...f, robot: next }))}
-                  >
-                    <SelectTrigger className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-sm font-semibold">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">机型 全部</SelectItem>
-                      <SelectItem value="QUAD-GO2">四足机器人 (Go2)</SelectItem>
-                      <SelectItem value="ARM-SO101">桌面机械臂 (SO-101)</SelectItem>
-                      <SelectItem value="BIPED-MICRODUCK">YQ MicroDuck 双足机器人</SelectItem>
-                      <SelectItem value="WHEEL-FHL">YQ 风火轮平衡机器人</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={filters.domain}
-                    onValueChange={(next) => setFilters((f) => ({ ...f, domain: next }))}
-                  >
-                    <SelectTrigger className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-sm font-semibold">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">方向 全部</SelectItem>
-                      <SelectItem value="物业服务">物业服务</SelectItem>
-                      <SelectItem value="智慧校园">智慧校园</SelectItem>
-                      <SelectItem value="智能物流">智能物流</SelectItem>
-                      <SelectItem value="家庭服务">家庭服务</SelectItem>
-                      <SelectItem value="生态环保">生态环保</SelectItem>
-                      <SelectItem value="互动陪伴">互动陪伴</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <button
-                    type="button"
-                    onClick={() => setOnlyUnlocked((v) => !v)}
-                    className={`rounded-full border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                      onlyUnlocked
-                        ? 'border-[#0E3386] bg-[#0E3386] text-white'
-                        : 'border-[#E2E8F0] bg-white text-[#334155] hover:bg-[#EFF3F8]'
-                    }`}
-                  >
-                    只看已开通
-                  </button>
-                  <span className="ml-auto text-xs font-semibold text-[#475569]">
-                    显示 {(onlyUnlocked ? catalogUnits.filter((u) => u.authorized) : catalogUnits).length} / {catalogUnits.length} 个（已开通 {catalogUnits.filter((u) => u.authorized).length}）
-                  </span>
-                </div>
 
-                {/* 单元卡片网格 */}
-                <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(258px,1fr))]">
-                  {(onlyUnlocked ? catalogUnits.filter((u) => u.authorized) : catalogUnits).map((u) => {
-                    const selected = selectedCatalogUnit?.unit_id === u.unit_id;
-                    const bot = getRobotSpec(u.model_id);
-                    return (
+                  {libraryView === 'units' && curriculumFramework && (
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
-                        key={u.unit_id}
                         type="button"
-                        onClick={() => setSelectedUnitId(u.unit_id)}
-                        className={`flex flex-col rounded-2xl border-2 p-3 text-left transition cursor-pointer ${
-                          selected
-                            ? 'border-[#0E3386] bg-[#EAEFFA]/35 shadow-sm'
-                            : u.authorized
-                              ? 'border-[#E2E8F0] bg-white hover:border-[#0E3386]/60'
-                              : 'border-[#E2E8F0] bg-[#F8FAFC] opacity-85'
+                        onClick={() => setModuleFilter('all')}
+                        className={`rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                          moduleFilter === 'all'
+                            ? 'bg-[#252C34] text-white'
+                            : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
                         }`}
                       >
-                        <div className="aspect-[16/10] w-full overflow-hidden rounded-xl">
-                          <SceneIllustration
-                            sceneId={u.scene_id}
-                            modelId={u.model_id}
-                            anchors={u.anchors}
-                            locked={!u.authorized}
-                          />
-                        </div>
-                        <div className="mt-2.5 flex items-center justify-between gap-1">
-                          <span className={`truncate text-base font-extrabold ${u.authorized ? 'text-[#0F172A]' : 'text-[#616E7C]'}`}>
-                            {u.title}
-                          </span>
-                          {!u.authorized && <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />}
-                        </div>
-                        <div className="mt-0.5 text-xs text-[#475569]">
-                          {u.scene_name} · {bot.shortName}
-                        </div>
-                        <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
-                          <StatusPill tone={u.authorized ? 'neutral' : 'orange'}>
-                            {LEVEL_LABELS[u.levels.default].title}
-                          </StatusPill>
-                          {u.authorized ? (
-                            <span className="text-xs text-[#475569]">约 {u.duration_min} 分钟</span>
-                          ) : (
-                            <span className="rounded-full border border-[#F4C4AC] bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
-                              可另购 · {u.pack_type === 'scene' ? '场景包' : '机型包'}
+                        全部维度
+                      </button>
+                      {curriculumFramework.fiveDimensions.map((dim) => (
+                        <button
+                          key={dim.id}
+                          type="button"
+                          onClick={() => setModuleFilter(dim.id)}
+                          className={`rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                            moduleFilter === dim.id
+                              ? 'bg-[#0E3386] text-white'
+                              : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
+                          }`}
+                        >
+                          {dim.order}. {dim.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 视图 A：具身智能课程体系总览（五维螺旋 + 六阶分龄 + 五大示范课 + 45 分钟教学节奏） */}
+                {libraryView === 'framework' && curriculumFramework && (
+                  <div className="space-y-6 pb-4">
+                    {/* 顶部主线横幅 */}
+                    <div className="rounded-3xl bg-gradient-to-r from-[#0E3386] via-[#1746A2] to-[#1E3A8A] p-6 text-white shadow-sm">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-blue-100">
+                        <span>{curriculumFramework.publisher}</span>
+                        <span>学术指导：{curriculumFramework.academicSupport}</span>
+                      </div>
+                      <h2 className="mt-2 text-2xl font-black tracking-tight sm:text-[28px]">
+                        核心主线：{curriculumFramework.theme}
+                      </h2>
+                      <p className="mt-1.5 text-sm text-blue-100/95">{curriculumFramework.subtitle}</p>
+                      <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                        {curriculumFramework.principles.map((p, idx) => (
+                          <div key={idx} className="flex items-start gap-2 rounded-xl bg-white/10 px-3.5 py-2.5 text-xs leading-relaxed text-white">
+                            <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#EA5B18] text-[10px] font-black">
+                              {idx + 1}
                             </span>
+                            <span>{p}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 五维螺旋知识图谱（点击任意维度直接筛选对应实训单元） */}
+                    <div>
+                      <div className="mb-3 flex items-center justify-between gap-2">
+                        <h3 className="flex items-center gap-2 text-base font-black text-[#0F172A]">
+                          <Layers className="h-4.5 w-4.5 text-[#0E3386]" />
+                          五大核心维度螺旋进阶
+                        </h3>
+                        <span className="text-xs font-semibold text-[#64748B]">点击任意维度查看对应实训单元</span>
+                      </div>
+                      <div className="grid gap-3 md:grid-cols-5">
+                        {curriculumFramework.fiveDimensions.map((dim) => {
+                          const count = allCatalogUnits.filter((u) => u.module_id === dim.id).length;
+                          return (
+                            <button
+                              key={dim.id}
+                              type="button"
+                              onClick={() => {
+                                setModuleFilter(dim.id);
+                                setLibraryView('units');
+                              }}
+                              className="flex flex-col justify-between rounded-2xl border border-[#E2E8F0] bg-white p-4 text-left transition hover:border-[#0E3386] hover:shadow-sm cursor-pointer"
+                            >
+                              <div>
+                                <div className="flex items-center justify-between">
+                                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[#EAEFFA] text-xs font-black text-[#0E3386]">
+                                    {dim.order}
+                                  </span>
+                                  <span className="text-[11px] font-bold text-[#64748B]">{count} 课</span>
+                                </div>
+                                <div className="mt-2.5 text-[15px] font-black text-[#0F172A]">{dim.name}</div>
+                                <div className="text-[11px] font-medium text-[#64748B]">{dim.enName}</div>
+                                <p className="mt-2 text-xs leading-relaxed text-[#334155]">{dim.focus}</p>
+                              </div>
+                              <div className="mt-3 flex flex-wrap gap-1 border-t border-[#EEF2F6] pt-2.5">
+                                {dim.keyTopics.map((topic, tIdx) => (
+                                  <span key={tIdx} className="rounded bg-[#F8FAFC] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#475569]">
+                                    {topic}
+                                  </span>
+                                ))}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 六阶精准分龄表（L0 + Tier 1–6） */}
+                    <div>
+                      <h3 className="mb-3 flex items-center gap-2 text-base font-black text-[#0F172A]">
+                        <ShieldCheck className="h-4.5 w-4.5 text-[#236B46]" />
+                        小初高六阶精准分龄与合规红线（L0 + Tier 1–6）
+                      </h3>
+                      <div className="overflow-x-auto rounded-2xl border border-[#E2E8F0] bg-white">
+                        <table className="w-full min-w-[780px] text-left text-xs">
+                          <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]">
+                            <tr>
+                              <th className="px-3.5 py-2.5 font-extrabold">学段分层</th>
+                              <th className="px-3.5 py-2.5 font-extrabold">课时基线</th>
+                              <th className="px-3.5 py-2.5 font-extrabold">课标衔接</th>
+                              <th className="px-3.5 py-2.5 font-extrabold">实训交互形态</th>
+                              <th className="px-3.5 py-2.5 font-extrabold">适龄合规红线</th>
+                              <th className="px-3.5 py-2.5 font-extrabold">核心学习产出</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#EEF2F6]">
+                            {curriculumFramework.sixTiers.map((t) => (
+                              <tr key={t.tier} className="hover:bg-[#FAFBFD]">
+                                <td className="px-3.5 py-2.5 align-top">
+                                  <div className="font-black text-[#0E3386]">{t.tier}</div>
+                                  <div className="mt-0.5 font-bold text-[#0F172A]">{t.grades}</div>
+                                  <div className="text-[11px] text-[#64748B]">{t.ageRange}</div>
+                                </td>
+                                <td className="px-3.5 py-2.5 align-top font-semibold text-[#334155]">{t.hoursBaseline}</td>
+                                <td className="px-3.5 py-2.5 align-top text-[#334155]">{t.subjectAnchor}</td>
+                                <td className="px-3.5 py-2.5 align-top text-[#334155]">{t.operationStyle}</td>
+                                <td className="px-3.5 py-2.5 align-top font-semibold text-[#9A3412]">{t.redline}</td>
+                                <td className="px-3.5 py-2.5 align-top font-semibold text-[#1D5C3B]">{t.outcome}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    {/* 五大本体 45 分钟示范课精讲 */}
+                    <div>
+                      <h3 className="mb-3 flex items-center gap-2 text-base font-black text-[#0F172A]">
+                        <Lightbulb className="h-4.5 w-4.5 text-[#EA5B18]" />
+                        五大典型本体 45 分钟示范课样本（L2 / L3 / M2 / M3 / H5）
+                      </h3>
+                      <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                        {curriculumFramework.sampleLessons.map((sl) => (
+                          <div key={sl.code} className="flex flex-col justify-between rounded-2xl border border-[#E2E8F0] bg-white p-4">
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="rounded-md bg-[#EAEFFA] px-2 py-0.5 font-mono text-xs font-black text-[#0E3386]">
+                                  {sl.code}
+                                </span>
+                                <span className="text-[11px] font-bold text-[#64748B]">{sl.gradeBand} · {sl.robotBody}</span>
+                              </div>
+                              <div className="mt-2 text-[15px] font-black leading-snug text-[#0F172A]">{sl.title}</div>
+                              <div className="mt-1 text-[11px] font-semibold text-[#0E3386]">场景：{sl.scene}</div>
+                              <p className="mt-2 text-xs leading-relaxed text-[#334155]">{sl.hookStory}</p>
+                              <div className="mt-2.5 space-y-1">
+                                {sl.corePrinciples.map((cp, idx) => (
+                                  <div key={idx} className="text-[11.5px] font-semibold text-[#1E293B]">· {cp}</div>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="mt-3 rounded-xl bg-[#FFF9F5] px-3 py-2 text-[11px] font-semibold text-[#9A3412]">
+                              伦理与安全：{sl.ethicsTakeaway}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 45 分钟标准课堂双节奏模型 */}
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
+                        <div className="mb-3 flex items-center justify-between">
+                          <span className="text-sm font-black text-[#0E3386]">45 分钟引导探究节奏（小学 / 初中）</span>
+                          <span className="text-xs font-bold text-[#64748B]">先预测 · 再动手 · 再复盘</span>
+                        </div>
+                        <div className="space-y-2">
+                          {curriculumFramework.pacingModels.guided45.map((step, i) => (
+                            <div key={i} className="flex items-start gap-2.5 rounded-xl bg-[#F8FAFC] px-3 py-2 text-xs">
+                              <span className="shrink-0 rounded-md bg-[#0E3386] px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                                {step.minutes}
+                              </span>
+                              <div>
+                                <div className="font-extrabold text-[#0F172A]">{step.phase}</div>
+                                <div className="mt-0.5 text-[#475569]">{step.desc}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
+                        <div className="mb-3 flex items-center justify-between">
+                          <span className="text-sm font-black text-[#9A3412]">45 分钟工程进阶节奏（高年级 / 高中）</span>
+                          <span className="text-xs font-bold text-[#64748B]">代码对照 · 权重权衡 · 伦理审查</span>
+                        </div>
+                        <div className="space-y-2">
+                          {curriculumFramework.pacingModels.inquiry45.map((step, i) => (
+                            <div key={i} className="flex items-start gap-2.5 rounded-xl bg-[#FFF9F5] px-3 py-2 text-xs">
+                              <span className="shrink-0 rounded-md bg-[#EA5B18] px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                                {step.minutes}
+                              </span>
+                              <div>
+                                <div className="font-extrabold text-[#0F172A]">{step.phase}</div>
+                                <div className="mt-0.5 text-[#475569]">{step.desc}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 视图 B：48 课实训目录 */}
+                {libraryView === 'units' && (
+                  <div className="grid h-full gap-5 lg:grid-cols-12">
+                    <div className="flex flex-col gap-4 min-w-0 lg:col-span-8">
+                      {/* 搜索与多维筛选胶囊栏（W08） */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="relative min-w-[190px] flex-1 max-w-[260px]">
+                          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-[#616E7C]" />
+                          <input
+                            value={filters.search}
+                            onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))}
+                            placeholder="搜索单元或编号…"
+                            className="w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] py-1.5 pr-7 pl-9 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                          />
+                          {filters.search && (
+                            <button
+                              type="button"
+                              onClick={() => setFilters((f) => ({ ...f, search: '' }))}
+                              className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#616E7C] hover:text-[#0F172A] cursor-pointer"
+                              aria-label="清除搜索"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
                           )}
                         </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                        <Select
+                          value={filters.level}
+                          onValueChange={(next) => setFilters((f) => ({ ...f, level: next }))}
+                        >
+                          <SelectTrigger className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-sm font-semibold">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">难度档 全部</SelectItem>
+                            <SelectItem value="1">第一档（三四年级）</SelectItem>
+                            <SelectItem value="2">第二档（五六年级）</SelectItem>
+                            <SelectItem value="3">第三档（初中）</SelectItem>
+                            <SelectItem value="4">第四档（高中）</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Select
+                          value={filters.scene}
+                          onValueChange={(next) => setFilters((f) => ({ ...f, scene: next }))}
+                        >
+                          <SelectTrigger className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-sm font-semibold">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">场景 全部</SelectItem>
+                            <SelectItem value="仓储分拣">仓储分拣</SelectItem>
+                            <SelectItem value="家庭客厅">家庭客厅</SelectItem>
+                            <SelectItem value="小区巡检">小区巡检</SelectItem>
+                            <SelectItem value="校园巡检">校园巡检</SelectItem>
+                            <SelectItem value="公园巡检">公园巡检（扩展包）</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Select
+                          value={filters.robot}
+                          onValueChange={(next) => setFilters((f) => ({ ...f, robot: next }))}
+                        >
+                          <SelectTrigger className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-sm font-semibold">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">机型 全部</SelectItem>
+                            <SelectItem value="QUAD-GO2">四足机器人 (Go2)</SelectItem>
+                            <SelectItem value="ARM-SO101">桌面机械臂 (SO-101)</SelectItem>
+                            <SelectItem value="BIPED-MICRODUCK">YQ MicroDuck 双足机器人</SelectItem>
+                            <SelectItem value="WHEEL-FHL">YQ 风火轮平衡机器人</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Select
+                          value={filters.domain}
+                          onValueChange={(next) => setFilters((f) => ({ ...f, domain: next }))}
+                        >
+                          <SelectTrigger className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-sm font-semibold">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">方向 全部</SelectItem>
+                            <SelectItem value="物业服务">物业服务</SelectItem>
+                            <SelectItem value="智慧校园">智慧校园</SelectItem>
+                            <SelectItem value="智能物流">智能物流</SelectItem>
+                            <SelectItem value="家庭服务">家庭服务</SelectItem>
+                            <SelectItem value="生态环保">生态环保</SelectItem>
+                            <SelectItem value="互动陪伴">互动陪伴</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <button
+                          type="button"
+                          onClick={() => setOnlyUnlocked((v) => !v)}
+                          className={`rounded-full border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                            onlyUnlocked
+                              ? 'border-[#0E3386] bg-[#0E3386] text-white'
+                              : 'border-[#E2E8F0] bg-white text-[#334155] hover:bg-[#EFF3F8]'
+                          }`}
+                        >
+                          只看已开通
+                        </button>
+                        <span className="ml-auto text-xs font-semibold text-[#475569]">
+                          显示 {visibleCatalogUnits.length} / {catalogUnits.length} 个（已开通 {catalogUnits.filter((u) => u.authorized).length}）
+                        </span>
+                      </div>
 
-              {/* 右侧单元详情栏（对应线框图 W08） */}
-              <div className="min-w-0 lg:col-span-4">
-                {selectedCatalogUnit && (
-                  <div className="sticky top-0 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-5">
-                    <div className="text-xs font-mono text-[#475569]">{selectedCatalogUnit.unit_id}</div>
-                    <h2 className="mt-0.5 text-xl font-black text-[#0F172A]">{selectedCatalogUnit.title}</h2>
-                    <div className="mt-3 aspect-[16/10] w-full overflow-hidden rounded-xl">
-                      <SceneIllustration
-                        sceneId={selectedCatalogUnit.scene_id}
-                        modelId={selectedCatalogUnit.model_id}
-                        anchors={selectedCatalogUnit.anchors}
-                        locked={!selectedCatalogUnit.authorized}
-                      />
+                      {/* 单元卡片网格 */}
+                      <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(258px,1fr))]">
+                        {visibleCatalogUnits.map((u) => {
+                          const selected = selectedCatalogUnit?.unit_id === u.unit_id;
+                          const bot = getRobotSpec(u.model_id);
+                          return (
+                            <button
+                              key={u.unit_id}
+                              type="button"
+                              onClick={() => setSelectedUnitId(u.unit_id)}
+                              className={`flex flex-col rounded-2xl border-2 p-3 text-left transition cursor-pointer ${
+                                selected
+                                  ? 'border-[#0E3386] bg-[#EAEFFA]/35 shadow-sm'
+                                  : u.authorized
+                                    ? 'border-[#E2E8F0] bg-white hover:border-[#0E3386]/60'
+                                    : 'border-[#E2E8F0] bg-[#F8FAFC] opacity-85'
+                              }`}
+                            >
+                              <div className="aspect-[16/10] w-full overflow-hidden rounded-xl">
+                                <SceneIllustration
+                                  sceneId={u.scene_id}
+                                  modelId={u.model_id}
+                                  anchors={u.anchors}
+                                  locked={!u.authorized}
+                                />
+                              </div>
+                              <div className="mt-2.5 flex items-center justify-between gap-1">
+                                <span className={`truncate text-base font-extrabold ${u.authorized ? 'text-[#0F172A]' : 'text-[#616E7C]'}`}>
+                                  {u.title}
+                                </span>
+                                {!u.authorized && <Lock className="h-4 w-4 shrink-0 text-[#94A3B8]" />}
+                              </div>
+                              <div className="mt-0.5 text-xs text-[#475569]">
+                                {u.scene_name} · {bot.shortName}
+                              </div>
+                              {u.module_name && (
+                                <div className="mt-1.5 flex items-center gap-1.5">
+                                  <span className="rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[10.5px] font-extrabold text-[#0E3386]">
+                                    {u.module_name}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+                                <StatusPill tone={u.authorized ? 'neutral' : 'orange'}>
+                                  {LEVEL_LABELS[u.levels.default].title}
+                                </StatusPill>
+                                {u.authorized ? (
+                                  <span className="text-xs text-[#475569]">约 {u.duration_min} 分钟</span>
+                                ) : (
+                                  <span className="rounded-full border border-[#F4C4AC] bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
+                                    可另购 · {u.pack_type === 'scene' ? '场景包' : '机型包'}
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <dl className="mt-4 space-y-2 text-sm">
-                      <div className="flex justify-between gap-2">
-                        <dt className="shrink-0 font-bold text-[#475569]">目标</dt>
-                        <dd className="text-right text-[#0F172A]">{selectedCatalogUnit.summary}</dd>
-                      </div>
-                      <div className="flex justify-between">
-                        <dt className="font-bold text-[#475569]">机型</dt>
-                        <dd>{getRobotSpec(selectedCatalogUnit.model_id).name}</dd>
-                      </div>
-                      <div className="flex justify-between">
-                        <dt className="font-bold text-[#475569]">难度档</dt>
-                        <dd>{LEVEL_LABELS[selectedCatalogUnit.levels.default].title}（{selectedCatalogUnit.grades}）</dd>
-                      </div>
-                      <div className="flex justify-between">
-                        <dt className="font-bold text-[#475569]">课时</dt>
-                        <dd>约 {selectedCatalogUnit.duration_min} 分钟</dd>
-                      </div>
-                      <div className="flex justify-between">
-                        <dt className="font-bold text-[#475569]">所属课程包</dt>
-                        <dd>{selectedCatalogUnit.pack_name}</dd>
-                      </div>
-                      {selectedCatalogUnit.gd_2plus1_grade && (
-                        <div className="rounded-xl border border-[#C5D6F5] bg-[#EAEFFA]/60 p-2.5 text-xs">
-                          <div className="font-bold text-[#0E3386]">新课标 & 广东“2+1”方案对标</div>
-                          <div className="mt-1 font-semibold text-[#0F172A]">{selectedCatalogUnit.gd_2plus1_grade}</div>
-                          {selectedCatalogUnit.curriculum_standards?.slice(0, 2).map((s, i) => (
-                            <div key={i} className="mt-0.5 text-[#475569]">· {s}</div>
-                          ))}
-                        </div>
-                      )}
-                      {selectedCatalogUnit.competition_tags && selectedCatalogUnit.competition_tags.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {selectedCatalogUnit.competition_tags.map((tag, i) => (
-                            <span key={i} className="rounded-full bg-[#FFF3EC] px-2.5 py-0.5 text-[11px] font-bold text-[#9A3412] ring-1 ring-[#F4C4AC]">
-                              🏆 {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </dl>
 
-                    {selectedCatalogUnit.authorized ? (
-                      <>
-                        <div className="mt-4 flex gap-2 border-t border-[#E2E8F0] pt-4 text-sm">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDocModal({
-                                title: `教案 · ${selectedCatalogUnit.title}`,
-                                content: selectedCatalogUnit.teacher_guide_md ?? '',
-                              })
-                            }
-                            className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1 yq-panel py-2 font-semibold hover:bg-[#EFF3F8] cursor-pointer"
-                          >
-                            <BookOpen className="h-4 w-4 text-[#0E3386]" />
-                            打开教案
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDocModal({
-                                title: `课件提纲 · ${selectedCatalogUnit.title}`,
-                                content: (selectedCatalogUnit.slide_outline ?? []).map((s, i) => `第 ${i + 1} 页：${s}`).join('\n\n'),
-                              })
-                            }
-                            className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1 yq-panel py-2 font-semibold hover:bg-[#EFF3F8] cursor-pointer"
-                          >
-                            <Presentation className="h-4 w-4 text-[#EA5B18]" />
-                            打开课件
-                          </button>
+                    {/* 右侧单元详情栏（含具身教学内核与交互课件入口） */}
+                    <div className="min-w-0 lg:col-span-4">
+                      {selectedCatalogUnit && (
+                        <div className="sticky top-0 max-h-[calc(100vh-170px)] overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-mono text-[#475569]">{selectedCatalogUnit.unit_id}</span>
+                            {selectedCatalogUnit.module_name && (
+                              <span className="rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold text-[#0E3386]">
+                                {selectedCatalogUnit.module_name}
+                              </span>
+                            )}
+                          </div>
+                          <h2 className="mt-1 text-xl font-black text-[#0F172A]">{selectedCatalogUnit.title}</h2>
+                          <div className="mt-3 aspect-[16/10] w-full overflow-hidden rounded-xl">
+                            <SceneIllustration
+                              sceneId={selectedCatalogUnit.scene_id}
+                              modelId={selectedCatalogUnit.model_id}
+                              anchors={selectedCatalogUnit.anchors}
+                              locked={!selectedCatalogUnit.authorized}
+                            />
+                          </div>
+                          <dl className="mt-4 space-y-2 text-sm">
+                            <div className="flex justify-between gap-2">
+                              <dt className="shrink-0 font-bold text-[#475569]">目标</dt>
+                              <dd className="text-right text-[#0F172A]">{selectedCatalogUnit.summary}</dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="font-bold text-[#475569]">机型</dt>
+                              <dd>{getRobotSpec(selectedCatalogUnit.model_id).name}</dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="font-bold text-[#475569]">难度档</dt>
+                              <dd>{LEVEL_LABELS[selectedCatalogUnit.levels.default].title}（{selectedCatalogUnit.grades}）</dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="font-bold text-[#475569]">课时</dt>
+                              <dd>约 {selectedCatalogUnit.duration_min} 分钟</dd>
+                            </div>
+                            <div className="flex justify-between">
+                              <dt className="font-bold text-[#475569]">所属课程包</dt>
+                              <dd>{selectedCatalogUnit.pack_name}</dd>
+                            </div>
+                            {selectedCatalogUnit.gd_2plus1_grade && (
+                              <div className="rounded-xl border border-[#C5D6F5] bg-[#EAEFFA]/60 p-2.5 text-xs">
+                                <div className="font-bold text-[#0E3386]">新课标 & 广东“2+1”方案对标</div>
+                                <div className="mt-1 font-semibold text-[#0F172A]">{selectedCatalogUnit.gd_2plus1_grade}</div>
+                                {selectedCatalogUnit.curriculum_standards?.slice(0, 2).map((s, i) => (
+                                  <div key={i} className="mt-0.5 text-[#475569]">· {s}</div>
+                                ))}
+                              </div>
+                            )}
+                            {selectedCatalogUnit.lesson && (
+                              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 text-xs space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-extrabold text-[#0F172A]">具身教学设计</span>
+                                  <span className="rounded bg-[#E9F5EE] px-2 py-0.5 text-[10.5px] font-bold text-[#1D5C3B]">
+                                    徽章：{selectedCatalogUnit.lesson.badge.name}
+                                  </span>
+                                </div>
+                                <div className="text-[#334155]">
+                                  <span className="font-bold text-[#0E3386]">情境：</span>
+                                  {selectedCatalogUnit.lesson.story.title}
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {selectedCatalogUnit.lesson.concepts.map((c, idx) => (
+                                    <span key={idx} className="rounded bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-semibold text-[#334155]">
+                                      {c.title}
+                                    </span>
+                                  ))}
+                                </div>
+                                <div className="border-t border-[#EEF2F6] pt-2 text-[11px] text-[#64748B]">
+                                  {selectedCatalogUnit.lesson.classroom_pacing.map((st, idx) => (
+                                    <div key={idx} className="flex justify-between gap-2 py-0.5">
+                                      <span className="font-semibold text-[#334155]">{st.phase}</span>
+                                      <span className="font-mono">{st.minutes}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            {selectedCatalogUnit.competition_tags && selectedCatalogUnit.competition_tags.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 pt-1">
+                                {selectedCatalogUnit.competition_tags.map((tag, i) => (
+                                  <span key={i} className="rounded-full bg-[#FFF3EC] px-2.5 py-0.5 text-[11px] font-bold text-[#9A3412] ring-1 ring-[#F4C4AC]">
+                                    🏆 {tag}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </dl>
+
+                          {selectedCatalogUnit.authorized ? (
+                            <>
+                              <div className="mt-4 flex gap-2 border-t border-[#E2E8F0] pt-4 text-sm">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDocModal({
+                                      title: `教案 · ${selectedCatalogUnit.title}`,
+                                      content: selectedCatalogUnit.teacher_guide_md ?? '',
+                                    })
+                                  }
+                                  className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1 yq-panel py-2 font-semibold hover:bg-[#EFF3F8] cursor-pointer"
+                                >
+                                  <BookOpen className="h-4 w-4 text-[#0E3386]" />
+                                  完整教案
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (selectedCatalogUnit.lesson) {
+                                      setLectureModal({
+                                        unit: selectedCatalogUnit,
+                                        slideIndex: 0,
+                                        revealedPredict: false,
+                                        revealedQuiz: {},
+                                      });
+                                    } else {
+                                      setDocModal({
+                                        title: `课件提纲 · ${selectedCatalogUnit.title}`,
+                                        content: (selectedCatalogUnit.slide_outline ?? []).map((s, i) => `第 ${i + 1} 页：${s}`).join('\n\n'),
+                                      });
+                                    }
+                                  }}
+                                  className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1 yq-panel py-2 font-semibold hover:bg-[#EFF3F8] cursor-pointer"
+                                >
+                                  <Presentation className="h-4 w-4 text-[#EA5B18]" />
+                                  授课课件
+                                </button>
+                              </div>
+                              <div className="mt-3 flex gap-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void openStudentPreview(selectedCatalogUnit.unit_id)}
+                                  className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white py-2.5 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
+                                >
+                                  <Eye className="h-4 w-4" />
+                                  预览运行
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => addUnitToPrep(selectedCatalogUnit)}
+                                  className="yq-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#EA5B18] py-2.5 text-sm font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
+                                >
+                                  <Plus className="h-4 w-4" />
+                                  加入备课
+                                </button>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="mt-5 rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] p-3.5 text-xs leading-relaxed text-[#9A3412]">
+                              <div className="font-bold">扩展课程包 · 尚未开通</div>
+                              <p className="mt-1">
+                                开通「{selectedCatalogUnit.pack_name}」后，由校内管理员导入新的学校授权文件即可直接解锁，无需重装软件。
+                              </p>
+                            </div>
+                          )}
                         </div>
-                        <div className="mt-3 flex gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => void openStudentPreview(selectedCatalogUnit.unit_id)}
-                            className="yq-btn-secondary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white py-2.5 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
-                          >
-                            <Eye className="h-4 w-4" />
-                            预览运行
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => addUnitToPrep(selectedCatalogUnit)}
-                            className="yq-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#EA5B18] py-2.5 text-sm font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
-                          >
-                            <Plus className="h-4 w-4" />
-                            加入备课
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="mt-5 rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] p-3.5 text-xs leading-relaxed text-[#9A3412]">
-                        <div className="font-bold">扩展课程包 · 尚未开通</div>
-                        <p className="mt-1">
-                          开通「{selectedCatalogUnit.pack_name}」后，由校内管理员导入新的学校授权文件即可直接解锁，无需重装软件。
-                        </p>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ================= W09 实验编排（备课 TE-08） ================= */}
           {tab === 'prep' && (
@@ -2193,6 +2542,27 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     </div>
                   </div>
                   <div className="yq-btn-group flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const curUnit = allCatalogUnits.find((u) => u.unit_id === activeSession.active_unit_id);
+                        if (curUnit?.lesson) {
+                          setLectureModal({
+                            unit: curUnit,
+                            slideIndex: 0,
+                            revealedPredict: false,
+                            revealedQuiz: {},
+                          });
+                        } else {
+                          notify('当前单元暂无交互课件', 'info');
+                        }
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0E3386] px-3.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#0B286B] cursor-pointer"
+                      title="打开本课 4 页授课课件，在学生动手前进行原理导入讲解"
+                    >
+                      <BookOpen className="h-4 w-4 text-blue-200" />
+                      <span>授课课件</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -3907,6 +4277,341 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
           </div>
         </div>
       )}
+
+      {/* 教室投屏 4 页授课课件模态框（情境导入 -> 看·想·动原理 -> 任务与预测 -> 复盘与伦理） */}
+      {lectureModal && lectureModal.unit.lesson && (() => {
+        const { unit, slideIndex, revealedPredict, revealedQuiz } = lectureModal;
+        const lesson = unit.lesson;
+        if (!lesson) return null;
+        const slideTitles = ['① 情境导入', '② 看·想·动原理', '③ 任务与先预测', '④ 复盘与安全思辨'];
+        return (
+          <div className="yq-fade-in fixed inset-0 z-50 flex flex-col bg-[#0B1220] text-slate-100">
+            {/* 顶部控制条 */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#0F172A] px-6 py-3.5">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="rounded-lg bg-[#EA5B18] px-2.5 py-1 text-xs font-black text-white">
+                  授课课件
+                </span>
+                <h2 className="truncate text-lg font-black text-white">
+                  {unit.title}
+                </h2>
+                <span className="hidden rounded-md bg-white/10 px-2.5 py-0.5 text-xs font-bold text-blue-200 md:inline">
+                  {lesson.module_name} · {lesson.tier_label}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {slideTitles.map((st, idx) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setLectureModal((cur) => (cur ? { ...cur, slideIndex: idx } : null))}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                      slideIndex === idx
+                        ? 'bg-white text-[#0F172A]'
+                        : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setLectureModal(null)}
+                  className="ml-2 inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20 cursor-pointer"
+                  aria-label="关闭授课课件"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* 幻灯片主体 */}
+            <div className="flex-1 overflow-y-auto px-6 py-6 sm:px-10">
+              <div className="mx-auto flex h-full max-w-6xl flex-col justify-center">
+                {/* 第 1 页：情境导入 */}
+                {slideIndex === 0 && (
+                  <div className="grid items-center gap-8 lg:grid-cols-12">
+                    <div className="space-y-4 lg:col-span-5">
+                      <div className="overflow-hidden rounded-3xl border border-white/15 bg-white p-2 shadow-xl">
+                        <div className="aspect-[340/216] w-full overflow-hidden rounded-2xl">
+                          <SceneIllustration
+                            sceneId={unit.scene_id}
+                            modelId={unit.model_id}
+                            anchors={unit.anchors}
+                          />
+                        </div>
+                      </div>
+                      <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                        <div className="text-xs font-extrabold text-blue-300">现实生活中的同款机器人</div>
+                        <div className="mt-2.5 flex flex-wrap gap-2">
+                          {lesson.real_world.cases.map((c, i) => (
+                            <span key={i} className="rounded-lg bg-white/10 px-3 py-1 text-sm font-bold text-white">
+                              {c}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="space-y-6 lg:col-span-7">
+                      <div className="inline-flex items-center gap-2 rounded-full bg-blue-500/20 px-4 py-1 text-sm font-bold text-blue-200">
+                        核心主线：{lesson.theme_line}
+                      </div>
+                      <h3 className="text-3xl font-black leading-tight text-white sm:text-4xl">
+                        {lesson.story.title}
+                      </h3>
+                      <p className="text-lg leading-relaxed text-slate-200 sm:text-xl">
+                        {lesson.story.scene_hook}
+                      </p>
+                      <div className="rounded-2xl border-l-4 border-l-[#EA5B18] bg-[#EA5B18]/15 p-5">
+                        <div className="text-xs font-extrabold text-amber-300">课堂导入提问</div>
+                        <p className="mt-1.5 text-xl font-black text-white sm:text-2xl">
+                          {lesson.story.question}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 第 2 页：看·想·动原理课 */}
+                {slideIndex === 1 && (
+                  <div className="space-y-6">
+                    <div>
+                      <div className="mb-3 text-sm font-extrabold text-blue-300">
+                        本课机器人的「看 · 想 · 动 · 反馈」闭环
+                      </div>
+                      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                        {[
+                          { label: '看 · 感知', text: lesson.loop_breakdown.see, icon: Eye, ring: 'border-sky-400/50 bg-sky-500/15 text-sky-200' },
+                          { label: '想 · 决策', text: lesson.loop_breakdown.think, icon: Cpu, ring: 'border-violet-400/50 bg-violet-500/15 text-violet-200' },
+                          { label: '动 · 执行', text: lesson.loop_breakdown.act, icon: Zap, ring: 'border-orange-400/50 bg-orange-500/15 text-orange-200' },
+                          { label: '再看 · 反馈', text: lesson.loop_breakdown.feedback, icon: RotateCcw, ring: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200' },
+                        ].map((node) => {
+                          const NIcon = node.icon;
+                          return (
+                            <div key={node.label} className={`rounded-2xl border p-5 ${node.ring}`}>
+                              <div className="flex items-center gap-2 text-sm font-black">
+                                <NIcon className="h-4.5 w-4.5" />
+                                {node.label}
+                              </div>
+                              <p className="mt-2.5 text-base leading-relaxed font-semibold text-white">
+                                {node.text}
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-3 text-sm font-extrabold text-amber-300">本课核心原理卡片</div>
+                      <div className={`grid gap-4 ${lesson.concepts.length >= 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+                        {lesson.concepts.map((c, idx) => (
+                          <div key={idx} className="flex flex-col justify-between rounded-2xl border border-white/15 bg-white/8 p-5">
+                            <div>
+                              <h4 className="text-xl font-black text-white">{c.title}</h4>
+                              <p className="mt-2.5 text-base leading-relaxed text-slate-200">{c.explain}</p>
+                              {c.analogy && (
+                                <p className="mt-3 rounded-xl bg-white/10 px-3.5 py-2 text-sm font-semibold text-blue-100">
+                                  生活类比：{c.analogy}
+                                </p>
+                              )}
+                            </div>
+                            {c.subject_link && (
+                              <div className="mt-4 border-t border-white/10 pt-2.5 text-xs font-bold text-amber-300">
+                                课标衔接：{c.subject_link}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 第 3 页：今日任务与全班预测 */}
+                {slideIndex === 2 && (
+                  <div className="space-y-6">
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div className="rounded-2xl border border-blue-400/35 bg-blue-500/15 p-5">
+                        <div className="text-xs font-extrabold text-blue-200">今日实训目标</div>
+                        <p className="mt-2 text-2xl font-black leading-snug text-white">{unit.summary}</p>
+                      </div>
+                      <div className="rounded-2xl border border-orange-400/40 bg-orange-500/15 p-5">
+                        <div className="text-xs font-extrabold text-amber-300">必须遵守的安全规则</div>
+                        <p className="mt-2 text-xl font-bold leading-snug text-white">{unit.safety}</p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-3xl border border-white/15 bg-white/8 p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <span className="inline-flex items-center gap-2 rounded-full bg-[#EA5B18] px-3.5 py-1 text-xs font-black text-white">
+                          <Lightbulb className="h-3.5 w-3.5" />
+                          动手前全班先预测
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLectureModal((cur) => (cur ? { ...cur, revealedPredict: !cur.revealedPredict } : null))
+                          }
+                          className="rounded-xl bg-white px-4 py-1.5 text-sm font-extrabold text-[#0F172A] transition hover:bg-blue-100 cursor-pointer"
+                        >
+                          {revealedPredict ? '隐藏解析' : '揭晓解析'}
+                        </button>
+                      </div>
+                      <h4 className="mt-4 text-2xl font-black text-white">
+                        {lesson.predict_prompt.question}
+                      </h4>
+                      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                        {lesson.predict_prompt.options.map((opt, idx) => {
+                          const isAns = idx === lesson.predict_prompt.answer_index;
+                          return (
+                            <div
+                              key={idx}
+                              className={`rounded-2xl border-2 px-4 py-3.5 text-base font-bold ${
+                                revealedPredict && isAns
+                                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                                  : 'border-white/15 bg-white/5 text-slate-100'
+                              }`}
+                            >
+                              <span className="mr-2 font-mono text-amber-300">{String.fromCharCode(65 + idx)}.</span>
+                              {opt}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {revealedPredict && (
+                        <div className="mt-4 rounded-2xl border border-emerald-400/40 bg-emerald-500/15 px-5 py-3.5 text-base font-semibold text-emerald-100">
+                          原理解析：{lesson.predict_prompt.hint}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* 第 4 页：课后复盘快答与安全伦理思辨 */}
+                {slideIndex === 3 && (
+                  <div className="grid gap-6 lg:grid-cols-12">
+                    <div className="space-y-4 lg:col-span-7">
+                      <div className="text-sm font-extrabold text-blue-300">结课原理快问快答（点击揭晓答案）</div>
+                      {lesson.quiz.map((q, qIdx) => {
+                        const shown = Boolean(revealedQuiz[qIdx]);
+                        return (
+                          <div key={qIdx} className="rounded-2xl border border-white/15 bg-white/8 p-5">
+                            <div className="flex items-start justify-between gap-3">
+                              <h4 className="text-lg font-black text-white">
+                                {qIdx + 1}. {q.question}
+                              </h4>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLectureModal((cur) =>
+                                    cur
+                                      ? { ...cur, revealedQuiz: { ...cur.revealedQuiz, [qIdx]: !shown } }
+                                      : null,
+                                  )
+                                }
+                                className="shrink-0 rounded-lg bg-white px-3 py-1 text-xs font-extrabold text-[#0F172A] hover:bg-blue-100 cursor-pointer"
+                              >
+                                {shown ? '隐藏' : '揭晓答案'}
+                              </button>
+                            </div>
+                            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                              {q.options.map((opt, oIdx) => (
+                                <div
+                                  key={oIdx}
+                                  className={`rounded-xl border px-3 py-2 text-sm font-bold ${
+                                    shown && oIdx === q.answer_index
+                                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                                      : 'border-white/10 bg-white/5 text-slate-200'
+                                  }`}
+                                >
+                                  {String.fromCharCode(65 + oIdx)}. {opt}
+                                </div>
+                              ))}
+                            </div>
+                            {shown && (
+                              <p className="mt-3 rounded-xl bg-emerald-500/15 px-3.5 py-2 text-sm font-semibold text-emerald-100">
+                                解析：{q.explanation}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-4 lg:col-span-5">
+                      <div className="rounded-2xl border border-emerald-400/40 bg-emerald-500/15 p-5">
+                        <div className="flex items-center gap-2 text-sm font-black text-emerald-200">
+                          <Award className="h-5 w-5" />
+                          本课素养徽章 · {lesson.badge.name}
+                        </div>
+                        <p className="mt-2 text-sm font-semibold text-white">{lesson.badge.tagline}</p>
+                      </div>
+
+                      <div className="rounded-2xl border border-orange-400/40 bg-orange-500/15 p-5">
+                        <div className="text-xs font-extrabold text-amber-300">课堂伦理与生活思考</div>
+                        <p className="mt-2 text-base font-bold leading-relaxed text-white">{lesson.reflection}</p>
+                        <p className="mt-2.5 text-sm text-orange-100/90">安全边界：{lesson.real_world.safety_ethics}</p>
+                      </div>
+
+                      <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
+                        <div className="mb-2 text-xs font-extrabold text-slate-300">本课 45 分钟教学节奏</div>
+                        <div className="space-y-1.5 text-xs">
+                          {lesson.classroom_pacing.map((st, idx) => (
+                            <div key={idx} className="flex items-center justify-between gap-2 text-slate-200">
+                              <span className="font-bold">{st.phase}</span>
+                              <span className="font-mono text-blue-300">{st.minutes}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 底部翻页栏 */}
+            <div className="flex items-center justify-between gap-4 border-t border-white/10 bg-[#0F172A] px-6 py-3.5">
+              <button
+                type="button"
+                disabled={slideIndex === 0}
+                onClick={() =>
+                  setLectureModal((cur) => (cur ? { ...cur, slideIndex: Math.max(0, cur.slideIndex - 1) } : null))
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-4 py-2 text-sm font-bold text-white transition hover:bg-white/20 disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                上一页
+              </button>
+              <span className="text-xs font-semibold text-slate-400">
+                第 {slideIndex + 1} / 4 页 · 支持键盘 ← → 翻页 · Esc 退出
+              </span>
+              {slideIndex < 3 ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLectureModal((cur) => (cur ? { ...cur, slideIndex: Math.min(3, cur.slideIndex + 1) } : null))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#EA5B18] px-5 py-2 text-sm font-extrabold text-white transition hover:bg-[#D44D0F] cursor-pointer"
+                >
+                  下一页
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setLectureModal(null)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#236B46] px-5 py-2 text-sm font-extrabold text-white transition hover:bg-[#1D5C3B] cursor-pointer"
+                >
+                  结束讲解，回到课堂
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 教案 / 课件弹窗 */}
       {docModal && (

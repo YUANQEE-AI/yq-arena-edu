@@ -645,4 +645,52 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     }
     expect(violations, `Forbidden wording found in: ${violations.join(', ')}`).toEqual([]);
   });
+
+  it('7. Embodied AI curriculum framework API and structured lesson content across all 48 units', async () => {
+    const fwRes = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/curriculum/framework',
+    });
+    expect(fwRes.statusCode).toBe(200);
+    const fw = fwRes.json().framework;
+    expect(fw.theme).toContain('看、想、动');
+    expect(fw.fiveDimensions).toHaveLength(5);
+    expect(fw.sixTiers).toHaveLength(7);
+    expect(fw.sampleLessons).toHaveLength(5);
+    expect(fw.pacingModels.guided45.length).toBeGreaterThanOrEqual(4);
+    expect(fw.pacingModels.inquiry45.length).toBeGreaterThanOrEqual(4);
+
+    const catRes = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/curriculum/catalog',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(catRes.statusCode).toBe(200);
+    const catBody = catRes.json();
+    expect(catBody.framework.fiveDimensions).toHaveLength(5);
+    expect(catBody.units).toHaveLength(48);
+    expect(ALL_UNITS).toHaveLength(48);
+    for (const bundle of ALL_UNITS) {
+      const lesson = bundle.task.meta.lesson;
+      expect(lesson?.story?.title, `${bundle.task.unit_id} missing story`).toBeTruthy();
+      expect(lesson?.loop_breakdown?.see, `${bundle.task.unit_id} missing loop_breakdown`).toBeTruthy();
+      expect(lesson?.concepts?.length, `${bundle.task.unit_id} concepts`).toBeGreaterThanOrEqual(2);
+      expect(lesson?.predict_prompt?.options?.length, `${bundle.task.unit_id} predict_prompt`).toBeGreaterThanOrEqual(2);
+      expect(lesson?.quiz?.length, `${bundle.task.unit_id} quiz`).toBeGreaterThanOrEqual(2);
+      expect(lesson?.badge?.name, `${bundle.task.unit_id} badge`).toBeTruthy();
+      expect(lesson?.classroom_pacing?.length, `${bundle.task.unit_id} classroom_pacing`).toBeGreaterThanOrEqual(3);
+    }
+    for (const u of catBody.units) {
+      expect(u.module_id, `${u.unit_id} missing module_id`).toBeTruthy();
+      expect(u.module_name, `${u.unit_id} missing module_name`).toBeTruthy();
+      if (u.authorized) {
+        expect(u.lesson?.story?.title, `${u.unit_id} authorized missing story`).toBeTruthy();
+        expect(u.lesson?.quiz?.length, `${u.unit_id} authorized quiz`).toBeGreaterThanOrEqual(2);
+      } else {
+        expect(u.lesson, `${u.unit_id} locked pack should not expose full lesson`).toBeUndefined();
+      }
+    }
+    const coveredModules = new Set(catBody.units.map((u: { module_id: string }) => u.module_id));
+    expect(coveredModules.size).toBe(5);
+  });
 });
