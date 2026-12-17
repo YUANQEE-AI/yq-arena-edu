@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  APP_VERSION,
+  MAX_STUDENT_SEATS,
+  tLicenseType,
+  type LicenseType,
+} from '@yq-edu/shared';
+import {
   KeyRound,
   Users,
   Cpu,
@@ -19,6 +25,11 @@ import {
   Copy,
   Lock,
   Search,
+  Coins,
+  ShieldAlert,
+  Globe,
+  Wifi,
+  Sparkles,
 } from 'lucide-react';
 import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
@@ -54,6 +65,8 @@ interface LicenseStatusResp {
   client_version: string;
   curriculum_version_label: string;
   setup_completed: boolean;
+  lab_seat_claim_mode?: boolean;
+  seat_capacity?: number;
   service_expired: boolean;
   online_seats: number;
   active_teacher_accounts: number;
@@ -61,6 +74,36 @@ interface LicenseStatusResp {
   last_backup_status: string | null;
   remote_support: { enabled: boolean; expires_at: string | null; purpose: string | null };
   sample_packages: string[];
+  license_eval?: {
+    license_type: LicenseType;
+    sku: string;
+    expire_at: string | null;
+    expired: boolean;
+    service_expired: boolean;
+    days_until_expiry: number | null;
+    expiring_soon: boolean;
+    watermark_text: string | null;
+    meter_enabled: boolean;
+    country_code: string;
+    locale: 'zh-CN' | 'en-US';
+  };
+  metering?: {
+    balance: number;
+    total_recharged: number;
+    total_consumed: number;
+    security_locked: boolean;
+    security_reason: string | null;
+    vouchers: Array<{ voucher_id: string; points: number; tier_label: string | null; imported_at: string; actor: string }>;
+    ledger: Array<{
+      id: number;
+      entry_type: string;
+      delta_points: number;
+      balance_after: number;
+      billing_mode: string | null;
+      detail: string;
+      created_at: string;
+    }>;
+  };
   license: {
     license_id: string;
     school_name: string;
@@ -74,6 +117,13 @@ interface LicenseStatusResp {
     service_start_date: string;
     service_end_date: string;
     issued_at: string;
+    license_type?: LicenseType;
+    sku?: string;
+    expire_at?: string | null;
+    watermark_text?: string | null;
+    meter_enabled?: boolean;
+    country_code?: string;
+    locale?: 'zh-CN' | 'en-US';
   } | null;
 }
 
@@ -142,9 +192,26 @@ export const AdminPortal: React.FC<{
   const [newTName, setNewTName] = useState('');
   const [newTPass, setNewTPass] = useState('');
 
-  const [seats, setSeats] = useState<Array<{ seat_no: number; mac_address: string | null; label: string; client_version: string | null; cache_synced: boolean; version_mismatch: boolean }>>([]);
-  const [editSeatNo, setEditSeatNo] = useState('21');
-  const [editSeatMac, setEditSeatMac] = useState('00:1A:2B:07:01:15');
+  const [seats, setSeats] = useState<
+    Array<{
+      seat_no: number;
+      ip_address: string | null;
+      mac_address: string | null;
+      device_token: string | null;
+      binding_source: string;
+      label: string;
+      client_version: string | null;
+      cache_synced: boolean;
+      version_mismatch: boolean;
+    }>
+  >([]);
+  const [labClaimMode, setLabClaimMode] = useState(false);
+  const [batchIpPrefix, setBatchIpPrefix] = useState('192.168.10.');
+  const [batchIpStart, setBatchIpStart] = useState('101');
+  const [batchIpCount, setBatchIpCount] = useState('45');
+  const [editSeatNo, setEditSeatNo] = useState('1');
+  const [editSeatIp, setEditSeatIp] = useState('192.168.10.101');
+  const [editSeatMac, setEditSeatMac] = useState('');
 
   const [catalogPacks, setCatalogPacks] = useState<Array<{ pack_id: string; name: string; type: string; version: string; description: string; unit_count: number; authorized: boolean; installed: boolean; status: string }>>([]);
   const [backups, setBackups] = useState<Array<{ backup_id: string; filename: string; size_bytes: number; kind: string; status: string; created_at: string }>>([]);
@@ -162,6 +229,7 @@ export const AdminPortal: React.FC<{
   const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null>(null);
 
   const licFileRef = useRef<HTMLInputElement | null>(null);
+  const voucherFileRef = useRef<HTMLInputElement | null>(null);
   const packFileRef = useRef<HTMLInputElement | null>(null);
   const restoreFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -195,7 +263,7 @@ export const AdminPortal: React.FC<{
       const [st, tResp, sResp, cResp, bResp, mResp, lResp, stSearch] = await Promise.all([
         apiRequest<LicenseStatusResp>('/api/v1/license/status', { role: 'admin' }),
         apiRequest<{ teachers: typeof teachers; max_accounts: number }>('/api/v1/admin/teachers', { role: 'admin' }),
-        apiRequest<{ seats: typeof seats }>('/api/v1/admin/seats', { role: 'admin' }),
+        apiRequest<{ seats: typeof seats; lab_seat_claim_mode?: boolean }>('/api/v1/admin/seats', { role: 'admin' }),
         apiRequest<{ packs: typeof catalogPacks }>('/api/v1/curriculum/catalog', { role: 'admin' }),
         apiRequest<{ backups: typeof backups }>('/api/v1/admin/backups', { role: 'admin' }),
         apiRequest<{ metrics: Record<string, unknown> }>('/api/v1/admin/metrics', { role: 'admin' }),
@@ -206,6 +274,7 @@ export const AdminPortal: React.FC<{
       setTeachers(tResp.teachers);
       setMaxTeachers(tResp.max_accounts);
       setSeats(sResp.seats);
+      setLabClaimMode(Boolean(sResp.lab_seat_claim_mode ?? st.lab_seat_claim_mode));
       setCatalogPacks(cResp.packs);
       setBackups(bResp.backups);
       setMetrics(mResp.metrics);
@@ -279,10 +348,41 @@ export const AdminPortal: React.FC<{
         });
       }
       await refreshAll();
-      flash('授权文件校验通过，已立即生效（无需重装软件）！', 'ok');
+      window.dispatchEvent(new Event('yq:license-updated'));
+      flash('硬件绑定加密离线授权文件校验通过，已 1 秒即时生效（无需重启或重装）！', 'ok');
     } catch (err) {
       const e = err as ApiError;
       flash(`${e.message}${e.data?.detail ? `（${e.data.detail}）` : ''}`, 'err');
+    }
+  };
+
+  const handleImportVoucher = async (input: File | string) => {
+    try {
+      let resp: { points_added?: number; balance?: number; voucher_id?: string };
+      if (typeof input === 'string') {
+        resp = await apiRequest('/api/v1/admin/vouchers/import', {
+          method: 'POST',
+          role: 'admin',
+          body: { sample_filename: input },
+        });
+      } else {
+        const fd = new FormData();
+        fd.append('file', input);
+        resp = await apiRequest('/api/v1/admin/vouchers/import', {
+          method: 'POST',
+          role: 'admin',
+          body: fd,
+          isFormData: true,
+        });
+      }
+      await refreshAll();
+      flash(
+        `离线点卡充值成功！本次入账 +${resp.points_added ?? 0} 点（卡号 ${resp.voucher_id ?? '—'}），当前可用余额 ${resp.balance ?? 0} 点。`,
+        'ok',
+      );
+    } catch (err) {
+      const e = err as ApiError;
+      flash(`${e.code ? `${e.code}：` : ''}${e.message}${e.data?.detail ? `（${e.data.detail}）` : ''}`, 'err');
     }
   };
 
@@ -440,11 +540,11 @@ export const AdminPortal: React.FC<{
                 </div>
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <label className="font-bold text-[#334155]">离线授权文件（.yqlic.json）</label>
+                    <label className="font-bold text-[#334155]">离线授权文件（硬件绑定加密授权）</label>
                     <input
                       ref={wizLicFileRef}
                       type="file"
-                      accept=".json,.yqlic.json"
+                      accept=".json,.yqlic"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -476,7 +576,7 @@ export const AdminPortal: React.FC<{
                       选择本地授权文件
                     </button>
                   </div>
-                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="点击右上角选择 .yqlic.json 文件，或直接粘贴授权内容" className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="点击右上角选择本地离线授权文件，或直接粘贴授权内容" className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
                 {banner && (
                   <div className={`rounded-xl px-3.5 py-2 text-xs font-bold ${banner.tone === 'err' ? 'bg-[#FEECEB] text-[#B91C1C]' : 'bg-[#E9F5EE] text-[#1D5C3B]'}`}>
@@ -506,6 +606,7 @@ export const AdminPortal: React.FC<{
                         setAuthToken('admin', r.token);
                         setAuthed(true);
                         setWizardMode(false);
+                        window.dispatchEvent(new Event('yq:license-updated'));
                         flash('首次设置已完成！建议立即前往「备份与恢复」导出主密钥备份并妥善保管。', 'ok');
                       } catch (err) {
                         flash(err instanceof Error ? err.message : '设置失败', 'err');
@@ -604,6 +705,17 @@ export const AdminPortal: React.FC<{
         }}
       />
       <input
+        ref={voucherFileRef}
+        type="file"
+        accept=".json,.yqvoucher"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleImportVoucher(f);
+          e.target.value = '';
+        }}
+      />
+      <input
         ref={packFileRef}
         type="file"
         accept=".json,.yqpack,.yqupd"
@@ -689,12 +801,56 @@ export const AdminPortal: React.FC<{
                   </div>
                 </div>
 
-                {/* 授权详情双列表格（完全对齐线框图 W12 的 9 行字段） */}
+                {/* V2.0 授权状态警示横幅（E405 到期只读 / 到期倒计时 / E408 防篡改锁定 / DEMO-KIT 水印提醒） */}
+                {status.license_eval?.expired && (
+                  <div className="flex items-start gap-3 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-3 text-sm text-[#991B1B]">
+                    <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
+                    <div>
+                      <div className="font-black">E405 · 授权已于 {status.license_eval.expire_at} 到期，当前处于历史档案只读保护态</div>
+                      <div className="mt-0.5 text-xs">
+                        已暂停新开课、学生端入座与任务下发；全校历史班级、成绩与学生学习档案仍可永久查阅和导出。导入续费离线授权文件后 1 秒即可恢复上课。
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {!status.license_eval?.expired && status.license_eval?.expiring_soon && (
+                  <div className="flex items-start gap-3 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-3 text-sm text-[#9A3412]">
+                    <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+                    <div>
+                      <div className="font-black">
+                        授权即将到期提醒：剩余 {status.license_eval.days_until_expiry} 天（到期日 {status.license_eval.expire_at}）
+                      </div>
+                      <div className="mt-0.5 text-xs">请提前联系元企科技续签离线授权文件，避免到期后影响正常开课。</div>
+                    </div>
+                  </div>
+                )}
+                {status.license_eval?.license_type === 'demo' && (
+                  <div className="flex items-start gap-3 rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 text-sm text-[#1E3A8A]">
+                    <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-[#EA5B18]" />
+                    <div>
+                      <div className="font-black">当前为 DEMO-KIT 渠道便携演示盒授权（已启用全端防去除演示水印与学生端 3 秒快切）</div>
+                      <div className="mt-0.5 text-xs">
+                        水印文案：{status.license_eval.watermark_text || '元启具身 · 演示专用'} · 有效期至 {status.license_eval.expire_at ?? '—'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {status.metering?.security_locked && (
+                  <div className="flex items-start gap-3 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-3 text-sm text-[#991B1B]">
+                    <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
+                    <div>
+                      <div className="font-black">E408 · 检测到系统时钟回拨或计次账本状态异常，已锁定研学/430 开课</div>
+                      <div className="mt-0.5 text-xs">{status.metering.security_reason || '请校准服务器时间并联系元企科技技术支持复核。'}</div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 授权详情双列表格（V2.0 商业模式 + 硬件绑定加密授权） */}
                 <div className="overflow-hidden rounded-2xl border border-[#E2E8F0]">
                   <table className="w-full text-left text-sm">
                     <tbody className="divide-y divide-[#EFF3F8]">
                       {[
-                        ['授权编号', lic?.license_id ?? '未导入（请先导入授权文件）'],
+                        ['授权编号', lic?.license_id ?? '未导入（请先导入离线授权文件）'],
                         ['学校与教学场地', `${lic?.school_name ?? status.school_name} · ${lic?.venue_name ?? status.venue_name}`],
                       ].map(([k, v]) => (
                         <tr key={k}>
@@ -722,8 +878,41 @@ export const AdminPortal: React.FC<{
                         </td>
                       </tr>
                       <tr>
-                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">档位与开放模式</td>
-                        <td className="px-5 py-3.5 font-medium text-[#0F172A]">{lic ? `${lic.tier_label} · 引导模式` : '—'}</td>
+                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">商业模式与加密方式</td>
+                        <td className="px-5 py-3.5 font-medium text-[#0F172A]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusPill
+                              tone={
+                                status.license_eval?.expired
+                                  ? 'red'
+                                  : status.license_eval?.license_type === 'demo'
+                                    ? 'orange'
+                                    : status.license_eval?.license_type === 'metered'
+                                      ? 'blue'
+                                      : 'green'
+                              }
+                            >
+                              {tLicenseType(status.license_eval?.license_type ?? 'perpetual')} · {status.license_eval?.sku ?? 'EDU-H1'}
+                            </StatusPill>
+                            <span className="text-xs text-[#475569]">硬件绑定加密授权 · {lic?.tier_label ?? '—'}</span>
+                          </div>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">使用有效期</td>
+                        <td className="px-5 py-3.5 font-medium text-[#0F172A]">
+                          {status.license_eval?.expire_at ? (
+                            <span className={status.license_eval.expired ? 'font-bold text-[#B91C1C]' : ''}>
+                              至 {status.license_eval.expire_at}（
+                              {status.license_eval.expired
+                                ? '已到期 · 仅保留历史档案只读导出'
+                                : `剩余 ${status.license_eval.days_until_expiry ?? 0} 天`}
+                              ）
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-[#1D5C3B]">永久有效（不限授课时长）</span>
+                          )}
+                        </td>
                       </tr>
                       <tr>
                         <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">学生席位</td>
@@ -731,7 +920,7 @@ export const AdminPortal: React.FC<{
                           {lic ? (
                             <div className="flex items-center gap-3">
                               <span className="font-semibold text-[#0F172A]">
-                                {lic.student_seats} 个（当前在线 {status.online_seats}）
+                                {lic.student_seats} 席（当前在线 {status.online_seats}）
                               </span>
                               <div className="h-2 w-28 overflow-hidden rounded-full bg-[#EFF3F8]">
                                 <div
@@ -763,10 +952,14 @@ export const AdminPortal: React.FC<{
                       </tr>
                       {[
                         [
-                          '年度服务期限',
+                          '年度维保与更新期',
                           lic
                             ? `${lic.service_start_date} 至 ${lic.service_end_date}${status.service_expired ? '（已到期：现有课程照常使用，拒绝新更新包）' : '（有效期内）'}`
                             : '—',
+                        ],
+                        [
+                          '区域与默认语言',
+                          `${status.license_eval?.country_code ?? 'CN'} · ${status.license_eval?.locale === 'en-US' ? 'English (en-US)' : '简体中文 (zh-CN)'}`,
                         ],
                         [
                           '已开通课程包',
@@ -774,7 +967,7 @@ export const AdminPortal: React.FC<{
                             ? lic.packs.map((p) => `${p.name ?? p.pack_id} ${p.version}`).join('、')
                             : '无',
                         ],
-                        ['课程库与软件版本', `${status.curriculum_version_label} · 软件 v${status.server_version}（运行环境 ${status.runtime_version}）`],
+                        ['课程库与平台版本', `${status.curriculum_version_label} · 平台 v${status.server_version}（引擎 v${status.runtime_version}）`],
                       ].map(([k, v]) => (
                         <tr key={k}>
                           <td className="w-44 bg-[#F8FAFC] px-5 py-3.5 font-bold text-[#334155]">{k}</td>
@@ -796,56 +989,162 @@ export const AdminPortal: React.FC<{
                   </button>
                   <button
                     type="button"
+                    onClick={() => voucherFileRef.current?.click()}
+                    className="yq-btn-secondary inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold cursor-pointer"
+                  >
+                    <Coins className="h-4 w-4 text-[#EA5B18]" />
+                    导入离线点卡充值包
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => packFileRef.current?.click()}
-                    className="yq-btn-secondary inline-flex items-center gap-2 rounded-xl px-6 py-3 text-sm font-bold cursor-pointer"
+                    className="yq-btn-secondary inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold cursor-pointer"
                   >
                     <Package className="h-4 w-4" />
                     导入课程包或更新包
                   </button>
                 </div>
 
-                {/* 离线授权与升级体验包：仅演示模式展示，正式商业版彻底隐藏 */}
-                {status.runtime_mode === 'demo' && status.sample_packages.length > 0 && (
-                <details className="yq-panel p-4">
-                  <summary className="cursor-pointer select-none text-sm font-bold text-[#334155] hover:text-[#0E3386]">
-                    离线授权与升级体验包（测试环境快捷体验）
-                  </summary>
-                  <p className="mt-1.5 text-xs text-[#475569]">
-                    点击下方任意体验包，即可快速体验席位扩容、课程包解锁、版本升级与异常安全拦截效果，或下载离线文件自行导入：
-                  </p>
-                  <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                    {[
-                      { file: 'license_full_expansion_40seats.yqlic.json', label: '40席位 + 全课程包扩展授权', kind: 'lic', tag: '扩容解锁', tone: 'green' as const },
-                      { file: 'license_base_20seats.yqlic.json', label: '20席位基础课程库授权', kind: 'lic', tag: '恢复默认', tone: 'blue' as const },
-                      { file: 'license_tampered_E401.yqlic.json', label: '损坏或篡改授权文件', kind: 'lic', tag: '安全拦截', tone: 'red' as const },
-                      { file: 'license_wrong_serial_E401.yqlic.json', label: '非本机授权文件', kind: 'lic', tag: '安全拦截', tone: 'red' as const },
-                      { file: 'update_2027_spring_1.0.4.yqupd.json', label: 'v1.0.4 常规维护更新包', kind: 'pack', tag: '平滑升级', tone: 'green' as const },
-                      { file: 'update_expired_service_E403.yqupd.json', label: '超出服务期更新包', kind: 'pack', tag: '期限提示', tone: 'orange' as const },
-                      { file: 'update_rollback_sim_E404.yqupd.json', label: '升级异常自动回滚体验', kind: 'pack', tag: '自动回滚', tone: 'orange' as const },
-                      { file: 'pack_incompatible_E302.yqpack.json', label: '高版本不兼容课程包', kind: 'pack', tag: '版本保护', tone: 'orange' as const },
-                    ].map((it) => (
-                      <div key={it.file} className="flex items-center justify-between gap-2 yq-panel px-3 py-2 text-xs transition hover:border-[#0E3386]">
-                        <button
-                          type="button"
-                          onClick={() => void (it.kind === 'lic' ? handleImportLicense(it.file) : handleImportPackOrUpdate(it.file))}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left font-bold text-[#0F172A] hover:text-[#0E3386] cursor-pointer"
-                        >
-                          <StatusPill tone={it.tone} className="shrink-0 text-[10px] px-1.5 py-0">
-                            {it.tag}
-                          </StatusPill>
-                          <span className="truncate">{it.label}</span>
-                        </button>
+                {/* PRD V2.0 3.2：离线点卡充值与计次核销台账（EDU-Y1 模式或已有充值记录时展开） */}
+                {(status.license_eval?.meter_enabled || (status.metering?.total_recharged ?? 0) > 0) && status.metering && (
+                  <div className="yq-panel space-y-4 p-5" data-testid="admin-metering-panel">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="flex items-center gap-2 text-base font-black text-[#0F172A]">
+                          <Coins className="h-4 w-4 text-[#EA5B18]" />
+                          离线点卡充值与研学 / 430 计次账本
+                        </h2>
+                        <p className="mt-0.5 text-xs text-[#475569]">
+                          支持一次性防重放离线点卡核销（500 / 1,000 / 3,000 点），支持 10 分钟退点宽限与哈希防篡改校验。
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
                         <a
-                          href={buildDownloadUrl(`/api/v1/admin/samples/${it.file}`, 'admin')}
-                          className="yq-btn-tertiary yq-btn-sm shrink-0 text-[#475569] hover:text-[#0E3386]"
-                          title="下载离线体验文件"
+                          href={buildDownloadUrl('/api/v1/exports/metering-statement?format=csv', 'admin')}
+                          className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1"
                         >
                           <Download className="h-3.5 w-3.5" />
+                          导出对账 CSV
+                        </a>
+                        <a
+                          href={buildDownloadUrl('/api/v1/exports/metering-statement?format=html', 'admin')}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          打印对账单 (PDF)
                         </a>
                       </div>
-                    ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                        <div className="text-[11px] font-semibold text-[#64748B]">当前可用点数</div>
+                        <div className={`mt-1 font-mono text-2xl font-black ${status.metering.balance <= 0 ? 'text-[#B91C1C]' : 'text-[#EA5B18]'}`}>
+                          {status.metering.balance}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                        <div className="text-[11px] font-semibold text-[#64748B]">累计充值点数</div>
+                        <div className="mt-1 font-mono text-2xl font-black text-[#1D5C3B]">{status.metering.total_recharged}</div>
+                      </div>
+                      <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                        <div className="text-[11px] font-semibold text-[#64748B]">累计核销点数</div>
+                        <div className="mt-1 font-mono text-2xl font-black text-[#0F172A]">{status.metering.total_consumed}</div>
+                      </div>
+                      <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                        <div className="text-[11px] font-semibold text-[#64748B]">账本防篡改校验</div>
+                        <div className="mt-1.5">
+                          <StatusPill tone={status.metering.security_locked ? 'red' : 'green'}>
+                            {status.metering.security_locked ? 'E408 异常锁定' : '完整性正常'}
+                          </StatusPill>
+                        </div>
+                      </div>
+                    </div>
+
+                    {status.metering.vouchers.length > 0 && (
+                      <div className="overflow-hidden rounded-xl border border-[#E2E8F0]">
+                        <div className="bg-[#EFF3F8] px-3 py-1.5 text-xs font-bold text-[#334155]">
+                          已核销离线点卡记录（防重复导入）
+                        </div>
+                        <div className="divide-y divide-[#EFF3F8] text-xs">
+                          {status.metering.vouchers.slice(0, 6).map((v) => (
+                            <div key={v.voucher_id} className="flex items-center justify-between px-3 py-2">
+                              <span className="font-mono font-bold text-[#0F172A]">
+                                {v.voucher_id} · <span className="text-[#1D5C3B]">+{v.points} 点</span>
+                              </span>
+                              <span className="text-[#64748B]">
+                                {v.tier_label ?? '离线点卡'} · {v.imported_at.replace('T', ' ').slice(0, 16)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </details>
+                )}
+
+                {/* 离线授权与升级体验包：仅演示模式展示，正式商业版彻底隐藏 */}
+                {status.runtime_mode === 'demo' && status.sample_packages.length > 0 && (
+                  <details className="yq-panel p-4">
+                    <summary className="cursor-pointer select-none text-sm font-bold text-[#334155] hover:text-[#0E3386]">
+                      V2.0 商业模式与安全拦截体验包（测试环境快捷体验）
+                    </summary>
+                    <p className="mt-1.5 text-xs text-[#475569]">
+                      一键切换 4 种商业授权模式、导入离线点卡或触发防篡改/防重放/到期只读拦截效果（正式商业版自动隐藏）：
+                    </p>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      {[
+                        { prefix: 'license_edu_h1_45seats', label: 'EDU-H1 45 席永久买断版（恢复标准）', kind: 'lic', tag: '永久买断', tone: 'blue' as const },
+                        { prefix: 'license_full_expansion_90seats', label: 'EDU-H1 90 席 + 全课程包扩容', kind: 'lic', tag: '扩容解锁', tone: 'green' as const },
+                        { prefix: 'license_edu_s1_subscription_active', label: 'EDU-S1 轻量年租版（剩 20 天提醒）', kind: 'lic', tag: '0押金年租', tone: 'orange' as const },
+                        { prefix: 'license_edu_s1_subscription_expired', label: 'EDU-S1 到期只读锁定态（E405）', kind: 'lic', tag: '到期只读', tone: 'red' as const },
+                        { prefix: 'license_edu_y1_metered_45seats', label: 'EDU-Y1 研学/430 计次版（45 席）', kind: 'lic', tag: '计次模式', tone: 'blue' as const },
+                        { prefix: 'license_demo_kit_90d', label: 'DEMO-KIT 90 天便携演示盒（含水印）', kind: 'lic', tag: '演示水印', tone: 'orange' as const },
+                        { prefix: 'voucher_500pts', label: '500 点离线充值卡（防重放 E407）', kind: 'voucher', tag: '点卡充值', tone: 'green' as const },
+                        { prefix: 'voucher_1000pts', label: '1,000 点标准离线充值卡', kind: 'voucher', tag: '点卡充值', tone: 'green' as const },
+                        { prefix: 'license_tampered_E401', label: '损坏或篡改离线授权文件', kind: 'lic', tag: '安全拦截', tone: 'red' as const },
+                        { prefix: 'license_wrong_serial_E401', label: '非本机序列号离线授权文件', kind: 'lic', tag: '安全拦截', tone: 'red' as const },
+                        { prefix: 'update_2027_spring', label: '常规维护离线更新包', kind: 'pack', tag: '平滑升级', tone: 'green' as const },
+                        { prefix: 'update_expired_service_E403', label: '超出维保期更新包（E403）', kind: 'pack', tag: '期限提示', tone: 'orange' as const },
+                        { prefix: 'update_rollback_sim_E404', label: '升级异常自动回滚（E404）', kind: 'pack', tag: '自动回滚', tone: 'orange' as const },
+                        { prefix: 'pack_incompatible_E302', label: '高版本不兼容课程包（E302）', kind: 'pack', tag: '版本保护', tone: 'orange' as const },
+                      ]
+                        .map((item) => ({
+                          ...item,
+                          file: status.sample_packages.find((fn) => fn.startsWith(item.prefix)),
+                        }))
+                        .filter((item): item is typeof item & { file: string } => Boolean(item.file))
+                        .map((it) => (
+                          <div key={it.file} className="flex items-center justify-between gap-2 yq-panel px-3 py-2 text-xs transition hover:border-[#0E3386]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void (it.kind === 'lic'
+                                  ? handleImportLicense(it.file)
+                                  : it.kind === 'voucher'
+                                    ? handleImportVoucher(it.file)
+                                    : handleImportPackOrUpdate(it.file))
+                              }
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left font-bold text-[#0F172A] hover:text-[#0E3386] cursor-pointer"
+                            >
+                              <StatusPill tone={it.tone} className="shrink-0 text-[10px] px-1.5 py-0">
+                                {it.tag}
+                              </StatusPill>
+                              <span className="truncate">{it.label}</span>
+                            </button>
+                            <a
+                              href={buildDownloadUrl(`/api/v1/admin/samples/${it.file}`, 'admin')}
+                              className="yq-btn-tertiary yq-btn-sm shrink-0 text-[#475569] hover:text-[#0E3386]"
+                              title="下载离线体验文件"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          </div>
+                        ))}
+                    </div>
+                  </details>
                 )}
               </div>
 
@@ -1032,76 +1331,192 @@ export const AdminPortal: React.FC<{
             </div>
           )}
 
-          {/* ================= 机位登记与客户端版本管理（SV-04 / SV-14） ================= */}
+          {/* ================= 纯浏览器零安装 45 席机位与认座管理（PRD V2.0 2.1） ================= */}
           {tab === 'seats' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl font-black">机房机位登记</h1>
-                  <p className="text-sm text-[#475569]">装有还原卡的学生电脑重启后，仍能自动识别原座位号，无需重新绑定。</p>
+                  <h1 className="text-2xl font-black">纯浏览器零安装机位与认座管理</h1>
+                  <p className="text-sm text-[#475569]">
+                    采用三层零 MAC 识别机制（固定内网 IP 优先 → 机房浏览器认座模式 → 4 位课堂码 + 45 格选座兜底），还原卡重启不丢座、全校零客户端维护。
+                  </p>
                 </div>
                 <a
                   href={buildDownloadUrl('/api/v1/admin/seats/export', 'admin')}
                   className="yq-btn-secondary inline-flex items-center gap-1.5"
                 >
                   <Download className="h-4 w-4" />
-                  导出 CSV
+                  导出机位 CSV
                 </a>
               </div>
 
-              {/* 机房批量安装命令条 */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5 text-xs">
-                <div>
-                  <span className="font-bold text-[#0F172A]">机房批量安装命令（将资源缓存置于还原区外，重启免重下）：</span>
-                  <code className="ml-1 rounded bg-[#EFF3F8] px-2 py-0.5 font-mono">
-                    YQ-Arena-OS-Edu-Setup-{status?.client_version ?? '1.0.3'}-x64.exe /S /CACHE_DIR=D:\YQArenaCache
-                  </code>
+              {/* 纯浏览器零安装直连地址横幅（替代旧版 EXE 静默安装命令） */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <Globe className="h-5 w-5 shrink-0 text-[#0E3386]" />
+                  <div>
+                    <div className="font-black text-[#0F172A]">
+                      零客户端免安装直连入口（兼容 Windows / 统信 UOS / 麒麟 Kylin / 云桌面 / 希沃大屏）
+                    </div>
+                    <div className="mt-0.5 text-[#334155]">
+                      学生机打开任意 Chrome / Edge / 奇安信浏览器访问：
+                      <code className="ml-1 rounded bg-white px-2 py-0.5 font-mono font-bold text-[#0E3386]">
+                        {status?.network_address || window.location.origin}
+                      </code>
+                      <span className="ml-2 text-[#475569]">（当前自动热更新版本 v{status?.client_version ?? APP_VERSION}）</span>
+                    </div>
+                  </div>
                 </div>
                 <button
                   type="button"
                   onClick={async () => {
-                    const cmd = `YQ-Arena-OS-Edu-Setup-${status?.client_version ?? '1.0.3'}-x64.exe /S /CACHE_DIR=D:\\YQArenaCache`;
-                    let copied = false;
+                    const url = status?.network_address || window.location.origin;
                     try {
-                      if (navigator.clipboard?.writeText) {
-                        await navigator.clipboard.writeText(cmd);
-                        copied = true;
-                      }
+                      await navigator.clipboard?.writeText(url);
+                      flash(`已复制教室访问地址：${url}`, 'ok');
                     } catch {
-                      copied = false;
+                      flash(`请手动复制地址：${url}`, 'warn');
                     }
-                    if (!copied) {
-                      try {
-                        const ta = document.createElement('textarea');
-                        ta.value = cmd;
-                        ta.style.position = 'fixed';
-                        ta.style.opacity = '0';
-                        document.body.appendChild(ta);
-                        ta.select();
-                        copied = document.execCommand('copy');
-                        document.body.removeChild(ta);
-                      } catch {
-                        copied = false;
-                      }
-                    }
-                    flash(copied ? '已复制静默安装命令' : '当前浏览器限制自动复制，请手动选中命令复制', copied ? 'ok' : 'warn');
                   }}
-                  className="inline-flex items-center gap-1 font-bold text-[#0E3386] cursor-pointer"
+                  className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Copy className="h-3.5 w-3.5" />
-                  复制
+                  复制网址
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-2 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <input value={editSeatNo} onChange={(e) => setEditSeatNo(e.target.value)} placeholder="座位号 (1-40)" className="w-32 yq-panel px-3 py-1.5 text-sm" />
-                <input value={editSeatMac} onChange={(e) => setEditSeatMac(e.target.value)} placeholder="MAC 地址 (如 00:1A:2B:07:01:15)" className="w-64 yq-panel px-3 py-1.5 font-mono text-sm" />
+              {/* 机房认座模式开关 + 一键按固定 IP 段批量生成 */}
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div className="yq-panel flex flex-col justify-between gap-3 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 text-sm font-black text-[#0F172A]">
+                        <Wifi className="h-4 w-4 text-[#EA5B18]" />
+                        第二层：机房浏览器认座模式（DHCP / 笔记本教室推荐）
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-[#475569]">
+                        开启后，首次在每台学生机浏览器中点选对应 1–{status?.seat_capacity ?? 45} 号座即可写入持久认座凭证，关闭后即锁定防止误改。
+                      </p>
+                    </div>
+                    <StatusPill tone={labClaimMode ? 'orange' : 'neutral'}>
+                      {labClaimMode ? '已开启认座' : '已关闭'}
+                    </StatusPill>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="admin-toggle-lab-claim"
+                    onClick={async () => {
+                      try {
+                        const next = !labClaimMode;
+                        await apiRequest('/api/v1/admin/lab-claim-mode', {
+                          method: 'POST',
+                          role: 'admin',
+                          body: { enabled: next },
+                        });
+                        setLabClaimMode(next);
+                        await refreshAll();
+                        flash(next ? '已开启机房浏览器认座模式，学生端现可一键认领本机座位号' : '已关闭机房认座模式，现有浏览器认座凭证保持有效');
+                      } catch (err) {
+                        if (!handleAuthExpired(err)) {
+                          flash(err instanceof Error ? err.message : '切换失败', 'err');
+                        }
+                      }
+                    }}
+                    className={labClaimMode ? 'yq-btn-primary w-full py-2 text-xs font-bold cursor-pointer' : 'yq-btn-secondary w-full py-2 text-xs font-bold cursor-pointer'}
+                  >
+                    {labClaimMode ? '关闭机房认座模式（锁定现有绑定）' : '开启机房认座模式'}
+                  </button>
+                </div>
+
+                <div className="yq-panel flex flex-col justify-between gap-3 p-4">
+                  <div>
+                    <div className="text-sm font-black text-[#0F172A]">
+                      第一层：一键按固定内网 IP 段批量生成机位（还原卡机房推荐）
+                    </div>
+                    <p className="mt-1 text-xs text-[#475569]">
+                      无需采集 MAC，直接按机房静态 IP 规律批量映射 1–{status?.seat_capacity ?? 45} 号机位：
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={batchIpPrefix}
+                      onChange={(e) => setBatchIpPrefix(e.target.value)}
+                      placeholder="网段如 192.168.10."
+                      className="w-36 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-xs"
+                    />
+                    <input
+                      value={batchIpStart}
+                      onChange={(e) => setBatchIpStart(e.target.value)}
+                      placeholder="起始主机号 101"
+                      className="w-20 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-xs"
+                    />
+                    <input
+                      value={batchIpCount}
+                      onChange={(e) => setBatchIpCount(e.target.value)}
+                      placeholder="数量 45"
+                      className="w-20 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      data-testid="admin-batch-ip-btn"
+                      onClick={async () => {
+                        try {
+                          const r = await apiRequest<{ count: number; range: string }>('/api/v1/admin/seats/batch-ip', {
+                            method: 'POST',
+                            role: 'admin',
+                            body: {
+                              ip_prefix: batchIpPrefix.trim(),
+                              start_host: Number(batchIpStart),
+                              count: Number(batchIpCount),
+                            },
+                          });
+                          await refreshAll();
+                          flash(`已一键生成 1–${r.count} 号固定 IP 机位（${r.range}）！`);
+                        } catch (err) {
+                          if (!handleAuthExpired(err)) {
+                            flash(err instanceof Error ? err.message : '批量生成失败', 'err');
+                          }
+                        }
+                      }}
+                      className="yq-btn-primary yq-btn-sm cursor-pointer"
+                    >
+                      一键批量生成
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 单机位精确编辑 */}
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <input
+                  value={editSeatNo}
+                  onChange={(e) => setEditSeatNo(e.target.value)}
+                  placeholder={`座位号 (1-${MAX_STUDENT_SEATS})`}
+                  className="w-28 yq-panel px-3 py-1.5 text-sm"
+                />
+                <input
+                  value={editSeatIp}
+                  onChange={(e) => setEditSeatIp(e.target.value)}
+                  placeholder="固定内网 IP (如 192.168.10.101)"
+                  className="w-52 yq-panel px-3 py-1.5 font-mono text-sm"
+                />
+                <input
+                  value={editSeatMac}
+                  onChange={(e) => setEditSeatMac(e.target.value)}
+                  placeholder="可选 MAC (仅桌面端兼容)"
+                  className="w-52 yq-panel px-3 py-1.5 font-mono text-sm"
+                />
                 <button
                   type="button"
                   onClick={async () => {
                     const parsedSeat = Number(editSeatNo.trim());
-                    if (!editSeatNo.trim() || !Number.isInteger(parsedSeat) || parsedSeat < 1 || parsedSeat > 40) {
-                      flash('请输入有效的座位号（1–40 的整数）', 'err');
+                    if (!editSeatNo.trim() || !Number.isInteger(parsedSeat) || parsedSeat < 1 || parsedSeat > MAX_STUDENT_SEATS) {
+                      flash(`请输入有效的座位号（1–${MAX_STUDENT_SEATS} 的整数）`, 'err');
+                      return;
+                    }
+                    const ipClean = editSeatIp.trim();
+                    if (ipClean && !/^(\d{1,3}\.){3}\d{1,3}$/.test(ipClean)) {
+                      flash('内网 IPv4 地址格式应如 192.168.10.101', 'err');
                       return;
                     }
                     const macClean = editSeatMac.trim().toUpperCase();
@@ -1113,19 +1528,23 @@ export const AdminPortal: React.FC<{
                       await apiRequest('/api/v1/admin/seats', {
                         method: 'PUT',
                         role: 'admin',
-                        body: { seat_no: parsedSeat, mac_address: macClean || null },
+                        body: {
+                          seat_no: parsedSeat,
+                          ip_address: ipClean || null,
+                          mac_address: macClean || null,
+                        },
                       });
                       await refreshAll();
-                      flash(`已登记 ${parsedSeat} 号机位`);
+                      flash(`已更新 ${parsedSeat} 号机位登记`);
                     } catch (err) {
                       if (!handleAuthExpired(err)) {
                         flash(err instanceof Error ? err.message : '登记失败', 'err');
                       }
                     }
                   }}
-                  className="yq-btn-primary"
+                  className="yq-btn-primary cursor-pointer"
                 >
-                  登记 / 更新机位
+                  登记 / 更新单机位
                 </button>
               </div>
 
@@ -1134,31 +1553,30 @@ export const AdminPortal: React.FC<{
                   <thead className="bg-[#EFF3F8]">
                     <tr>
                       <th className="px-4 py-2.5">座位号</th>
-                      <th className="px-4 py-2.5">电脑网卡编号 (MAC)</th>
-                      <th className="px-4 py-2.5">资源缓存</th>
-                      <th className="px-4 py-2.5">客户端版本</th>
+                      <th className="px-4 py-2.5">固定内网 IP</th>
+                      <th className="px-4 py-2.5">认座方式</th>
+                      <th className="px-4 py-2.5">浏览器 / MAC 绑定</th>
+                      <th className="px-4 py-2.5">前端热更新版本</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFF3F8]">
                     {seats.map((s) => (
-                      <tr key={s.seat_no} className={s.version_mismatch ? 'bg-[#FFF3EC]/60' : ''}>
+                      <tr key={s.seat_no}>
                         <td className="px-4 py-2.5 font-mono font-bold">{String(s.seat_no).padStart(2, '0')} 号</td>
-                        <td className="px-4 py-2.5 font-mono text-xs">{s.mac_address ?? '未登记'}</td>
+                        <td className="px-4 py-2.5 font-mono text-xs text-[#0F172A]">{s.ip_address ?? '未分配'}</td>
                         <td className="px-4 py-2.5">
-                          <StatusPill tone={s.cache_synced ? 'green' : 'orange'}>
-                            {s.cache_synced ? '已分发就绪' : '待补齐'}
+                          <StatusPill tone={s.binding_source === 'ip' ? 'blue' : s.binding_source === 'browser' ? 'green' : 'neutral'}>
+                            {s.binding_source === 'ip' ? '固定 IP' : s.binding_source === 'browser' ? '浏览器认座' : '可选 MAC'}
                           </StatusPill>
                         </td>
+                        <td className="px-4 py-2.5 font-mono text-xs text-[#475569]">
+                          {s.device_token ? '已绑定浏览器凭证' : s.mac_address ? s.mac_address : '—'}
+                        </td>
                         <td className="px-4 py-2.5">
-                          {s.version_mismatch ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-[#9A3412]">
-                              <AlertTriangle className="h-3.5 w-3.5" />
-                              v{s.client_version}（版本偏旧，请更新该机位软件）
-                            </span>
-                          ) : s.client_version ? (
-                            <span className="font-mono text-xs text-[#1D5C3B]">v{s.client_version} ✓</span>
+                          {s.client_version ? (
+                            <span className="font-mono text-xs text-[#1D5C3B]">v{s.client_version} ✓ 自动热更新</span>
                           ) : (
-                            <span className="text-xs text-[#616E7C]">未上报</span>
+                            <span className="text-xs text-[#616E7C]">待访问自动同步</span>
                           )}
                         </td>
                       </tr>

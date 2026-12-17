@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BLOCK_CATALOG,
   BLOCK_CATEGORIES,
+  DEFAULT_STUDENT_SEATS,
   getRobotSpec,
   LEVEL_LABELS,
   maxOpenParamsForLevel,
+  tBillingMode,
   tGrade,
+  tLicenseType,
   tOutcome,
   tWorkStatus,
   type BlockCategory,
@@ -13,6 +16,7 @@ import {
   type DifficultyLevel,
   type HelpRecord,
   type LessonPlanUnitConfig,
+  type MeterBillingMode,
   type RubricGrade,
   type RunRecord,
   type SeatDashboardItem,
@@ -96,6 +100,7 @@ interface ClassItem {
   semester: string;
   archived: boolean;
   is_batch: boolean;
+  billing_mode?: MeterBillingMode | null;
   student_count: number;
 }
 
@@ -121,6 +126,9 @@ interface CatalogUnit {
   duration_min: number;
   domain: string;
   summary: string;
+  curriculum_standards?: string[];
+  gd_2plus1_grade?: string;
+  competition_tags?: string[];
   objectives?: string[];
   safety?: string;
   whitelist?: string[];
@@ -244,12 +252,40 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   const [classSubTab, setClassSubTab] = useState<'seating' | 'roster'>('seating');
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [seatMap, setSeatMap] = useState<Record<number, string[]>>({});
-  const [seatCap, setSeatCap] = useState(20);
+  const [seatCap, setSeatCap] = useState(DEFAULT_STUDENT_SEATS);
   const [displayMode, setDisplayMode] = useState<'name' | 'student_no'>('name');
   const [draggingStudentNo, setDraggingStudentNo] = useState<string | null>(null);
   const [dragOverSeat, setDragOverSeat] = useState<number | null>(null);
   const [onlyUnlocked, setOnlyUnlocked] = useState(false);
   const [seatFilter, setSeatFilter] = useState<'all' | 'away' | 'help' | 'completed' | 'submitted' | 'editing' | 'not_started'>('all');
+  const [compact45View, setCompact45View] = useState(true);
+  const [labClaimMode, setLabClaimMode] = useState(false);
+  const [semesterTemplates, setSemesterTemplates] = useState<
+    Array<{
+      template_id: string;
+      title: string;
+      grade_band: string;
+      total_lessons: number;
+      policy_alignment: string;
+      description: string;
+      lessons: Array<{ lesson_no: number; title: string; unit_id: string; focus_point: string; enable_python_view: boolean }>;
+    }>
+  >([]);
+  const [showSemesterModal, setShowSemesterModal] = useState(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('grade_3_4');
+  const [importingSemester, setImportingSemester] = useState(false);
+  const [batchBillingMode, setBatchBillingMode] = useState<MeterBillingMode>('study_tour');
+  const [meterStatus, setMeterStatus] = useState<{
+    meter_enabled: boolean;
+    balance: number;
+    total_recharged: number;
+    total_consumed: number;
+    security_locked: boolean;
+    security_reason: string | null;
+    ledger: Array<Record<string, unknown>>;
+    afterschool_summary: Array<{ class_id: string; class_name: string; student_no: string; total_lessons: number; uncredited_lessons: number; credited_lessons: number }>;
+  } | null>(null);
+  const [club430StudentInput, setClub430StudentInput] = useState('');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -492,8 +528,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
     void loadCatalog().catch((e) => { handleTeacherAuthErr(e); });
     void loadActiveSession().catch((e) => { handleTeacherAuthErr(e); });
     void apiRequest<Record<string, unknown>>('/api/v1/license/status', { role: 'teacher' })
-      .then(setLicStatus)
+      .then((st) => {
+        setLicStatus(st);
+        setLabClaimMode(Boolean(st.lab_seat_claim_mode));
+        if (typeof st.seat_capacity === 'number') setSeatCap(st.seat_capacity);
+      })
       .catch((e) => { handleTeacherAuthErr(e); });
+    void apiRequest<{ templates: typeof semesterTemplates }>('/api/v1/curriculum/semester-templates', { role: 'teacher' })
+      .then((r) => setSemesterTemplates(r.templates))
+      .catch(() => {});
+    void apiRequest<NonNullable<typeof meterStatus>>('/api/v1/metering/status', { role: 'teacher' })
+      .then((m) => setMeterStatus(m))
+      .catch(() => {});
 
     const ws = openClassroomWebSocket({
       role: 'teacher',
@@ -821,12 +867,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   };
 
   const navItems: Array<{ id: TeacherTab; label: string; Icon: React.ElementType; badge?: number }> = [
-    { id: 'classes', label: '班级', Icon: Users },
+    { id: 'classes', label: '班级与排座', Icon: Users },
     { id: 'library', label: '课程库', Icon: Library },
-    { id: 'prep', label: '备课', Icon: ClipboardList },
-    { id: 'classroom', label: '课堂', Icon: MonitorPlay, badge: helpQueue.length || undefined },
-    { id: 'portfolio', label: '档案', Icon: FileText },
-    { id: 'batch', label: '研学批次', Icon: Compass },
+    { id: 'prep', label: '备课与课标', Icon: ClipboardList },
+    { id: 'classroom', label: '课堂总控', Icon: MonitorPlay, badge: helpQueue.length || undefined },
+    { id: 'portfolio', label: '学习档案', Icon: FileText },
+    { id: 'batch', label: '研学/430计次', Icon: Compass },
     { id: 'settings', label: '设置', Icon: Settings },
   ];
 
@@ -895,6 +941,33 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
         {/* 主内容区 */}
         <main className="flex-1 min-w-0 overflow-y-auto px-5 py-5 lg:px-8 lg:py-7 [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[1680px]">
+          {(() => {
+            const ev = licStatus?.license_eval as
+              | { expired?: boolean; expiring_soon?: boolean; days_until_expiry?: number | null; expire_at?: string | null; license_type?: string }
+              | undefined;
+            if (!ev) return null;
+            if (ev.expired) {
+              return (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-3 text-xs font-bold text-[#B91C1C]">
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    当前{ev.license_type === 'demo' ? '演示盒' : '年租'}授权已于 {ev.expire_at} 到期：新开课与下发任务已锁定，但历史作品与学习档案永久保留只读查看与导出权限。请联系管理员导入续期离线授权文件（1 秒恢复）。
+                  </span>
+                </div>
+              );
+            }
+            if (ev.expiring_soon) {
+              return (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-2.5 text-xs font-bold text-[#9A3412]">
+                  <span className="flex items-center gap-2">
+                    <Clock className="h-4 w-4 shrink-0 text-[#EA5B18]" />
+                    授权续期提醒：当前授权将于 {ev.expire_at} 到期（剩余约 {ev.days_until_expiry} 天），请提前联系渠道或元企科技换取续期离线授权文件。
+                  </span>
+                </div>
+              );
+            }
+            return null;
+          })()}
           {/* ================= W07 班级、花名册与座次表 ================= */}
           {tab === 'classes' && (
             <div className="space-y-4">
@@ -1491,6 +1564,24 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         <dt className="font-bold text-[#475569]">所属课程包</dt>
                         <dd>{selectedCatalogUnit.pack_name}</dd>
                       </div>
+                      {selectedCatalogUnit.gd_2plus1_grade && (
+                        <div className="rounded-xl border border-[#C5D6F5] bg-[#EAEFFA]/60 p-2.5 text-xs">
+                          <div className="font-bold text-[#0E3386]">新课标 & 广东“2+1”方案对标</div>
+                          <div className="mt-1 font-semibold text-[#0F172A]">{selectedCatalogUnit.gd_2plus1_grade}</div>
+                          {selectedCatalogUnit.curriculum_standards?.slice(0, 2).map((s, i) => (
+                            <div key={i} className="mt-0.5 text-[#475569]">· {s}</div>
+                          ))}
+                        </div>
+                      )}
+                      {selectedCatalogUnit.competition_tags && selectedCatalogUnit.competition_tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {selectedCatalogUnit.competition_tags.map((tag, i) => (
+                            <span key={i} className="rounded-full bg-[#FFF3EC] px-2.5 py-0.5 text-[11px] font-bold text-[#9A3412] ring-1 ring-[#F4C4AC]">
+                              🏆 {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </dl>
 
                     {selectedCatalogUnit.authorized ? (
@@ -1561,15 +1652,34 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             <div className="space-y-5">
               {/* 顶部横条：课堂计划与本节单元（替代原左栏，消除左侧空白） */}
               <div className="rounded-2xl border border-[#E2E8F0] bg-[#EFF3F8]/65 p-4">
-                <div className="mb-3 flex items-center justify-between">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-extrabold text-[#0F172A]">备课 · {currentClass?.name}</span>
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-mono text-[#0E3386] border border-[#E2E8F0]"
-                    title="本次进入备课页的计时（用于统计平均备课时长指标）"
-                  >
-                    <Clock className="h-3 w-3" />
-                    备课 {Math.floor(prepElapsedS / 60)}:{String(prepElapsedS % 60).padStart(2, '0')}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowSemesterModal(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E3386] px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#0B286B] cursor-pointer"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      按课标一键导入整学期计划
+                    </button>
+                    <a
+                      href={buildDownloadUrl(`/api/v1/exports/syllabus?template_id=${selectedTemplateId}&class_id=${selectedClassId}`, 'teacher')}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F8FAFC]"
+                    >
+                      <Printer className="h-3.5 w-3.5 text-[#EA5B18]" />
+                      导出校本教学大纲
+                    </a>
+                    <span
+                      className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-mono text-[#0E3386] border border-[#E2E8F0]"
+                      title="本次进入备课页的计时（用于统计平均备课时长指标）"
+                    >
+                      <Clock className="h-3 w-3" />
+                      备课 {Math.floor(prepElapsedS / 60)}:{String(prepElapsedS % 60).padStart(2, '0')}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid gap-3 lg:grid-cols-12">
@@ -1752,7 +1862,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                     level: lv,
                                     allowed_blocks: filteredBlocks,
                                     open_params: pu.open_params.slice(0, mp),
-                                    enable_python_view: lv >= 3 ? pu.enable_python_view : false,
+                                    enable_python_view: lv >= 3 ? true : lv >= 2 ? pu.enable_python_view : false,
                                     weight_ranges:
                                       lv === 4
                                         ? { 完成: { min: 0.3, max: 0.8, default: 0.6 }, 用时: { min: 0.1, max: 0.5, default: 0.2 }, 无碰撞: { min: 0.1, max: 0.5, default: 0.2 } }
@@ -1939,13 +2049,13 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             <input
                               type="checkbox"
                               className="h-4 w-4 accent-[#0E3386]"
-                              disabled={pu.level < 3}
+                              disabled={pu.level < 2}
                               checked={Boolean(pu.enable_python_view)}
                               onChange={(e) => updatePu({ enable_python_view: e.target.checked })}
                             />
                             <div>
-                              <div>开启 Python 代码对照</div>
-                              <div className="text-xs font-normal text-[#475569]">第三档（初中）及以上可用</div>
+                              <div>开启积木 / Python 代码实时对照（P0）</div>
+                              <div className="text-xs font-normal text-[#475569]">五六年级高阶（第 2 档）及初高中（第 3/4 档）可用，拖拽积木 1 秒同步高亮对应 Python 语句</div>
                             </div>
                           </label>
 
@@ -2085,6 +2195,19 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   <div className="yq-btn-group flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      onClick={() => {
+                        const tok = getAuthToken('teacher') || '';
+                        const url = `${window.location.origin}${window.location.pathname}#/showcase${tok ? `?st=${encodeURIComponent(tok)}` : ''}`;
+                        window.open(url, '_blank', 'noopener');
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0C1316] px-3.5 text-sm font-bold text-white shadow-xs ring-1 ring-[#EA5B18]/60 transition hover:bg-[#EA5B18] cursor-pointer"
+                      title="打开 86 寸教室大屏 1 键 45 机同屏展演看板（/#/showcase）"
+                    >
+                      <Presentation className="h-4 w-4 text-[#EA5B18] group-hover:text-white" />
+                      <span>大屏展演模式</span>
+                    </button>
+                    <button
+                      type="button"
                       disabled={activeSession.active_unit_index + 1 >= activeSession.units.length}
                       onClick={() => void sendControl('dispatch_unit')}
                       className="yq-btn-secondary cursor-pointer"
@@ -2183,6 +2306,29 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           >
                             <RefreshCw className="h-4 w-4 text-[#0E3386]" />
                             换课
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={async () => {
+                              setMoreMenuOpen(false);
+                              const next = !labClaimMode;
+                              try {
+                                await apiRequest('/api/v1/admin/lab-claim-mode', {
+                                  method: 'POST',
+                                  role: 'teacher',
+                                  body: { enabled: next },
+                                });
+                                setLabClaimMode(next);
+                                notify(next ? '已开启机房认座模式（学生首次打开浏览器点击座位号即可自动记忆）' : '已关闭机房认座模式');
+                              } catch (err) {
+                                notify(err instanceof Error ? err.message : '切换机房认座模式失败', 'warn');
+                              }
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#0F172A] transition hover:bg-[#EFF3F8] cursor-pointer"
+                          >
+                            <Compass className="h-4 w-4 text-[#0E3386]" />
+                            {labClaimMode ? '关闭机房认座模式' : '开启机房认座模式'}
                           </button>
                           <button
                             type="button"
@@ -2311,6 +2457,14 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             </button>
                           );
                         })}
+                        <button
+                          type="button"
+                          onClick={() => setCompact45View((v) => !v)}
+                          className={`yq-seg yq-btn-sm cursor-pointer ${compact45View ? 'yq-seg-active' : ''}`}
+                          title="一屏无滚动条查看 45 席全班状态与求助红灯"
+                        >
+                          {compact45View ? '紧凑 45 席全览' : '标准卡片视图'}
+                        </button>
                       </div>
                     </div>
                   );
@@ -2344,9 +2498,15 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   </div>
                 )}
 
-                {/* 主体：左 20/40 座位看板 + 右 投屏预览（W10） */}
+                {/* 主体：左 45 席紧凑全览/标准看板 + 右 投屏预览（W10） */}
                 <div className="grid gap-4 lg:grid-cols-12">
-                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5 lg:col-span-8">
+                  <div
+                    className={`grid lg:col-span-8 ${
+                      compact45View
+                        ? 'grid-cols-5 gap-1.5 sm:grid-cols-9'
+                        : 'grid-cols-2 gap-2.5 sm:grid-cols-5'
+                    }`}
+                  >
                     {dashSeats
                       .filter((s) => {
                         if (seatFilter === 'all') return true;
@@ -2362,6 +2522,61 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       const isSel = selectedSeatNo === s.seat_no;
                       const isEmpty = s.display_names.length === 0;
                       const isAway = s.online && !s.focused;
+                      if (compact45View) {
+                        const dotCls = s.help_active
+                          ? 'bg-[#DC2626] animate-pulse'
+                          : isAway
+                            ? 'bg-[#DC2626]'
+                            : s.status === 'submitted' || s.status === 'completed'
+                              ? 'bg-[#16A34A]'
+                              : s.status === 'running'
+                                ? 'bg-[#EA5B18]'
+                                : s.status === 'editing' || s.online
+                                  ? 'bg-[#2563EB]'
+                                  : 'bg-[#CBD5E1]';
+                        return (
+                          <button
+                            key={s.seat_no}
+                            type="button"
+                            onClick={() => setSelectedSeatNo(s.seat_no)}
+                            className={`relative flex flex-col justify-between rounded-xl border p-2 text-left transition cursor-pointer ${
+                              isSel
+                                ? 'border-[#0E3386] bg-[#EAEFFA]/70 ring-2 ring-[#0E3386]/30'
+                                : s.help_active
+                                  ? 'border-[#EA5B18] bg-[#FFF3EC] ring-1 ring-[#EA5B18]/40'
+                                  : isAway
+                                    ? 'border-[#DC2626] bg-[#FEF2F2]'
+                                    : s.status === 'completed' || s.status === 'submitted'
+                                      ? 'border-[#B6DFC7] bg-[#E9F5EE]/75 hover:border-[#1D5C3B]'
+                                      : isEmpty
+                                        ? 'border-dashed border-[#CBD5E1] bg-[#F8FAFC]/70 text-[#94A3B8]'
+                                        : 'border-[#E2E8F0] bg-white hover:border-[#0E3386]/50'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-mono text-xs font-black text-[#0F172A] tabular-nums">
+                                {String(s.seat_no).padStart(2, '0')}
+                              </span>
+                              <div className="flex items-center gap-0.5">
+                                {s.seat_locked && <Lock className="h-3 w-3 text-[#0E3386]" />}
+                                {s.help_active && <Hand className="h-3 w-3 text-[#EA5B18]" />}
+                                <span className={`h-2 w-2 rounded-full ${dotCls}`} />
+                              </div>
+                            </div>
+                            <div className="mt-1 truncate text-[11px] font-bold text-[#334155]">
+                              {isEmpty ? '空座' : s.display_names.join(' ')}
+                            </div>
+                            <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px] text-[#64748B] tabular-nums">
+                              <span className="truncate whitespace-nowrap">{isAway ? '脱离中' : tWorkStatus(s.status)}</span>
+                              {s.best_duration_s !== null && (
+                                <span className="shrink-0 font-mono font-bold text-[#1D5C3B]">
+                                  {Math.round(s.best_duration_s)}s
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      }
                       const pillTone =
                         s.status === 'submitted'
                           ? 'blue'
@@ -2963,126 +3178,259 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             </div>
           )}
 
-          {/* ================= P1 研学批次（TE-19） ================= */}
+          {/* ================= PRD V2.3 TE-19 研学与公办 430 课后双口径计次引擎 ================= */}
           {tab === 'batch' && (
-            <div className="max-w-3xl space-y-5">
-              <div>
-                <h1 className="text-2xl font-black text-[#0F172A]">研学活动批次</h1>
-                <p className="mt-1 text-sm text-[#475569]">
-                  研学中心临时接待时使用：无需导入花名册，开课生成 4 位班级码，学生选座位进入；活动结束导出记录后一键彻底清理。
-                </p>
+            <div className="max-w-5xl space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h1 className="text-2xl font-black text-[#0F172A]">研学与公办 430 课后双口径计次中心</h1>
+                  <p className="mt-1 text-sm text-[#475569]">
+                    支持「研学体验模式（1 点 = 1 人·次，10 分钟内误入退座免扣）」与「公办 430 课后社团模式（1 点 = 1 生·4 课时）」双口径核销、透明对账单与结业证书批量打印。
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href={buildDownloadUrl('/api/v1/exports/metering-statement?format=html', 'teacher')}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 text-xs font-bold"
+                  >
+                    <Printer className="h-4 w-4 text-[#0E3386]" />
+                    打印对账单 PDF
+                  </a>
+                  <a
+                    href={buildDownloadUrl('/api/v1/exports/metering-statement?format=csv', 'teacher')}
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 text-xs font-bold"
+                  >
+                    <Download className="h-4 w-4 text-[#1D5C3B]" />
+                    导出对账单 CSV
+                  </a>
+                </div>
               </div>
-              <div className="flex gap-2 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-                <input
-                  value={batchName}
-                  onChange={(e) => setBatchName(e.target.value)}
-                  placeholder="例如：2027-04-12 拱北小学春季研学团"
-                  className="flex-1 yq-panel px-3.5 py-2 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!batchName.trim()) return;
-                    const r = await apiRequest<{ class_id: string }>('/api/v1/classes', {
-                      method: 'POST',
-                      role: 'teacher',
-                      body: { name: batchName.trim(), grade: '研学批次', is_batch: true },
-                    });
-                    // 自动复制一个默认体验计划
-                    await apiRequest('/api/v1/lesson-plans', {
-                      method: 'POST',
-                      role: 'teacher',
-                      body: {
-                        class_id: r.class_id,
-                        title: '研学体验 · 巡检三个点位',
-                        units: [
-                          {
-                            unit_id: 'BASE-XQ-03',
-                            level: 2,
-                            allowed_blocks: ['start_task', 'goto', 'guard_obstacle_stop', 'photo', 'repeat', 'back_to_start'],
-                            open_params: [
-                              { name: 'safety_distance', label: '安全距离', block: 'guard_obstacle_stop', min: 0.2, max: 1.5, default: 0.5, step: 0.1, unit: 'm' },
-                              { name: 'speed', label: '速度', block: 'goto', min: 0.2, max: 1.0, default: 0.5, step: 0.1, unit: 'm/s' },
+
+              {/* 离线点数池状态卡 */}
+              {meterStatus && (
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div className="yq-panel p-4">
+                    <div className="text-xs font-semibold text-[#64748B]">当前计次模式</div>
+                    <div className="mt-1 text-sm font-black text-[#0F172A]">
+                      {meterStatus.meter_enabled ? 'EDU-Y1 商业计次已启用' : '自由体验（非计次授权）'}
+                    </div>
+                  </div>
+                  <div className="yq-panel p-4">
+                    <div className="text-xs font-semibold text-[#64748B]">剩余可用点数</div>
+                    <div className={`mt-1 text-2xl font-black tabular-nums ${meterStatus.balance <= 10 && meterStatus.meter_enabled ? 'text-[#B91C1C]' : 'text-[#0E3386]'}`}>
+                      {meterStatus.balance} <span className="text-xs font-bold">点</span>
+                    </div>
+                  </div>
+                  <div className="yq-panel p-4">
+                    <div className="text-xs font-semibold text-[#64748B]">累计充值 / 净核销</div>
+                    <div className="mt-1 text-base font-black text-[#0F172A] tabular-nums">
+                      +{meterStatus.total_recharged} / -{meterStatus.total_consumed}
+                    </div>
+                  </div>
+                  <div className="yq-panel p-4">
+                    <div className="text-xs font-semibold text-[#64748B]">账本防回滚校验</div>
+                    <div className={`mt-1 text-sm font-black ${meterStatus.security_locked ? 'text-[#B91C1C]' : 'text-[#1D5C3B]'}`}>
+                      {meterStatus.security_locked ? '安全告警锁定 (E408)' : '校验正常 ✓'}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 新建研学 / 430 课后批次 */}
+              <div className="space-y-3 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                  <span className="text-[#475569]">必选核销口径：</span>
+                  {(['study_tour', 'afterschool_430'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setBatchBillingMode(m)}
+                      className={`rounded-full border px-3.5 py-1.5 transition cursor-pointer ${
+                        batchBillingMode === m
+                          ? 'border-[#0E3386] bg-[#0E3386] text-white'
+                          : 'border-[#CBD5E1] bg-white text-[#334155] hover:border-[#0E3386]'
+                      }`}
+                    >
+                      {tBillingMode(m)}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={batchName}
+                    onChange={(e) => setBatchName(e.target.value)}
+                    placeholder={
+                      batchBillingMode === 'afterschool_430'
+                        ? '例如：2027 春季 430 具身智能社团 A 班'
+                        : '例如：2027-04-12 拱北小学春季研学团'
+                    }
+                    className="flex-1 yq-panel px-3.5 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!batchName.trim()) return;
+                      try {
+                        const r = await apiRequest<{ class_id: string }>('/api/v1/classes', {
+                          method: 'POST',
+                          role: 'teacher',
+                          body: {
+                            name: batchName.trim(),
+                            grade: batchBillingMode === 'afterschool_430' ? '430课后社团' : '研学批次',
+                            is_batch: true,
+                            billing_mode: batchBillingMode,
+                          },
+                        });
+                        await apiRequest('/api/v1/lesson-plans', {
+                          method: 'POST',
+                          role: 'teacher',
+                          body: {
+                            class_id: r.class_id,
+                            title: batchBillingMode === 'afterschool_430' ? '430 社团课 · 巡检三个点位' : '研学体验 · 巡检三个点位',
+                            units: [
+                              {
+                                unit_id: 'BASE-XQ-03',
+                                level: 2,
+                                allowed_blocks: ['start_task', 'goto', 'guard_obstacle_stop', 'photo', 'repeat', 'back_to_start'],
+                                open_params: [
+                                  { name: 'safety_distance', label: '安全距离', block: 'guard_obstacle_stop', min: 0.2, max: 1.5, default: 0.5, step: 0.1, unit: 'm' },
+                                  { name: 'speed', label: '速度', block: 'goto', min: 0.2, max: 1.0, default: 0.5, step: 0.1, unit: 'm/s' },
+                                ],
+                              },
                             ],
                           },
-                        ],
-                      },
-                    });
-                    setBatchName('');
-                    await loadClasses();
-                    notify('临时研学批次已创建');
-                  }}
-                  className="rounded-xl bg-[#EA5B18] px-5 py-2 text-sm font-bold text-white cursor-pointer"
-                >
-                  新建临时批次
-                </button>
+                        });
+                        setBatchName('');
+                        await loadClasses();
+                        void apiRequest<NonNullable<typeof meterStatus>>('/api/v1/metering/status', { role: 'teacher' }).then(setMeterStatus).catch(() => {});
+                        notify(`已创建${batchBillingMode === 'afterschool_430' ? '公办 430 课后社团' : '研学体验'}批次`);
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : '创建批次失败', 'warn');
+                      }
+                    }}
+                    className="rounded-xl bg-[#EA5B18] px-5 py-2 text-sm font-bold text-white cursor-pointer"
+                  >
+                    新建批次
+                  </button>
+                </div>
               </div>
+
               <div className="space-y-3">
                 {batchClasses.map((b) => (
-                  <div key={b.class_id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2E8F0] bg-white p-4">
-                    <div>
-                      <div className="font-extrabold text-[#0F172A]">{b.name}</div>
-                      <div className="text-xs text-[#475569]">免导入花名册 · 临时研学批次</div>
-                    </div>
-                    <div className="yq-btn-group flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const ps = await fetchPlansRaw(b.class_id);
-                            if (!ps[0]) {
-                              notify('该研学批次尚未配置课堂计划', 'warn');
-                              return;
-                            }
-                            const sr = await apiRequest<{ class_code: string }>('/api/v1/sessions/start', {
-                              method: 'POST',
-                              role: 'teacher',
-                              body: { class_id: b.class_id, plan_id: ps[0].plan_id },
-                            });
-                            await loadActiveSession();
-                            setTab('classroom');
-                            notify(`研学批次已开课！班级码：${sr.class_code}`);
-                          } catch (err) {
-                            if (!handleTeacherAuthErr(err)) notify(err instanceof Error ? err.message : '开课失败', 'warn');
-                          }
-                        }}
-                        className="yq-btn-primary yq-btn-sm rounded-xl bg-[#EA5B18] px-3.5 py-1.5 text-xs font-bold text-white cursor-pointer"
-                      >
-                        开课生成班级码
-                      </button>
-                      <a
-                        href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${b.class_id}&format=xlsx`, 'teacher')}
-                        className="yq-btn-secondary yq-btn-sm rounded-xl border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold hover:bg-[#EFF3F8]"
-                      >
-                        导出记录
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfirmState({
-                            title: `彻底清理研学批次「${b.name}」？`,
-                            description: '清理后将从数据库永久删除该批次全部作品、运行记录与求助日志（本机加密备份副本将随 30 天保留期滚动删除）。',
-                            confirmLabel: '确认彻底清理',
-                            tone: 'danger',
-                            onConfirm: async () => {
-                              await apiRequest(`/api/v1/batches/${b.class_id}/purge`, { method: 'DELETE', role: 'teacher' });
-                              await loadClasses();
+                  <div key={b.class_id} className="space-y-2.5 rounded-2xl border border-[#E2E8F0] bg-white p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-extrabold text-[#0F172A]">{b.name}</span>
+                          <StatusPill tone={b.billing_mode === 'afterschool_430' ? 'blue' : 'orange'}>
+                            {b.billing_mode === 'afterschool_430' ? '430 社团 (1点=4课时)' : '研学体验 (1点=1人次)'}
+                          </StatusPill>
+                        </div>
+                        <div className="mt-0.5 text-xs text-[#475569]">支持 45 席免花名册扫码/班级码入座，结班可批量打印实践结业证书</div>
+                      </div>
+                      <div className="yq-btn-group flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const ps = await fetchPlansRaw(b.class_id);
+                              if (!ps[0]) {
+                                notify('该批次尚未配置课堂计划', 'warn');
+                                return;
+                              }
+                              const sr = await apiRequest<{ class_code: string }>('/api/v1/sessions/start', {
+                                method: 'POST',
+                                role: 'teacher',
+                                body: { class_id: b.class_id, plan_id: ps[0].plan_id, billing_mode: b.billing_mode ?? 'study_tour' },
+                              });
                               await loadActiveSession();
-                              setConfirmState(null);
-                              notify('研学批次数据已彻底清理');
-                            },
-                          })
-                        }
-                        className="yq-btn-danger yq-btn-sm rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3 py-1.5 text-xs font-bold text-[#B91C1C] cursor-pointer"
-                      >
-                        彻底清理
-                      </button>
+                              setTab('classroom');
+                              notify(`批次已开课！班级码：${sr.class_code}`);
+                            } catch (err) {
+                              if (!handleTeacherAuthErr(err)) notify(err instanceof Error ? err.message : '开课失败', 'warn');
+                            }
+                          }}
+                          className="yq-btn-primary yq-btn-sm rounded-xl bg-[#EA5B18] px-3.5 py-1.5 text-xs font-bold text-white cursor-pointer"
+                        >
+                          开课生成班级码
+                        </button>
+                        <a
+                          href={buildDownloadUrl(`/api/v1/exports/certificates?class_id=${b.class_id}`, 'teacher')}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="yq-btn-secondary yq-btn-sm rounded-xl border border-[#C5D6F5] bg-[#EAEFFA] px-3 py-1.5 text-xs font-bold text-[#0E3386] hover:bg-[#dce7fa]"
+                        >
+                          批量结业证书 PDF
+                        </a>
+                        <a
+                          href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${b.class_id}&format=xlsx`, 'teacher')}
+                          className="yq-btn-secondary yq-btn-sm rounded-xl border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold hover:bg-[#EFF3F8]"
+                        >
+                          导出记录
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmState({
+                              title: `彻底清理批次「${b.name}」？`,
+                              description: '清理后将从数据库永久删除该批次全部作品与过程记录（计次对账流水与防重放点卡记录不受影响）。',
+                              confirmLabel: '确认彻底清理',
+                              tone: 'danger',
+                              onConfirm: async () => {
+                                await apiRequest(`/api/v1/batches/${b.class_id}/purge`, { method: 'DELETE', role: 'teacher' });
+                                await loadClasses();
+                                await loadActiveSession();
+                                setConfirmState(null);
+                                notify('批次数据已彻底清理');
+                              },
+                            })
+                          }
+                          className="yq-btn-danger yq-btn-sm rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3 py-1.5 text-xs font-bold text-[#B91C1C] cursor-pointer"
+                        >
+                          彻底清理
+                        </button>
+                      </div>
                     </div>
+                    {b.billing_mode === 'afterschool_430' && (
+                      <div className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F8FAFC] px-3 py-2 text-xs">
+                        <span className="font-bold text-[#0E3386]">430 社团课出勤核销（满 4 节自动扣 1 点）：</span>
+                        <input
+                          value={club430StudentInput}
+                          onChange={(e) => setClub430StudentInput(e.target.value)}
+                          placeholder="输入出勤学号（逗号分隔，如 S01,S02）"
+                          className="flex-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nos = club430StudentInput.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean);
+                            if (!nos.length) return;
+                            try {
+                              const r = await apiRequest<{ total_deducted: number; balance: number }>('/api/v1/metering/430-checkin', {
+                                method: 'POST',
+                                role: 'teacher',
+                                body: { class_id: b.class_id, student_nos: nos },
+                              });
+                              setClub430StudentInput('');
+                              void apiRequest<NonNullable<typeof meterStatus>>('/api/v1/metering/status', { role: 'teacher' }).then(setMeterStatus).catch(() => {});
+                              notify(`已登记 ${nos.length} 名社团学员 1 节课时（本次触发扣点 ${r.total_deducted} 点，剩余 ${r.balance} 点）`);
+                            } catch (err) {
+                              notify(err instanceof Error ? err.message : '课时登记失败', 'warn');
+                            }
+                          }}
+                          className="rounded-lg bg-[#0E3386] px-3 py-1 font-bold text-white cursor-pointer"
+                        >
+                          登记 1 节有效课时
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
                 {batchClasses.length === 0 && (
                   <div className="rounded-2xl border border-dashed border-[#E2E8F0] p-8 text-center text-sm text-[#616E7C]">
-                    暂无临时研学批次
+                    暂无研学或 430 课后社团批次，上方选择核销口径即可快速新建
                   </div>
                 )}
               </div>
@@ -3449,6 +3797,116 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
           </div>
         );
       })()}
+
+      {/* PRD V2.3 TE-21：新课标 & 广东“2+1”一键学期套餐弹窗 */}
+      {showSemesterModal && (
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in flex max-h-[86vh] w-full max-w-3xl flex-col rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+              <div>
+                <h3 className="text-lg font-black text-[#0F172A]">按新课标 & 广东“2+1”方案一键导入整学期计划</h3>
+                <p className="mt-0.5 text-xs text-[#475569]">目标班级：{currentClass?.name ?? selectedClassId} · 导入后立即生成 10 节完整课时计划，并可导出教育局备案大纲</p>
+              </div>
+              <button type="button" onClick={() => setShowSemesterModal(false)} className="rounded-lg p-1 text-[#475569] hover:bg-[#EFF3F8] cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              {semesterTemplates.map((tpl) => {
+                const active = selectedTemplateId === tpl.template_id;
+                return (
+                  <button
+                    key={tpl.template_id}
+                    type="button"
+                    onClick={() => setSelectedTemplateId(tpl.template_id)}
+                    className={`rounded-2xl border-2 p-3.5 text-left transition cursor-pointer ${
+                      active ? 'border-[#0E3386] bg-[#EAEFFA]/60' : 'border-[#E2E8F0] bg-white hover:border-[#0E3386]/40'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[#EA5B18]">{tpl.grade_band} · {tpl.total_lessons} 课时</div>
+                    <div className="mt-1 text-sm font-black text-[#0F172A]">{tpl.title}</div>
+                    <div className="mt-1 text-[11px] leading-relaxed text-[#475569]">{tpl.description}</div>
+                  </button>
+                );
+              })}
+            </div>
+            {(() => {
+              const cur = semesterTemplates.find((t) => t.template_id === selectedTemplateId);
+              if (!cur) return null;
+              return (
+                <div className="mt-4 flex-1 overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+                  <div className="mb-2 font-bold text-[#0E3386]">对标政策：{cur.policy_alignment}</div>
+                  <div className="divide-y divide-[#E2E8F0]">
+                    {cur.lessons.map((l) => (
+                      <div key={l.lesson_no} className="flex items-center justify-between gap-2 py-1.5">
+                        <span className="font-bold text-[#0F172A]">{l.title}</span>
+                        <span className="shrink-0 text-[#475569]">
+                          {l.focus_point}
+                          {l.enable_python_view ? ' · Python 对照' : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-4">
+              <div className="flex gap-2">
+                <a
+                  href={buildDownloadUrl(`/api/v1/exports/syllabus?template_id=${selectedTemplateId}&class_id=${selectedClassId}&format=html`, 'teacher')}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="yq-btn-secondary inline-flex items-center gap-1 text-xs font-bold"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  打印 PDF 大纲
+                </a>
+                <a
+                  href={buildDownloadUrl(`/api/v1/exports/syllabus?template_id=${selectedTemplateId}&class_id=${selectedClassId}&format=doc`, 'teacher')}
+                  className="yq-btn-secondary inline-flex items-center gap-1 text-xs font-bold"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  导出 Word (.doc) 大纲
+                </a>
+              </div>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setShowSemesterModal(false)} className="yq-btn-secondary cursor-pointer">
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={importingSemester}
+                  onClick={async () => {
+                    setImportingSemester(true);
+                    try {
+                      const r = await apiRequest<{ imported_count: number; template: { title: string } }>('/api/v1/lesson-plans/import-semester', {
+                        method: 'POST',
+                        role: 'teacher',
+                        body: { class_id: selectedClassId, template_id: selectedTemplateId },
+                      });
+                      const list = await loadPlans(selectedClassId);
+                      if (list[0]) {
+                        setEditingPlanId(list[0].plan_id);
+                        setPlanTitle(list[0].title);
+                        setPlanUnits(list[0].units);
+                      }
+                      setShowSemesterModal(false);
+                      notify(`已一键导入「${r.template.title}」（共 ${r.imported_count} 课时）`);
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : '导入学期计划失败', 'warn');
+                    } finally {
+                      setImportingSemester(false);
+                    }
+                  }}
+                  className="yq-btn-primary cursor-pointer"
+                >
+                  {importingSemester ? '正在导入…' : '一键导入 10 课时到本班'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 教案 / 课件弹窗 */}
       {docModal && (

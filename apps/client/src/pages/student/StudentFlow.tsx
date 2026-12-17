@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   APP_VERSION,
+  DEFAULT_STUDENT_SEATS,
   formatErrorMessage,
-  programToPython,
+  MAX_STUDENT_SEATS,
+  programToPythonLines,
   tOutcome,
   type DifficultyLevel,
   type ErrorCode,
+  type LicenseType,
   type Program,
   type RunRecord,
   type TaskDescription,
@@ -71,12 +74,15 @@ import { BlocklyEditor, type BlocklyEditorHandle } from '../../blockly/BlocklyEd
 import {
   ApiError,
   apiRequest,
+  getBrowserDeviceToken,
   getClientId,
   getDesktopBridge,
   getServerBaseUrl,
   getSimulatedOffline,
   isDemoMode,
+  onServerVersionUpdate,
   openClassroomWebSocket,
+  setBrowserDeviceToken,
   setRuntimeMode,
   setSimulatedOffline,
 } from '../../api/client';
@@ -119,7 +125,18 @@ function extractPlannedAnchors(blocks: Program['blocks']): string[] {
   return out;
 }
 
-type StudentScreen = 'start' | 'code_entry' | 'task_card' | 'workspace' | 'replay';
+type StudentScreen = 'start' | 'code_entry' | 'task_card' | 'workspace' | 'replay' | 'submitted';
+
+interface DemoQuickUnit {
+  unit_id: string;
+  title: string;
+  pack_id: string;
+  scene_id: string;
+  scene_name: string;
+  model_id: string;
+  level: DifficultyLevel;
+  summary: string;
+}
 
 interface JoinResponse {
   ok: true;
@@ -140,9 +157,12 @@ interface JoinResponse {
   level: DifficultyLevel;
   enable_python_view: boolean;
   weight_ranges: Record<string, { min: number; max: number; default: number }> | null;
+  license_type?: LicenseType;
+  watermark_text?: string | null;
   task: TaskDescription;
   scene: SceneDefinition;
   initial_program: Program;
+  reference_program?: Program;
   work: {
     program: Program;
     params: Record<string, number>;
@@ -170,6 +190,12 @@ interface SeatIdentifyResp {
   registered: boolean;
   seat_no: number | null;
   mac_address?: string;
+  ip_address?: string | null;
+  matched_by?: 'ip' | 'browser' | 'mac' | 'seat' | null;
+  client_ip?: string;
+  lab_seat_claim_mode?: boolean;
+  seat_capacity?: number;
+  occupied_seats?: number[];
   version_mismatch?: boolean;
   active_session?: {
     session_id: string;
@@ -224,9 +250,17 @@ export const StudentFlow: React.FC<{
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
   const [simSeatMac, setSimSeatMac] = useState('00:1A:2B:07:01:07'); // 仅演示模式使用
   const [simMacManual, setSimMacManual] = useState(false);
-  const [seatCapacity, setSeatCapacity] = useState(20);
+  const [seatCapacity, setSeatCapacity] = useState(DEFAULT_STUDENT_SEATS);
+  const [occupiedSeats, setOccupiedSeats] = useState<number[]>([]);
   const [identify, setIdentify] = useState<SeatIdentifyResp | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
+  const [claimingSeat, setClaimingSeat] = useState(false);
+  const [hotUpdateVersion, setHotUpdateVersion] = useState<string | null>(null);
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
+  const [demoKitUnits, setDemoKitUnits] = useState<DemoQuickUnit[]>([]);
+  const [switchingDemoUnit, setSwitchingDemoUnit] = useState(false);
 
   // W01 班级码进入（纯触控大数字键盘，零键盘输入 ST-02）
   const [classCodeInput, setClassCodeInput] = useState('');
@@ -403,22 +437,86 @@ export const StudentFlow: React.FC<{
     }
   }, [screen]);
 
-  // 拉取授权机位上限与运行模式（支持 20 / 40 座扩容）
+  // 拉取授权机位上限（45 席标准整班 / 扩容 60-120）与静默热更新通知
   useEffect(() => {
     if (isPreview) return;
-    void apiRequest<{ seat_capacity?: number; runtime_mode?: 'production' | 'demo' }>('/api/v1/discovery')
+    const unsubVer = onServerVersionUpdate((ver) => setHotUpdateVersion(ver));
+    void apiRequest<{ seat_capacity?: number; runtime_mode?: 'production' | 'demo'; occupied_seats?: number[] }>('/api/v1/discovery')
       .then((d) => {
         const isD = d.runtime_mode === 'demo';
         setRuntimeMode(isD ? 'demo' : 'production');
         setDemoMode(isD);
         if (typeof d.seat_capacity === 'number' && d.seat_capacity >= 1) {
-          setSeatCapacity(Math.min(40, Math.max(20, d.seat_capacity)));
+          setSeatCapacity(Math.min(MAX_STUDENT_SEATS, Math.max(1, d.seat_capacity)));
+        }
+        if (Array.isArray(d.occupied_seats)) {
+          setOccupiedSeats(d.occupied_seats);
         }
       })
       .catch(() => {});
+    return () => unsubVer();
   }, [isPreview]);
 
-  // 自动机位识别（IF-02 / ST-01）：正式版仅使用真机网卡 MAC；演示模式支持模拟机位下拉覆盖
+  // DEMO-KIT 便携演示盒专属：加载全量 48 单元快切列表（仅 license_type === 'demo' 时生效）
+  useEffect(() => {
+    if (isPreview || ctx?.license_type !== 'demo') {
+      setDemoKitUnits([]);
+      return;
+    }
+    void apiRequest<{ ok: boolean; units: DemoQuickUnit[] }>('/api/v1/demo-kit/units')
+      .then((r) => {
+        if (Array.isArray(r.units)) setDemoKitUnits(r.units);
+      })
+      .catch(() => {});
+  }, [isPreview, ctx?.license_type]);
+
+  const handleSwitchDemoUnit = async (unitId: string) => {
+    if (!ctx || switchingDemoUnit || unitId === ctx.task.unit_id) return;
+    setSwitchingDemoUnit(true);
+    try {
+      const r = await apiRequest<{
+        ok: boolean;
+        task: TaskDescription;
+        scene: SceneDefinition;
+        initial_program: Program;
+        reference_program: Program;
+        trained_replay: TrainedReplayData | null;
+        level: DifficultyLevel;
+      }>(`/api/v1/demo-kit/units/${encodeURIComponent(unitId)}`);
+      const nextParams: Record<string, number> = {};
+      for (const p of r.task.params) nextParams[p.name] = p.default;
+      setCtx((prev) =>
+        prev
+          ? {
+              ...prev,
+              task: r.task,
+              scene: r.scene,
+              initial_program: r.initial_program,
+              reference_program: r.reference_program,
+              trained_replay: r.trained_replay,
+              level: r.level,
+              enable_python_view: true,
+            }
+          : prev,
+      );
+      setProgram(r.initial_program);
+      setParams(nextParams);
+      setSimResult(null);
+      setIsPlaying(false);
+      setIsPausedRun(false);
+      setPlayTime(0);
+      setWorkStatus('editing');
+      setShowResultModal(false);
+      setCapturedPhotos([]);
+      showToast(`已切换演示单元：${r.task.title}`, 'ok');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '演示切课失败', 'warn');
+    } finally {
+      setSwitchingDemoUnit(false);
+    }
+  };
+
+  // 纯浏览器无 MAC 三层渐进认座（固定内网 IP -> 浏览器持久化 device_token -> 兼容可选 MAC -> 4位班级码+45格选座兜底）
   const refreshIdentify = useCallback(async (mac: string, manualOverride = false) => {
     if (isPreview) return;
     setStartError(null);
@@ -427,19 +525,50 @@ export const StudentFlow: React.FC<{
       const realMac = desktop ? await desktop.getMacAddress() : null;
       const useMac = demoMode
         ? (manualOverride ? mac : realMac || mac) || '00:1A:2B:07:01:07'
-        : realMac || '';
-      const reportedVer = demoMode && useMac.toUpperCase() === '00:1A:2B:07:01:12' ? '1.0.2' : APP_VERSION;
+        : realMac || undefined;
+      const deviceToken = getBrowserDeviceToken();
       const resp = await apiRequest<SeatIdentifyResp & { ok: boolean }>('/api/v1/seats/identify', {
         method: 'POST',
-        body: { mac_address: useMac, client_version: reportedVer },
+        body: {
+          device_token: deviceToken,
+          ...(useMac ? { mac_address: useMac } : {}),
+          client_version: APP_VERSION,
+        },
       });
       setIdentify(resp);
+      if (typeof resp.seat_capacity === 'number' && resp.seat_capacity >= 1) {
+        setSeatCapacity(Math.min(MAX_STUDENT_SEATS, Math.max(1, resp.seat_capacity)));
+      }
+      if (Array.isArray(resp.occupied_seats)) {
+        setOccupiedSeats(resp.occupied_seats);
+      }
       if (resp.seat_no) setPickedSeat(resp.seat_no);
     } catch {
       setIdentify(null);
       setStartError(formatErrorMessage('E101', 'student'));
     }
   }, [isPreview, demoMode]);
+
+  const handleBrowserSeatClaim = async (seatNo: number) => {
+    if (claimingSeat) return;
+    setClaimingSeat(true);
+    setStartError(null);
+    try {
+      const deviceToken = getBrowserDeviceToken();
+      const r = await apiRequest<{ ok: boolean; seat_no: number; device_token: string }>('/api/v1/seats/claim', {
+        method: 'POST',
+        body: { seat_no: seatNo, device_token: deviceToken },
+      });
+      if (r.device_token) setBrowserDeviceToken(r.device_token);
+      setPickedSeat(r.seat_no);
+      showToast(`已记住这台电脑是 ${String(r.seat_no).padStart(2, '0')} 号座位`, 'ok');
+      await refreshIdentify(simSeatMac, false);
+    } catch (err) {
+      setStartError(err instanceof Error ? err.message : '机房认座失败');
+    } finally {
+      setClaimingSeat(false);
+    }
+  };
 
   useEffect(() => {
     if (!isPreview && screen === 'start') {
@@ -474,7 +603,8 @@ export const StudentFlow: React.FC<{
     setIsPausedRun(false);
     setPlayTime(0);
     setShowResultModal(false);
-    setShowPython(false);
+    setSessionEnded(false);
+    setShowPython(Boolean(data.enable_python_view && data.level >= 3));
     setCapturedPhotos([]);
     setCodeConflictSeat(null);
 
@@ -519,7 +649,9 @@ export const StudentFlow: React.FC<{
       setWeights(wm);
     }
 
-    if (jumpToTaskCard) setScreen('task_card');
+    if (jumpToTaskCard) {
+      setScreen(data.work?.status === 'submitted' ? 'submitted' : 'task_card');
+    }
   }, []);
 
   const joinSeat = async (opts: { seatNo: number; classCode?: string; forceReclaim?: boolean }) => {
@@ -534,7 +666,7 @@ export const StudentFlow: React.FC<{
           seat_no: opts.seatNo,
           class_code: opts.classCode,
           claim_token: savedToken,
-          client_version: opts.seatNo === 18 ? '1.0.2' : APP_VERSION,
+          client_version: APP_VERSION,
           client_id: getClientId(),
           force_reclaim: opts.forceReclaim ?? !opts.classCode,
         },
@@ -600,7 +732,9 @@ export const StudentFlow: React.FC<{
         setWorkStatus(res.status);
         setLastSavedText(submit ? '已提交到老师电脑' : `已保存 ${new Date().toTimeString().slice(0, 5)}`);
         if (submit) {
-          showToast('作品已提交！', 'ok');
+          setShowResultModal(false);
+          setScreen('submitted');
+          showToast('作品已提交！等待老师讲评或下发新任务', 'ok');
           speakAuto('作品交好啦，你真棒', { delayMs: 220 });
         }
       } catch (err) {
@@ -815,12 +949,16 @@ export const StudentFlow: React.FC<{
           setIsPlaying(false);
           setFocusLocked(false);
           setSeatLocked(false);
+          setSessionEnded(true);
           setWorkStatus('submitted');
           setLastSavedText('下课自动提交');
-          showToast('下课啦，作品已自动提交', 'ok');
+          setShowResultModal(false);
+          setScreen('submitted');
+          showToast('下课啦，作品已自动提交并保存', 'ok');
         } else if (ev === 'work_returned' && Number(msg.seat_no) === curCtx.seat_no) {
           setWorkStatus('returned');
           setLastSavedText('老师已退回，可继续修改');
+          setScreen('workspace');
           showToast('老师退回了作品，可以继续改一改', 'info');
         } else if (ev === 'help_resolved' && Number(msg.seat_no) === curCtx.seat_no) {
           setHelpActive(false);
@@ -1219,7 +1357,8 @@ export const StudentFlow: React.FC<{
     return () => cancelAnimationFrame(raf);
   }, [screen, replayPlaying, maxReplayDuration, classPaused]);
 
-  const pythonCode = useMemo(() => programToPython(program, params), [program, params]);
+  const pythonLines = useMemo(() => programToPythonLines(program, params), [program, params]);
+  const highlightedBlockId = activeBlockId ?? selectedBlockId;
   // 对比表展示全部运行记录（不再只截取最近 3 次），便于孩子观察每次改参数后的变化
   const compareRuns = recentRuns;
   const totalBlockCount = useMemo(() => countAllBlocks(program.blocks), [program]);
@@ -1308,9 +1447,8 @@ export const StudentFlow: React.FC<{
                     <SelectItem value="00:1A:2B:07:01:01">01 号座（王同学）</SelectItem>
                     <SelectItem value="00:1A:2B:07:01:02">02 号座（赵同学 钱同学）</SelectItem>
                     <SelectItem value="00:1A:2B:07:01:05">05 号座（吴同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:12">18 号座（旧版软件）</SelectItem>
                     <SelectItem value="00:1A:2B:07:01:13">19 号座（空座位）</SelectItem>
-                    <SelectItem value="FF:FF:FF:00:00:99">未登记电脑（需班级码）</SelectItem>
+                    <SelectItem value="FF:FF:FF:00:00:99">未登记电脑（需班级码/认座）</SelectItem>
                   </SelectContent>
                 </Select>
               </label>
@@ -1386,23 +1524,46 @@ export const StudentFlow: React.FC<{
                   </div>
                 </>
               ) : identify && !identify.registered ? (
-                <>
-                  <div className="text-[28px] font-extrabold text-[#0F172A]">这台电脑还没登记座位</div>
-                  <p className="mt-3 text-[19px] text-[#475569]">请点下面按钮，用老师给的 4 位数字进入</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClassCodeInput('');
-                      setCodeStep(1);
-                      setCodeError(null);
-                      setCodeConflictSeat(null);
-                      setScreen('code_entry');
-                    }}
-                    className="mt-8 inline-flex min-h-[60px] items-center justify-center rounded-2xl bg-[#EA5B18] px-10 text-[22px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
-                  >
-                    用班级码进入
-                  </button>
-                </>
+                identify.lab_seat_claim_mode ? (
+                  <>
+                    <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386]">
+                      机房认座模式已开启 · 浏览器免安装自动记忆
+                    </div>
+                    <div className="mt-3 text-[26px] font-extrabold text-[#0F172A]">请点一下你面前的座位号</div>
+                    <p className="mt-1.5 text-sm text-[#475569]">点选一次后这台浏览器就会记住座位号，下次直接刷卡进入</p>
+                    <div className="mt-5 grid max-h-[260px] grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-9">
+                      {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          disabled={claimingSeat}
+                          onClick={() => void handleBrowserSeatClaim(s)}
+                          className="h-11 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] font-mono text-base font-extrabold text-[#0F172A] transition hover:border-[#EA5B18] hover:bg-[#FFF3EC] hover:text-[#EA5B18] disabled:opacity-45 cursor-pointer"
+                        >
+                          {String(s).padStart(2, '0')}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-[28px] font-extrabold text-[#0F172A]">这台电脑还没绑定座位</div>
+                    <p className="mt-3 text-[19px] text-[#475569]">请点下面按钮，用老师给的 4 位班级码选座进入</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClassCodeInput('');
+                        setCodeStep(1);
+                        setCodeError(null);
+                        setCodeConflictSeat(null);
+                        setScreen('code_entry');
+                      }}
+                      className="mt-8 inline-flex min-h-[60px] items-center justify-center rounded-2xl bg-[#EA5B18] px-10 text-[22px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
+                    >
+                      用班级码进入
+                    </button>
+                  </>
+                )
               ) : (
                 <>
                   <div className="text-[44px] font-black text-[#0F172A]">{seatNumStr} 号座位</div>
@@ -1468,7 +1629,7 @@ export const StudentFlow: React.FC<{
           onGoHome={() => setScreen('start')}
           rightSlot={<AudioSettingsPopover />}
         />
-        <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col items-center justify-center p-5 sm:p-8">
+        <div className="mx-auto flex w-full max-w-[820px] flex-1 flex-col items-center justify-center p-4 sm:p-6">
           <Stepper
             step={codeStep}
             onStepChange={(next) => {
@@ -1478,7 +1639,7 @@ export const StudentFlow: React.FC<{
             indicator="numbers"
             orientation="horizontal"
             transition="slide"
-            width={560}
+            width={740}
             radius={26}
             frame
             linear
@@ -1586,13 +1747,13 @@ export const StudentFlow: React.FC<{
             </Step>
 
             <Step title="选择座位">
-              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
-                <div className="flex items-center justify-between gap-3">
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h2 className="text-[22px] font-black text-[#0F172A]">
-                      选你的座位号{seatCapacity > 20 ? `（${seatCapacity} 座）` : ''}
+                    <h2 className="text-[20px] font-black text-[#0F172A]">
+                      选你的座位号（共 {seatCapacity} 座）
                     </h2>
-                    <p className="mt-1 text-sm text-[#64748B]">看一眼桌面编号再点选</p>
+                    <p className="mt-0.5 text-xs text-[#64748B]">看一眼桌面编号再点选 · 灰色表示已有同学入座</p>
                   </div>
                   <span className="rounded-full bg-[#F1F5F9] px-3 py-1 font-mono text-xs font-bold text-[#475569] tabular-nums">
                     班级码 {classCodeInput || '----'}
@@ -1600,26 +1761,33 @@ export const StudentFlow: React.FC<{
                 </div>
 
                 <div
-                  className={`mt-5 grid gap-2.5 ${
-                    seatCapacity > 20 ? 'max-h-[300px] overflow-y-auto grid-cols-5 pr-1' : 'grid-cols-5'
+                  className={`mt-4 grid gap-2 ${
+                    seatCapacity > 45
+                      ? 'max-h-[320px] grid-cols-5 overflow-y-auto pr-1 sm:grid-cols-9'
+                      : 'grid-cols-5 sm:grid-cols-9'
                   }`}
                 >
                   {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => {
                     const active = pickedSeat === s;
+                    const occupied = occupiedSeats.includes(s) && s !== identify?.seat_no;
                     return (
                       <button
                         key={s}
                         type="button"
+                        disabled={occupied}
+                        title={occupied ? `${String(s).padStart(2, '0')} 号座已有同学入座` : `选择 ${String(s).padStart(2, '0')} 号座`}
                         onClick={() => {
                           playTapSound();
                           setPickedSeat(s);
                           setCodeError(null);
                           setCodeConflictSeat(null);
                         }}
-                        className={`h-14 rounded-xl border font-mono text-[20px] font-extrabold tabular-nums transition active:translate-y-[1px] cursor-pointer ${
-                          active
-                            ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm'
-                            : 'border-[#CBD5E1] bg-white text-[#0F172A] shadow-[0_2px_0_#E2E8F0] hover:border-[#0F172A] hover:bg-[#F8FAFC]'
+                        className={`h-12 rounded-xl border font-mono text-[17px] font-extrabold tabular-nums transition active:translate-y-[1px] ${
+                          occupied
+                            ? 'border-[#E2E8F0] bg-[#F1F5F9] text-[#94A3B8] line-through cursor-not-allowed'
+                            : active
+                              ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm cursor-pointer'
+                              : 'border-[#CBD5E1] bg-white text-[#0F172A] shadow-[0_2px_0_#E2E8F0] hover:border-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer'
                         }`}
                       >
                         {String(s).padStart(2, '0')}
@@ -1772,7 +1940,9 @@ export const StudentFlow: React.FC<{
                 ? onGoHome
                 : () => {
                     cancelRead();
-                    returnToStart();
+                    if (workStatus === 'submitted') setScreen('submitted');
+                    else if (recentRuns.length > 0) setScreen('workspace');
+                    else setShowExitConfirm(true);
                   }
           }
           rightSlot={
@@ -1998,6 +2168,192 @@ export const StudentFlow: React.FC<{
   }
 
   // ============================================================================
+  // 页面 5：作品已提交 · 本课成果总结与待命页（避免提交后被踢回登录/入口页）
+  // ============================================================================
+  if (screen === 'submitted') {
+    const doneRuns = recentRuns.filter((r) => r.outcome === 'completed');
+    const fastestDur = doneRuns.length > 0 ? Math.min(...doneRuns.map((r) => r.duration_s)) : null;
+    const totalPhotos = recentRuns.reduce((acc, r) => Math.max(acc, r.photos_count ?? 0), 0);
+    return (
+      <div className="flex min-h-screen flex-col yq-page-canvas">
+        <AppTopBar
+          roleLabel={`学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座（${ctx.display_names.join(' ')}）`}
+          subtitle={sessionEnded ? '本节课已下课 · 作品已归档' : '作品已提交 · 课堂待命'}
+          connected={wsConnected && !simOffline}
+          onGoHome={antiEscapeActive ? undefined : () => setShowExitConfirm(true)}
+          rightSlot={
+            <div className="flex items-center gap-2">
+              {antiEscapeActive && (
+                <StatusPill tone="blue">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  专注课堂中
+                </StatusPill>
+              )}
+              <AudioSettingsPopover />
+            </div>
+          }
+        />
+
+        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center p-6">
+          <div className="w-full overflow-hidden rounded-[32px] border border-[#E2E8F0] bg-white shadow-[0_24px_60px_-28px_rgba(15,23,42,0.22)]">
+            <div className="bg-gradient-to-r from-[#0E3386] via-[#1746A2] to-[#EA5B18] px-8 py-7 text-white">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-2 rounded-full bg-white/18 px-3.5 py-1 text-xs font-bold backdrop-blur-xs">
+                  <CheckCircle2 className="h-4 w-4" />
+                  {sessionEnded ? '本节课已圆满结束' : '作品已安全提交到老师电脑'}
+                </div>
+                <span className="font-mono text-sm font-bold text-white/90">
+                  {String(ctx.seat_no).padStart(2, '0')} 号座 · {ctx.display_names.join(' / ')}
+                </span>
+              </div>
+              <h1 className="mt-4 flex items-center gap-3 text-[30px] font-black tracking-tight sm:text-[34px]">
+                <PartyPopper className="h-8 w-8 shrink-0 text-[#FDBA74]" />
+                <span>{sessionEnded ? '下课啦，你的作品已经自动交好！' : '作品提交成功，你真棒！'}</span>
+              </h1>
+              <p className="mt-2 text-sm text-white/85">
+                当前任务：{ctx.plan_title} · {ctx.task.title}
+              </p>
+            </div>
+
+            <div className="space-y-6 p-7 sm:p-8">
+              {/* 本课成果卡片 */}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center">
+                  <div className="text-xs font-bold text-[#64748B]">累计仿真尝试</div>
+                  <div className="mt-1.5 text-[28px] font-black text-[#0F172A] tabular-nums">
+                    {recentRuns.length} <span className="text-sm font-bold text-[#64748B]">次</span>
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-[#B6DFC7] bg-[#E9F5EE]/75 p-4 text-center">
+                  <div className="text-xs font-bold text-[#1D5C3B]">最好完成用时</div>
+                  <div className="mt-1.5 text-[28px] font-black text-[#1D5C3B] tabular-nums">
+                    {fastestDur !== null ? `${fastestDur}s` : '已提交'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center">
+                  <div className="text-xs font-bold text-[#64748B]">任务拍照记录</div>
+                  <div className="mt-1.5 text-[28px] font-black text-[#0E3386] tabular-nums">
+                    {totalPhotos} <span className="text-sm font-bold text-[#64748B]">张</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 课堂等待状态指引（保持在线不掉线） */}
+              <div className="flex items-start gap-3 rounded-2xl border border-[#C5D6F5] bg-[#EAEFFA]/70 px-5 py-4 text-sm text-[#0E3386]">
+                <span className="mt-1 h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-[#236B46]" />
+                <div className="leading-relaxed">
+                  {sessionEnded ? (
+                    <>
+                      <div className="font-extrabold">所有作品与运行轨迹已安全存入校内服务器</div>
+                      <div className="mt-0.5 text-xs text-[#334155]">
+                        你可以留在当前页面查看本次作品或对比回放；如需换下一位同学上课，请点右下角「退出当前座位」。
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="font-extrabold">已保持在线待命：等待老师投屏讲评或下发下一个任务</div>
+                      <div className="mt-0.5 text-xs text-[#334155]">
+                        老师下发新单元或退回修改时，页面会<strong>自动切换</strong>，无需重新扫码或输入班级码！
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* 合理的课中后续动作 */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setScreen('workspace')}
+                    className="student-btn inline-flex items-center gap-2 rounded-2xl bg-[#0E3386] px-5 font-bold text-white shadow-xs transition hover:bg-[#0B286B] cursor-pointer"
+                  >
+                    <BookOpen className="h-5 w-5" />
+                    查看我的作品（只读）
+                  </button>
+                  {ctx.trained_replay && recentRuns.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReplayRunId(bestRun?.run_id ?? null);
+                        setReplayTime(0);
+                        setReplayPlaying(true);
+                        setScreen('replay');
+                      }}
+                      className="student-btn inline-flex items-center gap-2 rounded-2xl border-2 border-[#0E3386]/30 bg-[#EAEFFA] px-5 font-bold text-[#0E3386] transition hover:bg-[#dce7fa] cursor-pointer"
+                    >
+                      <Film className="h-5 w-5" />
+                      双屏回放对比
+                    </button>
+                  )}
+                  {!sessionEnded && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleHelp()}
+                      className={`student-btn inline-flex items-center gap-2 rounded-2xl border-2 px-5 font-bold transition cursor-pointer ${
+                        helpActive
+                          ? 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
+                          : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
+                      }`}
+                    >
+                      <Hand className="h-5 w-5" />
+                      {helpActive ? '已举手（请求退回修改）' : '举手请老师退回'}
+                    </button>
+                  )}
+                </div>
+
+                {!antiEscapeActive && (
+                  <button
+                    type="button"
+                    onClick={() => setShowExitConfirm(true)}
+                    className="rounded-xl border border-[#E2E8F0] px-4 py-2 text-xs font-bold text-[#64748B] transition hover:border-[#CBD5E1] hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
+                  >
+                    退出当前座位
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {(classPaused || seatLocked) && <PauseOverlay seatLocked={seatLocked && !classPaused} />}
+        {showExitConfirm && (
+          <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
+            <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+              <h3 className="text-[22px] font-black text-[#0F172A]">要离开当前座位吗？</h3>
+              <p className="mt-2 text-sm text-[#475569]">
+                {workStatus === 'submitted'
+                  ? '你的作品已经提交保存。退出座位后将回到刷卡等待页，方便下一位同学入座。'
+                  : '你正在上课中，退出后会离开当前座位回到刷卡等待页。'}
+              </p>
+              <div className="mt-6 flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowExitConfirm(false)}
+                  className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
+                >
+                  留在课堂
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExitConfirm(false);
+                    returnToStart();
+                  }}
+                  className="yq-btn-danger student-btn flex-1 rounded-2xl font-bold cursor-pointer"
+                >
+                  确认退出座位
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {toast && <ToastBanner text={toast.text} tone={toast.tone} position="bottom-center" large onClose={() => setToast(null)} />}
+      </div>
+    );
+  }
+
+  // ============================================================================
   // 页面 4：W05 结果回放（ST-10：双 3D 视窗同步对比训练好的结果与我的结果）
   // ============================================================================
   if (screen === 'replay') {
@@ -2010,7 +2366,7 @@ export const StudentFlow: React.FC<{
           roleLabel={isPreview ? '教师预览 · 看回放' : '学生端 · 看回放'}
           subtitle={ctx.task.title}
           connected={wsConnected}
-          onGoHome={() => setScreen('workspace')}
+          onGoHome={() => setScreen(workStatus === 'submitted' ? 'submitted' : 'workspace')}
         />
 
         <div className="flex flex-1 flex-col gap-4 overflow-hidden p-5">
@@ -2181,9 +2537,58 @@ export const StudentFlow: React.FC<{
         }
         subtitle={`第 ${ctx.level} 档 · ${lastSavedText}`}
         connected={wsConnected && !simOffline}
-        onGoHome={antiEscapeActive ? undefined : onGoHome}
+        onGoHome={
+          antiEscapeActive
+            ? undefined
+            : isPreview
+              ? onGoHome
+              : lockedBySubmit
+                ? () => setScreen('submitted')
+                : () => setShowExitConfirm(true)
+        }
         rightSlot={
           <div className="flex items-center gap-2">
+            {ctx.license_type === 'demo' && demoKitUnits.length > 0 && (
+              <div className="flex items-center gap-1.5 rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] px-2 py-1">
+                <span className="hidden text-[11px] font-extrabold text-[#9A3412] sm:inline">演示快切:</span>
+                <select
+                  aria-label="演示快切单元"
+                  disabled={switchingDemoUnit}
+                  value={ctx.task.unit_id}
+                  onChange={(e) => void handleSwitchDemoUnit(e.target.value)}
+                  className="max-w-[180px] rounded-lg border border-[#F4C4AC] bg-white px-2 py-0.5 text-xs font-bold text-[#0F172A] outline-none cursor-pointer"
+                >
+                  {demoKitUnits.map((u) => (
+                    <option key={u.unit_id} value={u.unit_id}>
+                      [{u.scene_name}] {u.title} ({u.model_id})
+                    </option>
+                  ))}
+                </select>
+                {ctx.reference_program && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!ctx.reference_program) return;
+                      editorRef.current?.loadProgram(ctx.reference_program);
+                      setProgram(ctx.reference_program);
+                      showToast('已一键载入参考满分程序，点击运行即可演示', 'ok');
+                    }}
+                    className="rounded-lg bg-[#EA5B18] px-2 py-0.5 text-[11px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer whitespace-nowrap"
+                  >
+                    满分程序
+                  </button>
+                )}
+              </div>
+            )}
+            {lockedBySubmit && !isPreview && (
+              <button
+                type="button"
+                onClick={() => setScreen('submitted')}
+                className="rounded-xl bg-[#236B46] px-3 py-1 text-xs font-bold text-white hover:bg-[#1D5C3B] cursor-pointer whitespace-nowrap"
+              >
+                返回提交成果页
+              </button>
+            )}
             {antiEscapeActive && (
               <StatusPill tone="blue">
                 <ShieldCheck className="h-3.5 w-3.5" />
@@ -2210,11 +2615,18 @@ export const StudentFlow: React.FC<{
         }
       />
 
-      {/* 版本不一致提示条（E501） */}
-      {ctx.version_mismatch && (
-        <div className="flex items-center justify-center gap-2 bg-[#FFF3EC] border-b border-[#F4C4AC] px-4 py-1.5 text-sm font-bold text-[#9A3412]">
-          <AlertTriangle className="h-4 w-4" />
-          <span>{formatErrorMessage('E501', 'student')}（本机软件版本需要更新）</span>
+      {/* PRD V2.0 自动静默热更新提示条（替代旧版 E501 镜像告警） */}
+      {hotUpdateVersion && (
+        <div className="flex items-center justify-center gap-3 bg-[#EAEFFA] border-b border-[#C5D6F5] px-4 py-1.5 text-xs font-bold text-[#0E3386]">
+          <Sparkles className="h-4 w-4" />
+          <span>服务器已更新至 v{hotUpdateVersion}，刷新浏览器即可自动热更新至最新界面</span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="rounded-lg bg-[#0E3386] px-2.5 py-0.5 text-white hover:bg-[#0B286B] cursor-pointer"
+          >
+            立即刷新
+          </button>
         </div>
       )}
 
@@ -2337,6 +2749,7 @@ export const StudentFlow: React.FC<{
               activeBlockId={activeBlockId}
               readOnly={lockedBySubmit}
               onChange={(next) => setProgram(next)}
+              onSelectBlock={(bid) => setSelectedBlockId(bid)}
               onUndoRedoState={(u, r) => {
                 setCanUndo(u);
                 setCanRedo(r);
@@ -2419,18 +2832,40 @@ export const StudentFlow: React.FC<{
               />
             </div>
 
-            {/* W06 Python 代码对照视图 */}
+            {/* W06 Python 代码对照视图（ST-15 P0：积木拖拽/选中/运行 1 秒实时同步高亮） */}
             {showPython && (
               <div className="flex flex-col overflow-hidden rounded-2xl border border-[#16202A] bg-[#16202A] text-slate-100 shadow-sm">
                 <div className="flex items-center justify-between border-b border-white/10 px-4 py-2">
-                  <span className="text-sm font-bold">Python 代码对照</span>
-                  <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-[#0F172A]">
-                    教师已开启
+                  <span className="flex items-center gap-2 text-sm font-bold">
+                    <Code2 className="h-4 w-4 text-emerald-400" />
+                    Python 代码实时对照（只读）
+                  </span>
+                  <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/30">
+                    {activeBlockId ? '运行高亮同步中' : selectedBlockId ? '积木语句已高亮' : '点击/拖拽积木同步高亮'}
                   </span>
                 </div>
-                <pre className="flex-1 overflow-auto p-4 font-mono text-[15px] leading-relaxed text-emerald-200 select-text">
-                  {pythonCode}
-                </pre>
+                <div className="flex-1 overflow-auto p-3 font-mono text-[14px] leading-relaxed select-text">
+                  {pythonLines.map((item, idx) => {
+                    const isHi = Boolean(highlightedBlockId && item.blockId === highlightedBlockId);
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex rounded-md px-2 py-0.5 transition-colors duration-150 ${
+                          isHi
+                            ? 'bg-[#EA5B18]/30 text-amber-100 ring-1 ring-[#EA5B18]/60'
+                            : item.line.startsWith('#')
+                              ? 'text-slate-400'
+                              : 'text-emerald-200'
+                        }`}
+                      >
+                        <span className="mr-3 w-6 shrink-0 select-none text-right text-xs text-slate-500 tabular-nums">
+                          {idx + 1}
+                        </span>
+                        <span className="whitespace-pre">{item.line || ' '}</span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -3034,6 +3469,37 @@ export const StudentFlow: React.FC<{
       {/* ST-13 全班暂停「请看老师」或教师单座锁定遮罩 */}
       {(classPaused || seatLocked) && (
         <PauseOverlay seatLocked={seatLocked && !classPaused} />
+      )}
+
+      {/* 温和的退出座位二次确认（防止学生在课中误点返回直接跳回首页登录页） */}
+      {showExitConfirm && (
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+            <h3 className="text-[22px] font-black text-[#0F172A]">要离开当前座位吗？</h3>
+            <p className="mt-2 text-sm text-[#475569]">
+              你的积木草稿已自动保存。确认退出后将回到学生刷卡等待页（不会直接退出系统）。
+            </p>
+            <div className="mt-6 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setShowExitConfirm(false)}
+                className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
+              >
+                继续上课
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExitConfirm(false);
+                  returnToStart();
+                }}
+                className="yq-btn-danger student-btn flex-1 rounded-2xl font-bold cursor-pointer"
+              >
+                退出座位
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* 轻提示 Toast */}

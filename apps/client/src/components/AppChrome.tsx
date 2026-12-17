@@ -27,10 +27,10 @@ export const AppTopBar: React.FC<{
         <div className="flex min-w-0 items-center gap-2.5">
           <img src={LOGO_URL} alt="元企科技 | 机器人学校" className="h-7 w-auto shrink-0 object-contain" />
           <span
-            title={`YQ Arena OS 教育版 · ${roleLabel}`}
+            title={`YQ Arena OS 具身智能教育实训平台 · ${roleLabel}`}
             className="min-w-0 truncate lg:shrink-0 text-[14.5px] font-bold tracking-tight text-[#0F172A]"
           >
-            <span className="hidden xl:inline">YQ Arena OS 教育版 · </span>
+            <span className="hidden xl:inline">YQ Arena OS 具身智能教育实训平台 · </span>
             {roleLabel}
           </span>
           {subtitle && (

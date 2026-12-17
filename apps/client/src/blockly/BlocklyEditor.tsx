@@ -33,6 +33,7 @@ export interface BlocklyEditorProps {
   readOnly?: boolean;
   onChange: (program: Program) => void;
   onUndoRedoState?: (canUndo: boolean, canRedo: boolean) => void;
+  onSelectBlock?: (blockId: string | null) => void;
 }
 
 const YQ_THEME = Blockly.Theme.defineTheme('yq_edu_theme', {
@@ -286,6 +287,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       readOnly = false,
       onChange,
       onUndoRedoState,
+      onSelectBlock,
     },
     ref,
   ) {
@@ -309,6 +311,8 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
     onChangeRef.current = onChange;
     const onUndoRef = useRef(onUndoRedoState);
     onUndoRef.current = onUndoRedoState;
+    const onSelectBlockRef = useRef(onSelectBlock);
+    onSelectBlockRef.current = onSelectBlock;
 
     const allowedKey = allowedBlocks.join(',');
     const anchorsKey = anchors.map((a) => `${a.id}:${a.label}:${a.type}`).join('|');
@@ -372,7 +376,17 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       onUndoRef.current?.(false, false);
 
       const listener = (ev: Blockly.Events.Abstract) => {
-        if (suppressChangeRef.current || ev.isUiEvent) return;
+        if (suppressChangeRef.current) return;
+        if (ev.type === Blockly.Events.SELECTED) {
+          const sel = ev as Blockly.Events.Selected;
+          onSelectBlockRef.current?.(sel.newElementId ?? null);
+          return;
+        }
+        if (ev.isUiEvent) return;
+        const maybeBlockId = (ev as { blockId?: string }).blockId;
+        if (maybeBlockId) {
+          onSelectBlockRef.current?.(maybeBlockId);
+        }
         if (!readOnly && ev.type === Blockly.Events.BLOCK_MOVE) {
           const mv = ev as Blockly.Events.BlockMove;
           if (mv.newParentId && mv.newParentId !== mv.oldParentId) {
@@ -492,6 +506,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       }
 
       playSnapSound();
+      onSelectBlockRef.current?.(blk.id);
       setJustAddedType(type);
       window.setTimeout(() => setJustAddedType((cur) => (cur === type ? null : cur)), 550);
       try {

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Globe,
   RefreshCw,
   Server,
   Settings2,
@@ -9,7 +10,8 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { APP_VERSION, formatErrorMessage } from '@yq-edu/shared';
+import { APP_VERSION, formatErrorMessage, tLicenseType, type Locale } from '@yq-edu/shared';
+import { useUiLocale } from '../utils/locale';
 import {
   apiRequest,
   getDesktopBridge,
@@ -43,6 +45,14 @@ export interface DiscoveryInfo {
   curriculum_version_label: string;
   setup_completed: boolean;
   has_valid_license: boolean;
+  seat_capacity?: number;
+  license_type?: 'perpetual' | 'subscription' | 'metered' | 'demo';
+  sku?: string;
+  license_expired?: boolean;
+  days_until_expiry?: number | null;
+  expiring_soon?: boolean;
+  watermark_text?: string | null;
+  locale?: Locale;
   active_session: {
     session_id: string;
     class_id: string;
@@ -73,6 +83,7 @@ export const LandingPage: React.FC<{
   const [hostStatus, setHostStatus] = useState<DesktopHostStatus | null>(null);
   const [switchingHostMode, setSwitchingHostMode] = useState(false);
   const desktopMode = isDesktopClient();
+  const { locale, setLocale, messages } = useUiLocale();
   const heroStageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -236,33 +247,46 @@ export const LandingPage: React.FC<{
           />
           <span className="hidden h-3.5 w-px shrink-0 bg-[#0F172A]/18 sm:inline-block" />
           <span className="truncate text-xs font-semibold text-[#475569] sm:text-[13px]">
-            YQ Arena OS 教育版 · {desktopMode ? '桌面客户端' : '网页端'}{' '}
+            {messages.brand.name} · {desktopMode ? (locale === 'en-US' ? 'Desktop' : '桌面客户端') : (locale === 'en-US' ? 'Browser WebGL' : '纯浏览器免安装')}{' '}
             <span className="yq-font-archivo font-bold tabular-nums text-[#0F172A]">v{APP_VERSION}</span>
           </span>
         </div>
 
         {/* 中央磨砂胶囊能力摘要栏 */}
         <div className="hidden items-center gap-2.5 rounded-full bg-white/50 px-4 py-1.5 text-[11.5px] font-medium text-[#475569] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(255,255,255,0.5),0_8px_20px_-14px_rgba(15,23,42,0.14)] backdrop-blur-md xl:flex 2xl:justify-self-center 2xl:gap-3 2xl:text-xs">
-          <span className="font-semibold text-[#0F172A] tabular-nums">6 大 3D 场景 · 48 个单元</span>
+          <span className="font-semibold text-[#0F172A] tabular-nums">
+            {locale === 'en-US' ? `45-Seat Classroom · 48 Units` : `${info?.seat_capacity ?? 45} 席标准整班 · 48 个单元`}
+          </span>
           <span className="h-3 w-px bg-[#0F172A]/16" aria-hidden="true" />
-          <span>Go2 四足 · SO-101 机械臂 · MicroDuck · 风火轮</span>
+          <span>Go2 · SO-101 · MicroDuck · 风火轮</span>
           <span className="h-3 w-px bg-[#0F172A]/16" aria-hidden="true" />
           <span className="rounded-full bg-[#E9F5EE]/85 px-2 py-0.5 text-[11px] font-semibold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.14)] tabular-nums">
-            100% 离线局域网可用
+            {locale === 'en-US' ? '100% Offline LAN' : '100% 离线局域网免安装'}
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setAddrInput(getRawConfiguredServerUrl());
-            setShowAddrModal(true);
-          }}
-          className="group inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/65 px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1),0_6px_16px_-8px_rgba(15,23,42,0.14)] backdrop-blur-md transition duration-200 hover:bg-[#EA5B18] hover:text-white hover:shadow-[0_8px_18px_-6px_rgba(234,91,24,0.42)] active:scale-[0.98] cursor-pointer 2xl:justify-self-end"
-        >
-          <Settings2 className="size-3.5 text-[#EA5B18] transition-colors group-hover:text-white" />
-          <span>服务器地址设置</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2 2xl:justify-self-end">
+          <button
+            type="button"
+            onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/65 px-3 py-1.5 text-xs font-bold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1)] backdrop-blur-md transition hover:bg-white hover:text-[#0E3386] cursor-pointer"
+            title="Switch Language / 切换界面语言"
+          >
+            <Globe className="size-3.5 text-[#0E3386]" />
+            <span>{locale === 'zh-CN' ? 'EN' : '中文'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddrInput(getRawConfiguredServerUrl());
+              setShowAddrModal(true);
+            }}
+            className="group inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/65 px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1),0_6px_16px_-8px_rgba(15,23,42,0.14)] backdrop-blur-md transition duration-200 hover:bg-[#EA5B18] hover:text-white hover:shadow-[0_8px_18px_-6px_rgba(234,91,24,0.42)] active:scale-[0.98] cursor-pointer"
+          >
+            <Settings2 className="size-3.5 text-[#EA5B18] transition-colors group-hover:text-white" />
+            <span>{locale === 'en-US' ? 'Server Settings' : '服务器地址设置'}</span>
+          </button>
+        </div>
       </header>
 
       <main className="relative z-10 flex w-full flex-1 flex-col">
@@ -288,12 +312,14 @@ export const LandingPage: React.FC<{
           {/* ================= 1. 居中主视觉（z-10）：大标题 + 无裁切超宽全幅双臂 ================= */}
           <section className="yq-reveal-2 relative z-10 flex flex-1 flex-col items-center justify-center pt-3 text-center sm:pt-4 lg:pt-5">
             <div className="relative z-20 mx-auto max-w-4xl px-5 md:px-10">
-              <h1 className="yq-display-headline text-[clamp(32px,3.8vw,56px)] font-extrabold leading-[1.06] text-[#0F172A]">
+              <h1 className="yq-display-headline text-[clamp(28px,3.5vw,52px)] font-extrabold leading-[1.08] text-[#0F172A]">
                 <span>YQ Arena OS</span>{' '}
-                <span className="text-[#EA5B18]">教育版</span>
+                <span className="text-[#EA5B18]">{messages.brand.subtitle}</span>
               </h1>
               <p className="mx-auto mt-2 max-w-2xl text-balance text-[13px] font-medium leading-relaxed text-[#475569] sm:text-sm">
-                面向中小学科创教室的离线具身智能实训平台。无需外网与独立显卡，全校教学数据安心留在校内。
+                {locale === 'en-US'
+                  ? 'Zero-install browser WebGL embodied AI training platform for 45-seat classrooms. 100% offline LAN delivery with full campus data privacy.'
+                  : '面向中小学科创教室的纯浏览器免安装具身智能实训平台。支持 45 席整班 1 人 1 机、统信/麒麟信创与云桌面，全校教学数据安心留在校内。'}
               </p>
 
               {/* < xl 视口下在副标题下方展示能力摘要 */}
@@ -333,7 +359,7 @@ export const LandingPage: React.FC<{
                       服务器尚未完成出厂初始化与正版授权激活（序列号：{info.server_serial}）
                     </div>
                     <div className="text-xs text-[#7C2D12]">
-                      请实验室管理员使用首次初始化密码完成配置向导，并导入元企科技针对本机序列号签发的 .yqlic.json 离线授权文件。
+                      请实验室管理员使用首次初始化密码完成配置向导，并导入元企科技针对本机序列号签发的硬件绑定离线授权文件。
                     </div>
                   </div>
                 </div>
@@ -487,6 +513,11 @@ export const LandingPage: React.FC<{
                   <span className="rounded-md bg-white/65 px-2 py-0.5 font-mono font-semibold text-[#0F172A] tabular-nums">
                     v{info.server_version}
                   </span>
+                  {info.license_type && (
+                    <span className="rounded-full bg-[#EAEFFA] px-2.5 py-0.5 text-[11px] font-bold text-[#0E3386]">
+                      {tLicenseType(info.license_type, locale)}
+                    </span>
+                  )}
                   <span className="text-[#475569]">{info.curriculum_version_label}</span>
                   {errorMsg && <span className="font-medium text-[#EA5B18]">{errorMsg}</span>}
                 </>

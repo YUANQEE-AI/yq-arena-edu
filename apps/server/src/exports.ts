@@ -19,7 +19,7 @@ export interface RosterParseResult {
  */
 export async function buildRosterTemplateXlsx(className: string): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'YQ Arena OS 教育版';
+  wb.creator = 'YQ Arena OS 具身智能教育实训平台';
   const ws = wb.addWorksheet('花名册模板');
   ws.columns = [
     { header: '学号（必填且本校唯一）', key: 'student_no', width: 24 },
@@ -102,7 +102,7 @@ export interface GradeExportRow {
  */
 export async function buildGradesXlsx(className: string, rows: GradeExportRow[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'YQ Arena OS 教育版';
+  wb.creator = 'YQ Arena OS 具身智能教育实训平台';
   const ws = wb.addWorksheet('成绩汇总');
   ws.columns = [
     { header: '学号', key: 'student_no', width: 16 },
@@ -273,7 +273,7 @@ export async function buildDiagnosticZip(params: {
     'seat_registry.json': toSafeJson(params.seatStatuses),
     'audit_logs_redacted.json': toSafeJson(params.auditLogs),
     'PRIVACY_STATEMENT.txt':
-      'YQ Arena OS 教育版排障诊断包\n本诊断包已自动隐去所有学生姓名、学号、花名册与作品程序内容，可安心用于售后排障。\n',
+      'YQ Arena OS 具身智能教育实训平台排障诊断包\n本诊断包已自动隐去所有学生姓名、学号、花名册与作品程序内容，可安心用于售后排障。\n',
   };
 
   for (const [name, content] of Object.entries(files)) {
@@ -353,7 +353,7 @@ export function buildPortfolioPrintableHtml(portfolio: {
   <button class="print-btn no-print" onclick="window.print()">打印 / 另存为 PDF</button>
   <div class="header">
     <div>
-      <div class="brand">YQ ARENA OS 教育版 · 科创教室学习档案</div>
+      <div class="brand">YQ ARENA OS 具身智能教育实训平台 · 学习档案</div>
       <h1>${escapeHtml(portfolio.name)} · 学号 ${escapeHtml(portfolio.student_no)}</h1>
     </div>
     <div class="meta">
@@ -386,6 +386,289 @@ export function buildPortfolioPrintableHtml(portfolio: {
     <span>说明：本档案由校内预装服务器生成，仅限校内使用。评价结论以教师依据量规给出的等级与评语为准。</span>
     <span>生成时间：${escapeHtml(portfolio.generated_at)}</span>
   </div>
+</body>
+</html>`;
+}
+
+/**
+ * PRD V2.0 3.2：导出《研学/课后点数核销明细与对账单（CSV）》
+ */
+export function buildMeterStatementCsv(
+  entries: Array<{
+    id: number;
+    created_at: string;
+    entry_type: string;
+    billing_mode: string | null;
+    delta_points: number;
+    balance_after: number;
+    class_id: string | null;
+    seat_no: number | null;
+    student_key: string | null;
+    voucher_id: string | null;
+    detail: string;
+  }>,
+): Buffer {
+  const typeLabel = (t: string) =>
+    t === 'recharge'
+      ? '离线点卡充值'
+      : t === 'study_tour_deduct'
+        ? '研学体验核销(1点=1人次)'
+        : t === 'study_tour_grace_refund'
+          ? '10分钟内退座退回'
+          : '公办430课后核销(1点=4课时)';
+  const header = ['序号', '时间', '类型', '口径', '点数变动', '结余点数', '批次/班级', '座位号', '学员/点卡编号', '说明'].join(',');
+  const rows = entries.map((e) =>
+    [
+      e.id,
+      e.created_at.replace('T', ' ').slice(0, 19),
+      typeLabel(e.entry_type),
+      e.billing_mode === 'afterschool_430' ? '430课后社团' : e.billing_mode === 'study_tour' ? '研学体验' : '-',
+      e.delta_points > 0 ? `+${e.delta_points}` : String(e.delta_points),
+      e.balance_after,
+      e.class_id ?? '-',
+      e.seat_no ? `${String(e.seat_no).padStart(2, '0')} 号` : '-',
+      e.voucher_id ?? e.student_key ?? '-',
+      e.detail,
+    ]
+      .map(escapeCsvCell)
+      .join(','),
+  );
+  return Buffer.from('\uFEFF' + [header, ...rows].join('\r\n'), 'utf8');
+}
+
+/**
+ * PRD V2.0 3.2：导出可打印《研学/课后点数核销明细与对账单（PDF/HTML）》
+ */
+export function buildMeterStatementPrintableHtml(params: {
+  school_name: string;
+  venue_name: string;
+  server_serial: string;
+  balance: number;
+  total_recharged: number;
+  total_consumed: number;
+  entries: Array<{
+    id: number;
+    created_at: string;
+    entry_type: string;
+    billing_mode: string | null;
+    delta_points: number;
+    balance_after: number;
+    detail: string;
+  }>;
+  generated_at: string;
+}): string {
+  const rowsHtml = params.entries
+    .map(
+      (e) => `
+    <tr>
+      <td>#${e.id}</td>
+      <td>${escapeHtml(e.created_at.replace('T', ' ').slice(0, 19))}</td>
+      <td>${escapeHtml(e.billing_mode === 'afterschool_430' ? '公办 430 社团' : e.billing_mode === 'study_tour' ? '研学体验' : '充值')}</td>
+      <td style="font-weight:700;color:${e.delta_points >= 0 ? '#1D5C3B' : '#B91C1C'}">${e.delta_points >= 0 ? `+${e.delta_points}` : e.delta_points}</td>
+      <td>${e.balance_after}</td>
+      <td>${escapeHtml(e.detail)}</td>
+    </tr>`,
+    )
+    .join('');
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>研学与课后点数核销明细对账单 - ${escapeHtml(params.school_name)}</title>
+<style>
+  @page { size: A4 portrait; margin: 16mm; }
+  body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; color: #0F172A; margin: 0; padding: 24px; }
+  .head { display:flex; justify-content:space-between; align-items:flex-end; border-bottom:2px solid #0E3386; padding-bottom:12px; margin-bottom:16px; }
+  .brand { font-size:12px; font-weight:700; color:#0E3386; }
+  h1 { margin:4px 0 0; font-size:22px; }
+  .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:16px; }
+  .kpi { border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px; background:#F8FAFC; }
+  .kpi .l { font-size:11px; color:#64748B; }
+  .kpi .v { font-size:20px; font-weight:800; margin-top:4px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th { background:#EFF3F8; text-align:left; padding:8px; border-bottom:1.5px solid #CBD5E1; }
+  td { padding:7px 8px; border-bottom:1px solid #E2E8F0; }
+  .note { margin-top:16px; padding:10px 12px; background:#FFF3EC; border:1px solid #F4C4AC; border-radius:8px; font-size:12px; color:#9A3412; }
+  .print-btn { margin-bottom:14px; padding:8px 16px; background:#0E3386; color:#fff; border:none; border-radius:6px; cursor:pointer; font-weight:700; }
+  @media print { .no-print { display:none; } body { padding:0; } }
+</style>
+</head>
+<body>
+  <button class="print-btn no-print" onclick="window.print()">打印 / 另存为 PDF 对账单</button>
+  <div class="head">
+    <div>
+      <div class="brand">YQ Arena OS 具身智能教育实训平台 · 商业计次对账凭证</div>
+      <h1>研学 / 430 课后点数核销明细与对账单</h1>
+    </div>
+    <div style="text-align:right;font-size:12px;color:#475569;">
+      <div>${escapeHtml(params.school_name)} · ${escapeHtml(params.venue_name)}</div>
+      <div>设备序列号：${escapeHtml(params.server_serial)}</div>
+    </div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="l">累计充值点数</div><div class="v">${params.total_recharged} 点</div></div>
+    <div class="kpi"><div class="l">累计净核销点数</div><div class="v">${params.total_consumed} 点</div></div>
+    <div class="kpi"><div class="l">当前剩余点数</div><div class="v" style="color:#0E3386">${params.balance} 点</div></div>
+    <div class="kpi"><div class="l">代理/机构透明分成参考</div><div class="v" style="font-size:14px;margin-top:8px;">80% / 20% 按核销结算</div></div>
+  </div>
+  <table>
+    <thead><tr><th>流水号</th><th>时间</th><th>核销口径</th><th>点数变动</th><th>结余</th><th>核销说明</th></tr></thead>
+    <tbody>${rowsHtml || '<tr><td colspan="6" style="text-align:center;color:#64748B;padding:20px;">暂无核销流水</td></tr>'}</tbody>
+  </table>
+  <div class="note">
+    对账说明：本账单由校内预装服务器硬件绑定加密账本自动生成，防重放点卡均已校验唯一编号。研学体验按 1 点 = 1 人·次（10 分钟内误入退座自动退回），公办 430 课后社团按 1 点 = 1 生·4 课时核销。生成时间：${escapeHtml(params.generated_at)}
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * PRD V2.0 3.2：批量生成可打印《具身智能实践结业证书（PDF/HTML）》
+ */
+export function buildCertificatesPrintableHtml(params: {
+  school_name: string;
+  class_name: string;
+  unit_titles: string[];
+  issued_date: string;
+  recipients: Array<{ display_name: string; student_no: string; completed_count: number; best_duration_s: number | null }>;
+}): string {
+  const cards = params.recipients
+    .map(
+      (r, idx) => `
+    <section class="cert">
+      <div class="inner">
+        <div class="top-tag">YQ ARENA OS 具身智能教育实训平台 · 实践结业凭证</div>
+        <h1>具身智能实践结业证书</h1>
+        <p class="lead">兹证明 <span class="name">${escapeHtml(r.display_name)}</span>（编号：${escapeHtml(r.student_no)}）</p>
+        <p class="body">
+          积极参与 <strong>${escapeHtml(params.school_name)}</strong>「${escapeHtml(params.class_name)}」具身智能机器人实训实践，
+          完成 ${escapeHtml(params.unit_titles.join('、') || '机器人自主巡检与控制')} 等实训挑战（成功达标 ${r.completed_count} 次${r.best_duration_s ? `，最快纪录 ${r.best_duration_s} 秒` : ''}），特发此证，以资鼓励。
+        </p>
+        <div class="foot">
+          <div>
+            <div>证书编号：YQ-CERT-${escapeHtml(params.issued_date.replaceAll('-', ''))}-${String(idx + 1).padStart(3, '0')}</div>
+            <div>颁发日期：${escapeHtml(params.issued_date)}</div>
+          </div>
+          <div class="seal">
+            <strong>${escapeHtml(params.school_name)}</strong>
+            <div>技术支持：珠海元企科技有限公司</div>
+          </div>
+        </div>
+      </div>
+    </section>`,
+    )
+    .join('');
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>具身智能实践结业证书 - ${escapeHtml(params.class_name)}</title>
+<style>
+  @page { size: A4 landscape; margin: 12mm; }
+  body { font-family: "PingFang SC", "Microsoft YaHei", serif; margin: 0; padding: 16px; background: #F1F5F9; color: #0F172A; }
+  .cert { background: #fff; border: 10px double #0E3386; border-radius: 12px; padding: 28px 36px; margin: 0 auto 24px; max-width: 980px; page-break-after: always; box-sizing: border-box; }
+  .cert:last-child { page-break-after: auto; }
+  .inner { border: 2px solid #EA5B18; border-radius: 8px; padding: 36px 44px; text-align: center; }
+  .top-tag { font-size: 13px; letter-spacing: 2px; color: #0E3386; font-weight: 700; }
+  h1 { font-size: 38px; letter-spacing: 6px; margin: 18px 0 24px; color: #0F172A; }
+  .lead { font-size: 20px; margin: 12px 0; }
+  .name { font-size: 28px; font-weight: 900; color: #EA5B18; border-bottom: 2px solid #EA5B18; padding: 0 12px; }
+  .body { font-size: 16px; line-height: 1.9; text-align: left; max-width: 760px; margin: 22px auto 36px; color: #334155; }
+  .foot { display: flex; justify-content: space-between; align-items: flex-end; text-align: left; font-size: 13px; color: #475569; border-top: 1px solid #E2E8F0; padding-top: 16px; }
+  .seal { text-align: right; }
+  .print-btn { display:block; margin: 0 auto 16px; padding: 10px 22px; background: #0E3386; color: #fff; border: none; border-radius: 8px; cursor: pointer; font-weight: 700; font-size: 14px; }
+  @media print { .no-print { display: none; } body { background: #fff; padding: 0; } .cert { margin: 0; } }
+</style>
+</head>
+<body>
+  <button class="print-btn no-print" onclick="window.print()">批量打印 / 另存为 PDF 证书（共 ${params.recipients.length} 份）</button>
+  ${cards || '<div style="text-align:center;padding:60px;">暂无符合结业条件的学生记录</div>'}
+</body>
+</html>`;
+}
+
+/**
+ * PRD V2.0 TE-21：导出《校本人工智能课程教学大纲（兼容 Word / 打印 PDF）》
+ */
+export function buildSemesterSyllabusHtml(params: {
+  school_name: string;
+  class_name: string;
+  template_title: string;
+  grade_band: string;
+  policy_alignment: string;
+  lessons: Array<{
+    lesson_no: number;
+    title: string;
+    unit_id: string;
+    unit_title: string;
+    duration_min: number;
+    curriculum_standards: string[];
+    gd_2plus1_grade: string;
+    competition_tags: string[];
+    objectives: string[];
+    enable_python_view: boolean;
+  }>;
+  generated_at: string;
+}): string {
+  const rows = params.lessons
+    .map(
+      (l) => `
+    <tr>
+      <td style="text-align:center;font-weight:700;">第 ${l.lesson_no} 课时</td>
+      <td><strong>${escapeHtml(l.title)}</strong><div class="sub">${escapeHtml(l.unit_id)} · ${l.duration_min} 分钟${l.enable_python_view ? ' · 开启 Python 代码对照' : ''}</div></td>
+      <td>${escapeHtml(l.gd_2plus1_grade)}<div class="sub">${escapeHtml(l.curriculum_standards.join('；'))}</div></td>
+      <td>${escapeHtml(l.objectives.join('；'))}</td>
+      <td>${escapeHtml(l.competition_tags.slice(0, 2).join('；'))}</td>
+    </tr>`,
+    )
+    .join('');
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>校本人工智能课程教学大纲 - ${escapeHtml(params.school_name)}</title>
+<style>
+  @page { size: A4 landscape; margin: 14mm; }
+  body { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; color: #0F172A; margin: 0; padding: 24px; }
+  .head { border-bottom: 2px solid #0E3386; padding-bottom: 12px; margin-bottom: 16px; }
+  .brand { font-size: 12px; color: #0E3386; font-weight: 700; }
+  h1 { margin: 6px 0; font-size: 24px; }
+  .meta { font-size: 13px; color: #475569; line-height: 1.6; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 12px; }
+  th { background: #EFF3F8; padding: 8px; text-align: left; border: 1px solid #CBD5E1; }
+  td { padding: 8px; border: 1px solid #E2E8F0; vertical-align: top; }
+  .sub { font-size: 11px; color: #64748B; margin-top: 3px; }
+  .print-btn { margin-bottom: 12px; padding: 8px 18px; background: #0E3386; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 700; }
+  @media print { .no-print { display: none; } body { padding: 0; } }
+</style>
+</head>
+<body>
+  <button class="print-btn no-print" onclick="window.print()">打印 / 另存为 PDF 教学大纲（可用于教育局备案）</button>
+  <div class="head">
+    <div class="brand">YQ Arena OS 具身智能教育实训平台 · 校本人工智能课程备案大纲</div>
+    <h1>${escapeHtml(params.school_name)} · ${escapeHtml(params.template_title)}</h1>
+    <div class="meta">
+      <div>适用班级与学段：${escapeHtml(params.class_name)}（${escapeHtml(params.grade_band)}）</div>
+      <div>政策与课标对标：${escapeHtml(params.policy_alignment)}</div>
+      <div>实训底座：校内离线预装服务器 + 纯浏览器 WebGL 3D 具身仿真（支持 45 席整班 1 人 1 机）</div>
+    </div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:9%">课时</th>
+        <th style="width:22%">课题与实训单元</th>
+        <th style="width:27%">新课标与广东“2+1”方案对标</th>
+        <th style="width:22%">核心学习目标</th>
+        <th style="width:20%">白名单赛事能力衔接</th>
+      </tr>
+    </thead>
+    <tbody>${rows}</tbody>
+  </table>
+  <p style="margin-top:14px;font-size:11px;color:#64748B;">生成时间：${escapeHtml(params.generated_at)} · 技术支持：珠海元企科技有限公司</p>
 </body>
 </html>`;
 }

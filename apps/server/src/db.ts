@@ -5,14 +5,18 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   APP_VERSION,
   CURRICULUM_VERSION_DEFAULT,
+  DEFAULT_STUDENT_SEATS,
+  MAX_STUDENT_SEATS,
   RUNTIME_VERSION,
   type EvaluationRecord,
   type HelpRecord,
   type LessonPlan,
   type LicensePayload,
+  type MeterBillingMode,
   type RunRecord,
   type SeatDashboardItem,
   type SignedLicenseFile,
+  type SignedVoucherFile,
   type WorkRecord,
 } from '@yq-edu/shared';
 import {
@@ -23,16 +27,22 @@ import {
 } from '@yq-edu/curriculum';
 import { LightweightKinematicBackend } from '@yq-edu/sim-engine';
 import {
+  computeMeterLedgerHash,
   decryptBuffer,
   decryptString,
   encryptBuffer,
   encryptString,
   ensureVendorKeyPair,
+  evaluateLicenseStatus,
   generateMasterKeyHex,
   hashPassword,
+  hashVoucherId,
   signCoursePack,
   signLicensePayload,
+  signMeterGuardState,
   signUpdatePack,
+  signVoucherPayload,
+  type LicenseEvaluation,
 } from './crypto.js';
 import { generateOneTimeSetupPassword, getMachineServerSerial } from './machine-id.js';
 import { EMBEDDED_VENDOR_PUBLIC_KEY_PEM } from './vendor-public-key.js';
@@ -60,6 +70,11 @@ export interface ServerConfigRow {
   initial_admin_otp: string | null;
   last_backup_at: string | null;
   last_backup_status: string | null;
+  lab_seat_claim_mode: boolean;
+  last_monotonic_ts: string | null;
+  meter_security_locked: boolean;
+  meter_security_reason: string | null;
+  default_locale: 'zh-CN' | 'en-US';
 }
 
 export interface ArenaDatabaseOptions {
@@ -68,6 +83,8 @@ export interface ArenaDatabaseOptions {
   productionMode?: boolean;
   vendorPublicKeyPem?: string;
   serverSerial?: string;
+  /** 独立备份盘目录（如 Ubuntu 双盘一体机 /data/backup） */
+  backupDir?: string;
 }
 
 export class ArenaDatabase {
@@ -79,6 +96,7 @@ export class ArenaDatabase {
   public readonly vendorKeyDir: string;
   public readonly publicKeyPath: string;
   public readonly firstRunPasswordFile: string;
+  public readonly meterGuardPath: string;
   public readonly productionMode: boolean;
   public readonly publicKeyPem: string;
   private readonly vendorPrivateKeyPem: string | null;
@@ -87,11 +105,12 @@ export class ArenaDatabase {
     this.dataDir = dataDir;
     this.productionMode = Boolean(options?.productionMode);
     this.dbPath = path.join(dataDir, 'arena_edu.sqlite');
-    this.backupDir = path.join(dataDir, 'backups');
+    this.backupDir = options?.backupDir ? path.resolve(options.backupDir) : path.join(dataDir, 'backups');
     this.sampleDir = path.join(dataDir, 'sample-packages');
     this.vendorKeyDir = path.join(dataDir, 'vendor-private');
     this.publicKeyPath = path.join(dataDir, 'yq_vendor_public.pem');
     this.firstRunPasswordFile = path.join(dataDir, 'FIRST_RUN_SETUP_PASSWORD.txt');
+    this.meterGuardPath = path.join(dataDir, '.meter_guard.json');
 
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(this.backupDir, { recursive: true });
@@ -196,7 +215,12 @@ export class ArenaDatabase {
         remote_support_purpose TEXT,
         initial_admin_otp TEXT,
         last_backup_at TEXT,
-        last_backup_status TEXT
+        last_backup_status TEXT,
+        lab_seat_claim_mode INTEGER NOT NULL DEFAULT 0,
+        last_monotonic_ts TEXT,
+        meter_security_locked INTEGER NOT NULL DEFAULT 0,
+        meter_security_reason TEXT,
+        default_locale TEXT NOT NULL DEFAULT 'zh-CN'
       );
 
       CREATE TABLE IF NOT EXISTS users (
@@ -230,6 +254,9 @@ export class ArenaDatabase {
       CREATE TABLE IF NOT EXISTS seat_registry (
         seat_no INTEGER PRIMARY KEY,
         mac_address TEXT UNIQUE,
+        ip_address TEXT,
+        device_token TEXT,
+        binding_source TEXT DEFAULT 'ip',
         label TEXT,
         last_seen_at TEXT,
         client_version TEXT,
@@ -246,6 +273,8 @@ export class ArenaDatabase {
         semester TEXT NOT NULL DEFAULT '2027 春季学期',
         archived INTEGER NOT NULL DEFAULT 0,
         is_batch INTEGER NOT NULL DEFAULT 0,
+        billing_mode TEXT,
+        meter_settled INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
       );
 
@@ -285,6 +314,7 @@ export class ArenaDatabase {
         focus_locked INTEGER NOT NULL DEFAULT 0,
         locked_seats_json TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL CHECK (status IN ('active', 'ended')),
+        billing_mode TEXT,
         temp_seating_json TEXT NOT NULL DEFAULT '{}',
         absent_nos_json TEXT NOT NULL DEFAULT '[]',
         started_at TEXT NOT NULL,
@@ -408,18 +438,63 @@ export class ArenaDatabase {
         detail TEXT,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS meter_vouchers (
+        voucher_hash TEXT PRIMARY KEY,
+        voucher_id TEXT NOT NULL,
+        points INTEGER NOT NULL,
+        tier_label TEXT,
+        imported_at TEXT NOT NULL,
+        actor TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS meter_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        entry_type TEXT NOT NULL,
+        delta_points INTEGER NOT NULL,
+        balance_after INTEGER NOT NULL,
+        billing_mode TEXT,
+        class_id TEXT,
+        session_id TEXT,
+        seat_no INTEGER,
+        student_key TEXT,
+        voucher_id TEXT,
+        detail TEXT NOT NULL,
+        prev_hash TEXT NOT NULL,
+        entry_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS afterschool_attendance (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        class_id TEXT NOT NULL,
+        student_no TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        credited INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE(class_id, student_no, session_id)
+      );
     `);
 
-    // 兼容既有数据库平滑迁移：为 sessions 补齐课堂防脱离锁定与单座锁定列
-    const sessionCols = (this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).map(
-      (c) => c.name,
-    );
-    if (!sessionCols.includes('focus_locked')) {
-      this.db.exec('ALTER TABLE sessions ADD COLUMN focus_locked INTEGER NOT NULL DEFAULT 0;');
-    }
-    if (!sessionCols.includes('locked_seats_json')) {
-      this.db.exec("ALTER TABLE sessions ADD COLUMN locked_seats_json TEXT NOT NULL DEFAULT '[]';");
-    }
+    const addColIfMissing = (table: string, col: string, ddl: string) => {
+      const cols = (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+      if (!cols.includes(col)) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl};`);
+      }
+    };
+    addColIfMissing('sessions', 'focus_locked', 'focus_locked INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('sessions', 'locked_seats_json', "locked_seats_json TEXT NOT NULL DEFAULT '[]'");
+    addColIfMissing('sessions', 'billing_mode', 'billing_mode TEXT');
+    addColIfMissing('server_config', 'lab_seat_claim_mode', 'lab_seat_claim_mode INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('server_config', 'last_monotonic_ts', 'last_monotonic_ts TEXT');
+    addColIfMissing('server_config', 'meter_security_locked', 'meter_security_locked INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('server_config', 'meter_security_reason', 'meter_security_reason TEXT');
+    addColIfMissing('server_config', 'default_locale', "default_locale TEXT NOT NULL DEFAULT 'zh-CN'");
+    addColIfMissing('seat_registry', 'ip_address', 'ip_address TEXT');
+    addColIfMissing('seat_registry', 'device_token', 'device_token TEXT');
+    addColIfMissing('seat_registry', 'binding_source', "binding_source TEXT DEFAULT 'ip'");
+    addColIfMissing('classes', 'billing_mode', 'billing_mode TEXT');
+    addColIfMissing('classes', 'meter_settled', 'meter_settled INTEGER NOT NULL DEFAULT 0');
   }
 
   public getConfig(): ServerConfigRow {
@@ -442,7 +517,23 @@ export class ArenaDatabase {
       initial_admin_otp: r.initial_admin_otp ? String(r.initial_admin_otp) : null,
       last_backup_at: r.last_backup_at ? String(r.last_backup_at) : null,
       last_backup_status: r.last_backup_status ? String(r.last_backup_status) : null,
+      lab_seat_claim_mode: Boolean(r.lab_seat_claim_mode),
+      last_monotonic_ts: r.last_monotonic_ts ? String(r.last_monotonic_ts) : null,
+      meter_security_locked: Boolean(r.meter_security_locked),
+      meter_security_reason: r.meter_security_reason ? String(r.meter_security_reason) : null,
+      default_locale: r.default_locale === 'en-US' ? 'en-US' : 'zh-CN',
     };
+  }
+
+  public getSeatCapacity(): number {
+    const lic = this.getCurrentLicense();
+    const raw = lic?.payload.student_seats ?? DEFAULT_STUDENT_SEATS;
+    return Math.min(MAX_STUDENT_SEATS, Math.max(1, raw));
+  }
+
+  public evaluateCurrentLicense(now?: Date): LicenseEvaluation {
+    const lic = this.getCurrentLicense();
+    return evaluateLicenseStatus(lic?.payload ?? null, now);
   }
 
   public getCurrentLicense(): SignedLicenseFile | null {
@@ -597,6 +688,9 @@ export class ArenaDatabase {
       if (keyHex && keyHex.trim() && keyHex.trim() !== cfg.master_key_hex) {
         this.db.prepare('UPDATE server_config SET server_serial = ? WHERE id = 1').run(localSerial);
       }
+      // 恢复后平滑补齐 V2.0 字段，并执行计次防回滚审计（E408）
+      this.initSchema();
+      this.checkAndTouchMonotonicClock(new Date());
       if (fs.existsSync(preRestore)) fs.unlinkSync(preRestore);
     } catch (err) {
       try {
@@ -673,15 +767,15 @@ export class ArenaDatabase {
         try {
           const guide = [
             '==============================================================',
-            'YQ Arena OS 教育版 · 正式商业版首次初始化一次性凭据',
+            'YQ Arena OS 具身智能教育实训平台 · 首次初始化一次性凭据',
             '==============================================================',
             `设备序列号：${serverSerial}`,
             `管理员账号：admin`,
             `一次性初始密码：${initialOtp}`,
             '',
             '激活步骤：',
-            '1. 将上方「设备序列号」发给元企科技获取本机专属 .yqlic.json 离线授权文件。',
-            '2. 打开软件进入「首次设置向导」，输入一次性初始密码、设置新管理员密码并导入授权文件。',
+            '1. 将上方「设备序列号」发给元企科技获取本机专属离线授权文件。',
+            '2. 打开浏览器或客户端进入「首次设置向导」，输入一次性初始密码、设置新管理员密码并导入离线授权文件。',
             '3. 完成初始化后，本文件将自动销毁以确保安全。',
             '==============================================================',
           ].join('\n');
@@ -694,30 +788,39 @@ export class ArenaDatabase {
       return;
     }
 
-    // 测试/出厂就绪模式：签发标准科创教室离线授权（20席位、1教师账号、基础课程库）
+    // 测试/出厂就绪模式：签发 PRD V2.0 标准 45 席整班离线授权（EDU-H1 永久买断）
     const licensePayload: LicensePayload = {
-      license_id: 'YQEDU-2027-000123',
+      license_id: 'EDUH1-2027-000123',
       school_name: DEFAULT_DEMO_SCHOOL,
       venue_name: '信息科技教室 1',
       server_serial: serverSerial,
       tier: 'maker_classroom',
-      tier_label: '科创教室',
+      tier_label: '科创教室 45 席永久买断版（EDU-H1）',
       modes: ['guided'],
-      student_seats: 20,
+      student_seats: DEFAULT_STUDENT_SEATS,
       teacher_accounts: 1,
-      packs: [{ pack_id: 'PACK-BASE-1.0', version: '1.0.0', name: '基础课程库' }],
+      packs: [{ pack_id: 'PACK-BASE-1.0', version: '2.0.0', name: '基础课程库' }],
       service_start_date: '2026-09-01',
       service_end_date: '2027-08-31',
-      issued_at: '2026-12-07T08:00:00.000Z',
+      issued_at: '2026-12-16T08:00:00.000Z',
+      license_type: 'perpetual',
+      sku: 'EDU-H1',
+      expire_at: null,
+      watermark_text: null,
+      meter_enabled: false,
+      country_code: 'CN',
+      locale: 'zh-CN',
+      enabled_packs: ['PACK-BASE-1.0'],
+      service_until: '2027-08-31',
     };
     if (this.vendorPrivateKeyPem) {
-      const signedLic = signLicensePayload(licensePayload, this.vendorPrivateKeyPem);
+      const signedLic = signLicensePayload(licensePayload, this.vendorPrivateKeyPem, 'yq-license-v2');
       this.db
         .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
         .run(licensePayload.license_id, JSON.stringify(signedLic), now);
     }
 
-    // 默认教师账号（1个，契合科创教室授权数）
+    // 默认教师账号（1个，契合基础授权配额）
     this.db
       .prepare(
         `INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at)
@@ -725,13 +828,21 @@ export class ArenaDatabase {
       )
       .run('usr_teacher_1', 'teacher', '陈老师', hashPassword('teacher123'), now, now);
 
-    // 登记 01-20 号机位网卡地址（SV-04）
+    // PRD V2.0：预登记 01-45 号机位（固定内网 IP 段 + 兼容可选 MAC，消除旧版 E501 历史包袱）
     const insertSeat = this.db.prepare(
-      'INSERT INTO seat_registry (seat_no, mac_address, label, last_seen_at, client_version, cache_synced) VALUES (?, ?, ?, ?, ?, 1)',
+      'INSERT INTO seat_registry (seat_no, mac_address, ip_address, binding_source, label, last_seen_at, client_version, cache_synced) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
     );
-    for (let i = 1; i <= 20; i++) {
+    for (let i = 1; i <= DEFAULT_STUDENT_SEATS; i++) {
       const hex = i.toString(16).padStart(2, '0').toUpperCase();
-      insertSeat.run(i, `00:1A:2B:07:01:${hex}`, `${String(i).padStart(2, '0')} 号机位`, now, i === 18 ? '1.0.2' : APP_VERSION);
+      insertSeat.run(
+        i,
+        `00:1A:2B:07:01:${hex}`,
+        `192.168.10.${100 + i}`,
+        'ip',
+        `${String(i).padStart(2, '0')} 号机位`,
+        now,
+        APP_VERSION,
+      );
     }
 
     // 班级 1：三年级（2）班（精确对应线框图 W07/W10/W11）
@@ -1106,7 +1217,187 @@ export class ArenaDatabase {
     const cfg = this.getConfig();
     const serial = cfg.server_serial;
     const school = cfg.school_name === '未设置学校' ? DEFAULT_DEMO_SCHOOL : cfg.school_name;
+    const nowDate = new Date();
+    const isoDate = (offsetDays: number) =>
+      new Date(nowDate.getTime() + offsetDays * 86400 * 1000).toISOString().slice(0, 10);
+    const allPacks = [
+      { pack_id: 'PACK-BASE-1.0', version: '2.0.0', name: '基础课程库' },
+      { pack_id: 'PACK-SCN-PARK-1.0', version: '2.0.0', name: '公园巡检场景课程包' },
+      { pack_id: 'PACK-BOT-MICRODUCK-1.0', version: '2.0.0', name: 'YQ MicroDuck 机型课程包' },
+      { pack_id: 'PACK-BOT-FENGHUOLUN-1.0', version: '2.0.0', name: 'YQ 风火轮机器人机型课程包' },
+      { pack_id: 'PACK-CAMPUS-CUSTOM-1.0', version: '2.0.0', name: '校园专属场景包' },
+    ];
     const files: Record<string, unknown> = {
+      'license_edu_h1_45seats.yqlic.json': signLicensePayload(
+        {
+          license_id: 'EDUH1-2027-000123',
+          school_name: school,
+          venue_name: '信息科技教室 1',
+          server_serial: serial,
+          tier: 'maker_classroom',
+          tier_label: '科创教室 45 席永久买断版（EDU-H1）',
+          modes: ['guided'],
+          student_seats: 45,
+          teacher_accounts: 3,
+          packs: [{ pack_id: 'PACK-BASE-1.0', version: '2.0.0', name: '基础课程库' }],
+          service_start_date: '2026-09-01',
+          service_end_date: '2027-08-31',
+          issued_at: '2026-12-16T08:00:00.000Z',
+          license_type: 'perpetual',
+          sku: 'EDU-H1',
+          expire_at: null,
+          watermark_text: null,
+          meter_enabled: false,
+          country_code: 'CN',
+          locale: 'zh-CN',
+        },
+        priv,
+      ),
+      'license_full_expansion_90seats.yqlic.json': signLicensePayload(
+        {
+          license_id: 'EDUH1-2027-000999',
+          school_name: school,
+          venue_name: '信息科技教室 1 & 2',
+          server_serial: serial,
+          tier: 'maker_classroom',
+          tier_label: '科创教室 90 席全课程包扩容版（EDU-H1）',
+          modes: ['guided'],
+          student_seats: 90,
+          teacher_accounts: 5,
+          packs: allPacks,
+          service_start_date: '2026-09-01',
+          service_end_date: '2028-08-31',
+          issued_at: '2026-12-16T09:00:00.000Z',
+          license_type: 'perpetual',
+          sku: 'EDU-H1',
+          expire_at: null,
+          watermark_text: null,
+          meter_enabled: false,
+          country_code: 'CN',
+          locale: 'zh-CN',
+        },
+        priv,
+      ),
+      'license_edu_s1_subscription_active.yqlic.json': signLicensePayload(
+        {
+          license_id: 'EDUS1-2027-000201',
+          school_name: school,
+          venue_name: '信息科技教室 1',
+          server_serial: serial,
+          tier: 'maker_classroom',
+          tier_label: '0 押金轻量年租版（EDU-S1 · 剩余 20 天）',
+          modes: ['guided'],
+          student_seats: 45,
+          teacher_accounts: 3,
+          packs: allPacks.slice(0, 2),
+          service_start_date: isoDate(-345),
+          service_end_date: isoDate(20),
+          issued_at: nowDate.toISOString(),
+          license_type: 'subscription',
+          sku: 'EDU-S1',
+          expire_at: isoDate(20),
+          watermark_text: null,
+          meter_enabled: false,
+          country_code: 'CN',
+          locale: 'zh-CN',
+        },
+        priv,
+      ),
+      'license_edu_s1_subscription_expired.yqlic.json': signLicensePayload(
+        {
+          license_id: 'EDUS1-2026-EXPIRED',
+          school_name: school,
+          venue_name: '信息科技教室 1',
+          server_serial: serial,
+          tier: 'maker_classroom',
+          tier_label: '0 押金轻量年租版（已到期只读态）',
+          modes: ['guided'],
+          student_seats: 45,
+          teacher_accounts: 3,
+          packs: [{ pack_id: 'PACK-BASE-1.0', version: '2.0.0', name: '基础课程库' }],
+          service_start_date: isoDate(-366),
+          service_end_date: isoDate(-1),
+          issued_at: nowDate.toISOString(),
+          license_type: 'subscription',
+          sku: 'EDU-S1',
+          expire_at: isoDate(-1),
+          watermark_text: null,
+          meter_enabled: false,
+          country_code: 'CN',
+          locale: 'zh-CN',
+        },
+        priv,
+      ),
+      'license_edu_y1_metered_45seats.yqlic.json': signLicensePayload(
+        {
+          license_id: 'EDUY1-2027-000301',
+          school_name: school,
+          venue_name: '研学与 430 课后实训中心',
+          server_serial: serial,
+          tier: 'maker_classroom',
+          tier_label: '研学与 430 课后计次版（EDU-Y1 · 45 席）',
+          modes: ['guided'],
+          student_seats: 45,
+          teacher_accounts: 3,
+          packs: allPacks.slice(0, 4),
+          service_start_date: '2026-09-01',
+          service_end_date: '2028-08-31',
+          issued_at: nowDate.toISOString(),
+          license_type: 'metered',
+          sku: 'EDU-Y1',
+          expire_at: null,
+          watermark_text: null,
+          meter_enabled: true,
+          country_code: 'CN',
+          locale: 'zh-CN',
+        },
+        priv,
+      ),
+      'license_demo_kit_90d.yqlic.json': signLicensePayload(
+        {
+          license_id: 'DEMOKIT-2027-000901',
+          school_name: '珠海元企渠道演示中心',
+          venue_name: '便携演示盒（DEMO-KIT）',
+          server_serial: serial,
+          tier: 'maker_classroom',
+          tier_label: '代理商便携演示盒（DEMO-KIT · 90 天）',
+          modes: ['guided'],
+          student_seats: 45,
+          teacher_accounts: 3,
+          packs: allPacks,
+          service_start_date: isoDate(0),
+          service_end_date: isoDate(90),
+          issued_at: nowDate.toISOString(),
+          license_type: 'demo',
+          sku: 'DEMO-KIT',
+          expire_at: isoDate(90),
+          watermark_text: '演示专用 · 珠海元企科技有限公司授权演示',
+          meter_enabled: false,
+          country_code: 'CN',
+          locale: 'zh-CN',
+        },
+        priv,
+      ),
+      'voucher_500pts.yqvoucher.json': signVoucherPayload(
+        {
+          voucher_id: 'YQV-2027-500P-DEMO01',
+          server_serial: serial,
+          points: 500,
+          tier_label: '500 点初始离线充值包',
+          issued_at: nowDate.toISOString(),
+        },
+        priv,
+      ),
+      'voucher_1000pts.yqvoucher.json': signVoucherPayload(
+        {
+          voucher_id: 'YQV-2027-1000P-DEMO02',
+          server_serial: serial,
+          points: 1000,
+          tier_label: '1,000 点标准离线充值包',
+          issued_at: nowDate.toISOString(),
+        },
+        priv,
+      ),
       'license_base_20seats.yqlic.json': signLicensePayload(
         {
           license_id: 'YQEDU-2027-000123',
@@ -1114,14 +1405,20 @@ export class ArenaDatabase {
           venue_name: '信息科技教室 1',
           server_serial: serial,
           tier: 'maker_classroom',
-          tier_label: '科创教室',
+          tier_label: '科创教室（45席标准版）',
           modes: ['guided'],
-          student_seats: 20,
+          student_seats: 45,
           teacher_accounts: 1,
-          packs: [{ pack_id: 'PACK-BASE-1.0', version: '1.0.0', name: '基础课程库' }],
+          packs: [{ pack_id: 'PACK-BASE-1.0', version: '2.0.0', name: '基础课程库' }],
           service_start_date: '2026-09-01',
           service_end_date: '2027-08-31',
           issued_at: '2026-12-07T08:00:00.000Z',
+          license_type: 'perpetual',
+          expire_at: null,
+          watermark_text: null,
+          meter_enabled: false,
+          country_code: 'CN',
+          locale: 'zh-CN',
         },
         priv,
       ),
@@ -1146,6 +1443,12 @@ export class ArenaDatabase {
           service_start_date: '2026-09-01',
           service_end_date: '2028-08-31',
           issued_at: '2026-12-07T09:00:00.000Z',
+          license_type: 'perpetual',
+          expire_at: null,
+          watermark_text: null,
+          meter_enabled: false,
+          country_code: 'CN',
+          locale: 'zh-CN',
         },
         priv,
       ),
@@ -1196,18 +1499,31 @@ export class ArenaDatabase {
       'pack_incompatible_E302.yqpack.json': signCoursePack(
         {
           ...COURSE_PACK_CATALOG[5],
-          min_runtime_version: '2.0.0',
+          min_runtime_version: '3.0.0',
+        },
+        priv,
+      ),
+      'update_2027_spring_2.0.1.yqupd.json': signUpdatePack(
+        {
+          update_id: 'UPD-2027-01',
+          name: '2027 春季学期 V2.0.1 维护与课程库热更新',
+          version: '2.0.1',
+          curriculum_version_label: '课程库 2027 春季 V2.0 SP1',
+          min_server_version: '2.0.0',
+          client_version: '2.0.1',
+          published_at: '2027-03-15',
+          changelog: ['优化 45 席大屏展演帧率', '新增白名单赛事标签', '学生机刷新浏览器自动热更新'],
         },
         priv,
       ),
       'update_2027_spring_1.0.4.yqupd.json': signUpdatePack(
         {
-          update_id: 'UPD-2027-01',
+          update_id: 'UPD-2027-01-COMPAT',
           name: '2027 春季学期课程库与软件维护更新',
-          version: '1.0.4',
-          curriculum_version_label: '课程库 2027 春季 SP1',
+          version: '2.0.1',
+          curriculum_version_label: '课程库 2027 春季 V2.0 SP1',
           min_server_version: '1.0.0',
-          client_version: '1.0.3',
+          client_version: '2.0.1',
           published_at: '2027-03-15',
           changelog: ['优化机械臂抓取容差提示', '新增 4 组公园巡检预训练参考轨迹', '提升低配集显帧率稳定性'],
         },
@@ -1274,8 +1590,7 @@ export class ArenaDatabase {
     const activeUnitIdx = Math.min(Number(session.active_unit_index) || 0, Math.max(0, planUnits.length - 1));
     const activeUnitId = planUnits[activeUnitIdx]?.unit_id ?? 'BASE-XQ-03';
 
-    const lic = this.getCurrentLicense();
-    const seatCapacity = Math.min(40, Math.max(20, lic?.payload.student_seats ?? 20));
+    const seatCapacity = this.getSeatCapacity();
     const displayMode = String(cls.display_mode ?? 'name');
     const isBatch = Boolean(cls.is_batch);
 
@@ -1290,9 +1605,13 @@ export class ArenaDatabase {
     const baseSeatMap = new Map<number, string[]>();
     for (const r of baseSeatRows) baseSeatMap.set(r.seat_no, JSON.parse(r.student_nos_json));
 
-    const regRows = this.db.prepare('SELECT seat_no, mac_address, client_version FROM seat_registry').all() as Array<{
+    const regRows = this.db
+      .prepare('SELECT seat_no, mac_address, ip_address, binding_source, client_version FROM seat_registry')
+      .all() as Array<{
       seat_no: number;
       mac_address: string | null;
+      ip_address: string | null;
+      binding_source: string | null;
       client_version: string | null;
     }>;
     const regMap = new Map(regRows.map((r) => [r.seat_no, r]));
@@ -1365,6 +1684,8 @@ export class ArenaDatabase {
       seats.push({
         seat_no: s,
         mac_address: reg?.mac_address ?? null,
+        ip_address: reg?.ip_address ?? null,
+        binding_source: (reg?.binding_source as SeatDashboardItem['binding_source']) ?? null,
         student_nos: presentNos,
         display_names: displayNames,
         absent_nos: absentNos,
@@ -1740,5 +2061,375 @@ export class ArenaDatabase {
       status: String(w.status) as WorkRecord['status'],
       auto_submitted: Boolean(w.auto_submitted),
     };
+  }
+
+  // ============================================================================
+  // PRD V2.0 3.2：研学与公办 430 课后双口径离线计次与防重放/防回滚引擎
+  // ============================================================================
+
+  private writeMeterGuardFile(): void {
+    const cfg = this.getConfig();
+    const vCount = (this.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c;
+    const maxLedgerRow = this.db
+      .prepare('SELECT COALESCE(MAX(id), 0) as m, COALESCE((SELECT entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1), ?) as h FROM meter_ledger')
+      .get('GENESIS') as { m: number; h: string };
+    const state = {
+      server_serial: cfg.server_serial,
+      voucher_count: vCount,
+      max_ledger_id: Number(maxLedgerRow.m ?? 0),
+      last_entry_hash: String(maxLedgerRow.h ?? 'GENESIS'),
+      last_ts: cfg.last_monotonic_ts ?? new Date().toISOString(),
+    };
+    const sig = signMeterGuardState(state, cfg.master_key_hex);
+    try {
+      fs.writeFileSync(this.meterGuardPath, JSON.stringify({ state, sig }, null, 2), { encoding: 'utf8', mode: 0o600 });
+    } catch {
+      // ignore fs permission edge cases
+    }
+  }
+
+  public checkAndTouchMonotonicClock(now: Date = new Date()): { ok: true } | { ok: false; code: 'E408'; reason: string } {
+    const cfg = this.getConfig();
+    if (cfg.meter_security_locked) {
+      return { ok: false, code: 'E408', reason: cfg.meter_security_reason || '计次账本或时钟校验异常已锁定' };
+    }
+
+    const nowMs = now.getTime();
+    if (cfg.last_monotonic_ts) {
+      const prevMs = Date.parse(cfg.last_monotonic_ts);
+      if (Number.isFinite(prevMs) && nowMs + 10 * 60 * 1000 < prevMs) {
+        const reason = `检测到系统时钟回拨（当前 ${now.toISOString()} 早于高水位 ${cfg.last_monotonic_ts}）`;
+        this.db
+          .prepare('UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ? WHERE id = 1')
+          .run(reason);
+        this.logAudit('system', 'admin', 'meter_security_alert_E408', reason);
+        return { ok: false, code: 'E408', reason };
+      }
+    }
+
+    const ledgerRows = this.db.prepare('SELECT * FROM meter_ledger ORDER BY id ASC').all() as Array<Record<string, unknown>>;
+    let prevHash = 'GENESIS';
+    let runningBalance = 0;
+    for (const row of ledgerRows) {
+      const delta = Number(row.delta_points);
+      runningBalance += delta;
+      const expected = computeMeterLedgerHash(
+        prevHash,
+        {
+          entry_type: String(row.entry_type),
+          delta_points: delta,
+          balance_after: Number(row.balance_after),
+          billing_mode: row.billing_mode ? String(row.billing_mode) : null,
+          class_id: row.class_id ? String(row.class_id) : null,
+          session_id: row.session_id ? String(row.session_id) : null,
+          seat_no: row.seat_no !== null && row.seat_no !== undefined ? Number(row.seat_no) : null,
+          student_key: row.student_key ? String(row.student_key) : null,
+          voucher_id: row.voucher_id ? String(row.voucher_id) : null,
+          detail: String(row.detail),
+          created_at: String(row.created_at),
+        },
+        cfg.master_key_hex,
+      );
+      if (String(row.prev_hash) !== prevHash || String(row.entry_hash) !== expected || Number(row.balance_after) !== runningBalance) {
+        const reason = `计次账本第 #${row.id} 条校验哈希异常，疑似数据库篡改`;
+        this.db
+          .prepare('UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ? WHERE id = 1')
+          .run(reason);
+        this.logAudit('system', 'admin', 'meter_security_alert_E408', reason);
+        return { ok: false, code: 'E408', reason };
+      }
+      prevHash = expected;
+    }
+
+    const vCount = (this.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c;
+    const maxLedgerId = ledgerRows.length > 0 ? Number(ledgerRows[ledgerRows.length - 1].id) : 0;
+    if (fs.existsSync(this.meterGuardPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(this.meterGuardPath, 'utf8')) as {
+          state: { server_serial: string; voucher_count: number; max_ledger_id: number; last_entry_hash: string; last_ts: string };
+          sig: string;
+        };
+        const expectedSig = signMeterGuardState(parsed.state, cfg.master_key_hex);
+        if (parsed.sig === expectedSig && parsed.state.server_serial === cfg.server_serial) {
+          if (vCount < parsed.state.voucher_count || maxLedgerId < parsed.state.max_ledger_id) {
+            const reason = `检测到计次账本或已核销点卡发生回滚（当前 ${vCount}/${maxLedgerId} < 历史水位 ${parsed.state.voucher_count}/${parsed.state.max_ledger_id}）`;
+            this.db
+              .prepare('UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ? WHERE id = 1')
+              .run(reason);
+            this.logAudit('system', 'admin', 'meter_security_alert_E408', reason);
+            return { ok: false, code: 'E408', reason };
+          }
+        }
+      } catch {
+        // ignore unreadable external guard
+      }
+    }
+
+    const nextMono =
+      !cfg.last_monotonic_ts || nowMs > Date.parse(cfg.last_monotonic_ts) ? now.toISOString() : cfg.last_monotonic_ts;
+    this.db.prepare('UPDATE server_config SET last_monotonic_ts = ? WHERE id = 1').run(nextMono);
+    if (vCount > 0 || maxLedgerId > 0) {
+      this.writeMeterGuardFile();
+    }
+    return { ok: true };
+  }
+
+  private appendMeterLedger(params: {
+    entry_type: 'recharge' | 'study_tour_deduct' | 'study_tour_grace_refund' | 'afterschool_430_deduct';
+    delta_points: number;
+    billing_mode?: MeterBillingMode | null;
+    class_id?: string | null;
+    session_id?: string | null;
+    seat_no?: number | null;
+    student_key?: string | null;
+    voucher_id?: string | null;
+    detail: string;
+    created_at?: string;
+  }): number {
+    const cfg = this.getConfig();
+    const last = this.db
+      .prepare('SELECT balance_after, entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1')
+      .get() as { balance_after: number; entry_hash: string } | undefined;
+    const prevHash = last?.entry_hash ?? 'GENESIS';
+    const prevBalance = Number(last?.balance_after ?? 0);
+    const balanceAfter = prevBalance + params.delta_points;
+    const createdAt = params.created_at ?? new Date().toISOString();
+    const entryHash = computeMeterLedgerHash(
+      prevHash,
+      {
+        entry_type: params.entry_type,
+        delta_points: params.delta_points,
+        balance_after: balanceAfter,
+        billing_mode: params.billing_mode ?? null,
+        class_id: params.class_id ?? null,
+        session_id: params.session_id ?? null,
+        seat_no: params.seat_no ?? null,
+        student_key: params.student_key ?? null,
+        voucher_id: params.voucher_id ?? null,
+        detail: params.detail,
+        created_at: createdAt,
+      },
+      cfg.master_key_hex,
+    );
+    this.db
+      .prepare(
+        `INSERT INTO meter_ledger (
+          entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no,
+          student_key, voucher_id, detail, prev_hash, entry_hash, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        params.entry_type,
+        params.delta_points,
+        balanceAfter,
+        params.billing_mode ?? null,
+        params.class_id ?? null,
+        params.session_id ?? null,
+        params.seat_no ?? null,
+        params.student_key ?? null,
+        params.voucher_id ?? null,
+        params.detail,
+        prevHash,
+        entryHash,
+        createdAt,
+      );
+    this.db.prepare('UPDATE server_config SET last_monotonic_ts = ? WHERE id = 1').run(createdAt);
+    this.writeMeterGuardFile();
+    return balanceAfter;
+  }
+
+  public getMeterState() {
+    const cfg = this.getConfig();
+    const evalLic = this.evaluateCurrentLicense();
+    const last = this.db
+      .prepare('SELECT balance_after FROM meter_ledger ORDER BY id DESC LIMIT 1')
+      .get() as { balance_after: number } | undefined;
+    const totals = this.db
+      .prepare(
+        `SELECT
+          COALESCE(SUM(CASE WHEN delta_points > 0 AND entry_type = 'recharge' THEN delta_points ELSE 0 END), 0) as recharged,
+          COALESCE(SUM(CASE WHEN delta_points < 0 THEN -delta_points ELSE 0 END), 0) as deducted,
+          COALESCE(SUM(CASE WHEN entry_type = 'study_tour_grace_refund' THEN delta_points ELSE 0 END), 0) as refunded
+         FROM meter_ledger`,
+      )
+      .get() as { recharged: number; deducted: number; refunded: number };
+    const vouchers = this.db
+      .prepare('SELECT voucher_id, points, tier_label, imported_at, actor FROM meter_vouchers ORDER BY imported_at DESC')
+      .all() as Array<{ voucher_id: string; points: number; tier_label: string | null; imported_at: string; actor: string }>;
+    const ledger = this.db
+      .prepare('SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, created_at FROM meter_ledger ORDER BY id DESC LIMIT 200')
+      .all() as Array<Record<string, unknown>>;
+
+    return {
+      meter_enabled: evalLic.meter_enabled,
+      balance: Number(last?.balance_after ?? 0),
+      total_recharged: Number(totals.recharged ?? 0),
+      total_consumed: Math.max(0, Number(totals.deducted ?? 0) - Number(totals.refunded ?? 0)),
+      security_locked: cfg.meter_security_locked,
+      security_reason: cfg.meter_security_reason,
+      vouchers,
+      ledger,
+    };
+  }
+
+  public importVerifiedVoucher(
+    voucher: SignedVoucherFile,
+    actor: string,
+  ): { ok: true; balance: number; points: number; voucher_id: string } | { ok: false; code: 'E407' | 'E408'; reason: string } {
+    const integrity = this.checkAndTouchMonotonicClock();
+    if (!integrity.ok) return integrity;
+
+    const vHash = hashVoucherId(voucher.payload.voucher_id);
+    const exists = this.db.prepare('SELECT voucher_id FROM meter_vouchers WHERE voucher_hash = ?').get(vHash);
+    if (exists) {
+      this.logAudit(actor, 'admin', 'voucher_replay_blocked', `拦截重复导入点卡：${voucher.payload.voucher_id}`);
+      return { ok: false, code: 'E407', reason: `点卡 ${voucher.payload.voucher_id} 已核销使用过，禁止重复充值` };
+    }
+
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare('INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, imported_at, actor) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(vHash, voucher.payload.voucher_id, voucher.payload.points, voucher.payload.tier_label, now, actor);
+      const balance = this.appendMeterLedger({
+        entry_type: 'recharge',
+        delta_points: voucher.payload.points,
+        voucher_id: voucher.payload.voucher_id,
+        detail: `导入离线点卡充值包 ${voucher.payload.voucher_id}（+${voucher.payload.points} 点 · ${voucher.payload.tier_label}）`,
+        created_at: now,
+      });
+      this.db.exec('COMMIT');
+      this.logAudit(actor, 'admin', 'import_voucher', `成功导入点卡 ${voucher.payload.voucher_id}，充值 ${voucher.payload.points} 点，当前余额 ${balance} 点`);
+      return { ok: true, balance, points: voucher.payload.points, voucher_id: voucher.payload.voucher_id };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public deductStudyTourSeat(
+    sessionId: string,
+    classId: string,
+    seatNo: number,
+    studentKey: string,
+  ): { ok: true; charged: boolean; balance: number } | { ok: false; code: 'E406' | 'E408'; reason: string } {
+    const integrity = this.checkAndTouchMonotonicClock();
+    if (!integrity.ok) return integrity;
+
+    const netCharged = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(delta_points), 0) as s FROM meter_ledger
+         WHERE session_id = ? AND seat_no = ? AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')`,
+      )
+      .get(sessionId, seatNo) as { s: number };
+    if (Number(netCharged.s) < 0) {
+      return { ok: true, charged: false, balance: this.getMeterState().balance };
+    }
+
+    const state = this.getMeterState();
+    if (state.balance < 1) {
+      return { ok: false, code: 'E406', reason: '离线点数余额不足（0 点），请导入新点卡充值包' };
+    }
+    const balance = this.appendMeterLedger({
+      entry_type: 'study_tour_deduct',
+      delta_points: -1,
+      billing_mode: 'study_tour',
+      class_id: classId,
+      session_id: sessionId,
+      seat_no: seatNo,
+      student_key: studentKey,
+      detail: `研学体验模式核销：${String(seatNo).padStart(2, '0')} 号座入座体验（-1 点）`,
+    });
+    return { ok: true, charged: true, balance };
+  }
+
+  public refundStudyTourGraceSeat(sessionId: string, classId: string, seatNo: number): boolean {
+    const ses = this.db.prepare('SELECT started_at FROM sessions WHERE session_id = ?').get(sessionId) as
+      | { started_at: string }
+      | undefined;
+    if (!ses) return false;
+    const elapsedMs = Date.now() - Date.parse(ses.started_at);
+    if (elapsedMs > 10 * 60 * 1000) return false;
+
+    const netCharged = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(delta_points), 0) as s FROM meter_ledger
+         WHERE session_id = ? AND seat_no = ? AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')`,
+      )
+      .get(sessionId, seatNo) as { s: number };
+    if (Number(netCharged.s) >= 0) return false;
+
+    this.appendMeterLedger({
+      entry_type: 'study_tour_grace_refund',
+      delta_points: 1,
+      billing_mode: 'study_tour',
+      class_id: classId,
+      session_id: sessionId,
+      seat_no: seatNo,
+      detail: `研学 10 分钟内误入退座自动退回：${String(seatNo).padStart(2, '0')} 号座（+1 点）`,
+    });
+    return true;
+  }
+
+  public recordAfterSchoolLesson(
+    classId: string,
+    sessionId: string,
+    studentKey: string,
+    seatNo?: number | null,
+  ): { ok: true; uncredited_lessons: number; deducted_points: number; balance: number } | { ok: false; code: 'E406' | 'E408'; reason: string } {
+    const integrity = this.checkAndTouchMonotonicClock();
+    if (!integrity.ok) return integrity;
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO afterschool_attendance (class_id, student_no, session_id, credited, created_at)
+         VALUES (?, ?, ?, 0, ?)`,
+      )
+      .run(classId, studentKey, sessionId, now);
+
+    const pendingRows = this.db
+      .prepare('SELECT id FROM afterschool_attendance WHERE class_id = ? AND student_no = ? AND credited = 0 ORDER BY id ASC')
+      .all(classId, studentKey) as Array<{ id: number }>;
+
+    let deductedPoints = 0;
+    let balance = this.getMeterState().balance;
+    if (pendingRows.length >= 4) {
+      const blocks = Math.floor(pendingRows.length / 4);
+      if (balance < blocks) {
+        return { ok: false, code: 'E406', reason: `430 课后社团扣点余额不足（需 ${blocks} 点，当前 ${balance} 点）` };
+      }
+      const consumeIds = pendingRows.slice(0, blocks * 4).map((r) => r.id);
+      this.db.exec('BEGIN');
+      try {
+        for (const id of consumeIds) {
+          this.db.prepare('UPDATE afterschool_attendance SET credited = 1 WHERE id = ?').run(id);
+        }
+        balance = this.appendMeterLedger({
+          entry_type: 'afterschool_430_deduct',
+          delta_points: -blocks,
+          billing_mode: 'afterschool_430',
+          class_id: classId,
+          session_id: sessionId,
+          seat_no: seatNo ?? null,
+          student_key: studentKey,
+          detail: `公办 430 课后社团核销：学员 ${studentKey} 累计满 ${blocks * 4} 节有效课时（-${blocks} 点）`,
+          created_at: now,
+        });
+        deductedPoints = blocks;
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+
+    const remain = (
+      this.db
+        .prepare('SELECT COUNT(*) as c FROM afterschool_attendance WHERE class_id = ? AND student_no = ? AND credited = 0')
+        .get(classId, studentKey) as { c: number }
+    ).c;
+    return { ok: true, uncredited_lessons: remain, deducted_points: deductedPoints, balance };
   }
 }

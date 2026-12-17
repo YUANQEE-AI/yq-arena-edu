@@ -118,6 +118,12 @@ export const TaskDescriptionSchema = z.object({
     summary: z.string().optional(),
     steps: z.array(z.string()).optional(),
     curriculum_standard: z.string().optional(),
+    /** PRD V2.0 TE-21：教育部义务教育信息科技新课标学段条文映射 */
+    curriculum_standards: z.array(z.string()).optional(),
+    /** PRD V2.0 TE-21：广东省中小学人工智能教育“2+1”方案推荐年级与课时 */
+    gd_2plus1_grade: z.string().optional(),
+    /** PRD V2.0 TE-21：教育部白名单机器人/AI 赛事训练能力点标签 */
+    competition_tags: z.array(z.string()).optional(),
     copyright: z.string().optional(),
   }),
   scene: z.object({
@@ -306,8 +312,14 @@ export interface HelpRecord {
 }
 
 /**
- * 表 8-3　离线授权文件格式（Ed25519 签名）
+ * PRD V2.0 表 3-1 统一离线授权文件格式（硬件绑定加密授权，兼容 v1 / v2）
  */
+export const LicenseTypeSchema = z.enum(['perpetual', 'subscription', 'metered', 'demo']);
+export type LicenseType = z.infer<typeof LicenseTypeSchema>;
+
+export const MeterBillingModeSchema = z.enum(['study_tour', 'afterschool_430']);
+export type MeterBillingMode = z.infer<typeof MeterBillingModeSchema>;
+
 export const LicensePayloadSchema = z.object({
   license_id: z.string().min(1),
   school_name: z.string().min(1),
@@ -316,7 +328,8 @@ export const LicensePayloadSchema = z.object({
   tier: z.enum(['maker_classroom', 'vocational_lab', 'university_lab']),
   tier_label: z.string(),
   modes: z.array(z.enum(['guided', 'experiment', 'pro'])),
-  student_seats: z.number().int().min(1).max(200),
+  /** PRD V2.0 默认 45 席标准整班，跨教室扩容支持 60/90/120 */
+  student_seats: z.number().int().min(1).max(200).default(45),
   teacher_accounts: z.number().int().min(1).max(50),
   packs: z.array(
     z.object({
@@ -328,15 +341,50 @@ export const LicensePayloadSchema = z.object({
   service_start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   service_end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   issued_at: z.string(),
+  /** V2.0 商业化四大授权模式 */
+  license_type: LicenseTypeSchema.optional().default('perpetual'),
+  /** 商务 SKU 标识（EDU-H1 / EDU-S1 / EDU-Y1 / DEMO-KIT 等） */
+  sku: z.string().optional(),
+  /** subscription 与 demo 模式必填到期日（ISO YYYY-MM-DD 或完整时间戳） */
+  expire_at: z.string().nullable().optional().default(null),
+  /** demo 模式强制防隐藏斜向水印文案 */
+  watermark_text: z.string().nullable().optional().default(null),
+  /** metered 研学/430 模式启用离线点数池 */
+  meter_enabled: z.boolean().optional().default(false),
+  /** 海外出海预留：ISO 国家/地区代码与默认界面语言 */
+  country_code: z.string().min(2).max(8).optional().default('CN'),
+  locale: z.enum(['zh-CN', 'en-US']).optional().default('zh-CN'),
+  /** 兼容表 3-1 别名字段（可选） */
+  enabled_packs: z.array(z.string()).optional(),
+  service_until: z.string().optional(),
 });
 export type LicensePayload = z.infer<typeof LicensePayloadSchema>;
 
 export const SignedLicenseFileSchema = z.object({
-  format: z.literal('yq-license-v1'),
+  format: z.enum(['yq-license-v1', 'yq-license-v2']),
   payload: LicensePayloadSchema,
   signature: z.string().min(16),
 });
 export type SignedLicenseFile = z.infer<typeof SignedLicenseFileSchema>;
+
+/**
+ * PRD V2.0 3.2 防重放离线点卡充值包（500 / 1,000 / 3,000 点）
+ */
+export const VoucherPayloadSchema = z.object({
+  voucher_id: z.string().min(4),
+  server_serial: z.string().min(1),
+  points: z.number().int().positive().max(100000),
+  tier_label: z.string().default('标准离线充值包'),
+  issued_at: z.string(),
+});
+export type VoucherPayload = z.infer<typeof VoucherPayloadSchema>;
+
+export const SignedVoucherFileSchema = z.object({
+  format: z.literal('yq-voucher-v1'),
+  payload: VoucherPayloadSchema,
+  signature: z.string().min(16),
+});
+export type SignedVoucherFile = z.infer<typeof SignedVoucherFileSchema>;
 
 export const CoursePackManifestSchema = z.object({
   pack_id: z.string(),
@@ -453,6 +501,16 @@ export type ClassroomPushEvent =
   | { event: 'help_resolved'; session_id: string; seat_no: number }
   | { event: 'seating_updated'; session_id: string; seat_no: number }
   | {
+      event: 'showcase_celebration';
+      session_id: string;
+      seat_no: number;
+      display_names: string[];
+      duration_s: number;
+      run_id: string;
+      unit_id: string;
+      ts: string;
+    }
+  | {
       event: 'dashboard_refresh';
       session_id: string;
       seats: SeatDashboardItem[];
@@ -467,6 +525,8 @@ export type ClassroomPushEvent =
 export interface SeatDashboardItem {
   seat_no: number;
   mac_address: string | null;
+  ip_address?: string | null;
+  binding_source?: 'ip' | 'browser' | 'mac' | 'code' | null;
   student_nos: string[];
   display_names: string[];
   absent_nos: string[];

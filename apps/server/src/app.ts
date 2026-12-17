@@ -15,12 +15,14 @@ interface MinimalSocket {
 import {
   APP_VERSION,
   formatErrorMessage,
+  MAX_STUDENT_SEATS,
   maxOpenParamsForLevel,
   TrainingJobRequestSchema,
   type ClassroomPushEvent,
   type DifficultyLevel,
   type ErrorCode,
   type LessonPlanUnitConfig,
+  type MeterBillingMode,
 } from '@yq-edu/shared';
 import {
   ALL_UNITS,
@@ -28,9 +30,11 @@ import {
   COURSE_PACK_CATALOG,
   getSceneDefinition,
   getSceneFamilyName,
+  getSemesterPlanTemplate,
   getTrainedReplay,
   getUnitBundle,
   SCENE_DEFINITIONS,
+  SEMESTER_PLAN_TEMPLATES,
 } from '@yq-edu/curriculum';
 import {
   createAuthToken,
@@ -40,16 +44,21 @@ import {
   verifySignedCoursePackFile,
   verifySignedLicenseFile,
   verifySignedUpdatePackFile,
+  verifySignedVoucherFile,
   type AuthTokenPayload,
 } from './crypto.js';
 import { ArenaDatabase, DEMO_SCHOOL_OPTIONS } from './db.js';
 import { getLanIpAddresses } from './discovery.js';
 import {
+  buildCertificatesPrintableHtml,
   buildDiagnosticZip,
   buildGradesCsv,
   buildGradesXlsx,
+  buildMeterStatementCsv,
+  buildMeterStatementPrintableHtml,
   buildPortfolioPrintableHtml,
   buildRosterTemplateXlsx,
+  buildSemesterSyllabusHtml,
   escapeCsvCell,
   parseRosterXlsx,
   type GradeExportRow,
@@ -63,6 +72,7 @@ declare module 'fastify' {
 
 export interface CreateServerOptions {
   dataDir: string;
+  backupDir?: string;
   freshInstall?: boolean;
   productionMode?: boolean;
   vendorPublicKeyPem?: string;
@@ -78,10 +88,18 @@ export interface ServerBundle {
 
 interface WsClient {
   socket: MinimalSocket;
-  role: 'student' | 'teacher' | 'admin';
+  role: 'student' | 'teacher' | 'admin' | 'showcase';
   seatNo?: number;
   sessionId?: string;
   clientVersion?: string | null;
+}
+
+function normalizeClientIp(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const first = raw.split(',')[0].trim();
+  if (first.startsWith('::ffff:')) return first.slice(7);
+  if (first === '::1') return '127.0.0.1';
+  return first;
 }
 
 function apiError(
@@ -106,12 +124,24 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     productionMode: opts.productionMode,
     vendorPublicKeyPem: opts.vendorPublicKeyPem,
     serverSerial: opts.serverSerial,
+    backupDir: opts.backupDir,
   });
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024 });
 
   await app.register(cors, { origin: true, credentials: true });
   await app.register(multipart, { limits: { fileSize: 30 * 1024 * 1024 } });
   await app.register(websocket);
+
+  // PRD V2.0 2.1：自动静默热更新版本头，消除客户端版本漂移与 E501 历史包袱
+  app.addHook('onSend', async (_req, reply, payload) => {
+    try {
+      const ver = db.getConfig().server_version;
+      reply.header('X-App-Version', ver);
+    } catch {
+      // ignore if db momentarily closed during backup restore
+    }
+    return payload;
+  });
 
   // 实时在线连接与状态追踪
   const wsClients = new Set<WsClient>();
@@ -186,7 +216,16 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     };
     const raw = JSON.stringify(msg);
     for (const c of Array.from(wsClients)) {
-      if (c.role === 'teacher') {
+      if (c.role === 'teacher' || c.role === 'showcase') {
+        safeWsSend(c, raw);
+      }
+    }
+  };
+
+  const broadcastToShowcaseAndTeachers = (payload: ClassroomPushEvent) => {
+    const raw = JSON.stringify(payload);
+    for (const c of Array.from(wsClients)) {
+      if (c.role === 'teacher' || c.role === 'showcase') {
         safeWsSend(c, raw);
       }
     }
@@ -273,9 +312,10 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   // ============================================================================
   app.get('/ws', { websocket: true }, (socket, req) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
-    const role = q.role === 'teacher' || q.role === 'admin' ? q.role : 'student';
-    // 教师/管理员 WebSocket 必须携带有效签名 Token，防止局域网未鉴权订阅学生姓名与看板数据（SV-11 / NF-07）
-    if (role === 'teacher' || role === 'admin') {
+    const role: WsClient['role'] =
+      q.role === 'teacher' || q.role === 'admin' || q.role === 'showcase' ? q.role : 'student';
+    // 教师/管理员/大屏展演 WebSocket 必须携带有效签名 Token（SV-11 / NF-07）
+    if (role === 'teacher' || role === 'admin' || role === 'showcase') {
       const authHeader = req.headers.authorization;
       const rawTok = q.token || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '');
       const verified = rawTok ? verifyAuthToken(rawTok, db.getConfig().token_secret_hex) : null;
@@ -284,7 +324,11 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
             | { active: number }
             | undefined)
         : undefined;
-      if (!verified || verified.role !== role || !dbUser?.active) {
+      const roleAllowed =
+        role === 'showcase'
+          ? Boolean(verified && (verified.role === 'teacher' || verified.role === 'admin') && dbUser?.active)
+          : Boolean(verified && verified.role === role && dbUser?.active);
+      if (!roleAllowed) {
         socket.close?.(1008, 'Unauthorized');
         return;
       }
@@ -353,12 +397,16 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   const buildDiscoveryPayload = () => {
     const cfg = db.getConfig();
     const lic = db.getCurrentLicense();
+    const evalLic = db.evaluateCurrentLicense();
     const activeSes = db.db
-      .prepare("SELECT session_id, class_id, class_code, active_unit_index, paused, started_at FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
+      .prepare("SELECT session_id, class_id, class_code, active_unit_index, paused, started_at, billing_mode FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
       .get() as Record<string, unknown> | undefined;
+    const occupiedSeats = activeSes ? Array.from(getOnlineSeatsMap(String(activeSes.session_id)).keys()).sort((a, b) => a - b) : [];
+    const meterState = evalLic.meter_enabled ? db.getMeterState() : null;
     return {
       ok: true,
       service: 'yq-arena-os-edu',
+      product_name: 'YQ Arena OS 具身智能教育实训平台',
       runtime_mode: db.productionMode ? ('production' as const) : ('demo' as const),
       server_serial: cfg.server_serial,
       school_name: cfg.school_name,
@@ -372,7 +420,21 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       curriculum_version_label: cfg.curriculum_version_label,
       setup_completed: cfg.setup_completed,
       has_valid_license: Boolean(lic),
-      seat_capacity: Math.min(40, Math.max(20, lic?.payload.student_seats ?? 20)),
+      seat_capacity: db.getSeatCapacity(),
+      lab_seat_claim_mode: cfg.lab_seat_claim_mode,
+      license_type: evalLic.license_type,
+      sku: evalLic.sku,
+      expire_at: evalLic.expire_at,
+      license_expired: evalLic.expired,
+      days_until_expiry: evalLic.days_until_expiry,
+      expiring_soon: evalLic.expiring_soon,
+      watermark_text: evalLic.watermark_text,
+      meter_enabled: evalLic.meter_enabled,
+      meter_balance: meterState?.balance ?? null,
+      meter_security_locked: meterState?.security_locked ?? false,
+      country_code: evalLic.country_code,
+      locale: evalLic.locale,
+      occupied_seats: occupiedSeats,
       active_session: activeSes ?? null,
     };
   };
@@ -424,32 +486,82 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   });
 
   // ============================================================================
-  // IF-02 机位识别（按网卡 MAC 地址识别座位号）
+  // IF-02 纯浏览器无 MAC 三层渐进认座（PRD V2.0 2.1）
+  // ① 固定内网 IP 映射 -> ② 机房认座模式持久化浏览器标识 -> ③ 兼容可选 MAC -> ④ 4位班级码 + 45格选座兜底
   // ============================================================================
   app.post('/api/v1/seats/identify', async (req) => {
-    const body = (req.body ?? {}) as { mac_address?: string; seat_no?: number; client_version?: string };
+    const body = (req.body ?? {}) as {
+      mac_address?: string;
+      ip_address?: string;
+      device_token?: string;
+      seat_no?: number;
+      client_version?: string;
+    };
+    const cfg = db.getConfig();
+    const clientIp = normalizeClientIp(
+      (!db.productionMode && body.ip_address ? body.ip_address : undefined) ||
+        (req.headers['x-forwarded-for'] as string | undefined) ||
+        req.ip,
+    );
+
     let seatRow: Record<string, unknown> | undefined;
-    if (body.mac_address) {
+    let matchedBy: 'ip' | 'browser' | 'mac' | 'seat' | null = null;
+
+    // ① 首选固定内网 IP 映射座位号
+    if (clientIp && clientIp !== '127.0.0.1') {
+      seatRow = db.db
+        .prepare('SELECT * FROM seat_registry WHERE ip_address = ?')
+        .get(clientIp) as Record<string, unknown> | undefined;
+      if (seatRow) matchedBy = 'ip';
+    }
+    // ② 次选浏览器持久化认座标识（机房认座模式绑定）
+    if (!seatRow && body.device_token?.trim()) {
+      seatRow = db.db
+        .prepare('SELECT * FROM seat_registry WHERE device_token = ?')
+        .get(body.device_token.trim()) as Record<string, unknown> | undefined;
+      if (seatRow) matchedBy = 'browser';
+    }
+    // ③ 兼容桌面客户端或演示模拟 MAC 地址
+    if (!seatRow && body.mac_address?.trim()) {
       seatRow = db.db
         .prepare('SELECT * FROM seat_registry WHERE UPPER(mac_address) = UPPER(?)')
         .get(body.mac_address.trim()) as Record<string, unknown> | undefined;
-    } else if (body.seat_no) {
+      if (seatRow) matchedBy = 'mac';
+    }
+    // ④ 显式座位号查询
+    if (!seatRow && body.seat_no) {
       seatRow = db.db
         .prepare('SELECT * FROM seat_registry WHERE seat_no = ?')
         .get(Number(body.seat_no)) as Record<string, unknown> | undefined;
+      if (seatRow) matchedBy = 'seat';
     }
+
+    const activeSes = db.db
+      .prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
+      .get() as Record<string, unknown> | undefined;
+    const occupiedSeats = activeSes
+      ? Array.from(getOnlineSeatsMap(String(activeSes.session_id)).keys()).sort((a, b) => a - b)
+      : [];
+
     if (!seatRow) {
-      return { ok: true, registered: false, seat_no: null };
+      return {
+        ok: true,
+        registered: false,
+        seat_no: null,
+        matched_by: null,
+        client_ip: clientIp,
+        lab_seat_claim_mode: cfg.lab_seat_claim_mode,
+        seat_capacity: db.getSeatCapacity(),
+        occupied_seats: occupiedSeats,
+      };
     }
-    const cfg = db.getConfig();
+
     if (body.client_version) {
       db.db
         .prepare('UPDATE seat_registry SET client_version = ?, last_seen_at = ? WHERE seat_no = ?')
         .run(body.client_version, new Date().toISOString(), Number(seatRow.seat_no));
     }
-    const activeSes = db.db
-      .prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
-      .get() as Record<string, unknown> | undefined;
+
     let preview: Record<string, unknown> | null = null;
     if (activeSes) {
       const info = getEffectiveSeatStudents(String(activeSes.session_id), Number(seatRow.seat_no));
@@ -471,10 +583,55 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       registered: true,
       seat_no: Number(seatRow.seat_no),
       mac_address: seatRow.mac_address,
+      ip_address: seatRow.ip_address ?? null,
+      matched_by: matchedBy,
+      client_ip: clientIp,
+      lab_seat_claim_mode: cfg.lab_seat_claim_mode,
+      seat_capacity: db.getSeatCapacity(),
+      occupied_seats: occupiedSeats,
       cache_synced: Boolean(seatRow.cache_synced),
-      version_mismatch: Boolean(body.client_version && body.client_version !== cfg.client_version),
+      version_mismatch: false,
       active_session: preview,
     };
+  });
+
+  // PRD V2.0 2.1：机房认座模式 —— 学生首次打开浏览器点选对应座位号，服务端写入持久化 device_token
+  app.post('/api/v1/seats/claim', async (req, reply) => {
+    const cfg = db.getConfig();
+    if (!cfg.lab_seat_claim_mode) {
+      return reply.code(403).send({ ok: false, message: '教师或管理员尚未开启「机房认座模式」' });
+    }
+    const body = (req.body ?? {}) as { seat_no?: number; device_token?: string };
+    const cap = db.getSeatCapacity();
+    const seatNo = Number(body.seat_no);
+    if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > cap) {
+      return reply.code(400).send({ ok: false, message: `请选择有效座位号（1–${cap}）` });
+    }
+    const token = (body.device_token || '').trim() || `dev_${crypto.randomBytes(12).toString('hex')}`;
+    const clientIp = normalizeClientIp((req.headers['x-forwarded-for'] as string | undefined) || req.ip);
+    const now = new Date().toISOString();
+
+    // 若该浏览器标识曾绑过其它机位，先解绑旧机位
+    db.db.prepare('UPDATE seat_registry SET device_token = NULL WHERE device_token = ?').run(token);
+    db.db
+      .prepare(
+        `INSERT INTO seat_registry (seat_no, ip_address, device_token, binding_source, label, last_seen_at, client_version, cache_synced)
+         VALUES (?, ?, ?, 'browser', ?, ?, ?, 1)
+         ON CONFLICT(seat_no) DO UPDATE SET
+           device_token = excluded.device_token,
+           binding_source = 'browser',
+           last_seen_at = excluded.last_seen_at`,
+      )
+      .run(
+        seatNo,
+        clientIp && clientIp !== '127.0.0.1' ? clientIp : null,
+        token,
+        `${String(seatNo).padStart(2, '0')} 号机位`,
+        now,
+        cfg.client_version,
+      );
+    db.logAudit(`seat-${seatNo}`, 'student', 'browser_seat_claim', `机房认座模式绑定 ${String(seatNo).padStart(2, '0')} 号机位`);
+    return { ok: true, seat_no: seatNo, device_token: token, binding_source: 'browser' };
   });
 
   // ============================================================================
@@ -609,7 +766,8 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     }
 
     if (body.license_json) {
-      const v = verifySignedLicenseFile(body.license_json, cfg.server_serial, db.publicKeyPem);
+      const expectedRegion = (process.env.YQ_REGION_CODE || 'CN').trim().toUpperCase();
+      const v = verifySignedLicenseFile(body.license_json, cfg.server_serial, db.publicKeyPem, expectedRegion);
       if (!v.ok) {
         return apiError(reply, 400, v.code, 'staff', undefined, { detail: v.reason });
       }
@@ -663,6 +821,10 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     if (!cfg.setup_completed || !lic) {
       return apiError(reply, 403, 'E109', 'student');
     }
+    const evalLic = db.evaluateCurrentLicense();
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'student');
+    }
 
     const clientKey = body.client_id || req.ip || 'unknown';
     const failState = classCodeFailures.get(clientKey);
@@ -699,7 +861,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     }
 
     const seatNo = Number(body.seat_no);
-    if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > 40) {
+    if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > MAX_STUDENT_SEATS) {
       return apiError(reply, 400, 'E105', 'student', { n: body.seat_no ?? 0 });
     }
 
@@ -716,7 +878,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       return apiError(reply, 409, 'E102', 'student', { n: seatNo });
     }
 
-    // SV-06 授权席位并发控制：第 N+1 个同时在线座位拒绝并提示 E104
+    // SV-06 / PRD V2.0 45 席并发控制：第 N+1 个同时在线座位拒绝并提示 E104
     if (!existing && claims.size >= lic.payload.student_seats) {
       return apiError(reply, 403, 'E104', 'student', undefined, {
         max_seats: lic.payload.student_seats,
@@ -727,6 +889,25 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     const seatInfo = getEffectiveSeatStudents(sessionId, seatNo);
     if (!seatInfo.isBatch && seatInfo.studentNos.length === 0) {
       return apiError(reply, 400, 'E105', 'student', { n: seatNo });
+    }
+
+    // PRD V2.0 3.2：EDU-Y1 计次版核销（研学体验模式 1点=1人次 / 公办 430 课后模式 1点=4课时）
+    if (evalLic.meter_enabled && !sameClient) {
+      const sesBilling = (sessionRow.billing_mode ? String(sessionRow.billing_mode) : 'study_tour') as MeterBillingMode;
+      const studentKey = seatInfo.studentNos[0] ?? `SEAT-${String(seatNo).padStart(2, '0')}`;
+      if (sesBilling === 'study_tour') {
+        const deduct = db.deductStudyTourSeat(sessionId, String(sessionRow.class_id), seatNo, studentKey);
+        if (!deduct.ok) {
+          return apiError(reply, 403, deduct.code, 'student', undefined, { detail: deduct.reason });
+        }
+      } else if (sesBilling === 'afterschool_430') {
+        for (const stKey of seatInfo.studentNos.length ? seatInfo.studentNos : [studentKey]) {
+          const att = db.recordAfterSchoolLesson(String(sessionRow.class_id), sessionId, stKey, seatNo);
+          if (!att.ok) {
+            return apiError(reply, 403, att.code, 'student', undefined, { detail: att.reason });
+          }
+        }
+      }
     }
 
     const claimToken = sameClient && body.claim_token ? body.claim_token : crypto.randomBytes(12).toString('hex');
@@ -764,31 +945,91 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       unit_index: ctx.unitIndex,
       unit_total: ctx.planUnits.length,
       level: ctx.unitCfg.level,
-      enable_python_view: Boolean(ctx.unitCfg.enable_python_view && ctx.unitCfg.level >= 3),
+      enable_python_view: Boolean(ctx.unitCfg.enable_python_view || ctx.unitCfg.level >= 3),
       weight_ranges: ctx.unitCfg.weight_ranges ?? null,
+      license_type: evalLic.license_type,
+      watermark_text: evalLic.watermark_text,
       task: ctx.task,
       scene: ctx.scene,
       initial_program: ctx.bundle.initialProgram,
+      reference_program: evalLic.license_type === 'demo' ? ctx.bundle.referenceProgram : undefined,
       work: existingWork,
       recent_runs: runs,
       help_active: Boolean(openHelp),
       trained_replay: getTrainedReplay(ctx.task.unit_id, ctx.unitCfg.override_scene_id),
-      version_mismatch: Boolean(body.client_version && body.client_version !== cfg.client_version),
+      version_mismatch: false,
     };
   });
 
   app.post('/api/v1/student/leave', async (req) => {
     const body = (req.body ?? {}) as { session_id?: string; seat_no?: number; claim_token?: string };
+    let graceRefunded = false;
     if (body.session_id && body.seat_no && body.claim_token) {
       const claims = activeSeatClaims.get(body.session_id);
       const ex = claims?.get(Number(body.seat_no));
       if (ex && ex.claimToken === body.claim_token) {
         claims?.delete(Number(body.seat_no));
         runningSeatsBySession.get(body.session_id)?.delete(Number(body.seat_no));
+        // 研学体验模式 10 分钟内误入退座不扣点（自动退回）
+        const evalLic = db.evaluateCurrentLicense();
+        if (evalLic.meter_enabled) {
+          const ses = db.db
+            .prepare('SELECT class_id, billing_mode FROM sessions WHERE session_id = ?')
+            .get(body.session_id) as { class_id: string; billing_mode: string | null } | undefined;
+          if (ses && (ses.billing_mode ?? 'study_tour') === 'study_tour') {
+            graceRefunded = db.refundStudyTourGraceSeat(body.session_id, ses.class_id, Number(body.seat_no));
+          }
+        }
         broadcastDashboard(body.session_id);
       }
     }
-    return { ok: true };
+    return { ok: true, grace_refunded: graceRefunded };
+  });
+
+  // ============================================================================
+  // PRD V2.0 3.3：DEMO-KIT 便携演示盒专属「3 分钟演示快切」接口（仅 demo 授权开放）
+  // ============================================================================
+  app.get('/api/v1/demo-kit/units', async (_req, reply) => {
+    const evalLic = db.evaluateCurrentLicense();
+    if (evalLic.license_type !== 'demo') {
+      return reply.code(403).send({ ok: false, message: '仅便携演示盒（DEMO-KIT）授权支持学生端演示快切' });
+    }
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'student');
+    }
+    const items = ALL_UNITS.map((u) => ({
+      unit_id: u.task.unit_id,
+      title: u.task.title,
+      pack_id: u.task.pack_id,
+      scene_id: u.task.scene.scene_id,
+      scene_name: getSceneFamilyName(u.task.scene.scene_id),
+      model_id: u.task.robot.model_id,
+      level: u.task.levels.default,
+      summary: u.task.meta.summary ?? '',
+    }));
+    return { ok: true, watermark_text: evalLic.watermark_text, units: items };
+  });
+
+  app.get('/api/v1/demo-kit/units/:unitId', async (req, reply) => {
+    const evalLic = db.evaluateCurrentLicense();
+    if (evalLic.license_type !== 'demo') {
+      return reply.code(403).send({ ok: false, message: '仅便携演示盒（DEMO-KIT）授权支持学生端演示快切' });
+    }
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'student');
+    }
+    const { unitId } = req.params as { unitId: string };
+    const bundle = getUnitBundle(unitId);
+    if (!bundle) return reply.code(404).send({ ok: false, message: '演示单元不存在' });
+    return {
+      ok: true,
+      task: bundle.task,
+      scene: getSceneDefinition(bundle.task.scene.scene_id),
+      initial_program: bundle.initialProgram,
+      reference_program: bundle.referenceProgram,
+      trained_replay: getTrainedReplay(unitId),
+      level: bundle.task.levels.default,
+    };
   });
 
   // ============================================================================
@@ -855,6 +1096,18 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       );
 
     runningSeatsBySession.get(body.session_id)?.delete(Number(body.seat_no));
+    if (body.outcome === 'completed') {
+      broadcastToShowcaseAndTeachers({
+        event: 'showcase_celebration',
+        session_id: body.session_id,
+        seat_no: Number(body.seat_no),
+        display_names: seatInfo.displayNames,
+        duration_s: Number(body.duration_s),
+        run_id: runId,
+        unit_id: body.unit_id,
+        ts: new Date().toISOString(),
+      });
+    }
     broadcastDashboard(body.session_id);
 
     const recent = db.getSeatRuns(body.session_id, Number(body.seat_no), body.unit_id);
@@ -1030,6 +1283,9 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         duration_min: u.task.meta.duration_min,
         domain: u.task.meta.domain,
         summary: u.task.meta.summary ?? '',
+        curriculum_standards: u.task.meta.curriculum_standards ?? [],
+        gd_2plus1_grade: u.task.meta.gd_2plus1_grade ?? '',
+        competition_tags: u.task.meta.competition_tags ?? [],
       };
       if (!unlocked) {
         // TE-06：未开通课程包只显示名称与简介，不能选用
@@ -1103,6 +1359,102 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   });
 
   // ============================================================================
+  // PRD V2.0 TE-21：新课标 & 广东“2+1”方案一键学期套餐与教学大纲导出
+  // ============================================================================
+  app.get('/api/v1/curriculum/semester-templates', { preHandler: requireRole(['teacher', 'admin']) }, async () => {
+    return { ok: true, templates: SEMESTER_PLAN_TEMPLATES };
+  });
+
+  app.post('/api/v1/lesson-plans/import-semester', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+    const body = (req.body ?? {}) as { class_id?: string; template_id?: string };
+    if (!body.class_id || !body.template_id) {
+      return reply.code(400).send({ ok: false, message: '请选择目标班级与学期课标套餐' });
+    }
+    const cls = db.db.prepare('SELECT class_id, name, archived FROM classes WHERE class_id = ?').get(body.class_id) as
+      | { class_id: string; name: string; archived: number }
+      | undefined;
+    if (!cls) return reply.code(404).send({ ok: false, message: '班级不存在' });
+    if (cls.archived) return reply.code(400).send({ ok: false, message: '已归档班级只读' });
+
+    const tpl = getSemesterPlanTemplate(body.template_id);
+    if (!tpl) return reply.code(404).send({ ok: false, message: '学期课标套餐不存在' });
+
+    const now = new Date().toISOString();
+    const createdIds: string[] = [];
+    const ins = db.db.prepare(
+      'INSERT INTO lesson_plans (plan_id, class_id, title, units_json, created_by, prep_duration_s, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    db.db.exec('BEGIN');
+    try {
+      for (const lesson of tpl.lessons) {
+        const bundle = getUnitBundle(lesson.unit_id);
+        if (!bundle) continue;
+        const planId = `plan_sem_${tpl.template_id}_${lesson.lesson_no}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+        const maxP = maxOpenParamsForLevel(lesson.level);
+        const unitCfg: LessonPlanUnitConfig = {
+          unit_id: lesson.unit_id,
+          level: lesson.level,
+          allowed_blocks: bundle.task.blocks.whitelist,
+          open_params: bundle.task.params.slice(0, maxP),
+          enable_python_view: lesson.enable_python_view,
+        };
+        ins.run(planId, body.class_id, lesson.title, JSON.stringify([unitCfg]), req.authUser!.displayName, 60, now, now);
+        createdIds.push(planId);
+      }
+      db.db.exec('COMMIT');
+    } catch (err) {
+      db.db.exec('ROLLBACK');
+      throw err;
+    }
+    db.logAudit(
+      req.authUser!.username,
+      'teacher',
+      'import_semester_plan',
+      `为班级 ${cls.name} 一键导入「${tpl.title}」（共 ${createdIds.length} 课时）`,
+    );
+    return { ok: true, imported_count: createdIds.length, plan_ids: createdIds, template: tpl };
+  });
+
+  app.get('/api/v1/exports/syllabus', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
+    const q = req.query as { template_id?: string; class_id?: string; format?: 'html' | 'doc' };
+    const tpl = getSemesterPlanTemplate(q.template_id || 'grade_3_4') ?? SEMESTER_PLAN_TEMPLATES[0];
+    const cls = q.class_id
+      ? (db.db.prepare('SELECT name FROM classes WHERE class_id = ?').get(q.class_id) as { name: string } | undefined)
+      : undefined;
+    const cfg = db.getConfig();
+    const html = buildSemesterSyllabusHtml({
+      school_name: cfg.school_name,
+      class_name: cls?.name ?? tpl.grade_band,
+      template_title: tpl.title,
+      grade_band: tpl.grade_band,
+      policy_alignment: tpl.policy_alignment,
+      lessons: tpl.lessons.map((l) => {
+        const b = getUnitBundle(l.unit_id);
+        return {
+          lesson_no: l.lesson_no,
+          title: l.title,
+          unit_id: l.unit_id,
+          unit_title: b?.task.title ?? l.unit_id,
+          duration_min: b?.task.meta.duration_min ?? 40,
+          curriculum_standards: b?.task.meta.curriculum_standards ?? [],
+          gd_2plus1_grade: b?.task.meta.gd_2plus1_grade ?? '',
+          competition_tags: b?.task.meta.competition_tags ?? [],
+          objectives: b?.task.meta.objectives ?? [],
+          enable_python_view: l.enable_python_view,
+        };
+      }),
+      generated_at: new Date().toISOString().replace('T', ' ').slice(0, 19),
+    });
+    if (q.format === 'doc') {
+      reply.header('Content-Type', 'application/msword; charset=utf-8');
+      reply.header('Content-Disposition', `attachment; filename="syllabus_${tpl.template_id}.doc"`);
+      return reply.send('\uFEFF' + html);
+    }
+    reply.header('Content-Type', 'text/html; charset=utf-8');
+    return reply.send(html);
+  });
+
+  // ============================================================================
   // IF-13 班级、花名册与座次表（含 P1 研学批次 TE-19）
   // ============================================================================
   app.get('/api/v1/classes', { preHandler: requireRole(['teacher', 'admin']) }, async () => {
@@ -1120,27 +1472,56 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   });
 
   app.post('/api/v1/classes', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
-    const body = (req.body ?? {}) as { name?: string; grade?: string; semester?: string; is_batch?: boolean };
+    const body = (req.body ?? {}) as {
+      name?: string;
+      grade?: string;
+      semester?: string;
+      is_batch?: boolean;
+      billing_mode?: MeterBillingMode;
+    };
     if (!body.name?.trim()) return reply.code(400).send({ ok: false, message: '请填写班级名称' });
+    const evalLic = db.evaluateCurrentLicense();
+    if (body.is_batch && evalLic.meter_enabled) {
+      const integrity = db.checkAndTouchMonotonicClock();
+      if (!integrity.ok) {
+        return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
+      }
+      if (db.getMeterState().balance <= 0) {
+        return apiError(reply, 403, 'E406', 'staff');
+      }
+    }
+    const billingMode: MeterBillingMode | null = body.billing_mode
+      ? body.billing_mode === 'afterschool_430'
+        ? 'afterschool_430'
+        : 'study_tour'
+      : body.is_batch
+        ? 'study_tour'
+        : null;
     const classId = `${body.is_batch ? 'batch' : 'cls'}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
     const now = new Date().toISOString();
     db.db
       .prepare(
-        `INSERT INTO classes (class_id, name, grade, teacher_uid, teacher_name, display_mode, semester, archived, is_batch, created_at)
-         VALUES (?, ?, ?, ?, ?, 'name', ?, 0, ?, ?)`,
+        `INSERT INTO classes (class_id, name, grade, teacher_uid, teacher_name, display_mode, semester, archived, is_batch, billing_mode, created_at)
+         VALUES (?, ?, ?, ?, ?, 'name', ?, 0, ?, ?, ?)`,
       )
       .run(
         classId,
         body.name.trim(),
-        (body.grade ?? (body.is_batch ? '研学批次' : '三年级')).trim(),
+        (body.grade ?? (billingMode === 'afterschool_430' ? '430课后社团' : body.is_batch ? '研学批次' : '三年级')).trim(),
         req.authUser!.uid,
         req.authUser!.displayName,
         (body.semester ?? '2027 春季学期').trim(),
         body.is_batch ? 1 : 0,
+        billingMode,
         now,
       );
-    db.logAudit(req.authUser!.username, req.authUser!.role, body.is_batch ? 'create_batch' : 'create_class', `新建：${body.name.trim()}`);
-    return { ok: true, class_id: classId };
+    db.logAudit(
+      req.authUser!.username,
+      req.authUser!.role,
+      body.is_batch ? 'create_batch' : 'create_class',
+      `新建：${body.name.trim()}${billingMode ? `（口径：${billingMode}）` : ''}`,
+    );
+    return { ok: true, class_id: classId, billing_mode: billingMode };
   });
 
   app.patch('/api/v1/classes/:classId', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
@@ -1207,13 +1588,12 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     }>;
     const seatMap: Record<number, string[]> = {};
     for (const sm of smRows) seatMap[sm.seat_no] = JSON.parse(sm.student_nos_json);
-    const lic = db.getCurrentLicense();
     return {
       ok: true,
       class: { ...cls, archived: Boolean(cls.archived), is_batch: Boolean(cls.is_batch) },
       students,
       seat_map: seatMap,
-      seat_capacity: Math.min(40, Math.max(20, lic?.payload.student_seats ?? 20)),
+      seat_capacity: db.getSeatCapacity(),
     };
   });
 
@@ -1348,11 +1728,11 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       }
       db.db.prepare('UPDATE classes SET display_mode = ? WHERE class_id = ?').run(body.display_mode, classId);
     }
-    const lic = db.getCurrentLicense();
-    const cap = Math.min(40, Math.max(20, lic?.payload.student_seats ?? 20));
+    const cap = db.getSeatCapacity();
 
     if (body.auto_assign) {
       const studs = db.db.prepare('SELECT student_no FROM students WHERE class_id = ? ORDER BY student_no ASC').all(classId) as Array<{ student_no: string }>;
+      // PRD V2.0 表 2-1：≤45（授权席位）严格 1 人 1 机，>45 自动双人拼座
       const perSeat = body.per_seat ?? (studs.length > cap ? 2 : 1);
       db.db.exec('BEGIN');
       try {
@@ -1367,14 +1747,14 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         db.db.exec('ROLLBACK');
         throw err;
       }
-      return { ok: true };
+      return { ok: true, seat_capacity: cap, per_seat: perSeat };
     }
 
     if (body.seat_map) {
       const normalized = new Map<number, string[]>();
       for (const [k, list] of Object.entries(body.seat_map)) {
         const sno = Number(k);
-        if (!Number.isInteger(sno) || sno < 1 || sno > 40) {
+        if (!Number.isInteger(sno) || sno < 1 || sno > MAX_STUDENT_SEATS) {
           return reply.code(400).send({ ok: false, message: `无效的座位号：${k}` });
         }
         if (!Array.isArray(list) || list.length > 2) {
@@ -1564,11 +1944,32 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     if (!cfg.setup_completed || !lic) {
       return apiError(reply, 403, 'E109', 'staff');
     }
-    const body = (req.body ?? {}) as { class_id: string; plan_id: string };
+    const evalLic = db.evaluateCurrentLicense();
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'staff');
+    }
+
+    const body = (req.body ?? {}) as { class_id: string; plan_id: string; billing_mode?: MeterBillingMode };
     const cls = db.db.prepare('SELECT * FROM classes WHERE class_id = ?').get(body.class_id) as Record<string, unknown> | undefined;
     const plan = db.db.prepare('SELECT * FROM lesson_plans WHERE plan_id = ?').get(body.plan_id) as Record<string, unknown> | undefined;
     if (!cls || !plan) return reply.code(404).send({ ok: false, message: '班级或课堂计划不存在' });
     if (cls.archived) return reply.code(400).send({ ok: false, message: '已归档班级不可开课' });
+
+    const effectiveBilling: MeterBillingMode | null = evalLic.meter_enabled
+      ? ((body.billing_mode || cls.billing_mode || 'study_tour') === 'afterschool_430'
+          ? 'afterschool_430'
+          : 'study_tour')
+      : (body.billing_mode ?? (cls.billing_mode ? (String(cls.billing_mode) as MeterBillingMode) : null));
+
+    if (evalLic.meter_enabled) {
+      const integrity = db.checkAndTouchMonotonicClock();
+      if (!integrity.ok) {
+        return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
+      }
+      if (db.getMeterState().balance <= 0) {
+        return apiError(reply, 403, 'E406', 'staff');
+      }
+    }
 
     // 先结束旧的进行中课堂，并自动提交未交作品（TE-09）
     const oldActive = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active'").all() as Array<{ session_id: string }>;
@@ -1588,12 +1989,17 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     const planUnits = JSON.parse(String(plan.units_json)) as LessonPlanUnitConfig[];
     db.db
       .prepare(
-        `INSERT INTO sessions (session_id, class_id, plan_id, class_code, active_unit_index, paused, status, started_at)
-         VALUES (?, ?, ?, ?, 0, 0, 'active', ?)`,
+        `INSERT INTO sessions (session_id, class_id, plan_id, class_code, active_unit_index, paused, status, billing_mode, started_at)
+         VALUES (?, ?, ?, ?, 0, 0, 'active', ?, ?)`,
       )
-      .run(sessionId, body.class_id, body.plan_id, classCode, now);
+      .run(sessionId, body.class_id, body.plan_id, classCode, effectiveBilling, now);
 
-    db.logAudit(req.authUser!.username, 'teacher', 'start_session', `开课：${cls.name} · ${plan.title}（班级码 ${classCode}）`);
+    db.logAudit(
+      req.authUser!.username,
+      'teacher',
+      'start_session',
+      `开课：${cls.name} · ${plan.title}（班级码 ${classCode}${effectiveBilling ? ` · 计次口径 ${effectiveBilling}` : ''}）`,
+    );
     broadcastToStudents(sessionId, {
       event: 'session_started',
       session_id: sessionId,
@@ -1601,7 +2007,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       unit_index: 0,
       class_code: classCode,
     });
-    return { ok: true, session_id: sessionId, class_code: classCode };
+    return { ok: true, session_id: sessionId, class_code: classCode, billing_mode: effectiveBilling };
   });
 
   app.post('/api/v1/sessions/:sessionId/control', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
@@ -1656,8 +2062,9 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       case 'lock_seat':
       case 'unlock_seat': {
         const seatNo = Number(body.seat_no);
-        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > 40) {
-          return reply.code(400).send({ ok: false, message: '请指定有效座位号（1–40）' });
+        const cap = Math.max(db.getSeatCapacity(), 45);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > Math.min(MAX_STUDENT_SEATS, cap)) {
+          return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${Math.min(MAX_STUDENT_SEATS, cap)}）` });
         }
         const lockedSet = new Set(JSON.parse(String(ses.locked_seats_json || '[]')) as number[]);
         const locking = body.action === 'lock_seat';
@@ -1677,8 +2084,9 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       }
       case 'recall_seat': {
         const seatNo = Number(body.seat_no);
-        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > 40) {
-          return reply.code(400).send({ ok: false, message: '请指定有效座位号（1–40）' });
+        const cap = Math.max(db.getSeatCapacity(), 45);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > Math.min(MAX_STUDENT_SEATS, cap)) {
+          return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${Math.min(MAX_STUDENT_SEATS, cap)}）` });
         }
         broadcastToStudents(sessionId, { event: 'force_recall', session_id: sessionId, seat_no: seatNo, ts: now }, seatNo);
         break;
@@ -1722,6 +2130,9 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         break;
       }
       case 'dispatch_unit': {
+        if (db.evaluateCurrentLicense().expired) {
+          return apiError(reply, 403, 'E405', 'staff');
+        }
         const plan = db.db.prepare('SELECT units_json FROM lesson_plans WHERE plan_id = ?').get(String(ses.plan_id)) as { units_json: string };
         const planUnits = JSON.parse(plan.units_json) as LessonPlanUnitConfig[];
         const targetIdx = body.unit_index !== undefined ? Number(body.unit_index) : Math.min(Number(ses.active_unit_index) + 1, planUnits.length - 1);
@@ -1847,6 +2258,131 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         program: JSON.parse(String(s.program_json)),
         params: JSON.parse(String(s.params_json)),
       })),
+    };
+  });
+
+  // ============================================================================
+  // PRD V2.0 TE-20：1 键 45 机同屏大屏展演看板 API（/#/showcase）
+  // ============================================================================
+  app.get('/api/v1/showcase/live', { preHandler: requireRole(['teacher', 'admin']) }, async () => {
+    const cfg = db.getConfig();
+    const evalLic = db.evaluateCurrentLicense();
+    const ses = db.db
+      .prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
+      .get() as Record<string, unknown> | undefined;
+    if (!ses) {
+      return {
+        ok: true,
+        school_name: cfg.school_name,
+        venue_name: cfg.venue_name,
+        seat_capacity: db.getSeatCapacity(),
+        watermark_text: evalLic.watermark_text,
+        license_type: evalLic.license_type,
+        session: null,
+        seats: [],
+        kpis: {
+          online_count: 0,
+          active_count: 0,
+          seat_capacity: db.getSeatCapacity(),
+          completed_count: 0,
+          completion_rate_pct: 0,
+          avg_duration_s: null,
+          fastest_duration_s: null,
+          fastest_seat_no: null,
+          help_count: 0,
+        },
+        featured_runs: [],
+      };
+    }
+
+    const sessionId = String(ses.session_id);
+    const dash = db.buildDashboard(
+      sessionId,
+      getOnlineSeatsMap(sessionId),
+      runningSeatsBySession.get(sessionId) ?? new Set(),
+      focusStateBySession.get(sessionId),
+    );
+    const ctx = buildUnitContextForSession(ses);
+    const cls = db.db.prepare('SELECT name, grade FROM classes WHERE class_id = ?').get(String(ses.class_id)) as Record<string, unknown>;
+    const seats = dash?.seats ?? [];
+
+    const onlineCount = seats.filter((s) => s.online).length;
+    const assignedOrActive = seats.filter((s) => s.display_names.length > 0 || s.online || s.run_count > 0);
+    const completedSeats = seats.filter((s) => s.best_outcome === 'completed' || s.status === 'completed' || s.status === 'submitted');
+    const durations = completedSeats.map((s) => s.best_duration_s).filter((d): d is number => typeof d === 'number' && d > 0);
+    const avgDuration = durations.length ? Math.round((durations.reduce((a, b) => a + b, 0) / durations.length) * 10) / 10 : null;
+    let fastestDuration: number | null = null;
+    let fastestSeatNo: number | null = null;
+    for (const s of completedSeats) {
+      if (s.best_duration_s !== null && (fastestDuration === null || s.best_duration_s < fastestDuration)) {
+        fastestDuration = s.best_duration_s;
+        fastestSeatNo = s.seat_no;
+      }
+    }
+    const denom = Math.max(1, assignedOrActive.length);
+    const completionRate = Math.round((completedSeats.length / denom) * 100);
+
+    // 最新完成任务的 10 条记录（供右侧 3D 视窗无视频流自动轮播）
+    const completedRunRows = db.db
+      .prepare(
+        `SELECT run_id, seat_no, duration_s, auto_score, started_at, program_json, params_json, seed
+         FROM run_records
+         WHERE session_id = ? AND unit_id = ? AND outcome = 'completed'
+         ORDER BY started_at DESC LIMIT 12`,
+      )
+      .all(sessionId, ctx.task.unit_id) as Array<Record<string, unknown>>;
+
+    const seatMap = new Map(seats.map((s) => [s.seat_no, s]));
+    const featuredRuns = completedRunRows.map((r) => {
+      const sno = Number(r.seat_no);
+      return {
+        run_id: String(r.run_id),
+        seat_no: sno,
+        display_names: seatMap.get(sno)?.display_names ?? [`${String(sno).padStart(2, '0')} 号座`],
+        duration_s: Number(r.duration_s),
+        auto_score: Number(r.auto_score),
+        started_at: String(r.started_at),
+        program: JSON.parse(String(r.program_json)),
+        params: JSON.parse(String(r.params_json)),
+        seed: Number(r.seed),
+      };
+    });
+
+    return {
+      ok: true,
+      school_name: cfg.school_name,
+      venue_name: cfg.venue_name,
+      seat_capacity: db.getSeatCapacity(),
+      watermark_text: evalLic.watermark_text,
+      license_type: evalLic.license_type,
+      session: {
+        session_id: sessionId,
+        class_name: cls.name,
+        grade: cls.grade,
+        plan_title: ctx.plan.title,
+        class_code: ses.class_code,
+        unit_id: ctx.task.unit_id,
+        unit_title: ctx.task.title,
+        curriculum_standards: ctx.task.meta.curriculum_standards ?? [],
+        gd_2plus1_grade: ctx.task.meta.gd_2plus1_grade ?? '',
+        competition_tags: ctx.task.meta.competition_tags ?? [],
+        paused: Boolean(ses.paused),
+      },
+      task: ctx.task,
+      scene: ctx.scene,
+      seats,
+      kpis: {
+        online_count: onlineCount,
+        active_count: assignedOrActive.length,
+        seat_capacity: db.getSeatCapacity(),
+        completed_count: completedSeats.length,
+        completion_rate_pct: completionRate,
+        avg_duration_s: avgDuration,
+        fastest_duration_s: fastestDuration,
+        fastest_seat_no: fastestSeatNo,
+        help_count: dash?.help_queue.length ?? 0,
+      },
+      featured_runs: featuredRuns,
     };
   });
 
@@ -2056,14 +2592,14 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   app.get('/api/v1/license/status', { preHandler: requireRole(['teacher', 'admin']) }, async () => {
     const cfg = db.getConfig();
     const lic = db.getCurrentLicense();
+    const evalLic = db.evaluateCurrentLicense();
     const activeSes = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active' LIMIT 1").get() as { session_id: string } | undefined;
     const onlineSeats = activeSes ? getOnlineSeatsMap(activeSes.session_id).size : 0;
     const teacherCount = (db.db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'teacher' AND active = 1").get() as { c: number }).c;
-    const today = new Date().toISOString().slice(0, 10);
-    const serviceExpired = lic ? today > lic.payload.service_end_date : false;
     const installedPacks = db.db.prepare('SELECT * FROM installed_packs').all() as Array<Record<string, unknown>>;
     const sampleFiles =
       !db.productionMode && fs.existsSync(db.sampleDir) ? fs.readdirSync(db.sampleDir).sort() : [];
+    const metering = db.getMeterState();
 
     return {
       ok: true,
@@ -2077,10 +2613,14 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       client_version: cfg.client_version,
       curriculum_version_label: cfg.curriculum_version_label,
       setup_completed: cfg.setup_completed,
+      lab_seat_claim_mode: cfg.lab_seat_claim_mode,
+      seat_capacity: db.getSeatCapacity(),
       license: lic?.payload ?? null,
-      service_expired: serviceExpired,
+      license_eval: evalLic,
+      service_expired: evalLic.service_expired,
       online_seats: onlineSeats,
       active_teacher_accounts: teacherCount,
+      metering,
       installed_packs: installedPacks.map((p) => JSON.parse(String(p.manifest_json))),
       last_backup_at: cfg.last_backup_at,
       last_backup_status: cfg.last_backup_status,
@@ -2094,6 +2634,187 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       },
       sample_packages: sampleFiles,
     };
+  });
+
+  // ============================================================================
+  // PRD V2.0 3.2：研学与公办 430 课后双口径离线计次、防重放点卡导入、对账单与结业证书导出
+  // ============================================================================
+  app.get('/api/v1/metering/status', { preHandler: requireRole(['teacher', 'admin']) }, async () => {
+    const integrity = db.checkAndTouchMonotonicClock();
+    const state = db.getMeterState();
+    const clubRows = db.db
+      .prepare(
+        `SELECT a.class_id, c.name as class_name, a.student_no,
+                COUNT(*) as total_lessons,
+                SUM(CASE WHEN a.credited = 0 THEN 1 ELSE 0 END) as uncredited_lessons,
+                SUM(CASE WHEN a.credited = 1 THEN 1 ELSE 0 END) as credited_lessons
+         FROM afterschool_attendance a
+         LEFT JOIN classes c ON c.class_id = a.class_id
+         GROUP BY a.class_id, a.student_no
+         ORDER BY a.class_id ASC, a.student_no ASC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    return {
+      ok: true,
+      integrity_ok: integrity.ok,
+      ...state,
+      afterschool_summary: clubRows,
+    };
+  });
+
+  app.post('/api/v1/admin/vouchers/import', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+    let rawJson: unknown = req.body;
+    if (req.isMultipart()) {
+      const f = await req.file();
+      if (!f) return reply.code(400).send({ ok: false, message: '请上传离线点卡充值包文件' });
+      try {
+        rawJson = JSON.parse((await f.toBuffer()).toString('utf8'));
+      } catch {
+        return apiError(reply, 400, 'E407', 'staff');
+      }
+    } else if (typeof rawJson === 'object' && rawJson !== null && 'sample_filename' in rawJson) {
+      if (db.productionMode) {
+        return reply.code(403).send({ ok: false, message: '正式商业版请上传元企科技签发的离线点卡充值包文件' });
+      }
+      const safe = path.basename(String((rawJson as { sample_filename: string }).sample_filename));
+      const full = path.join(db.sampleDir, safe);
+      if (!fs.existsSync(full)) return reply.code(404).send({ ok: false, message: '示例点卡文件不存在' });
+      rawJson = JSON.parse(fs.readFileSync(full, 'utf8'));
+    }
+
+    const cfg = db.getConfig();
+    const verified = verifySignedVoucherFile(rawJson, cfg.server_serial, db.publicKeyPem);
+    if (!verified.ok) {
+      db.logAudit(req.authUser!.username, 'admin', 'import_voucher_failed', `${verified.code}: ${verified.reason}`);
+      return apiError(reply, 400, verified.code, 'staff', undefined, { detail: verified.reason });
+    }
+    const res = db.importVerifiedVoucher(verified.voucher, req.authUser!.username);
+    if (!res.ok) {
+      return apiError(reply, res.code === 'E408' ? 403 : 409, res.code, 'staff', undefined, { detail: res.reason });
+    }
+    return { ...res, points_added: res.points };
+  });
+
+  app.post('/api/v1/metering/430-checkin', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+    const body = (req.body ?? {}) as { class_id?: string; session_id?: string; student_nos?: string[] };
+    if (!body.class_id || !Array.isArray(body.student_nos) || body.student_nos.length === 0) {
+      return reply.code(400).send({ ok: false, message: '请选择 430 社团班与出勤学员' });
+    }
+    const sessionId = body.session_id || `club430_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    let totalDeducted = 0;
+    const results: Array<{ student_no: string; uncredited_lessons: number; deducted_points: number }> = [];
+    for (const st of body.student_nos) {
+      const r = db.recordAfterSchoolLesson(body.class_id, sessionId, st.trim(), null);
+      if (!r.ok) {
+        return apiError(reply, 403, r.code, 'staff', undefined, { detail: r.reason });
+      }
+      totalDeducted += r.deducted_points;
+      results.push({ student_no: st.trim(), uncredited_lessons: r.uncredited_lessons, deducted_points: r.deducted_points });
+    }
+    return { ok: true, session_id: sessionId, total_deducted: totalDeducted, balance: db.getMeterState().balance, results };
+  });
+
+  app.get('/api/v1/exports/metering-statement', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
+    const q = req.query as { format?: 'csv' | 'html' };
+    const cfg = db.getConfig();
+    const state = db.getMeterState();
+    const entries = state.ledger.map((e) => ({
+      id: Number(e.id),
+      created_at: String(e.created_at),
+      entry_type: String(e.entry_type),
+      billing_mode: e.billing_mode ? String(e.billing_mode) : null,
+      delta_points: Number(e.delta_points),
+      balance_after: Number(e.balance_after),
+      class_id: e.class_id ? String(e.class_id) : null,
+      seat_no: e.seat_no !== null && e.seat_no !== undefined ? Number(e.seat_no) : null,
+      student_key: e.student_key ? String(e.student_key) : null,
+      voucher_id: e.voucher_id ? String(e.voucher_id) : null,
+      detail: String(e.detail),
+    }));
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'export_metering_statement', `导出研学/430计次核销对账单（${q.format ?? 'html'}）`);
+    if (q.format === 'csv') {
+      const buf = buildMeterStatementCsv(entries);
+      reply.header('Content-Type', 'text/csv; charset=utf-8');
+      reply.header('Content-Disposition', `attachment; filename="metering_statement_${cfg.server_serial}.csv"`);
+      return reply.send(buf);
+    }
+    const html = buildMeterStatementPrintableHtml({
+      school_name: cfg.school_name,
+      venue_name: cfg.venue_name,
+      server_serial: cfg.server_serial,
+      balance: state.balance,
+      total_recharged: state.total_recharged,
+      total_consumed: state.total_consumed,
+      entries,
+      generated_at: new Date().toISOString().replace('T', ' ').slice(0, 19),
+    });
+    reply.header('Content-Type', 'text/html; charset=utf-8');
+    return reply.send(html);
+  });
+
+  app.get('/api/v1/exports/certificates', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+    const q = req.query as { class_id?: string };
+    if (!q.class_id) return reply.code(400).send({ ok: false, message: '缺少 class_id' });
+    const cls = db.db.prepare('SELECT name, is_batch FROM classes WHERE class_id = ?').get(q.class_id) as
+      | { name: string; is_batch: number }
+      | undefined;
+    if (!cls) return reply.code(404).send({ ok: false, message: '班级或研学批次不存在' });
+    const cfg = db.getConfig();
+
+    const sesRows = db.db.prepare('SELECT session_id FROM sessions WHERE class_id = ?').all(q.class_id) as Array<{ session_id: string }>;
+    const unitTitleSet = new Set<string>();
+    const recipients: Array<{ display_name: string; student_no: string; completed_count: number; best_duration_s: number | null }> = [];
+
+    if (cls.is_batch) {
+      for (const s of sesRows) {
+        const rr = db.db
+          .prepare(
+            `SELECT seat_no, unit_id, COUNT(*) as cnt,
+                    SUM(CASE WHEN outcome = 'completed' THEN 1 ELSE 0 END) as done_cnt,
+                    MIN(CASE WHEN outcome = 'completed' THEN duration_s END) as best_d
+             FROM run_records WHERE session_id = ? GROUP BY seat_no`,
+          )
+          .all(s.session_id) as Array<Record<string, unknown>>;
+        for (const r of rr) {
+          const title = getUnitBundle(String(r.unit_id))?.task.title;
+          if (title) unitTitleSet.add(title);
+          recipients.push({
+            display_name: `实践学员 ${String(r.seat_no).padStart(2, '0')} 号`,
+            student_no: `SEAT-${String(r.seat_no).padStart(2, '0')}`,
+            completed_count: Math.max(1, Number(r.done_cnt ?? 0)),
+            best_duration_s: r.best_d !== null ? Number(r.best_d) : null,
+          });
+        }
+      }
+      if (recipients.length === 0) {
+        recipients.push({ display_name: '实践体验学员 01 号', student_no: 'SEAT-01', completed_count: 1, best_duration_s: null });
+      }
+    } else {
+      const students = db.db.prepare('SELECT student_no FROM students WHERE class_id = ? ORDER BY student_no ASC').all(q.class_id) as Array<{ student_no: string }>;
+      for (const st of students) {
+        const pf = db.buildStudentPortfolio(st.student_no);
+        if (!pf) continue;
+        for (const u of pf.units) unitTitleSet.add(u.title);
+        const bestDurs = pf.units.map((u) => u.best_duration_s).filter((d): d is number => d !== null);
+        recipients.push({
+          display_name: pf.name,
+          student_no: pf.student_no,
+          completed_count: pf.completed_units,
+          best_duration_s: bestDurs.length ? Math.min(...bestDurs) : null,
+        });
+      }
+    }
+
+    db.logAudit(req.authUser!.username, 'teacher', 'export_certificates', `批量导出实践结业证书（${cls.name}，共 ${recipients.length} 份）`);
+    const html = buildCertificatesPrintableHtml({
+      school_name: cfg.school_name,
+      class_name: cls.name,
+      unit_titles: Array.from(unitTitleSet),
+      issued_date: new Date().toISOString().slice(0, 10),
+      recipients,
+    });
+    reply.header('Content-Type', 'text/html; charset=utf-8');
+    return reply.send(html);
   });
 
   // 下载内置示例签名文件（仅演示模式开放，正式商业版严格关闭）
@@ -2125,7 +2846,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       }
     } else if (typeof rawJson === 'object' && rawJson !== null && 'sample_filename' in rawJson) {
       if (db.productionMode) {
-        return reply.code(403).send({ ok: false, message: '正式商业版请上传元企科技签发的正式 .yqlic.json 授权文件' });
+        return reply.code(403).send({ ok: false, message: '正式商业版请上传元企科技签发的正式离线授权文件' });
       }
       const safe = path.basename(String((rawJson as { sample_filename: string }).sample_filename));
       const full = path.join(db.sampleDir, safe);
@@ -2134,7 +2855,8 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     }
 
     const cfg = db.getConfig();
-    const res = verifySignedLicenseFile(rawJson, cfg.server_serial, db.publicKeyPem);
+    const expectedRegion = (process.env.YQ_REGION_CODE || 'CN').trim().toUpperCase();
+    const res = verifySignedLicenseFile(rawJson, cfg.server_serial, db.publicKeyPem, expectedRegion);
     if (!res.ok) {
       db.logAudit(req.authUser!.username, 'admin', 'import_license_failed', `${res.code}: ${res.reason}`);
       return apiError(reply, 400, res.code, 'staff', undefined, { detail: res.reason });
@@ -2307,40 +3029,101 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   });
 
   // ============================================================================
-  // IF-21 机位登记（网卡 MAC -> 座位号，批量导入与导出 SV-04）
+  // IF-21 纯浏览器机位与固定 IP 映射登记 + 机房认座模式开关（PRD V2.0 2.1）
   // ============================================================================
-  app.get('/api/v1/admin/seats', { preHandler: requireRole(['admin']) }, async () => {
+  app.get('/api/v1/admin/seats', { preHandler: requireRole(['admin', 'teacher']) }, async () => {
     const cfg = db.getConfig();
     const rows = db.db.prepare('SELECT * FROM seat_registry ORDER BY seat_no ASC').all() as Array<Record<string, unknown>>;
     return {
       ok: true,
       server_client_version: cfg.client_version,
+      seat_capacity: db.getSeatCapacity(),
+      lab_seat_claim_mode: cfg.lab_seat_claim_mode,
       seats: rows.map((r) => ({
         ...r,
+        ip_address: r.ip_address ?? null,
+        device_token: r.device_token ? '已绑定浏览器' : null,
+        binding_source: r.binding_source ?? (r.ip_address ? 'ip' : r.mac_address ? 'mac' : 'browser'),
         cache_synced: Boolean(r.cache_synced),
-        version_mismatch: Boolean(r.client_version && r.client_version !== cfg.client_version),
+        version_mismatch: false,
       })),
     };
   });
 
+  app.post('/api/v1/admin/lab-claim-mode', { preHandler: requireRole(['admin', 'teacher']) }, async (req) => {
+    const body = (req.body ?? {}) as { enabled?: boolean };
+    const enabled = Boolean(body.enabled);
+    db.db.prepare('UPDATE server_config SET lab_seat_claim_mode = ? WHERE id = 1').run(enabled ? 1 : 0);
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'toggle_lab_claim_mode', `${enabled ? '开启' : '关闭'}机房浏览器认座模式`);
+    return { ok: true, lab_seat_claim_mode: enabled };
+  });
+
+  app.post('/api/v1/admin/seats/batch-ip', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+    const body = (req.body ?? {}) as { ip_prefix?: string; start_host?: number; count?: number };
+    const prefix = (body.ip_prefix ?? '192.168.10.').trim();
+    const startHost = Number(body.start_host ?? 101);
+    const count = Number(body.count ?? db.getSeatCapacity());
+    if (!/^(\d{1,3}\.){3}$/.test(prefix)) {
+      return reply.code(400).send({ ok: false, message: '网段前缀格式应如 192.168.10.' });
+    }
+    if (!Number.isInteger(startHost) || startHost < 1 || startHost > 250 || !Number.isInteger(count) || count < 1 || count > MAX_STUDENT_SEATS || startHost + count - 1 > 254) {
+      return reply.code(400).send({ ok: false, message: `起始主机号与座位数量超出 IPv4 网段范围（最多 ${MAX_STUDENT_SEATS} 席）` });
+    }
+    const now = new Date().toISOString();
+    const clientVer = db.getConfig().client_version;
+    const upsert = db.db.prepare(
+      `INSERT INTO seat_registry (seat_no, ip_address, binding_source, label, last_seen_at, client_version, cache_synced)
+       VALUES (?, ?, 'ip', ?, ?, ?, 1)
+       ON CONFLICT(seat_no) DO UPDATE SET
+         ip_address = excluded.ip_address,
+         binding_source = 'ip',
+         last_seen_at = excluded.last_seen_at`,
+    );
+    db.db.exec('BEGIN');
+    try {
+      for (let i = 1; i <= count; i++) {
+        upsert.run(i, `${prefix}${startHost + i - 1}`, `${String(i).padStart(2, '0')} 号机位`, now, clientVer);
+      }
+      db.db.exec('COMMIT');
+    } catch (err) {
+      db.db.exec('ROLLBACK');
+      throw err;
+    }
+    db.logAudit(req.authUser!.username, 'admin', 'batch_ip_seats', `一键按固定 IP 段生成 1–${count} 号机位（${prefix}${startHost}~${startHost + count - 1}）`);
+    return { ok: true, count, range: `${prefix}${startHost} ~ ${prefix}${startHost + count - 1}` };
+  });
+
   app.put('/api/v1/admin/seats', { preHandler: requireRole(['admin']) }, async (req, reply) => {
-    const body = (req.body ?? {}) as { seat_no?: number; mac_address?: string | null; label?: string; batch?: Array<{ seat_no: number; mac_address?: string | null; label?: string }> };
+    const body = (req.body ?? {}) as {
+      seat_no?: number;
+      ip_address?: string | null;
+      mac_address?: string | null;
+      label?: string;
+      clear_browser_token?: boolean;
+      batch?: Array<{ seat_no: number; ip_address?: string | null; mac_address?: string | null; label?: string }>;
+    };
     const now = new Date().toISOString();
     const upsert = db.db.prepare(
-      `INSERT INTO seat_registry (seat_no, mac_address, label, last_seen_at, client_version, cache_synced)
-       VALUES (?, ?, ?, ?, ?, 1)
+      `INSERT INTO seat_registry (seat_no, mac_address, ip_address, binding_source, label, last_seen_at, client_version, cache_synced)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1)
        ON CONFLICT(seat_no) DO UPDATE SET
-         mac_address = excluded.mac_address,
+         mac_address = COALESCE(excluded.mac_address, seat_registry.mac_address),
+         ip_address = excluded.ip_address,
+         binding_source = excluded.binding_source,
          label = COALESCE(?, seat_registry.label)`,
     );
-    const items = body.batch ?? (body.seat_no !== undefined ? [{ seat_no: body.seat_no, mac_address: body.mac_address ?? '', label: body.label }] : []);
+    const items =
+      body.batch ??
+      (body.seat_no !== undefined
+        ? [{ seat_no: body.seat_no, ip_address: body.ip_address ?? null, mac_address: body.mac_address ?? null, label: body.label }]
+        : []);
     if (items.length === 0) {
       return reply.code(400).send({ ok: false, message: '请提供有效的机位登记信息' });
     }
     for (const it of items) {
       const sno = Number(it.seat_no);
-      if (!Number.isInteger(sno) || sno < 1 || sno > 40) {
-        return reply.code(400).send({ ok: false, message: `无效座位号：${String(it.seat_no)}（应为 1–40 整数）` });
+      if (!Number.isInteger(sno) || sno < 1 || sno > MAX_STUDENT_SEATS) {
+        return reply.code(400).send({ ok: false, message: `无效座位号：${String(it.seat_no)}（应为 1–${MAX_STUDENT_SEATS} 整数）` });
       }
     }
     const clientVer = db.getConfig().client_version;
@@ -2348,26 +3131,31 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     try {
       for (const it of items) {
         const sno = Number(it.seat_no);
-        const mac = String(it.mac_address ?? '').trim().toUpperCase();
+        const mac = it.mac_address !== undefined ? String(it.mac_address ?? '').trim().toUpperCase() : null;
+        const ip = it.ip_address !== undefined ? String(it.ip_address ?? '').trim() : null;
+        const source = ip ? 'ip' : mac ? 'mac' : 'browser';
         const explicitLabel = it.label !== undefined ? String(it.label).trim() : null;
-        upsert.run(sno, mac || null, explicitLabel ?? `${String(sno).padStart(2, '0')} 号机位`, now, clientVer, explicitLabel);
+        upsert.run(sno, mac || null, ip || null, source, explicitLabel ?? `${String(sno).padStart(2, '0')} 号机位`, now, clientVer, explicitLabel);
+        if (body.clear_browser_token) {
+          db.db.prepare('UPDATE seat_registry SET device_token = NULL WHERE seat_no = ?').run(sno);
+        }
       }
       db.db.exec('COMMIT');
     } catch {
       db.db.exec('ROLLBACK');
-      return reply.code(409).send({ ok: false, message: '网卡地址已被其他机位登记' });
+      return reply.code(409).send({ ok: false, message: '网卡地址或 IP 已被其他机位登记' });
     }
-    db.logAudit(req.authUser!.username, 'admin', 'update_seat_registry', `更新 ${items.length} 条机位 MAC 登记`);
+    db.logAudit(req.authUser!.username, 'admin', 'update_seat_registry', `更新 ${items.length} 条机位 IP/MAC 登记`);
     return { ok: true };
   });
 
   app.get('/api/v1/admin/seats/export', { preHandler: requireRole(['admin']) }, async (_req, reply) => {
-    const rows = db.db.prepare('SELECT seat_no, mac_address, label, client_version FROM seat_registry ORDER BY seat_no ASC').all() as Array<Record<string, unknown>>;
+    const rows = db.db.prepare('SELECT seat_no, ip_address, mac_address, binding_source, label, client_version FROM seat_registry ORDER BY seat_no ASC').all() as Array<Record<string, unknown>>;
     const csv =
       '\uFEFF' +
       [
-        '座位号,网卡MAC地址,备注,客户端版本',
-        ...rows.map((r) => [r.seat_no, r.mac_address ?? '', r.label ?? '', r.client_version ?? ''].map(escapeCsvCell).join(',')),
+        '座位号,固定内网IP,认座方式,网卡MAC地址(可选),备注,版本',
+        ...rows.map((r) => [r.seat_no, r.ip_address ?? '', r.binding_source ?? 'ip', r.mac_address ?? '', r.label ?? '', r.client_version ?? ''].map(escapeCsvCell).join(',')),
       ].join('\r\n');
     reply.header('Content-Type', 'text/csv; charset=utf-8');
     reply.header('Content-Disposition', 'attachment; filename="seat_registry.csv"');
@@ -2607,16 +3395,24 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     });
   });
 
-  // 静态托管客户端构建产物（单进程私有化交付）
+  // 静态托管客户端构建产物（单进程私有化交付；index.html 禁用缓存实现自动静默热更新，带哈希静态资源长缓存）
   if (opts.staticClientDir && fs.existsSync(opts.staticClientDir)) {
     await app.register(staticPlugin, {
       root: opts.staticClientDir,
       prefix: '/',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
     });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api/') || req.url.startsWith('/ws')) {
         return reply.code(404).send({ ok: false, message: '接口不存在' });
       }
+      reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
       return reply.sendFile('index.html');
     });
   }

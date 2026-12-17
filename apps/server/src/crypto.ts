@@ -4,16 +4,22 @@ import path from 'node:path';
 import {
   canonicalJson,
   compareSemver,
+  LicensePayloadSchema,
   SignedCoursePackSchema,
   SignedLicenseFileSchema,
   SignedUpdatePackSchema,
+  SignedVoucherFileSchema,
   type CoursePackManifest,
   type ErrorCode,
   type LicensePayload,
+  type LicenseType,
+  type Locale,
   type SignedCoursePack,
   type SignedLicenseFile,
   type SignedUpdatePack,
+  type SignedVoucherFile,
   type UpdatePackPayload,
+  type VoucherPayload,
 } from '@yq-edu/shared';
 
 export interface KeyPairPem {
@@ -58,9 +64,22 @@ export function verifyCanonical(data: unknown, signatureB64: string, publicKeyPe
   }
 }
 
-export function signLicensePayload(payload: LicensePayload, privateKeyPem: string): SignedLicenseFile {
+export function signLicensePayload(
+  payload: Partial<LicensePayload> & Pick<LicensePayload, 'license_id' | 'school_name' | 'venue_name' | 'server_serial' | 'tier' | 'tier_label' | 'modes' | 'student_seats' | 'teacher_accounts' | 'packs' | 'service_start_date' | 'service_end_date' | 'issued_at'>,
+  privateKeyPem: string,
+  format: 'yq-license-v1' | 'yq-license-v2' = 'yq-license-v2',
+): SignedLicenseFile {
+  const normalized = LicensePayloadSchema.parse(payload);
   return {
-    format: 'yq-license-v1',
+    format,
+    payload: normalized,
+    signature: signCanonical(normalized, privateKeyPem),
+  };
+}
+
+export function signVoucherPayload(payload: VoucherPayload, privateKeyPem: string): SignedVoucherFile {
+  return {
+    format: 'yq-voucher-v1',
     payload,
     signature: signCanonical(payload, privateKeyPem),
   };
@@ -95,11 +114,12 @@ export function verifySignedLicenseFile(
   raw: unknown,
   expectedSerial: string,
   publicKeyPem: string,
+  expectedCountryCode?: string | null,
 ): { ok: true; license: SignedLicenseFile } | { ok: false; code: ErrorCode; reason: string } {
   const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
   const parsed = SignedLicenseFileSchema.safeParse(raw);
   if (!parsed.success) {
-    return { ok: false, code: 'E401', reason: '授权文件格式不正确' };
+    return { ok: false, code: 'E401', reason: '离线授权文件格式不正确' };
   }
   const file = parsed.data;
   const rawPayload = rawObj?.payload ?? file.payload;
@@ -107,7 +127,7 @@ export function verifySignedLicenseFile(
     !verifyCanonical(rawPayload, file.signature, publicKeyPem) &&
     !verifyCanonical(file.payload, file.signature, publicKeyPem)
   ) {
-    return { ok: false, code: 'E401', reason: '授权签名校验未通过，文件可能已损坏或被修改' };
+    return { ok: false, code: 'E401', reason: '硬件绑定加密授权校验未通过，文件可能已损坏或被修改' };
   }
   if (file.payload.server_serial !== expectedSerial) {
     return {
@@ -116,7 +136,173 @@ export function verifySignedLicenseFile(
       reason: `服务器序列号不符（文件绑定 ${file.payload.server_serial}，本机为 ${expectedSerial}）`,
     };
   }
+  if (
+    expectedCountryCode &&
+    file.payload.country_code &&
+    file.payload.country_code.toUpperCase() !== expectedCountryCode.toUpperCase()
+  ) {
+    return {
+      ok: false,
+      code: 'E409',
+      reason: `离线授权文件绑定区域为 ${file.payload.country_code}，与本机区域 ${expectedCountryCode} 不符`,
+    };
+  }
   return { ok: true, license: file };
+}
+
+/**
+ * PRD V2.0 3.2：防重放离线点卡充值包验签与硬件序列号绑定校验
+ */
+export function verifySignedVoucherFile(
+  raw: unknown,
+  expectedSerial: string,
+  publicKeyPem: string,
+): { ok: true; voucher: SignedVoucherFile } | { ok: false; code: ErrorCode; reason: string } {
+  const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const parsed = SignedVoucherFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, code: 'E407', reason: '离线点卡充值包格式不正确' };
+  }
+  const file = parsed.data;
+  const rawPayload = rawObj?.payload ?? file.payload;
+  if (
+    !verifyCanonical(rawPayload, file.signature, publicKeyPem) &&
+    !verifyCanonical(file.payload, file.signature, publicKeyPem)
+  ) {
+    return { ok: false, code: 'E407', reason: '离线点卡签名校验未通过，文件可能已损坏或被修改' };
+  }
+  if (file.payload.server_serial !== expectedSerial) {
+    return {
+      ok: false,
+      code: 'E407',
+      reason: `点卡绑定的服务器序列号（${file.payload.server_serial}）与本机（${expectedSerial}）不符`,
+    };
+  }
+  return { ok: true, voucher: file };
+}
+
+export interface LicenseEvaluation {
+  license_type: LicenseType;
+  sku: string;
+  expire_at: string | null;
+  expired: boolean;
+  days_until_expiry: number | null;
+  reminder_threshold_days: number | null;
+  expiring_soon: boolean;
+  can_start_session: boolean;
+  read_only_archive: boolean;
+  watermark_text: string | null;
+  meter_enabled: boolean;
+  country_code: string;
+  locale: Locale;
+  service_expired: boolean;
+}
+
+/**
+ * PRD V2.0 3.1：四大授权模式实时状态与到期控盘评估
+ * - perpetual：永久有效；service_end_date 到期仅禁导入新更新包，上课不受影响
+ * - subscription：到期当日 24:00 自动锁新开课/下发任务，永久保留历史档案只读导出；前 30 天提醒
+ * - metered：开启离线点数池与双口径扣点核销
+ * - demo：90 天到期自动锁机（前 15 天提醒）+ 强制代理商水印 + 学生端演示快切
+ */
+export function evaluateLicenseStatus(
+  license: LicensePayload | null,
+  now: Date = new Date(),
+): LicenseEvaluation {
+  if (!license) {
+    return {
+      license_type: 'perpetual',
+      sku: 'UNLICENSED',
+      expire_at: null,
+      expired: false,
+      days_until_expiry: null,
+      reminder_threshold_days: null,
+      expiring_soon: false,
+      can_start_session: false,
+      read_only_archive: true,
+      watermark_text: null,
+      meter_enabled: false,
+      country_code: 'CN',
+      locale: 'zh-CN',
+      service_expired: false,
+    };
+  }
+
+  const licenseType: LicenseType = license.license_type ?? 'perpetual';
+  const defaultSku =
+    licenseType === 'subscription'
+      ? 'EDU-S1'
+      : licenseType === 'metered'
+        ? 'EDU-Y1'
+        : licenseType === 'demo'
+          ? 'DEMO-KIT'
+          : 'EDU-H1';
+  const todayStr = now.toISOString().slice(0, 10);
+  const serviceEnd = license.service_until || license.service_end_date;
+  const serviceExpired = todayStr > serviceEnd;
+
+  const enforcesExpiry = licenseType === 'subscription' || licenseType === 'demo';
+  const rawExpire = license.expire_at ?? (enforcesExpiry ? serviceEnd : null);
+  const expireDateOnly = rawExpire ? rawExpire.slice(0, 10) : null;
+
+  let expired = false;
+  let daysUntilExpiry: number | null = null;
+  if (enforcesExpiry && expireDateOnly) {
+    // 到期当日 24:00（即次日 00:00）自动锁机
+    const endOfDayMs = Date.parse(`${expireDateOnly}T23:59:59.999Z`);
+    const diffMs = endOfDayMs - now.getTime();
+    expired = diffMs < 0;
+    daysUntilExpiry = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+  }
+
+  const reminderThreshold = licenseType === 'demo' ? 15 : licenseType === 'subscription' ? 30 : null;
+  const expiringSoon = Boolean(
+    !expired && daysUntilExpiry !== null && reminderThreshold !== null && daysUntilExpiry <= reminderThreshold,
+  );
+
+  const watermarkText =
+    licenseType === 'demo'
+      ? (license.watermark_text?.trim() || `演示专用 · ${license.school_name} 授权演示`)
+      : null;
+
+  return {
+    license_type: licenseType,
+    sku: license.sku || defaultSku,
+    expire_at: expireDateOnly,
+    expired,
+    days_until_expiry: daysUntilExpiry,
+    reminder_threshold_days: reminderThreshold,
+    expiring_soon: expiringSoon,
+    can_start_session: !expired,
+    read_only_archive: expired,
+    watermark_text: watermarkText,
+    meter_enabled: Boolean(licenseType === 'metered' || license.meter_enabled),
+    country_code: license.country_code || 'CN',
+    locale: license.locale || 'zh-CN',
+    service_expired: serviceExpired,
+  };
+}
+
+export function hashVoucherId(voucherId: string): string {
+  return crypto.createHash('sha256').update(voucherId.trim()).digest('hex');
+}
+
+export function computeMeterLedgerHash(
+  prevHash: string,
+  entry: Record<string, unknown>,
+  secretHex: string,
+): string {
+  return crypto
+    .createHmac('sha256', Buffer.from(secretHex, 'hex'))
+    .update(`${prevHash}|${canonicalJson(entry)}`)
+    .digest('hex');
+}
+
+export function signMeterGuardState(state: Record<string, unknown>, secretHex: string): string {
+  return crypto
+    .createHmac('sha256', Buffer.from(secretHex, 'hex'))
+    .update(canonicalJson(state))
+    .digest('hex');
 }
 
 /**

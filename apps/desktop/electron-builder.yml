@@ -1,5 +1,5 @@
 appId: ai.yuanqee.arena.edu
-productName: YQ Arena OS 教育版
+productName: YQ Arena OS 具身智能教育实训平台
 copyright: Copyright © 2026 珠海元企科技有限公司
 directories:
   output: dist-installers
@@ -27,7 +27,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: YQ Arena OS 教育版
+  shortcutName: YQ Arena OS 具身智能教育实训平台
   # 支持机房镜像静默安装：
   #   默认（单机/教师主机模式 + 开机自启动）：YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe /S
   #   学生机房纯客户端模式：                  YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe /S /CLIENTONLY

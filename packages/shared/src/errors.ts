@@ -2,7 +2,7 @@ export type ErrorCode =
   | 'E101' | 'E102' | 'E103' | 'E104' | 'E105' | 'E106' | 'E107' | 'E108' | 'E109' | 'E110'
   | 'E200' | 'E201' | 'E202' | 'E203' | 'E204' | 'E205' | 'E206' | 'E207' | 'E208'
   | 'E301' | 'E302'
-  | 'E401' | 'E402' | 'E403' | 'E404'
+  | 'E401' | 'E402' | 'E403' | 'E404' | 'E405' | 'E406' | 'E407' | 'E408' | 'E409'
   | 'E501';
 
 export interface ErrorCatalogEntry {
@@ -193,11 +193,46 @@ export const ERROR_CATALOG: Record<ErrorCode, ErrorCatalogEntry> = {
     staffMessage: '升级失败，已回到升级前的版本',
     severity: 'error',
   },
+  E405: {
+    code: 'E405',
+    situation: '授权已到期',
+    studentMessage: '授权已到期，请举手告诉老师',
+    staffMessage: '当前年租或演示授权已到期，新建课堂与开课已锁定（历史作品与学习档案仍可只读查看与导出），导入新离线授权文件后 1 秒恢复',
+    severity: 'error',
+  },
+  E406: {
+    code: 'E406',
+    situation: '点卡余额不足',
+    studentMessage: '课堂点数不足，请举手告诉老师',
+    staffMessage: '离线点数余额不足，请管理员导入新的加密点卡充值包后再新建研学或 430 课后批次',
+    severity: 'error',
+  },
+  E407: {
+    code: 'E407',
+    situation: '点卡无效或已核销',
+    studentMessage: null,
+    staffMessage: '该点卡充值包已核销过、签名无效或与本机硬件序列号不符，系统已拦截重放',
+    severity: 'error',
+  },
+  E408: {
+    code: 'E408',
+    situation: '计次账本或时钟异常',
+    studentMessage: '系统安全校验异常，请告诉老师',
+    staffMessage: '检测到系统时钟大幅回拨或计次账本校验异常（E408），为防点卡回滚已自动锁定开班，请联系元企技术支持核验',
+    severity: 'error',
+  },
+  E409: {
+    code: 'E409',
+    situation: '国家区域授权不匹配',
+    studentMessage: null,
+    staffMessage: '离线授权文件绑定的国家/地区代码与当前区域配置不符，已拦截跨区导入',
+    severity: 'error',
+  },
   E501: {
     code: 'E501',
-    situation: '客户端版本不一致',
-    studentMessage: '请举手告诉老师',
-    staffMessage: '学生机版本与服务器不一致，请更新机房镜像',
+    situation: '前端版本已更新',
+    studentMessage: '请刷新浏览器获取新版本',
+    staffMessage: '服务器前端资源已更新，学生机刷新浏览器即可自动静默热更新',
     severity: 'warning',
   },
 };

@@ -159,6 +159,37 @@ export function setAuthToken(role: 'teacher' | 'admin', token: string | null): v
   else sessionStorage.setItem(`${TOKEN_KEY_PREFIX}${role}`, token);
 }
 
+const BROWSER_DEVICE_TOKEN_KEY = 'yq_browser_seat_device_token';
+
+/** PRD V2.0 2.1：纯浏览器持久化认座标识（机房认座模式 localStorage 记忆） */
+export function getBrowserDeviceToken(): string {
+  if (typeof localStorage === 'undefined') return '';
+  let tok = localStorage.getItem(BROWSER_DEVICE_TOKEN_KEY);
+  if (!tok) {
+    tok = `bdev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(BROWSER_DEVICE_TOKEN_KEY, tok);
+  }
+  return tok;
+}
+
+export function setBrowserDeviceToken(token: string): void {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.setItem(BROWSER_DEVICE_TOKEN_KEY, token);
+}
+
+let serverReportedVersion: string | null = null;
+const versionListeners = new Set<(ver: string) => void>();
+
+export function onServerVersionUpdate(cb: (ver: string) => void): () => void {
+  versionListeners.add(cb);
+  if (serverReportedVersion && serverReportedVersion !== APP_VERSION) {
+    cb(serverReportedVersion);
+  }
+  return () => {
+    versionListeners.delete(cb);
+  };
+}
+
 export function getClientId(): string {
   let id = localStorage.getItem('yq_client_device_id');
   if (!id) {
@@ -195,6 +226,7 @@ export async function apiRequest<T = Record<string, unknown>>(
     method?: string;
     body?: unknown;
     role?: 'teacher' | 'admin';
+    tokenOverride?: string | null;
     isFormData?: boolean;
     allowWhenSimOffline?: boolean;
   },
@@ -204,7 +236,9 @@ export async function apiRequest<T = Record<string, unknown>>(
   }
   const base = getServerBaseUrl();
   const headers: Record<string, string> = {};
-  if (options?.role) {
+  if (options?.tokenOverride) {
+    headers.Authorization = `Bearer ${options.tokenOverride}`;
+  } else if (options?.role) {
     const token = getAuthToken(options.role);
     if (token) headers.Authorization = `Bearer ${token}`;
   }
@@ -223,6 +257,14 @@ export async function apiRequest<T = Record<string, unknown>>(
     headers,
     body,
   });
+
+  const remoteVer = res.headers.get('X-App-Version');
+  if (remoteVer && remoteVer !== serverReportedVersion) {
+    serverReportedVersion = remoteVer;
+    if (remoteVer !== APP_VERSION) {
+      for (const fn of versionListeners) fn(remoteVer);
+    }
+  }
 
   const text = await res.text();
   let json: Record<string, unknown> = {};
@@ -251,7 +293,8 @@ export function buildDownloadUrl(path: string, role: 'teacher' | 'admin'): strin
 }
 
 export function openClassroomWebSocket(params: {
-  role: 'student' | 'teacher' | 'admin';
+  role: 'student' | 'teacher' | 'admin' | 'showcase';
+  tokenOverride?: string | null;
   sessionId?: string;
   seatNo?: number;
   clientVersion?: string;
@@ -279,8 +322,13 @@ export function openClassroomWebSocket(params: {
       role: params.role,
       client_version: params.clientVersion ?? APP_VERSION,
     });
-    if (params.role === 'teacher' || params.role === 'admin') {
+    if (params.tokenOverride) {
+      qs.set('token', params.tokenOverride);
+    } else if (params.role === 'teacher' || params.role === 'admin') {
       const tok = getAuthToken(params.role);
+      if (tok) qs.set('token', tok);
+    } else if (params.role === 'showcase') {
+      const tok = getAuthToken('teacher') || getAuthToken('admin');
       if (tok) qs.set('token', tok);
     }
     if (params.sessionId) qs.set('session_id', params.sessionId);
