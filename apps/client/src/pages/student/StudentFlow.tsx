@@ -177,6 +177,14 @@ interface JoinResponse {
     status: 'editing' | 'submitted' | 'returned' | 'pending_sync';
     saved_at: string;
   } | null;
+  quiz_state?: {
+    answers: Record<number, number>;
+    correct_count: number;
+    total_count: number;
+    passed: boolean;
+    badge_name: string | null;
+    updated_at?: string;
+  } | null;
   recent_runs: RunRecord[];
   help_active: boolean;
   trained_replay: TrainedReplayData | null;
@@ -203,6 +211,7 @@ interface SeatIdentifyResp {
   lab_seat_claim_mode?: boolean;
   seat_capacity?: number;
   occupied_seats?: number[];
+  active_session_id?: string | null;
   version_mismatch?: boolean;
   active_session?: {
     session_id: string;
@@ -412,12 +421,12 @@ export const StudentFlow: React.FC<{
     setSelectedLoopNode('see');
     setSelectedConceptIdx(0);
     setPredictChoice(null);
-    setQuizAnswers({});
+    setQuizAnswers(ctx?.quiz_state?.answers ?? {});
     setActiveQuizIdx(0);
     setShowLessonDrawer(false);
     setGuideTab('mission');
     setPinnedBrainStage(null);
-  }, [ctx?.task.unit_id, ctx?.task.meta.lesson]);
+  }, [ctx?.session_id, ctx?.task.unit_id]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'warn' | 'ok' = 'info') => {
     setToast({ text, tone });
@@ -563,6 +572,7 @@ export const StudentFlow: React.FC<{
       );
       setProgram(r.initial_program);
       setParams(nextParams);
+      setRecentRuns([]);
       setSimResult(null);
       setIsPlaying(false);
       setIsPausedRun(false);
@@ -570,6 +580,14 @@ export const StudentFlow: React.FC<{
       setWorkStatus('editing');
       setShowResultModal(false);
       setCapturedPhotos([]);
+      setCardStep('brief');
+      setSelectedLoopNode('see');
+      setSelectedConceptIdx(0);
+      setPredictChoice(null);
+      setQuizAnswers({});
+      setActiveQuizIdx(0);
+      setPinnedBrainStage(null);
+      setShowLessonDrawer(false);
       showToast(`已切换演示单元：${r.task.title}`, 'ok');
     } catch (err) {
       showToast(err instanceof Error ? err.message : '演示切课失败', 'warn');
@@ -669,6 +687,14 @@ export const StudentFlow: React.FC<{
     setShowPython(Boolean(data.enable_python_view && data.level >= 3));
     setCapturedPhotos([]);
     setCodeConflictSeat(null);
+    setCardStep('brief');
+    setSelectedLoopNode('see');
+    setSelectedConceptIdx(0);
+    setPredictChoice(null);
+    setActiveQuizIdx(0);
+    setPinnedBrainStage(null);
+    setShowLessonDrawer(false);
+    setQuizAnswers(data.quiz_state?.answers ?? {});
 
     // 缓存任务卡以支持断网后打开（ST-03，零姓名）
     await cacheTaskCardOffline(data.task.unit_id, data.task.meta).catch(() => {});
@@ -910,11 +936,12 @@ export const StudentFlow: React.FC<{
     }
   }, [isPreview, showToast]);
 
-  // 每 30 秒自动保存（ST-12）
+  // 每 30 秒兜底自动保存 + 编辑后 3 秒防抖自动保存（避免下课收作品或意外刷新丢失最后编辑）
   const latestProgRef = useRef(program);
   latestProgRef.current = program;
   const latestParamsRef = useRef(params);
   latestParamsRef.current = params;
+  const autosaveSeedRef = useRef<string>('');
   useEffect(() => {
     if (isPreview || !ctx || screen === 'start' || screen === 'code_entry' || workStatus === 'submitted') return;
     const id = window.setInterval(() => {
@@ -923,6 +950,19 @@ export const StudentFlow: React.FC<{
     return () => clearInterval(id);
   }, [isPreview, ctx, screen, workStatus, persistWork]);
 
+  useEffect(() => {
+    if (isPreview || !ctx || screen !== 'workspace' || workStatus === 'submitted' || sessionEnded) return;
+    const ctxKey = `${ctx.session_id}:${ctx.seat_no}:${ctx.task.unit_id}`;
+    if (autosaveSeedRef.current !== ctxKey) {
+      autosaveSeedRef.current = ctxKey;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void persistWork(latestProgRef.current, latestParamsRef.current, false);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [program, params, weights, isPreview, ctx?.session_id, ctx?.seat_no, ctx?.task.unit_id, screen, workStatus, sessionEnded, persistWork]);
+
   // 订阅 WebSocket 实时课堂事件（IF-05：开课、下发、暂停、复位、清空、下课、退回、求助熄灯）
   const persistWorkRef = useRef(persistWork);
   persistWorkRef.current = persistWork;
@@ -930,6 +970,10 @@ export const StudentFlow: React.FC<{
   joinSeatRef.current = joinSeat;
   const flushQueueRef = useRef(flushOfflineQueue);
   flushQueueRef.current = flushOfflineQueue;
+  const sessionEndedRef = useRef(sessionEnded);
+  sessionEndedRef.current = sessionEnded;
+  const refreshIdentifyRef = useRef(() => refreshIdentify(simSeatMac, simMacManual));
+  refreshIdentifyRef.current = () => refreshIdentify(simSeatMac, simMacManual);
 
   useEffect(() => {
     if (isPreview || !ctx || simOffline) {
@@ -996,6 +1040,7 @@ export const StudentFlow: React.FC<{
           setProgram(curCtx.initial_program);
           setWorkStatus('editing');
           setLastSavedText('老师已重置编辑区');
+          setScreen((prev) => (prev === 'submitted' || prev === 'replay' ? 'workspace' : prev));
           editorRef.current?.loadProgram(curCtx.initial_program);
           showToast('老师清空了编辑区（已自动备份快照）', 'info');
         } else if (ev === 'dispatch_unit') {
@@ -1007,6 +1052,17 @@ export const StudentFlow: React.FC<{
             void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
             showToast('老师下发了新任务！', 'ok');
           });
+        } else if (ev === 'session_started') {
+          if (sessionEndedRef.current || (msg.session_id && String(msg.session_id) !== curCtx.session_id)) {
+            setSessionEnded(false);
+            setFocusLocked(false);
+            setSeatLocked(false);
+            setHelpActive(false);
+            setCtx(null);
+            setScreen('start');
+            void refreshIdentifyRef.current();
+            showToast('老师已开启新课堂，请进入新任务', 'ok');
+          }
         } else if (ev === 'session_ended') {
           setIsPlaying(false);
           setFocusLocked(false);
@@ -1019,9 +1075,10 @@ export const StudentFlow: React.FC<{
           showToast('下课啦，作品已自动提交并保存', 'ok');
         } else if (ev === 'work_returned' && Number(msg.seat_no) === curCtx.seat_no) {
           setWorkStatus('returned');
+          setHelpActive(false);
           setLastSavedText('老师已退回，可继续修改');
           setScreen('workspace');
-          showToast('老师退回了作品，可以继续改一改', 'info');
+          showToast('老师退回了作品，可继续优化后再提交', 'info');
         } else if (ev === 'help_resolved' && Number(msg.seat_no) === curCtx.seat_no) {
           setHelpActive(false);
           showToast('老师已处理你的求助', 'ok');
@@ -1118,8 +1175,8 @@ export const StudentFlow: React.FC<{
       showToast(next ? '（预览）已亮起求助灯' : '（预览）已取消求助', 'info');
       return;
     }
-    const sid = ctx?.session_id ?? identify?.active_session?.session_id;
-    const sno = ctx?.seat_no ?? identify?.seat_no;
+    const sid = ctx?.session_id ?? identify?.active_session?.session_id ?? identify?.active_session_id ?? undefined;
+    const sno = ctx?.seat_no ?? identify?.seat_no ?? (screen === 'code_entry' ? pickedSeat : undefined);
     if (!sid || !sno) {
       showToast('已举手，请等老师过来', 'info');
       return;
@@ -1127,7 +1184,7 @@ export const StudentFlow: React.FC<{
     try {
       await apiRequest('/api/v1/student/help', {
         method: 'POST',
-        body: { session_id: sid, seat_no: sno, active: next },
+        body: { session_id: sid, seat_no: sno, active: next, unit_id: ctx?.task.unit_id },
       });
       showToast(next ? '已告诉老师，请稍等' : '已取消举手', next ? 'ok' : 'info');
     } catch {
@@ -1631,6 +1688,7 @@ export const StudentFlow: React.FC<{
                         setCodeStep(1);
                         setCodeError(null);
                         setCodeConflictSeat(null);
+                        void refreshIdentify(simSeatMac, simMacManual);
                         setScreen('code_entry');
                       }}
                       className="mt-8 inline-flex min-h-[60px] items-center justify-center rounded-2xl bg-[#EA5B18] px-10 text-[22px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
@@ -1670,6 +1728,8 @@ export const StudentFlow: React.FC<{
               setClassCodeInput('');
               setCodeStep(1);
               setCodeError(null);
+              setCodeConflictSeat(null);
+              void refreshIdentify(simSeatMac, simMacManual);
               setScreen('code_entry');
             }}
             className="student-btn absolute right-6 bottom-6 rounded-2xl border-2 border-[#E2E8F0] bg-white px-6 font-bold text-[#334155] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
@@ -1828,7 +1888,7 @@ export const StudentFlow: React.FC<{
                     <h2 className="text-[20px] font-black text-[#0F172A]">
                       选你的座位号（共 {seatCapacity} 座）
                     </h2>
-                    <p className="mt-0.5 text-xs text-[#64748B]">看一眼桌面编号再点选 · 灰色表示已有同学入座</p>
+                    <p className="mt-0.5 text-xs text-[#64748B]">看一眼桌面编号再点选 · 标有「已占」的座位如系本人换机，可继续点选并在下一步接管</p>
                   </div>
                   <span className="rounded-full bg-[#F1F5F9] px-3 py-1 font-mono text-xs font-bold text-[#475569] tabular-nums">
                     班级码 {classCodeInput || '----'}
@@ -1849,23 +1909,35 @@ export const StudentFlow: React.FC<{
                       <button
                         key={s}
                         type="button"
-                        disabled={occupied}
-                        title={occupied ? `${String(s).padStart(2, '0')} 号座已有同学入座` : `选择 ${String(s).padStart(2, '0')} 号座`}
+                        title={
+                          occupied
+                            ? `${String(s).padStart(2, '0')} 号座已有同学入座（换机可点选并在下一步确认接管）`
+                            : `选择 ${String(s).padStart(2, '0')} 号座`
+                        }
                         onClick={() => {
                           playTapSound();
                           setPickedSeat(s);
                           setCodeError(null);
                           setCodeConflictSeat(null);
                         }}
-                        className={`h-12 rounded-xl border font-mono text-[17px] font-extrabold tabular-nums transition active:translate-y-[1px] ${
-                          occupied
-                            ? 'border-[#E2E8F0] bg-[#F1F5F9] text-[#94A3B8] line-through cursor-not-allowed'
-                            : active
-                              ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm cursor-pointer'
-                              : 'border-[#CBD5E1] bg-white text-[#0F172A] shadow-[0_2px_0_#E2E8F0] hover:border-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer'
+                        className={`relative flex h-12 flex-col items-center justify-center rounded-xl border font-mono text-[17px] font-extrabold tabular-nums transition active:translate-y-[1px] cursor-pointer ${
+                          active
+                            ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm'
+                            : occupied
+                              ? 'border-[#F4C4AC] bg-[#FFF7F2] text-[#9A3412] hover:border-[#EA5B18]'
+                              : 'border-[#CBD5E1] bg-white text-[#0F172A] shadow-[0_2px_0_#E2E8F0] hover:border-[#0F172A] hover:bg-[#F8FAFC]'
                         }`}
                       >
-                        {String(s).padStart(2, '0')}
+                        <span className="leading-none">{String(s).padStart(2, '0')}</span>
+                        {occupied && (
+                          <span
+                            className={`mt-0.5 text-[9px] font-sans font-bold leading-none ${
+                              active ? 'text-[#FDBA74]' : 'text-[#EA5B18]'
+                            }`}
+                          >
+                            已占
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -2078,16 +2150,20 @@ export const StudentFlow: React.FC<{
           subtitle={isPreview ? ctx.task.title : ctx.display_names.join(' ')}
           connected={wsConnected && !simOffline}
           onGoHome={
-            antiEscapeActive
-              ? undefined
-              : isPreview
-                ? onGoHome
-                : () => {
+            isPreview
+              ? onGoHome
+              : workStatus === 'submitted'
+                ? () => {
                     cancelRead();
-                    if (workStatus === 'submitted') setScreen('submitted');
-                    else if (recentRuns.length > 0) setScreen('workspace');
-                    else setShowExitConfirm(true);
+                    setScreen('submitted');
                   }
+                : antiEscapeActive
+                  ? undefined
+                  : () => {
+                      cancelRead();
+                      if (recentRuns.length > 0) setScreen('workspace');
+                      else setShowExitConfirm(true);
+                    }
           }
           rightSlot={
             <div className="flex items-center gap-2">
@@ -2582,11 +2658,11 @@ export const StudentFlow: React.FC<{
                     type="button"
                     onClick={() => {
                       cancelRead();
-                      setScreen('workspace');
+                      setScreen(workStatus === 'submitted' ? 'submitted' : 'workspace');
                     }}
                     className="yq-start-btn"
                   >
-                    <span className="yq-start-btn__text">进入实训</span>
+                    <span className="yq-start-btn__text">{workStatus === 'submitted' ? '返回复盘页' : '进入实训'}</span>
                     <span className="yq-start-btn__svg" aria-hidden="true">
                       <svg xmlns="http://www.w3.org/2000/svg" width="50" height="20" viewBox="0 0 38 15" fill="none">
                         <path
@@ -2870,9 +2946,28 @@ export const StudentFlow: React.FC<{
                               key={oIdx}
                               type="button"
                               onClick={() => {
+                                const wasAllCorrect =
+                                  quizList.length > 0 && quizList.every((q, idx) => quizAnswers[idx] === q.answer_index);
+                                const nextAns = { ...quizAnswers, [safeQuizIdx]: oIdx };
+                                const nowAllCorrect =
+                                  quizList.length > 0 && quizList.every((q, idx) => nextAns[idx] === q.answer_index);
                                 if (oIdx === currentQuiz.answer_index) playSuccessChord();
                                 else playTapSound();
-                                setQuizAnswers((prev) => ({ ...prev, [safeQuizIdx]: oIdx }));
+                                setQuizAnswers(nextAns);
+                                if (nowAllCorrect && !wasAllCorrect && lesson?.badge.name) {
+                                  showToast(`已点亮本课徽章「${lesson.badge.name}」并同步至学习档案`, 'ok');
+                                }
+                                if (!isPreview && ctx) {
+                                  void apiRequest('/api/v1/student/quiz', {
+                                    method: 'POST',
+                                    body: {
+                                      session_id: ctx.session_id,
+                                      seat_no: ctx.seat_no,
+                                      unit_id: ctx.task.unit_id,
+                                      answers: nextAns,
+                                    },
+                                  }).catch(() => {});
+                                }
                               }}
                               className={`flex w-full items-center justify-between gap-2 rounded-xl border-2 px-4 py-2.5 text-left text-[13.5px] font-bold transition cursor-pointer ${cls}`}
                             >
@@ -3021,10 +3116,10 @@ export const StudentFlow: React.FC<{
               )}
               <button
                 type="button"
-                onClick={() => setScreen('workspace')}
+                onClick={() => setScreen(workStatus === 'submitted' ? 'submitted' : 'workspace')}
                 className="yq-btn-primary student-btn rounded-xl bg-[#252C34] px-6 font-bold text-white hover:bg-[#EA5B18] cursor-pointer"
               >
-                返回编辑区
+                {workStatus === 'submitted' ? '返回复盘页' : '返回编辑区'}
               </button>
             </div>
           </div>
@@ -3160,12 +3255,12 @@ export const StudentFlow: React.FC<{
         subtitle={`第 ${ctx.level} 档 · ${lastSavedText}`}
         connected={wsConnected && !simOffline}
         onGoHome={
-          antiEscapeActive
-            ? undefined
-            : isPreview
-              ? onGoHome
-              : lockedBySubmit
-                ? () => setScreen('submitted')
+          isPreview
+            ? onGoHome
+            : lockedBySubmit
+              ? () => setScreen('submitted')
+              : antiEscapeActive
+                ? undefined
                 : () => setShowExitConfirm(true)
         }
         rightSlot={
@@ -3341,15 +3436,25 @@ export const StudentFlow: React.FC<{
             {helpActive ? '已举手' : '举手求助'}
           </button>
           {!isPreview && (
-            <button
-              type="button"
-              disabled={lockedBySubmit}
-              onClick={() => setShowSubmitConfirm(true)}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#252C34] px-5 text-sm font-extrabold text-white transition hover:bg-[#EA5B18] disabled:bg-[#236B46] disabled:opacity-90 cursor-pointer"
-            >
-              <Send className="h-4 w-4" />
-              {lockedBySubmit ? '已提交' : '提交作品'}
-            </button>
+            lockedBySubmit ? (
+              <button
+                type="button"
+                onClick={() => setScreen('submitted')}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#236B46] px-5 text-sm font-extrabold text-white transition hover:bg-[#1D5C3B] cursor-pointer"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                返回复盘与测验
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowSubmitConfirm(true)}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#252C34] px-5 text-sm font-extrabold text-white transition hover:bg-[#EA5B18] cursor-pointer"
+              >
+                <Send className="h-4 w-4" />
+                提交作品
+              </button>
+            )
           )}
         </div>
       </div>

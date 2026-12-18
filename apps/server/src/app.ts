@@ -211,6 +211,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       help_queue: dash.help_queue,
       paused: Boolean(dash.session.paused),
       focus_locked: Boolean(dash.session.focus_locked),
+      locked_seats: JSON.parse(String(dash.session.locked_seats_json || '[]')),
       unit_index: Number(dash.session.active_unit_index),
       active_unit_id: dash.active_unit_id,
       status: String(dash.session.status),
@@ -554,6 +555,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         lab_seat_claim_mode: cfg.lab_seat_claim_mode,
         seat_capacity: db.getSeatCapacity(),
         occupied_seats: occupiedSeats,
+        active_session_id: activeSes ? String(activeSes.session_id) : null,
       };
     }
 
@@ -921,6 +923,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     const ctx = buildUnitContextForSession(sessionRow);
     const cls = db.db.prepare('SELECT name, grade FROM classes WHERE class_id = ?').get(String(sessionRow.class_id)) as Record<string, unknown>;
     const existingWork = db.getSeatWork(sessionId, seatNo, ctx.task.unit_id);
+    const quizState = db.getSeatQuiz(sessionId, seatNo, ctx.task.unit_id);
     const runs = db.getSeatRuns(sessionId, seatNo, ctx.task.unit_id);
     const openHelp = db.db
       .prepare("SELECT * FROM help_records WHERE session_id = ? AND seat_no = ? AND status = 'open' LIMIT 1")
@@ -955,6 +958,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       initial_program: ctx.bundle.initialProgram,
       reference_program: evalLic.license_type === 'demo' ? ctx.bundle.referenceProgram : undefined,
       work: existingWork,
+      quiz_state: quizState,
       recent_runs: runs,
       help_active: Boolean(openHelp),
       trained_replay: getTrainedReplay(ctx.task.unit_id, ctx.unitCfg.override_scene_id),
@@ -1104,8 +1108,10 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         seat_no: Number(body.seat_no),
         display_names: seatInfo.displayNames,
         duration_s: Number(body.duration_s),
+        auto_score: Number(body.auto_score),
         run_id: runId,
         unit_id: body.unit_id,
+        unit_title: getUnitBundle(body.unit_id)?.task.title ?? body.unit_id,
         ts: new Date().toISOString(),
       });
     }
@@ -1180,12 +1186,61 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   });
 
   // ============================================================================
+  // 原理巩固测验与具身徽章持久化（闭环连接学生复盘页与教师学习档案）
+  // ============================================================================
+  app.post('/api/v1/student/quiz', async (req, reply) => {
+    const body = (req.body ?? {}) as {
+      session_id?: string;
+      seat_no?: number;
+      unit_id?: string;
+      answers?: Record<string, number>;
+    };
+    if (!body.session_id || !body.seat_no || !body.unit_id) {
+      return reply.code(400).send({ ok: false, message: '缺少课堂、座位或单元标识' });
+    }
+    const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(body.session_id) as Record<string, unknown> | undefined;
+    if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
+    const bundle = getUnitBundle(body.unit_id);
+    if (!bundle) return reply.code(404).send({ ok: false, message: '单元不存在' });
+
+    const quizList = bundle.task.meta.lesson?.quiz ?? [];
+    const normalized: Record<number, number> = {};
+    if (body.answers && typeof body.answers === 'object') {
+      for (const [k, v] of Object.entries(body.answers)) {
+        const qIdx = Number(k);
+        const aIdx = Number(v);
+        if (Number.isInteger(qIdx) && qIdx >= 0 && qIdx < quizList.length && Number.isInteger(aIdx) && aIdx >= 0) {
+          normalized[qIdx] = aIdx;
+        }
+      }
+    }
+    const correctCount = quizList.filter((q, idx) => normalized[idx] === q.answer_index).length;
+    const totalCount = quizList.length;
+    const passed = totalCount > 0 && correctCount === totalCount;
+    const badgeName = passed ? (bundle.task.meta.lesson?.badge.name ?? null) : null;
+    const seatInfo = getEffectiveSeatStudents(body.session_id, Number(body.seat_no));
+
+    const saved = db.upsertSeatQuiz({
+      sessionId: body.session_id,
+      seatNo: Number(body.seat_no),
+      studentNos: seatInfo.studentNos,
+      unitId: body.unit_id,
+      answers: normalized,
+      correctCount,
+      totalCount,
+      passed,
+      badgeName,
+    });
+    return { ok: true, quiz_state: saved };
+  });
+
+  // ============================================================================
   // IF-08 举手求助（学生端一键求助 / 再次点击取消）
   // ============================================================================
   app.post('/api/v1/student/help', async (req, reply) => {
-    const body = (req.body ?? {}) as { session_id: string; seat_no: number; active: boolean };
+    const body = (req.body ?? {}) as { session_id: string; seat_no: number; active: boolean; unit_id?: string };
     const ses = body.session_id
-      ? (db.db.prepare('SELECT session_id FROM sessions WHERE session_id = ?').get(body.session_id) as { session_id: string } | undefined)
+      ? (db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(body.session_id) as Record<string, unknown> | undefined)
       : undefined;
     if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
     const now = new Date().toISOString();
@@ -1195,9 +1250,17 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         .get(body.session_id, Number(body.seat_no));
       if (!ex) {
         const seatInfo = getEffectiveSeatStudents(body.session_id, Number(body.seat_no));
+        let activeUid = body.unit_id ?? null;
+        if (!activeUid) {
+          try {
+            activeUid = buildUnitContextForSession(ses).task.unit_id;
+          } catch {
+            activeUid = null;
+          }
+        }
         db.db
-          .prepare('INSERT INTO help_records (help_id, session_id, seat_no, student_nos_json, created_at, status) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(`hlp_${Date.now()}_${body.seat_no}`, body.session_id, Number(body.seat_no), JSON.stringify(seatInfo.studentNos), now, 'open');
+          .prepare('INSERT INTO help_records (help_id, session_id, seat_no, student_nos_json, unit_id, created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(`hlp_${Date.now()}_${body.seat_no}`, body.session_id, Number(body.seat_no), JSON.stringify(seatInfo.studentNos), activeUid, now, 'open');
       }
     } else {
       db.db
@@ -1988,8 +2051,10 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
         .run(now, old.session_id);
       db.db.prepare("UPDATE sessions SET status = 'ended', ended_at = ? WHERE session_id = ?").run(now, old.session_id);
       broadcastToStudents(old.session_id, { event: 'session_ended', session_id: old.session_id, ts: now });
+      broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: old.session_id, ts: now });
       activeSeatClaims.delete(old.session_id);
       runningSeatsBySession.delete(old.session_id);
+      focusStateBySession.delete(old.session_id);
     }
 
     const classCode = String(1000 + crypto.randomInt(0, 9000));
@@ -2008,13 +2073,16 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
       'start_session',
       `开课：${cls.name} · ${plan.title}（班级码 ${classCode}${effectiveBilling ? ` · 计次口径 ${effectiveBilling}` : ''}）`,
     );
-    broadcastToStudents(sessionId, {
+    const startPayload: ClassroomPushEvent = {
       event: 'session_started',
       session_id: sessionId,
       unit_id: planUnits[0].unit_id,
       unit_index: 0,
       class_code: classCode,
-    });
+    };
+    broadcastToStudents(sessionId, startPayload);
+    broadcastToShowcaseAndTeachers(startPayload);
+    broadcastDashboard(sessionId);
     return { ok: true, session_id: sessionId, class_code: classCode, billing_mode: effectiveBilling };
   });
 
@@ -2154,6 +2222,12 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
           unit_id: planUnits[targetIdx].unit_id,
           unit_index: targetIdx,
         });
+        broadcastToShowcaseAndTeachers({
+          event: 'unit_changed',
+          session_id: sessionId,
+          unit_id: planUnits[targetIdx].unit_id,
+          unit_index: targetIdx,
+        });
         break;
       }
       case 'end': {
@@ -2166,6 +2240,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
           .run(now, sessionId);
         broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: false });
         broadcastToStudents(sessionId, { event: 'session_ended', session_id: sessionId, ts: now });
+        broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: sessionId, ts: now });
         db.logAudit(req.authUser!.username, 'teacher', 'end_session', `下课收作品：${sessionId}`);
         activeSeatClaims.delete(sessionId);
         runningSeatsBySession.delete(sessionId);
@@ -2218,9 +2293,17 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;
     if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
     const uid = unit_id || buildUnitContextForSession(ses).task.unit_id;
+    const now = new Date().toISOString();
     db.db
       .prepare("UPDATE works SET status = 'returned', auto_submitted = 0 WHERE session_id = ? AND seat_no = ? AND unit_id = ?")
       .run(sessionId, Number(seatNo), uid);
+    // 退回作品时同步关闭该座未处理的“请老师退回”举手记录，保持求助队列闭环
+    const resolved = db.db
+      .prepare("UPDATE help_records SET status = 'resolved', resolved_at = ? WHERE session_id = ? AND seat_no = ? AND status = 'open'")
+      .run(now, sessionId, Number(seatNo));
+    if (Number(resolved.changes ?? 0) > 0) {
+      broadcastToStudents(sessionId, { event: 'help_resolved', session_id: sessionId, seat_no: Number(seatNo) }, Number(seatNo));
+    }
     broadcastToStudents(sessionId, { event: 'work_returned', session_id: sessionId, seat_no: Number(seatNo), unit_id: uid }, Number(seatNo));
     broadcastDashboard(sessionId);
     return { ok: true };
@@ -2229,7 +2312,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   // ============================================================================
   // IF-10 投屏重放（按任务描述、程序与运行记录重放，不传视频流 TE-14）
   // ============================================================================
-  app.get('/api/v1/sessions/:sessionId/replay', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+  app.get('/api/v1/sessions/:sessionId/replay', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
     const { sessionId } = req.params as { sessionId: string };
     const q = req.query as { seat_no?: string; run_id?: string; unit_id?: string };
     const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;

@@ -33,8 +33,10 @@ import {
 import {
   apiRequest,
   getAuthToken,
+  isDemoMode,
   openClassroomWebSocket,
   setAuthToken,
+  setRuntimeMode,
 } from '../api/client';
 import { SimViewport3D, type CameraMode } from '../sim3d/SimViewport3D';
 
@@ -265,10 +267,24 @@ const HEAT_STYLE: Record<
 
 export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) => {
   const [token, setToken] = useState<string | null>(() => extractShowcaseToken());
-  const [loginUser, setLoginUser] = useState('teacher');
-  const [loginPass, setLoginPass] = useState('teacher123');
+  const [loginUser, setLoginUser] = useState(() => (isDemoMode() ? 'teacher' : ''));
+  const [loginPass, setLoginPass] = useState(() => (isDemoMode() ? 'teacher123' : ''));
   const [loginErr, setLoginErr] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
+
+  useEffect(() => {
+    if (token) return;
+    void apiRequest<{ runtime_mode?: 'production' | 'demo' }>('/api/v1/discovery', { allowWhenSimOffline: true })
+      .then((d) => {
+        const isD = d.runtime_mode === 'demo';
+        setRuntimeMode(isD ? 'demo' : 'production');
+        if (isD) {
+          setLoginUser((cur) => cur || 'teacher');
+          setLoginPass((cur) => cur || 'teacher123');
+        }
+      })
+      .catch(() => {});
+  }, [token]);
 
   const [data, setData] = useState<ShowcaseLiveResponse | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -347,6 +363,27 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => window.clearInterval(timer);
   }, [token, fetchLive]);
 
+  const pinnedSeatNoRef = useRef<number | null>(pinnedSeatNo);
+  pinnedSeatNoRef.current = pinnedSeatNo;
+
+  const refreshPinnedSeat = useCallback(
+    async (sessionId: string, seatNo: number) => {
+      if (!token) return;
+      try {
+        const res = await apiRequest<SeatReplayResponse>(
+          `/api/v1/sessions/${sessionId}/replay?seat_no=${seatNo}`,
+          { tokenOverride: token },
+        );
+        if (pinnedSeatNoRef.current === seatNo) {
+          setPinnedReplay(res);
+        }
+      } catch {
+        // ignore transient refresh errors
+      }
+    },
+    [token],
+  );
+
   useEffect(() => {
     if (!token) return;
     const conn = openClassroomWebSocket({
@@ -356,8 +393,18 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       onStatusChange: setWsConnected,
       onMessage: (msg) => {
         const ev = String(msg.event ?? '');
-        if (ev === 'dashboard_refresh' || ev === 'session_ended' || ev === 'session_paused' || ev === 'unit_changed') {
+        if (ev === 'session_started' || ev === 'session_ended' || ev === 'unit_changed') {
+          setPinnedSeatNo(null);
+          setPinnedReplay(null);
+          setAutoRotateIdx(0);
           void fetchLive();
+        } else if (ev === 'dashboard_refresh' || ev === 'session_paused') {
+          void fetchLive();
+          const curPin = pinnedSeatNoRef.current;
+          const sid = typeof msg.session_id === 'string' ? msg.session_id : data?.session?.session_id;
+          if (ev === 'dashboard_refresh' && curPin !== null && sid) {
+            void refreshPinnedSeat(sid, curPin);
+          }
         } else if (ev === 'showcase_celebration') {
           const seatNo = Number(msg.seat_no ?? 0);
           setActiveCelebration({
@@ -375,11 +422,14 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
             setGlowSeats((prev) => ({ ...prev, [seatNo]: Date.now() + 9000 }));
           }
           void fetchLive();
+          if (pinnedSeatNoRef.current === seatNo && typeof msg.session_id === 'string') {
+            void refreshPinnedSeat(msg.session_id, seatNo);
+          }
         }
       },
     });
     return () => conn.close();
-  }, [token, data?.session?.session_id, fetchLive]);
+  }, [token, data?.session?.session_id, fetchLive, refreshPinnedSeat]);
 
   // Smooth auto-rotate progress bar & rotation every 14s when not pinned
   useEffect(() => {

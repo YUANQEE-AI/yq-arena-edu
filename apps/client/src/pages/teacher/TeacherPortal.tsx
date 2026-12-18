@@ -201,6 +201,8 @@ interface PortfolioData {
   semester: string;
   archived: boolean;
   completed_units: number;
+  earned_badges_count?: number;
+  earned_badges?: Array<{ unit_id: string; unit_title: string; badge_name: string; earned_at: string }>;
   total_runs: number;
   total_helps: number;
   units: Array<{
@@ -212,6 +214,10 @@ interface PortfolioData {
     best_outcome: string | null;
     best_duration_s: number | null;
     auto_score_ref: number | null;
+    quiz_passed?: boolean;
+    quiz_correct?: number;
+    quiz_total?: number;
+    badge_name?: string | null;
     teacher_grade: RubricGrade | null;
     comment: string;
     rubric_scores: Array<{ item: string; weight: number; grade: RubricGrade }>;
@@ -591,7 +597,9 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
       role: 'teacher',
       onStatusChange: setWsConnected,
       onMessage: (msg) => {
-        if (msg.event === 'dashboard_refresh') {
+        if (msg.event === 'session_started') {
+          void loadActiveSession();
+        } else if (msg.event === 'dashboard_refresh') {
           const ended = msg.status === 'ended';
           setDashSeats((msg.seats as SeatDashboardItem[]) ?? []);
           setHelpQueue(ended ? [] : ((msg.help_queue as HelpRecord[]) ?? []));
@@ -603,6 +611,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   ...prev,
                   paused: Boolean(msg.paused),
                   focus_locked: Boolean(msg.focus_locked),
+                  locked_seats: Array.isArray(msg.locked_seats) ? (msg.locked_seats as number[]) : prev.locked_seats,
                   active_unit_index: Number(msg.unit_index),
                   active_unit_id: nextUid,
                   active_unit_title: unitTitle ?? prev.active_unit_title,
@@ -655,11 +664,16 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
     if (authed) void loadCatalog();
   }, [authed, filters, loadCatalog]);
 
+  const selectedSeatSnapshot = dashSeats.find((d) => d.seat_no === selectedSeatNo);
+  const selectedSeatLiveKey = selectedSeatSnapshot
+    ? `${selectedSeatSnapshot.run_count}:${selectedSeatSnapshot.last_run_id ?? ''}:${selectedSeatSnapshot.status}`
+    : '';
+
   useEffect(() => {
     if (authed && activeSession && tab === 'classroom') {
       void loadSeatReplay(activeSession.session_id, selectedSeatNo);
     }
-  }, [authed, activeSession?.session_id, activeSession?.active_unit_id, selectedSeatNo, tab]);
+  }, [authed, activeSession?.session_id, activeSession?.active_unit_id, selectedSeatNo, selectedSeatLiveKey, tab]);
 
   useEffect(() => {
     if (authed && tab === 'portfolio' && pfStudentNo) {
@@ -3418,8 +3432,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         {replayPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                       </button>
                       <Select
-                        value={replayRunId}
+                        disabled={!replayData?.runs.length}
+                        value={replayData?.runs.length ? replayRunId : '__none__'}
                         onValueChange={(next) => {
+                          if (!next || next === '__none__') return;
                           setReplayRunId(next);
                           void loadSeatReplay(activeSession.session_id, selectedSeatNo, next);
                         }}
@@ -3435,7 +3451,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               </SelectItem>
                             ))
                           ) : (
-                            <SelectItem value="">暂无运行</SelectItem>
+                            <SelectItem value="__none__">暂无运行</SelectItem>
                           )}
                         </SelectContent>
                       </Select>
@@ -3573,6 +3589,9 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         <span className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-1 text-sm font-bold">
                           完成单元 {portfolio.completed_units}
                         </span>
+                        <span className="rounded-full border border-[#B6DFC7] bg-[#E9F5EE] px-4 py-1 text-sm font-bold text-[#1D5C3B]">
+                          原理徽章 {portfolio.earned_badges_count ?? portfolio.earned_badges?.length ?? 0} 枚
+                        </span>
                         <span className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-1 text-sm font-bold">
                           运行 {portfolio.total_runs} 次
                         </span>
@@ -3583,6 +3602,20 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           {portfolio.semester}
                         </span>
                       </div>
+                      {portfolio.earned_badges && portfolio.earned_badges.length > 0 && (
+                        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border border-[#B6DFC7] bg-[#F3FAF6] px-4 py-2.5 text-xs">
+                          <span className="font-extrabold text-[#1D5C3B]">已点亮具身智能徽章：</span>
+                          {portfolio.earned_badges.map((b) => (
+                            <span
+                              key={`${b.unit_id}_${b.badge_name}`}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#236B46] px-2.5 py-0.5 font-bold text-white"
+                            >
+                              {b.badge_name}
+                              <span className="opacity-80">· {b.unit_title}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* 单元明细表 */}
@@ -3593,6 +3626,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             <th className="px-4 py-2.5">单元</th>
                             <th className="px-4 py-2.5">最好结果</th>
                             <th className="px-4 py-2.5">运行次数</th>
+                            <th className="px-4 py-2.5">原理测验 / 徽章</th>
                             <th className="px-4 py-2.5">自动得分（仅作参考）</th>
                             <th className="px-4 py-2.5">教师评价</th>
                           </tr>
@@ -3621,6 +3655,17 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                     : '未完成'}
                               </td>
                               <td className="px-4 py-2.5">{u.run_count}</td>
+                              <td className="px-4 py-2.5">
+                                {u.quiz_passed && u.badge_name ? (
+                                  <StatusPill tone="green">{u.badge_name}</StatusPill>
+                                ) : u.quiz_total ? (
+                                  <span className="text-xs font-semibold text-[#64748B]">
+                                    {u.quiz_correct ?? 0}/{u.quiz_total} 题
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-[#94A3B8]">—</span>
+                                )}
+                              </td>
                               <td className="px-4 py-2.5 text-[#475569]">{u.auto_score_ref ?? '—'}</td>
                               <td className="px-4 py-2.5">
                                 <StatusPill tone={u.teacher_grade === 'excellent' ? 'green' : u.teacher_grade === 'good' ? 'blue' : 'neutral'}>
@@ -3631,7 +3676,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           ))}
                           {portfolio.units.length === 0 && (
                             <tr>
-                              <td colSpan={5} className="px-4 py-8 text-center text-[#616E7C]">
+                              <td colSpan={6} className="px-4 py-8 text-center text-[#616E7C]">
                                 该生本学期暂无运行记录，仍可直接选择「巡检三个点位」录入评价。
                               </td>
                             </tr>

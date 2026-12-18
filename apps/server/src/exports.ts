@@ -292,6 +292,8 @@ export function buildPortfolioPrintableHtml(portfolio: {
   class_name: string;
   semester: string;
   completed_units: number;
+  earned_badges_count?: number;
+  earned_badges?: Array<{ unit_id: string; unit_title: string; badge_name: string; earned_at: string }>;
   total_runs: number;
   total_helps: number;
   units: Array<{
@@ -303,12 +305,17 @@ export function buildPortfolioPrintableHtml(portfolio: {
     best_outcome: string | null;
     best_duration_s: number | null;
     auto_score_ref: number | null;
+    quiz_passed?: boolean;
+    quiz_correct?: number;
+    quiz_total?: number;
+    badge_name?: string | null;
     teacher_grade: string | null;
     comment: string;
     rubric_scores?: Array<{ item: string; grade: string }>;
   }>;
   generated_at: string;
 }): string {
+  const badgesList = portfolio.earned_badges ?? [];
   const rowsHtml = portfolio.units
     .map(
       (u) => `
@@ -316,7 +323,7 @@ export function buildPortfolioPrintableHtml(portfolio: {
       <td><strong>${escapeHtml(u.title)}</strong><div class="sub">${escapeHtml(u.unit_id)} · ${escapeHtml(u.scene_name)}</div></td>
       <td>${escapeHtml(u.best_outcome === 'completed' && u.best_duration_s !== null ? `完成 ${u.best_duration_s} 秒` : u.best_outcome ? tOutcome(u.best_outcome) : '未完成')}</td>
       <td>${Number(u.run_count) || 0} 次</td>
-      <td>${Number(u.help_count) || 0} 次</td>
+      <td>${u.quiz_passed && u.badge_name ? `<span class="badge-ok">✓ ${escapeHtml(u.badge_name)}</span>` : u.quiz_total ? `${Number(u.quiz_correct) || 0}/${Number(u.quiz_total)} 题` : '—'}</td>
       <td><span class="badge">${escapeHtml(u.teacher_grade ? tGrade(u.teacher_grade) : '待评价')}</span></td>
       <td>${u.comment ? escapeHtml(u.comment) : '—'}</td>
     </tr>`,
@@ -335,15 +342,18 @@ export function buildPortfolioPrintableHtml(portfolio: {
   .brand { font-size: 13px; color: #0E3386; font-weight: 700; letter-spacing: 0.5px; }
   h1 { margin: 4px 0 0; font-size: 24px; color: #1b222a; }
   .meta { text-align: right; font-size: 13px; color: #52606d; }
-  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
   .kpi { border: 1px solid #d9d6cc; border-radius: 8px; padding: 12px 14px; background: #f8f7f3; }
   .kpi .label { font-size: 12px; color: #616e7c; }
   .kpi .val { font-size: 22px; font-weight: 700; color: #1b222a; margin-top: 4px; }
+  .badges-box { margin-bottom: 16px; padding: 10px 14px; border: 1px solid #b6dfc7; border-radius: 8px; background: #f3faf6; font-size: 12px; color: #1d5c3b; }
+  .badge-chip { display: inline-block; margin: 4px 6px 0 0; padding: 2px 10px; border-radius: 999px; background: #236b46; color: #fff; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th { background: #f1f0ea; text-align: left; padding: 9px 10px; border-bottom: 1.5px solid #cbd2d9; }
   td { padding: 9px 10px; border-bottom: 1px solid #e4e7eb; vertical-align: top; }
   .sub { font-size: 11px; color: #7b8794; margin-top: 2px; }
   .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; background: #eaf0fb; color: #0E3386; font-weight: 600; font-size: 12px; }
+  .badge-ok { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #e9f5ee; color: #1d5c3b; font-weight: 600; font-size: 11px; }
   .footer { margin-top: 24px; padding-top: 10px; border-top: 1px solid #e4e7eb; font-size: 11px; color: #7b8794; display: flex; justify-content: space-between; }
   @media print { .no-print { display: none; } body { padding: 0; } }
   .print-btn { margin-bottom: 16px; padding: 8px 18px; background: #0E3386; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; }
@@ -364,18 +374,19 @@ export function buildPortfolioPrintableHtml(portfolio: {
   <div class="kpi-row">
     <div class="kpi"><div class="label">完成单元</div><div class="val">${Number(portfolio.completed_units) || 0} 个</div></div>
     <div class="kpi"><div class="label">累计运行</div><div class="val">${Number(portfolio.total_runs) || 0} 次</div></div>
+    <div class="kpi"><div class="label">获得原理徽章</div><div class="val">${badgesList.length} 枚</div></div>
     <div class="kpi"><div class="label">举手求助</div><div class="val">${Number(portfolio.total_helps) || 0} 次</div></div>
-    <div class="kpi"><div class="label">归档学期</div><div class="val" style="font-size:16px;margin-top:8px;">${escapeHtml(portfolio.semester)}</div></div>
   </div>
+  ${badgesList.length > 0 ? `<div class="badges-box"><strong>已点亮具身智能徽章：</strong><div>${badgesList.map((b) => `<span class="badge-chip">${escapeHtml(b.badge_name)}（${escapeHtml(b.unit_title)}）</span>`).join('')}</div></div>` : ''}
   <table>
     <thead>
       <tr>
-        <th style="width:24%">单元</th>
-        <th style="width:15%">最好结果</th>
-        <th style="width:10%">运行</th>
-        <th style="width:10%">求助</th>
+        <th style="width:23%">单元</th>
+        <th style="width:14%">最好结果</th>
+        <th style="width:9%">运行</th>
+        <th style="width:15%">原理测验 / 徽章</th>
         <th style="width:11%">教师评价</th>
-        <th style="width:30%">教师评语</th>
+        <th style="width:28%">教师评语</th>
       </tr>
     </thead>
     <tbody>

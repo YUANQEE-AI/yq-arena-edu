@@ -693,4 +693,168 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     const coveredModules = new Set(catBody.units.map((u: { module_id: string }) => u.module_id));
     expect(coveredModules.size).toBe(5);
   });
+
+  it('8. Closed-loop integrity: quiz/badge persistence, portfolio reflection, help auto-resolve on return, admin showcase replay & SV-18 quiz purge', async () => {
+    // 1. Start a live class on cls_3_2 (seat 7 = 20230207 张同学 & 20230208 李同学)
+    const startRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/sessions/start',
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { class_id: 'cls_3_2', plan_id: 'plan_xq_lesson2' },
+    });
+    expect(startRes.statusCode).toBe(200);
+    const { session_id: sessionId, class_code: classCode } = startRes.json() as { session_id: string; class_code: string };
+
+    // 2. Unregistered browser identify still receives non-PII active_session_id for conflict help-alert closed loop
+    const unreg = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/seats/identify',
+      payload: { device_token: 'unregistered_loop_check_pc' },
+    });
+    expect(unreg.statusCode).toBe(200);
+    expect(unreg.json().registered).toBe(false);
+    expect(unreg.json().active_session_id).toBe(sessionId);
+
+    // 3. Seat 7 joins, submits work, completes principle quiz, and unlocks badge
+    const join1 = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/student/join',
+      payload: { seat_no: 7, class_code: classCode, client_id: 'loop_seat7' },
+    });
+    expect(join1.statusCode).toBe(200);
+    const j1 = join1.json();
+    const unitId = j1.task.unit_id as string;
+    const quizList = j1.task.meta.lesson.quiz as Array<{ answer_index: number }>;
+    const expectedBadge = j1.task.meta.lesson.badge.name as string;
+    const claimToken = j1.claim_token as string;
+
+    const workRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/student/works',
+      payload: {
+        session_id: sessionId,
+        seat_no: 7,
+        unit_id: unitId,
+        program: j1.initial_program,
+        params: { speed: 0.5, safety_distance: 0.5 },
+        submit: true,
+      },
+    });
+    expect(workRes.statusCode).toBe(200);
+    expect(workRes.json().status).toBe('submitted');
+
+    const perfectAnswers: Record<string, number> = {};
+    quizList.forEach((q, idx) => {
+      perfectAnswers[String(idx)] = q.answer_index;
+    });
+    const quizRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/student/quiz',
+      payload: { session_id: sessionId, seat_no: 7, unit_id: unitId, answers: perfectAnswers },
+    });
+    expect(quizRes.statusCode).toBe(200);
+    expect(quizRes.json().quiz_state.passed).toBe(true);
+    expect(quizRes.json().quiz_state.badge_name).toBe(expectedBadge);
+
+    // 4. Refresh / rejoin hydrates saved quiz_state & badge
+    const join2 = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/student/join',
+      payload: { seat_no: 7, class_code: classCode, client_id: 'loop_seat7', claim_token: claimToken },
+    });
+    expect(join2.statusCode).toBe(200);
+    expect(join2.json().quiz_state.passed).toBe(true);
+    expect(join2.json().quiz_state.badge_name).toBe(expectedBadge);
+    expect(join2.json().quiz_state.answers['0']).toBe(quizList[0].answer_index);
+
+    // 5. Student raises hand asking teacher to return submitted work -> returning work auto-resolves help!
+    const helpRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/student/help',
+      payload: { session_id: sessionId, seat_no: 7, active: true, unit_id: unitId },
+    });
+    expect(helpRes.statusCode).toBe(200);
+
+    const activeBeforeReturn = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/sessions/active',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(activeBeforeReturn.json().help_queue.some((h: { seat_no: number }) => h.seat_no === 7)).toBe(true);
+
+    const retRes = await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/works/7/return`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { unit_id: unitId },
+    });
+    expect(retRes.statusCode).toBe(200);
+
+    const activeAfterReturn = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/sessions/active',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(activeAfterReturn.json().help_queue.some((h: { seat_no: number }) => h.seat_no === 7)).toBe(false);
+
+    // 6. Teacher portfolio & printable HTML reflect earned badge and per-unit help_count
+    const pfRes = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/portfolios/20230207',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(pfRes.statusCode).toBe(200);
+    const pf = pfRes.json().portfolio;
+    expect(pf.earned_badges_count).toBeGreaterThanOrEqual(1);
+    expect(pf.earned_badges.some((b: { badge_name: string }) => b.badge_name === expectedBadge)).toBe(true);
+    const pfUnit = pf.units.find((u: { unit_id: string }) => u.unit_id === unitId);
+    expect(pfUnit.quiz_passed).toBe(true);
+    expect(pfUnit.badge_name).toBe(expectedBadge);
+    expect(pfUnit.help_count).toBeGreaterThanOrEqual(1);
+
+    const pfHtml = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/exports/portfolio/20230207',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(pfHtml.statusCode).toBe(200);
+    expect(pfHtml.body).toContain(expectedBadge);
+
+    // 7. Admin logged into Showcase can inspect seat replay (200) while /records remains forbidden (403)
+    const adminReplay = await srv.app.inject({
+      method: 'GET',
+      url: `/api/v1/sessions/${sessionId}/replay?seat_no=7`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(adminReplay.statusCode).toBe(200);
+    expect(adminReplay.json().seat_no).toBe(7);
+
+    const adminRecords = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/records',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(adminRecords.statusCode).toBe(403);
+
+    // 8. SV-18 student deletion scrubs quiz record for deleted student while keeping roommate 20230208 intact
+    const bakBeforeDel = srv.db.createEncryptedBackup('manual');
+    const delRes = await srv.app.inject({
+      method: 'DELETE',
+      url: '/api/v1/admin/students/20230207',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(delRes.statusCode).toBe(200);
+    const leaked = srv.db.db.prepare("SELECT 1 FROM lesson_quiz_records WHERE student_nos_json LIKE '%20230207%'").get();
+    expect(leaked).toBeUndefined();
+    const keptMate = srv.db.db.prepare("SELECT 1 FROM lesson_quiz_records WHERE student_nos_json LIKE '%20230208%'").get();
+    expect(keptMate).toBeDefined();
+    srv.db.restoreFromEncryptedBackup(fs.readFileSync(bakBeforeDel.filePath));
+
+    await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/control`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { action: 'end' },
+    });
+  });
 });

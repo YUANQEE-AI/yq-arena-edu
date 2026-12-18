@@ -474,6 +474,21 @@ export class ArenaDatabase {
         created_at TEXT NOT NULL,
         UNIQUE(class_id, student_no, session_id)
       );
+
+      CREATE TABLE IF NOT EXISTS lesson_quiz_records (
+        quiz_id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+        seat_no INTEGER NOT NULL,
+        student_nos_json TEXT NOT NULL,
+        unit_id TEXT NOT NULL,
+        answers_json TEXT NOT NULL,
+        correct_count INTEGER NOT NULL DEFAULT 0,
+        total_count INTEGER NOT NULL DEFAULT 0,
+        passed INTEGER NOT NULL DEFAULT 0,
+        badge_name TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE(session_id, seat_no, unit_id)
+      );
     `);
 
     const addColIfMissing = (table: string, col: string, ddl: string) => {
@@ -482,6 +497,7 @@ export class ArenaDatabase {
         this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl};`);
       }
     };
+    addColIfMissing('help_records', 'unit_id', 'unit_id TEXT');
     addColIfMissing('sessions', 'focus_locked', 'focus_locked INTEGER NOT NULL DEFAULT 0');
     addColIfMissing('sessions', 'locked_seats_json', "locked_seats_json TEXT NOT NULL DEFAULT '[]'");
     addColIfMissing('sessions', 'billing_mode', 'billing_mode TEXT');
@@ -1749,7 +1765,38 @@ export class ArenaDatabase {
       ]),
     );
 
-    const unitIds = new Set<string>([...myRuns.map((r) => String(r.unit_id)), ...evalMap.keys()]);
+    const allQuizRows = this.db
+      .prepare('SELECT * FROM lesson_quiz_records ORDER BY updated_at DESC')
+      .all() as Array<Record<string, unknown>>;
+    const myQuizzes = allQuizRows.filter((q) => (JSON.parse(String(q.student_nos_json)) as string[]).includes(studentNo));
+    const quizByUnit = new Map<
+      string,
+      { passed: boolean; correct_count: number; total_count: number; badge_name: string | null; updated_at: string }
+    >();
+    for (const q of myQuizzes) {
+      const uid = String(q.unit_id);
+      const prev = quizByUnit.get(uid);
+      const passed = Boolean(q.passed);
+      const correct = Number(q.correct_count ?? 0);
+      const total = Number(q.total_count ?? 0);
+      const badgeName = q.badge_name ? String(q.badge_name) : null;
+      const updatedAt = String(q.updated_at);
+      if (!prev || (passed && !prev.passed) || (passed === prev.passed && correct > prev.correct_count)) {
+        quizByUnit.set(uid, { passed, correct_count: correct, total_count: total, badge_name: badgeName, updated_at: updatedAt });
+      }
+    }
+
+    const helpCountByUnit = new Map<string, number>();
+    for (const h of myHelps) {
+      const uid = h.unit_id ? String(h.unit_id) : '';
+      if (uid) helpCountByUnit.set(uid, (helpCountByUnit.get(uid) ?? 0) + 1);
+    }
+
+    const unitIds = new Set<string>([
+      ...myRuns.map((r) => String(r.unit_id)),
+      ...evalMap.keys(),
+      ...quizByUnit.keys(),
+    ]);
     const units = Array.from(unitIds).map((uid) => {
       const bundle = getUnitBundle(uid);
       const uRuns = myRuns.filter((r) => String(r.unit_id) === uid);
@@ -1757,15 +1804,20 @@ export class ArenaDatabase {
       const bestDur = completed.length > 0 ? Math.min(...completed.map((r) => Number(r.duration_s))) : null;
       const bestScore = completed.length > 0 ? Math.max(...completed.map((r) => Number(r.auto_score))) : uRuns.length > 0 ? Math.max(...uRuns.map((r) => Number(r.auto_score))) : null;
       const ev = evalMap.get(uid);
+      const qz = quizByUnit.get(uid);
       return {
         unit_id: uid,
         title: bundle?.task.title ?? uid,
         scene_name: bundle ? getSceneFamilyName(bundle.task.scene.scene_id) : '未知场景',
         run_count: uRuns.length,
-        help_count: 0,
+        help_count: helpCountByUnit.get(uid) ?? 0,
         best_outcome: completed.length > 0 ? 'completed' : uRuns[0] ? String(uRuns[0].outcome) : null,
         best_duration_s: bestDur,
         auto_score_ref: bestScore,
+        quiz_passed: Boolean(qz?.passed),
+        quiz_correct: qz?.correct_count ?? 0,
+        quiz_total: qz?.total_count ?? (bundle?.task.meta.lesson?.quiz.length ?? 0),
+        badge_name: qz?.passed ? (qz.badge_name ?? bundle?.task.meta.lesson?.badge.name ?? null) : null,
         teacher_grade: ev?.overall_grade ?? null,
         comment: ev?.comment ?? '',
         rubric_scores: ev?.rubric_scores ?? [],
@@ -1773,7 +1825,15 @@ export class ArenaDatabase {
       };
     });
 
-    // 把求助次数归入最近有运行的单元或总计
+    const earnedBadges = units
+      .filter((u) => u.quiz_passed && u.badge_name)
+      .map((u) => ({
+        unit_id: u.unit_id,
+        unit_title: u.title,
+        badge_name: u.badge_name!,
+        earned_at: quizByUnit.get(u.unit_id)?.updated_at ?? '',
+      }));
+
     const completedUnits = units.filter((u) => u.best_outcome === 'completed').length;
     return {
       school_name: cfg.school_name,
@@ -1786,6 +1846,8 @@ export class ArenaDatabase {
       semester: String(cls.semester),
       archived: Boolean(cls.archived),
       completed_units: completedUnits,
+      earned_badges_count: earnedBadges.length,
+      earned_badges: earnedBadges,
       total_runs: myRuns.length,
       total_helps: myHelps.length,
       units,
@@ -1996,6 +2058,24 @@ export class ArenaDatabase {
       removedHelps++;
     }
 
+    // 5b. 原理测验与徽章记录
+    const quizRows = this.db.prepare('SELECT quiz_id, student_nos_json FROM lesson_quiz_records').all() as Array<{
+      quiz_id: string;
+      student_nos_json: string;
+    }>;
+    let removedQuizzes = 0;
+    for (const q of quizRows) {
+      const nos = JSON.parse(q.student_nos_json) as string[];
+      if (!nos.includes(studentNo)) continue;
+      const remain = nos.filter((n) => n !== studentNo);
+      if (remain.length === 0) {
+        this.db.prepare('DELETE FROM lesson_quiz_records WHERE quiz_id = ?').run(q.quiz_id);
+      } else {
+        this.db.prepare('UPDATE lesson_quiz_records SET student_nos_json = ? WHERE quiz_id = ?').run(JSON.stringify(remain), q.quiz_id);
+      }
+      removedQuizzes++;
+    }
+
     // 6. 评价、档案快照与花名册
     const evInfo = this.db.prepare('DELETE FROM evaluations WHERE student_no = ?').run(studentNo);
     const removedEvals = Number(evInfo.changes ?? 0);
@@ -2003,7 +2083,7 @@ export class ArenaDatabase {
     const removedSnaps = Number(snapInfo.changes ?? 0);
     this.db.prepare('DELETE FROM students WHERE student_no = ?').run(studentNo);
 
-    const anyRemoved = touchedRosterOrSeat || removedRuns > 0 || removedWorks > 0 || removedEvals > 0 || removedHelps > 0 || removedSnaps > 0;
+    const anyRemoved = touchedRosterOrSeat || removedRuns > 0 || removedWorks > 0 || removedEvals > 0 || removedHelps > 0 || removedQuizzes > 0 || removedSnaps > 0;
     if (anyRemoved) {
       this.logAudit('admin', 'admin', 'delete_student', `已按学号彻底删除 1 名学生的全部数据（本机备份副本随 30 天保留期滚动删除）`);
     }
@@ -2041,6 +2121,93 @@ export class ArenaDatabase {
       load_time_ms: r.load_time_ms ? Number(r.load_time_ms) : undefined,
       avg_fps: r.avg_fps ? Number(r.avg_fps) : undefined,
     }));
+  }
+
+  public getSeatQuiz(
+    sessionId: string,
+    seatNo: number,
+    unitId: string,
+  ): {
+    answers: Record<number, number>;
+    correct_count: number;
+    total_count: number;
+    passed: boolean;
+    badge_name: string | null;
+    updated_at: string;
+  } | null {
+    const r = this.db
+      .prepare('SELECT * FROM lesson_quiz_records WHERE session_id = ? AND seat_no = ? AND unit_id = ?')
+      .get(sessionId, seatNo, unitId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    const rawAns = JSON.parse(String(r.answers_json || '{}')) as Record<string, number>;
+    const answers: Record<number, number> = {};
+    for (const [k, v] of Object.entries(rawAns)) {
+      const idx = Number(k);
+      if (Number.isInteger(idx) && typeof v === 'number') answers[idx] = v;
+    }
+    return {
+      answers,
+      correct_count: Number(r.correct_count ?? 0),
+      total_count: Number(r.total_count ?? 0),
+      passed: Boolean(r.passed),
+      badge_name: r.badge_name ? String(r.badge_name) : null,
+      updated_at: String(r.updated_at),
+    };
+  }
+
+  public upsertSeatQuiz(params: {
+    sessionId: string;
+    seatNo: number;
+    studentNos: string[];
+    unitId: string;
+    answers: Record<number, number>;
+    correctCount: number;
+    totalCount: number;
+    passed: boolean;
+    badgeName: string | null;
+  }) {
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT quiz_id FROM lesson_quiz_records WHERE session_id = ? AND seat_no = ? AND unit_id = ?')
+      .get(params.sessionId, params.seatNo, params.unitId) as { quiz_id: string } | undefined;
+    const quizId = existing?.quiz_id ?? `qz_${Date.now()}_${params.seatNo}_${crypto.randomBytes(2).toString('hex')}`;
+    this.db
+      .prepare(
+        `INSERT INTO lesson_quiz_records (
+          quiz_id, session_id, seat_no, student_nos_json, unit_id, answers_json,
+          correct_count, total_count, passed, badge_name, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, seat_no, unit_id) DO UPDATE SET
+          student_nos_json = excluded.student_nos_json,
+          answers_json = excluded.answers_json,
+          correct_count = excluded.correct_count,
+          total_count = excluded.total_count,
+          passed = excluded.passed,
+          badge_name = excluded.badge_name,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        quizId,
+        params.sessionId,
+        params.seatNo,
+        JSON.stringify(params.studentNos),
+        params.unitId,
+        JSON.stringify(params.answers),
+        params.correctCount,
+        params.totalCount,
+        params.passed ? 1 : 0,
+        params.badgeName,
+        now,
+      );
+    return {
+      quiz_id: quizId,
+      answers: params.answers,
+      correct_count: params.correctCount,
+      total_count: params.totalCount,
+      passed: params.passed,
+      badge_name: params.badgeName,
+      updated_at: now,
+    };
   }
 
   public getSeatWork(sessionId: string, seatNo: number, unitId: string): WorkRecord | null {

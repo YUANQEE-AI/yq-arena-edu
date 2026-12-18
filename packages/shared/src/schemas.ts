@@ -561,6 +561,7 @@ export type TrainingJobRequest = z.infer<typeof TrainingJobRequestSchema>;
 export type ClassroomPushEvent =
   | { event: 'session_started'; session_id: string; unit_id: string; unit_index: number; class_code: string }
   | { event: 'dispatch_unit'; session_id: string; unit_id: string; unit_index: number }
+  | { event: 'unit_changed'; session_id: string; unit_id: string; unit_index: number }
   | { event: 'pause_all'; session_id: string; paused: boolean }
   | { event: 'focus_lock'; session_id: string; locked: boolean }
   | { event: 'seat_lock'; session_id: string; seat_no: number; locked: boolean }
@@ -577,8 +578,10 @@ export type ClassroomPushEvent =
       seat_no: number;
       display_names: string[];
       duration_s: number;
+      auto_score?: number;
       run_id: string;
       unit_id: string;
+      unit_title?: string;
       ts: string;
     }
   | {
@@ -588,6 +591,7 @@ export type ClassroomPushEvent =
       help_queue: HelpRecord[];
       paused: boolean;
       focus_locked: boolean;
+      locked_seats?: number[];
       unit_index: number;
       active_unit_id: string;
       status: string;
