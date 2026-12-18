@@ -683,3 +683,55 @@ export function buildSemesterSyllabusHtml(params: {
 </body>
 </html>`;
 }
+
+/**
+ * 打包 Windows 机房系统级策略与还原卡母盘部署工具包（ZIP，动态注入本校服务器地址）
+ */
+export async function buildLabPolicyKitZip(params: {
+  serverUrl: string;
+  schoolName: string;
+  venueName: string;
+  files: Record<string, string>;
+}): Promise<Buffer> {
+  const zip = new JSZip();
+  const safeUrl = params.serverUrl.trim() || 'http://127.0.0.1:8780';
+
+  for (const [name, content] of Object.entries(params.files)) {
+    zip.file(name, content.replaceAll('__YQ_SERVER_URL__', safeUrl));
+  }
+
+  const quickApplyCmd = [
+    '@echo off',
+    'chcp 65001 >nul',
+    'echo ============================================================',
+    `echo  YQ Arena OS 机房系统级策略一键部署（${params.schoolName} · ${params.venueName}）`,
+    `echo  校内服务器地址：${safeUrl}`,
+    'echo ============================================================',
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0apply-lab-policy.ps1" -ServerUrl "${safeUrl}" -LockTaskManager -DisableWinKeys -InstallWatchdogService`,
+    'pause',
+    '',
+  ].join('\r\n');
+
+  const quickRevertCmd = [
+    '@echo off',
+    'chcp 65001 >nul',
+    'echo 正在一键还原 Windows 机房策略（恢复任务管理器、Win 键与常规桌面）...',
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0revert-lab-policy.ps1"',
+    'pause',
+    '',
+  ].join('\r\n');
+
+  const quickVerifyCmd = [
+    '@echo off',
+    'chcp 65001 >nul',
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0verify-lab-policy.ps1" -ServerUrl "${safeUrl}"`,
+    'pause',
+    '',
+  ].join('\r\n');
+
+  zip.file('1-管理员右键运行-启用系统策略.cmd', quickApplyCmd);
+  zip.file('2-管理员右键运行-检验机房状态.cmd', quickVerifyCmd);
+  zip.file('3-管理员右键运行-一键还原策略.cmd', quickRevertCmd);
+
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}

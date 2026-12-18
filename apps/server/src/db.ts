@@ -500,6 +500,10 @@ export class ArenaDatabase {
     addColIfMissing('help_records', 'unit_id', 'unit_id TEXT');
     addColIfMissing('sessions', 'focus_locked', 'focus_locked INTEGER NOT NULL DEFAULT 0');
     addColIfMissing('sessions', 'locked_seats_json', "locked_seats_json TEXT NOT NULL DEFAULT '[]'");
+    addColIfMissing('sessions', 'black_screen', 'black_screen INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('sessions', 'black_screen_seats_json', "black_screen_seats_json TEXT NOT NULL DEFAULT '[]'");
+    addColIfMissing('sessions', 'input_locked', 'input_locked INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('sessions', 'input_locked_seats_json', "input_locked_seats_json TEXT NOT NULL DEFAULT '[]'");
     addColIfMissing('sessions', 'billing_mode', 'billing_mode TEXT');
     addColIfMissing('server_config', 'lab_seat_claim_mode', 'lab_seat_claim_mode INTEGER NOT NULL DEFAULT 0');
     addColIfMissing('server_config', 'last_monotonic_ts', 'last_monotonic_ts TEXT');
@@ -1587,6 +1591,8 @@ export class ArenaDatabase {
     onlineSeats: Map<number, { clientVersion: string | null }>,
     runningSeats: Set<number>,
     focusStates?: Map<number, { focused: boolean; awayCount: number }>,
+    guardStates?: Map<number, { osGuardActive: boolean; clientPlatform: 'desktop' | 'web' | null }>,
+    agentSeats?: Set<number>,
   ): {
     seats: SeatDashboardItem[];
     help_queue: HelpRecord[];
@@ -1613,6 +1619,10 @@ export class ArenaDatabase {
     const tempSeating = JSON.parse(String(session.temp_seating_json || '{}')) as Record<string, string[]>;
     const absentSet = new Set(JSON.parse(String(session.absent_nos_json || '[]')) as string[]);
     const lockedSeatSet = new Set(JSON.parse(String(session.locked_seats_json || '[]')) as number[]);
+    const blackScreenAll = Boolean(session.black_screen);
+    const blackScreenSeatSet = new Set(JSON.parse(String(session.black_screen_seats_json || '[]')) as number[]);
+    const inputLockedAll = Boolean(session.input_locked);
+    const inputLockedSeatSet = new Set(JSON.parse(String(session.input_locked_seats_json || '[]')) as number[]);
     const nameMap = this.getStudentNameMap();
 
     const baseSeatRows = this.db
@@ -1697,6 +1707,7 @@ export class ArenaDatabase {
       else if (work || sRuns.length > 0 || onlineInfo) status = 'editing';
 
       const focusInfo = focusStates?.get(s);
+      const guardInfo = guardStates?.get(s);
       seats.push({
         seat_no: s,
         mac_address: reg?.mac_address ?? null,
@@ -1717,6 +1728,11 @@ export class ArenaDatabase {
         client_version: cVer,
         version_mismatch: Boolean(cVer && cVer !== cfg.client_version),
         seat_locked: lockedSeatSet.has(s),
+        black_screen: blackScreenAll || blackScreenSeatSet.has(s),
+        input_locked: inputLockedAll || inputLockedSeatSet.has(s),
+        os_guard_active: Boolean(guardInfo?.osGuardActive),
+        agent_online: Boolean(agentSeats?.has(s)),
+        client_platform: guardInfo?.clientPlatform ?? null,
         focused: onlineInfo ? (focusInfo ? focusInfo.focused : true) : true,
         away_count: focusInfo?.awayCount ?? 0,
       });

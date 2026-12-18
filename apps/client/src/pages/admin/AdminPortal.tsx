@@ -202,9 +202,11 @@ export const AdminPortal: React.FC<{
       label: string;
       client_version: string | null;
       cache_synced: boolean;
+      agent_online?: boolean;
       version_mismatch: boolean;
     }>
   >([]);
+  const [onlineAgentsCount, setOnlineAgentsCount] = useState(0);
   const [labClaimMode, setLabClaimMode] = useState(false);
   const [batchIpPrefix, setBatchIpPrefix] = useState('192.168.10.');
   const [batchIpStart, setBatchIpStart] = useState('101');
@@ -263,7 +265,7 @@ export const AdminPortal: React.FC<{
       const [st, tResp, sResp, cResp, bResp, mResp, lResp, stSearch] = await Promise.all([
         apiRequest<LicenseStatusResp>('/api/v1/license/status', { role: 'admin' }),
         apiRequest<{ teachers: typeof teachers; max_accounts: number }>('/api/v1/admin/teachers', { role: 'admin' }),
-        apiRequest<{ seats: typeof seats; lab_seat_claim_mode?: boolean }>('/api/v1/admin/seats', { role: 'admin' }),
+        apiRequest<{ seats: typeof seats; lab_seat_claim_mode?: boolean; online_agents_count?: number }>('/api/v1/admin/seats', { role: 'admin' }),
         apiRequest<{ packs: typeof catalogPacks }>('/api/v1/curriculum/catalog', { role: 'admin' }),
         apiRequest<{ backups: typeof backups }>('/api/v1/admin/backups', { role: 'admin' }),
         apiRequest<{ metrics: Record<string, unknown> }>('/api/v1/admin/metrics', { role: 'admin' }),
@@ -274,6 +276,7 @@ export const AdminPortal: React.FC<{
       setTeachers(tResp.teachers);
       setMaxTeachers(tResp.max_accounts);
       setSeats(sResp.seats);
+      setOnlineAgentsCount(Number(sResp.online_agents_count ?? 0));
       setLabClaimMode(Boolean(sResp.lab_seat_claim_mode ?? st.lab_seat_claim_mode));
       setCatalogPacks(cResp.packs);
       setBackups(bResp.backups);
@@ -1481,6 +1484,32 @@ export const AdminPortal: React.FC<{
                 </div>
               </div>
 
+              {/* Windows 机房系统级管控与原生策略部署包（方案 1 + 方案 2） */}
+              <div className="yq-panel flex flex-wrap items-center justify-between gap-4 border-[#C5D6F5] bg-gradient-to-r from-[#F8FAFF] to-white p-5">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-base font-black text-[#0F172A]">Windows 系统级管控与机房母盘策略包</span>
+                    <StatusPill tone={onlineAgentsCount > 0 ? 'green' : 'blue'}>
+                      后台守护在线 {onlineAgentsCount} 台
+                    </StatusPill>
+                  </div>
+                  <p className="text-xs leading-relaxed text-[#475569]">
+                    <strong>双层防脱离方案：</strong>
+                    （1）Windows 桌面端内置底层键鼠钩子（拦截 Win / Alt+Tab / Ctrl+Shift+Esc）、多屏肃静黑屏、防强杀 2 秒自拉起守护与远程重启/关机；
+                    （2）搭配一键策略包在机房母盘配置原生任务管理器管控、Win 键禁用、开机常驻守护任务及单应用 Kiosk（完全兼容还原卡，支持一键还原）。
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <a
+                    href={buildDownloadUrl('/api/v1/admin/lab-policy-kit', 'admin')}
+                    className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold"
+                  >
+                    <Download className="h-4 w-4" />
+                    下载 Windows 系统策略部署包 (.zip)
+                  </a>
+                </div>
+              </div>
+
               {/* 单机位精确编辑 */}
               <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <input
@@ -1551,6 +1580,7 @@ export const AdminPortal: React.FC<{
                       <th className="px-4 py-2.5">固定内网 IP</th>
                       <th className="px-4 py-2.5">认座方式</th>
                       <th className="px-4 py-2.5">浏览器 / MAC 绑定</th>
+                      <th className="px-4 py-2.5">系统守护</th>
                       <th className="px-4 py-2.5">版本</th>
                     </tr>
                   </thead>
@@ -1566,6 +1596,13 @@ export const AdminPortal: React.FC<{
                         </td>
                         <td className="px-4 py-2.5 font-mono text-xs text-[#475569]">
                           {s.device_token ? '已绑定浏览器' : s.mac_address ? s.mac_address : '—'}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {s.agent_online ? (
+                            <StatusPill tone="green">守护在线</StatusPill>
+                          ) : (
+                            <span className="text-xs text-[#94A3B8]">未连</span>
+                          )}
                         </td>
                         <td className="px-4 py-2.5">
                           {s.client_version ? (

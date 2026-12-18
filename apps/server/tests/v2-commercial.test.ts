@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import JSZip from 'jszip';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { APP_VERSION, programToPythonLines } from '@yq-edu/shared';
 import { ALL_UNITS, getUnitBundle, SEMESTER_PLAN_TEMPLATES } from '@yq-edu/curriculum';
@@ -856,5 +857,116 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
       headers: { authorization: `Bearer ${teacherToken}` },
       payload: { action: 'end' },
     });
+  });
+
+  it('9. OS-level classroom control APIs (black screen, input lock, confirmed power, auto-unlock on end) & Windows Lab Policy Kit ZIP', async () => {
+    const startRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/sessions/start',
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { class_id: 'cls_3_2', plan_id: 'plan_xq_lesson2' },
+    });
+    expect(startRes.statusCode).toBe(200);
+    const { session_id: sessionId, class_code: classCode } = startRes.json() as { session_id: string; class_code: string };
+
+    // 1. Class-wide black screen & input lock persist and hydrate on student join
+    const blkAll = await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/control`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { action: 'black_screen_all', message: '请抬头看老师讲评' },
+    });
+    expect(blkAll.statusCode).toBe(200);
+
+    const inpSeat = await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/control`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { action: 'lock_input_seat', seat_no: 7 },
+    });
+    expect(inpSeat.statusCode).toBe(200);
+
+    const joinRes = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/student/join',
+      payload: { seat_no: 7, class_code: classCode, client_id: 'os_ctrl_seat7' },
+    });
+    expect(joinRes.statusCode).toBe(200);
+    expect(joinRes.json().black_screen).toBe(true);
+    expect(joinRes.json().input_locked).toBe(true);
+
+    const active1 = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/sessions/active',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(active1.json().session.black_screen).toBe(true);
+    expect(active1.json().seats.find((s: { seat_no: number }) => s.seat_no === 7).input_locked).toBe(true);
+
+    // 2. Power commands strictly require confirmed: true
+    const unconfirmedReboot = await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/control`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { action: 'reboot_all' },
+    });
+    expect(unconfirmedReboot.statusCode).toBe(400);
+
+    const confirmedReboot = await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/control`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { action: 'reboot_all', confirmed: true, delay_s: 15 },
+    });
+    expect(confirmedReboot.statusCode).toBe(200);
+
+    const cancelPwr = await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/control`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { action: 'cancel_power_all' },
+    });
+    expect(cancelPwr.statusCode).toBe(200);
+
+    const launchAll = await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/control`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { action: 'launch_client_all' },
+    });
+    expect(launchAll.statusCode).toBe(200);
+
+    // 3. Ending class clears black screen & input lock automatically
+    const endRes = await srv.app.inject({
+      method: 'POST',
+      url: `/api/v1/sessions/${sessionId}/control`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+      payload: { action: 'end' },
+    });
+    expect(endRes.statusCode).toBe(200);
+    const sesRow = srv.db.db.prepare('SELECT black_screen, input_locked FROM sessions WHERE session_id = ?').get(sessionId) as {
+      black_screen: number;
+      input_locked: number;
+    };
+    expect(sesRow.black_screen).toBe(0);
+    expect(sesRow.input_locked).toBe(0);
+
+    // 4. Download Windows Lab Policy Kit ZIP and verify scripts + injected server URL
+    const kitRes = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/lab-policy-kit?server_url=http://192.168.10.10:8780',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(kitRes.statusCode).toBe(200);
+    expect(kitRes.headers['content-type']).toContain('application/zip');
+    const zip = await JSZip.loadAsync(kitRes.rawPayload);
+    const names = Object.keys(zip.files);
+    expect(names).toContain('apply-lab-policy.ps1');
+    expect(names).toContain('revert-lab-policy.ps1');
+    expect(names).toContain('verify-lab-policy.ps1');
+    expect(names).toContain('kiosk-shell-launcher.xml');
+    expect(names).toContain('1-管理员右键运行-启用系统策略.cmd');
+    const applyScript = await zip.file('apply-lab-policy.ps1')!.async('string');
+    expect(applyScript).toContain('http://192.168.10.10:8780');
   });
 });

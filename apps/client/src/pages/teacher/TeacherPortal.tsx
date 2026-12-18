@@ -48,6 +48,9 @@ import {
   Lock,
   Unlock,
   ShieldAlert,
+  MonitorOff,
+  Keyboard,
+  Power,
   BellRing,
   BookOpen,
   Puzzle,
@@ -170,6 +173,10 @@ interface ActiveSessionInfo {
   paused: boolean;
   focus_locked?: boolean;
   locked_seats?: number[];
+  black_screen?: boolean;
+  black_screen_seats?: number[];
+  input_locked?: boolean;
+  input_locked_seats?: number[];
   status: string;
   started_at: string;
   class_name: string;
@@ -612,6 +619,14 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                   paused: Boolean(msg.paused),
                   focus_locked: Boolean(msg.focus_locked),
                   locked_seats: Array.isArray(msg.locked_seats) ? (msg.locked_seats as number[]) : prev.locked_seats,
+                  black_screen: typeof msg.black_screen === 'boolean' ? Boolean(msg.black_screen) : prev.black_screen,
+                  black_screen_seats: Array.isArray(msg.black_screen_seats)
+                    ? (msg.black_screen_seats as number[])
+                    : prev.black_screen_seats,
+                  input_locked: typeof msg.input_locked === 'boolean' ? Boolean(msg.input_locked) : prev.input_locked,
+                  input_locked_seats: Array.isArray(msg.input_locked_seats)
+                    ? (msg.input_locked_seats as number[])
+                    : prev.input_locked_seats,
                   active_unit_index: Number(msg.unit_index),
                   active_unit_id: nextUid,
                   active_unit_title: unitTitle ?? prev.active_unit_title,
@@ -912,8 +927,23 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
       if (action === 'end') notify('已下课，所有未提交作品已自动提交并已自动解除学生防脱离锁屏');
       else if (action === 'pause') notify('已暂停全班，学生端显示「请看老师」');
       else if (action === 'resume') notify('已恢复全班操作');
-      else if (action === 'focus_lock') notify('已开启全班防脱离专注锁屏（学生不可切出或退出课堂）');
+      else if (action === 'focus_lock') notify('已开启全班防脱离专注锁屏（桌面端同步启用底层禁键与防强杀守护）');
       else if (action === 'focus_unlock') notify('已解除全班防脱离专注锁屏');
+      else if (action === 'black_screen_all') notify('已开启全班肃静黑屏，学生机屏幕与操作已锁定');
+      else if (action === 'unblack_screen_all') notify('已解除全班肃静黑屏');
+      else if (action === 'black_screen_seat') notify(`已对 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位开启肃静黑屏`);
+      else if (action === 'unblack_screen_seat') notify(`已解除 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位黑屏`);
+      else if (action === 'lock_input_all') notify('已锁定全班机位键鼠操作');
+      else if (action === 'unlock_input_all') notify('已解锁全班机位键鼠操作');
+      else if (action === 'lock_input_seat') notify(`已锁定 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位键鼠`);
+      else if (action === 'unlock_input_seat') notify(`已解锁 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位键鼠`);
+      else if (action === 'launch_client_all') notify('已向全部在线守护代理发送远程拉起客户端指令');
+      else if (action === 'launch_client_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位发送远程拉起客户端指令`);
+      else if (action === 'reboot_all') notify('已下发全班终端定时重启指令（10 秒倒计时，可在更多菜单取消）', 'warn');
+      else if (action === 'shutdown_all') notify('已下发全班终端定时关机指令（10 秒倒计时，可在更多菜单取消）', 'warn');
+      else if (action === 'reboot_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位下发 10 秒倒计时重启指令`, 'warn');
+      else if (action === 'shutdown_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位下发 10 秒倒计时关机指令`, 'warn');
+      else if (action === 'cancel_power_all') notify('已向全班下发取消定时关机/重启指令');
       else if (action === 'lock_seat') notify(`已单独锁定 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位`);
       else if (action === 'unlock_seat') notify(`已解锁 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位`);
       else if (action === 'recall_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位发送强制唤回指令`);
@@ -2877,7 +2907,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     <button
                       type="button"
                       onClick={() => void sendControl(activeSession.focus_locked ? 'focus_unlock' : 'focus_lock')}
-                      title="开启后学生端进入专注模式，桌面端自动全屏置顶禁关，禁止切出或返回首页（教师应急本地解锁快捷键 Ctrl+Shift+Alt+U）"
+                      title="开启后学生端进入专注模式，桌面端自动启用 Kiosk 置顶、底层系统禁键与防强杀守护（教师现场应急解锁：Ctrl+Shift+Alt+U）"
                       className={`inline-flex items-center gap-1.5 cursor-pointer ${
                         activeSession.focus_locked
                           ? 'yq-seg yq-seg-active min-h-[38px] rounded-[10px] px-3.5 text-sm font-bold'
@@ -2886,6 +2916,32 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     >
                       {activeSession.focus_locked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
                       <span>{activeSession.focus_locked ? '解除防脱离' : '防脱离锁屏'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void sendControl(activeSession.black_screen ? 'unblack_screen_all' : 'black_screen_all')}
+                      title="全班终端立即进入肃静黑屏并锁定操作（桌面端覆盖多显示器）"
+                      className={`inline-flex items-center gap-1.5 cursor-pointer ${
+                        activeSession.black_screen
+                          ? 'min-h-[38px] rounded-[10px] bg-[#0F172A] px-3.5 text-sm font-bold text-white shadow-xs'
+                          : 'yq-btn-secondary'
+                      }`}
+                    >
+                      <MonitorOff className="h-4 w-4" />
+                      <span>{activeSession.black_screen ? '解除黑屏' : '肃静黑屏'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void sendControl(activeSession.input_locked ? 'unlock_input_all' : 'lock_input_all')}
+                      title="锁定或解锁全班机位键盘与鼠标操作（桌面端走底层钩子拦截）"
+                      className={`inline-flex items-center gap-1.5 cursor-pointer ${
+                        activeSession.input_locked
+                          ? 'min-h-[38px] rounded-[10px] bg-[#0E3386] px-3.5 text-sm font-bold text-white shadow-xs'
+                          : 'yq-btn-secondary'
+                      }`}
+                    >
+                      <Keyboard className="h-4 w-4" />
+                      <span>{activeSession.input_locked ? '解锁键鼠' : '锁定键鼠'}</span>
                     </button>
                     <button
                       type="button"
@@ -2990,6 +3046,74 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           >
                             <BellRing className="h-4 w-4 text-[#EA5B18]" />
                             唤回全班窗口
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              void sendControl('launch_client_all');
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#0F172A] transition hover:bg-[#EFF3F8] cursor-pointer"
+                            title="通过已部署的机房守护代理，远程启动尚未打开的桌面学生端"
+                          >
+                            <MonitorPlay className="h-4 w-4 text-[#0E3386]" />
+                            远程拉起学生客户端
+                          </button>
+                          <div className="my-1.5 h-px bg-[#E2E8F0]" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              setConfirmState({
+                                title: '确认远程重启全班学生终端？',
+                                description: '将向已安装桌面客户端或机房守护代理的全部学生终端发送 10 秒倒计时重启指令，请在收齐作品后执行。',
+                                confirmLabel: '确认 10 秒后重启',
+                                tone: 'warn',
+                                onConfirm: async () => {
+                                  setConfirmState(null);
+                                  await sendControl('reboot_all', { confirmed: true, delay_s: 10 });
+                                },
+                              });
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#9A3412] transition hover:bg-[#FFF3EC] cursor-pointer"
+                          >
+                            <Power className="h-4 w-4" />
+                            全班定时重启
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              setConfirmState({
+                                title: '确认远程关闭全班学生终端？',
+                                description: '将向已安装桌面客户端或机房守护代理的全部学生终端发送 10 秒倒计时关机指令，适合课后统一关闭机房电脑。',
+                                confirmLabel: '确认 10 秒后关机',
+                                tone: 'danger',
+                                onConfirm: async () => {
+                                  setConfirmState(null);
+                                  await sendControl('shutdown_all', { confirmed: true, delay_s: 10 });
+                                },
+                              });
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#B91C1C] transition hover:bg-[#FEECEB] cursor-pointer"
+                          >
+                            <Power className="h-4 w-4" />
+                            全班定时关机
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              void sendControl('cancel_power_all');
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#475569] transition hover:bg-[#EFF3F8] cursor-pointer"
+                          >
+                            <Undo2 className="h-3.5 w-3.5" />
+                            取消定时重启/关机
                           </button>
                           <div className="my-1.5 h-px bg-[#E2E8F0]" />
                           <button
@@ -3334,30 +3458,52 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       </span>
                     </div>
 
-                    {/* 单座实时防脱离控制条 */}
+                    {/* 单座实时系统级防脱离控制条 */}
                     {(() => {
                       const selSeat = dashSeats.find((d) => d.seat_no === selectedSeatNo);
                       if (!selSeat) return null;
                       const selAway = selSeat.online && !selSeat.focused;
                       return (
-                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs">
-                          <div className="flex items-center gap-1.5 font-semibold">
+                        <div className="mt-2.5 space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 font-semibold">
+                              <span
+                                className={`h-2 w-2 rounded-full ${
+                                  !selSeat.online ? 'bg-slate-300' : selAway ? 'bg-red-500' : 'bg-emerald-500'
+                                }`}
+                              />
+                              <span className={selAway ? 'font-bold text-[#B91C1C]' : 'text-[#334155]'}>
+                                {!selSeat.online
+                                  ? selSeat.agent_online
+                                    ? '客户端未开（后台守护在线）'
+                                    : '离线'
+                                  : selAway
+                                    ? `已切出窗口（${selSeat.away_count} 次）`
+                                    : selSeat.away_count > 0
+                                      ? `专注中（曾切出 ${selSeat.away_count} 次）`
+                                      : '窗口专注中'}
+                              </span>
+                            </div>
                             <span
-                              className={`h-2 w-2 rounded-full ${
-                                !selSeat.online ? 'bg-slate-300' : selAway ? 'bg-red-500' : 'bg-emerald-500'
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
+                                selSeat.os_guard_active || selSeat.agent_online
+                                  ? 'bg-[#E9F5EE] text-[#1D5C3B]'
+                                  : selSeat.client_platform === 'desktop'
+                                    ? 'bg-[#EAEFFA] text-[#0E3386]'
+                                    : 'bg-white text-[#64748B] ring-1 ring-[#E2E8F0]'
                               }`}
-                            />
-                            <span className={selAway ? 'font-bold text-[#B91C1C]' : 'text-[#334155]'}>
-                              {!selSeat.online
-                                ? '离线'
-                                : selAway
-                                  ? `已切出窗口（${selSeat.away_count} 次）`
-                                  : selSeat.away_count > 0
-                                    ? `专注中（曾切出 ${selSeat.away_count} 次）`
-                                    : '窗口专注中'}
+                            >
+                              <ShieldCheck className="h-3 w-3" />
+                              {selSeat.os_guard_active
+                                ? '系统级护航'
+                                : selSeat.agent_online
+                                  ? '守护在线'
+                                  : selSeat.client_platform === 'desktop'
+                                    ? '桌面端'
+                                    : '网页端'}
                             </span>
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() =>
@@ -3372,7 +3518,39 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               }`}
                             >
                               {selSeat.seat_locked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-                              {selSeat.seat_locked ? '解锁该座' : '锁定该座'}
+                              {selSeat.seat_locked ? '解锁' : '锁定'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void sendControl(selSeat.black_screen ? 'unblack_screen_seat' : 'black_screen_seat', {
+                                  seat_no: selectedSeatNo,
+                                })
+                              }
+                              className={`yq-btn-sm inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                                selSeat.black_screen
+                                  ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                                  : 'border-[#CBD5E1] bg-white text-[#0F172A] hover:border-[#0F172A]'
+                              }`}
+                            >
+                              <MonitorOff className="h-3 w-3" />
+                              {selSeat.black_screen ? '解黑屏' : '黑屏'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void sendControl(selSeat.input_locked ? 'unlock_input_seat' : 'lock_input_seat', {
+                                  seat_no: selectedSeatNo,
+                                })
+                              }
+                              className={`yq-btn-sm inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
+                                selSeat.input_locked
+                                  ? 'border-[#0E3386] bg-[#0E3386] text-white'
+                                  : 'border-[#CBD5E1] bg-white text-[#0F172A] hover:border-[#0E3386]'
+                              }`}
+                            >
+                              <Keyboard className="h-3 w-3" />
+                              {selSeat.input_locked ? '解键鼠' : '锁键鼠'}
                             </button>
                             <button
                               type="button"
@@ -3383,6 +3561,37 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               <BellRing className="h-3 w-3" />
                               唤回
                             </button>
+                            {selSeat.agent_online && !selSeat.online && (
+                              <button
+                                type="button"
+                                onClick={() => void sendControl('launch_client_seat', { seat_no: selectedSeatNo })}
+                                className="yq-btn-sm inline-flex items-center gap-1 rounded-lg border border-[#B6DFC7] bg-[#E9F5EE] px-2.5 py-1 text-xs font-bold text-[#1D5C3B] transition hover:bg-[#1D5C3B] hover:text-white cursor-pointer"
+                              >
+                                <MonitorPlay className="h-3 w-3" />
+                                拉起客户端
+                              </button>
+                            )}
+                            {(selSeat.os_guard_active || selSeat.agent_online) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmState({
+                                    title: `远程重启 ${String(selectedSeatNo).padStart(2, '0')} 号机位？`,
+                                    description: '该终端将在 10 秒倒计时后执行 Windows 重启，请确认学生作品已保存。',
+                                    confirmLabel: '确认重启',
+                                    tone: 'warn',
+                                    onConfirm: async () => {
+                                      setConfirmState(null);
+                                      await sendControl('reboot_seat', { seat_no: selectedSeatNo, confirmed: true, delay_s: 10 });
+                                    },
+                                  })
+                                }
+                                className="yq-btn-sm inline-flex items-center gap-1 rounded-lg border border-[#F5BDBD] bg-[#FEECEB] px-2.5 py-1 text-xs font-bold text-[#B91C1C] transition hover:bg-[#B91C1C] hover:text-white cursor-pointer"
+                              >
+                                <Power className="h-3 w-3" />
+                                重启
+                              </button>
+                            )}
                           </div>
                         </div>
                       );

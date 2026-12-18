@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  YQ Arena OS 具身智能教育实训平台 - Windows 10/11 教育版/企业版单应用 Kiosk Shell Launcher v2 配置模板
+  说明：
+    - 适用于学校标准学生账号（如 Student）开机直进 YQ Arena OS，完全不加载 Windows 桌面与任务栏；
+    - 管理员账号（Administrators 组）仍默认进入正常 explorer.exe 桌面，确保维护与应急逃生通道畅通；
+    - 当学生进程意外退出时（DefaultReturnCodeAction="RestartShell"），Windows 系统内核将自动重新拉起客户端。
+-->
+<ShellLauncherConfiguration xmlns="http://schemas.microsoft.com/ShellLauncher/2018/Configuration"
+                            xmlns:v2="http://schemas.microsoft.com/ShellLauncher/2019/Configuration">
+  <Profiles>
+    <DefaultProfile>
+      <Shell Shell="explorer.exe" />
+    </DefaultProfile>
+    <Profile Id="{6A2E3B10-4D7E-4D1B-9F51-5A8C24D8E101}">
+      <Shell Shell="__YQ_CLIENT_EXE__ --autostart --server-url=__YQ_SERVER_URL__">
+        <DefaultAction Action="RestartShell" />
+      </Shell>
+    </Profile>
+  </Profiles>
+  <Configs>
+    <!-- 管理员组始终保持完整 Windows 桌面 -->
+    <Config>
+      <Account Name="BUILTIN\Administrators" />
+      <DefaultProfile />
+    </Config>
+    <!-- 机房学生专用账户直进单应用实训终端（部署前请确认学生账户名） -->
+    <Config>
+      <Account Name="Student" />
+      <Profile Id="{6A2E3B10-4D7E-4D1B-9F51-5A8C24D8E101}" />
+    </Config>
+  </Configs>
+</ShellLauncherConfiguration>

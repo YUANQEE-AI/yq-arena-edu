@@ -159,6 +159,8 @@ interface JoinResponse {
   paused: boolean;
   focus_locked?: boolean;
   seat_locked?: boolean;
+  black_screen?: boolean;
+  input_locked?: boolean;
   unit_index: number;
   unit_total: number;
   level: DifficultyLevel;
@@ -371,6 +373,10 @@ export const StudentFlow: React.FC<{
   const [classPaused, setClassPaused] = useState(false);
   const [focusLocked, setFocusLocked] = useState(false);
   const [seatLocked, setSeatLocked] = useState(false);
+  const [blackScreen, setBlackScreen] = useState(false);
+  const [blackScreenMsg, setBlackScreenMsg] = useState('');
+  const [inputLocked, setInputLocked] = useState(false);
+  const [powerNotice, setPowerNotice] = useState<{ mode: 'reboot' | 'shutdown'; delayS: number } | null>(null);
   const [showPython, setShowPython] = useState(false);
   const [showWeights, setShowWeights] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
@@ -676,6 +682,10 @@ export const StudentFlow: React.FC<{
     setClassPaused(data.paused);
     setFocusLocked(Boolean(data.focus_locked));
     setSeatLocked(Boolean(data.seat_locked));
+    setBlackScreen(Boolean(data.black_screen));
+    setBlackScreenMsg(data.black_screen ? '请抬头看老师 · 课堂肃静模式' : '');
+    setInputLocked(Boolean(data.input_locked));
+    setPowerNotice(null);
     setHelpActive(data.help_active);
     setRecentRuns(data.recent_runs);
     setSimResult(null);
@@ -1016,6 +1026,33 @@ export const StudentFlow: React.FC<{
             locked ? '老师已锁定你的座位，请抬头看老师' : '老师已解锁你的座位，可以继续操作',
             locked ? 'warn' : 'ok',
           );
+        } else if (ev === 'black_screen' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
+          const enabled = Boolean(msg.enabled);
+          setBlackScreen(enabled);
+          setBlackScreenMsg(enabled ? String(msg.message ?? '请抬头看老师 · 课堂肃静模式') : '');
+          if (enabled) setIsPausedRun(true);
+          else setIsPausedRun(false);
+          showToast(enabled ? '老师已开启课堂肃静黑屏' : '老师已解除课堂黑屏', enabled ? 'warn' : 'ok');
+        } else if (ev === 'input_lock' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
+          const locked = Boolean(msg.locked);
+          setInputLocked(locked);
+          if (locked) setIsPausedRun(true);
+          else setIsPausedRun(false);
+          showToast(locked ? '老师已锁定键鼠操作，请专心听讲' : '老师已解锁键鼠操作', locked ? 'warn' : 'ok');
+        } else if (ev === 'power_action' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
+          const mode = String(msg.mode ?? '') as 'reboot' | 'shutdown' | 'cancel';
+          const delayS = Number(msg.delay_s ?? 10);
+          void getDesktopBridge()?.executePowerAction?.(mode, delayS).catch(() => {});
+          if (mode === 'cancel') {
+            setPowerNotice(null);
+            showToast('老师已取消终端定时重启/关机指令', 'ok');
+          } else if (mode === 'reboot' || mode === 'shutdown') {
+            setPowerNotice({ mode, delayS });
+            showToast(
+              `收到教师端系统指令：终端将在 ${delayS} 秒后${mode === 'reboot' ? '重启' : '关机'}`,
+              'warn',
+            );
+          }
         } else if (ev === 'force_recall' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
           void getDesktopBridge()?.recallWindow?.();
           setShowResultModal(false);
@@ -1057,6 +1094,9 @@ export const StudentFlow: React.FC<{
             setSessionEnded(false);
             setFocusLocked(false);
             setSeatLocked(false);
+            setBlackScreen(false);
+            setInputLocked(false);
+            setPowerNotice(null);
             setHelpActive(false);
             setCtx(null);
             setScreen('start');
@@ -1067,6 +1107,9 @@ export const StudentFlow: React.FC<{
           setIsPlaying(false);
           setFocusLocked(false);
           setSeatLocked(false);
+          setBlackScreen(false);
+          setInputLocked(false);
+          setPowerNotice(null);
           setSessionEnded(true);
           setWorkStatus('submitted');
           setLastSavedText('下课自动提交');
@@ -1094,13 +1137,13 @@ export const StudentFlow: React.FC<{
     };
   }, [isPreview, ctx?.session_id, ctx?.seat_no, simOffline, showToast]);
 
-  // 课堂防脱离联动：Electron Kiosk 置顶锁屏 + 浏览器离开提醒 + 路由防切出
-  const antiEscapeActive = !isPreview && Boolean(ctx) && (focusLocked || seatLocked);
+  // 课堂防脱离与 Windows 系统级管控联动（Kiosk + WH_KEYBOARD_LL + 黑屏 + 锁键鼠 + 防强杀守护）
+  const antiEscapeActive = !isPreview && Boolean(ctx) && (focusLocked || seatLocked || blackScreen || inputLocked);
   useEffect(() => {
     onClassroomLockChange?.(antiEscapeActive);
     const desktop = getDesktopBridge();
     if (desktop?.setClassroomLock) {
-      void desktop.setClassroomLock(antiEscapeActive).catch(() => {});
+      void desktop.setClassroomLock(focusLocked || seatLocked).catch(() => {});
     }
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!antiEscapeActive) return;
@@ -1113,9 +1156,25 @@ export const StudentFlow: React.FC<{
     return () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
     };
-  }, [antiEscapeActive, onClassroomLockChange]);
+  }, [antiEscapeActive, focusLocked, seatLocked, onClassroomLockChange]);
 
-  // 退出学生端组件时务必释放 Kiosk 锁屏与顶层锁定
+  useEffect(() => {
+    if (isPreview) return;
+    const desktop = getDesktopBridge();
+    if (desktop?.setBlackScreen) {
+      void desktop.setBlackScreen(Boolean(ctx) && blackScreen, blackScreenMsg).catch(() => {});
+    }
+  }, [isPreview, ctx, blackScreen, blackScreenMsg]);
+
+  useEffect(() => {
+    if (isPreview) return;
+    const desktop = getDesktopBridge();
+    if (desktop?.setInputLock) {
+      void desktop.setInputLock(Boolean(ctx) && inputLocked).catch(() => {});
+    }
+  }, [isPreview, ctx, inputLocked]);
+
+  // 退出学生端组件时务必释放 Kiosk 锁屏、黑屏、锁键鼠与底层钩子
   useEffect(() => {
     const desktop = getDesktopBridge();
     const unsubLock = desktop?.onClassroomLockChanged?.((locked) => {
@@ -1124,12 +1183,45 @@ export const StudentFlow: React.FC<{
         setSeatLocked(false);
       }
     });
+    const unsubGuard = desktop?.onSystemGuardEvent?.((ev) => {
+      if (ev && ev.event === 'emergency_unlock') {
+        setFocusLocked(false);
+        setSeatLocked(false);
+        setBlackScreen(false);
+        setInputLocked(false);
+        showToast('已通过教师现场应急组合键解除全部系统级锁定', 'info');
+      }
+    });
     return () => {
       unsubLock?.();
+      unsubGuard?.();
       onClassroomLockChange?.(false);
       void desktop?.setClassroomLock?.(false).catch(() => {});
+      void desktop?.setBlackScreen?.(false).catch(() => {});
+      void desktop?.setInputLock?.(false).catch(() => {});
     };
-  }, [onClassroomLockChange]);
+  }, [onClassroomLockChange, showToast]);
+
+  // 向教师端上报客户端平台类型与 Windows 底层系统护航状态
+  useEffect(() => {
+    if (isPreview || !ctx || !wsConnected) return;
+    const desktop = getDesktopBridge();
+    if (!desktop) {
+      wsRef.current?.send({ type: 'guard_state', client_platform: 'web', os_guard_active: false });
+      return;
+    }
+    void (desktop.getSystemGuardStatus?.() ?? Promise.resolve(null))
+      .then((st) => {
+        wsRef.current?.send({
+          type: 'guard_state',
+          client_platform: 'desktop',
+          os_guard_active: Boolean(st?.nativeHelperAvailable || st?.policy?.kioskPolicyActive),
+        });
+      })
+      .catch(() => {
+        wsRef.current?.send({ type: 'guard_state', client_platform: 'desktop', os_guard_active: false });
+      });
+  }, [isPreview, ctx, wsConnected, antiEscapeActive]);
 
   // 学生窗口专注/切屏状态实时上报教师端看板（防脱离监测）
   useEffect(() => {
@@ -2678,9 +2770,13 @@ export const StudentFlow: React.FC<{
           </div>
         </div>
 
-        {(classPaused || seatLocked) && (
+        {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
           <PauseOverlay
             seatLocked={seatLocked && !classPaused}
+            blackScreen={blackScreen}
+            blackScreenMessage={blackScreenMsg}
+            inputLocked={inputLocked}
+            powerNotice={powerNotice}
           />
         )}
       </div>
@@ -3033,7 +3129,15 @@ export const StudentFlow: React.FC<{
           </div>
         </div>
 
-        {(classPaused || seatLocked) && <PauseOverlay seatLocked={seatLocked && !classPaused} />}
+        {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
+          <PauseOverlay
+            seatLocked={seatLocked && !classPaused}
+            blackScreen={blackScreen}
+            blackScreenMessage={blackScreenMsg}
+            inputLocked={inputLocked}
+            powerNotice={powerNotice}
+          />
+        )}
         {showExitConfirm && (
           <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
             <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
@@ -3229,9 +3333,13 @@ export const StudentFlow: React.FC<{
             </div>
           </div>
         </div>
-        {(classPaused || seatLocked) && (
+        {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
           <PauseOverlay
             seatLocked={seatLocked && !classPaused}
+            blackScreen={blackScreen}
+            blackScreenMessage={blackScreenMsg}
+            inputLocked={inputLocked}
+            powerNotice={powerNotice}
           />
         )}
       </div>
@@ -4492,9 +4600,15 @@ export const StudentFlow: React.FC<{
         </div>
       )}
 
-      {/* ST-13 全班暂停「请看老师」或教师单座锁定遮罩 */}
-      {(classPaused || seatLocked) && (
-        <PauseOverlay seatLocked={seatLocked && !classPaused} />
+      {/* ST-13 全班暂停 / 单座锁定 / 肃静黑屏 / 键鼠锁定 / 电源指令遮罩 */}
+      {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
+        <PauseOverlay
+          seatLocked={seatLocked && !classPaused}
+          blackScreen={blackScreen}
+          blackScreenMessage={blackScreenMsg}
+          inputLocked={inputLocked}
+          powerNotice={powerNotice}
+        />
       )}
 
       {/* 温和的退出座位二次确认（防止学生在课中误点返回直接跳回首页登录页） */}
@@ -4542,18 +4656,52 @@ export const StudentFlow: React.FC<{
   );
 };
 
-const PauseOverlay: React.FC<{ seatLocked?: boolean }> = ({ seatLocked = false }) => (
-  <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0F172A]/92 p-6 text-center text-white backdrop-blur-sm">
-    <div className={`flex h-24 w-24 items-center justify-center rounded-full shadow-lg ${seatLocked ? 'bg-[#0E3386]' : 'bg-[#EA5B18]'}`}>
-      {seatLocked ? <Lock className="h-12 w-12" /> : <Pause className="h-12 w-12" />}
+const PauseOverlay: React.FC<{
+  seatLocked?: boolean;
+  blackScreen?: boolean;
+  blackScreenMessage?: string;
+  inputLocked?: boolean;
+  powerNotice?: { mode: 'reboot' | 'shutdown'; delayS: number } | null;
+}> = ({ seatLocked = false, blackScreen = false, blackScreenMessage = '', inputLocked = false, powerNotice = null }) => {
+  if (blackScreen) {
+    return (
+      <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[#06090F] p-6 text-center text-white select-none">
+        <h2 className="text-[40px] font-black tracking-wide sm:text-[48px]">
+          {blackScreenMessage || '请抬头看老师 · 课堂肃静模式'}
+        </h2>
+        <p className="mt-4 text-base text-slate-400">
+          {inputLocked ? '屏幕与键鼠均已锁定，教师解除后自动恢复' : '教师已开启肃静黑屏，解除后自动恢复当前画面'}
+        </p>
+        {powerNotice && (
+          <div className="mt-6 rounded-2xl border border-rose-500/40 bg-rose-950/60 px-5 py-2.5 text-sm font-bold text-rose-200">
+            系统提示：本机将在 {powerNotice.delayS} 秒后{powerNotice.mode === 'reboot' ? '重启' : '关机'}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (powerNotice && !seatLocked && !inputLocked) {
+    return (
+      <div className="fixed top-20 left-1/2 z-[65] -translate-x-1/2 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-6 py-3 text-center text-sm font-extrabold text-[#B91C1C] shadow-xl">
+        收到教师端指令：本终端将在 {powerNotice.delayS} 秒后{powerNotice.mode === 'reboot' ? '重启' : '关机'}，请保存并等待
+      </div>
+    );
+  }
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0F172A]/92 p-6 text-center text-white backdrop-blur-sm select-none">
+      <div className={`flex h-24 w-24 items-center justify-center rounded-full shadow-lg ${inputLocked || seatLocked ? 'bg-[#0E3386]' : 'bg-[#EA5B18]'}`}>
+        {inputLocked || seatLocked ? <Lock className="h-12 w-12" /> : <Pause className="h-12 w-12" />}
+      </div>
+      <h2 className="mt-6 text-[44px] font-black tracking-wide">
+        {inputLocked ? '键鼠已锁定 · 请专心听讲' : seatLocked ? '老师已锁定你的座位' : '请看老师'}
+      </h2>
+      <p className="mt-3 text-[20px] text-slate-300">
+        {inputLocked
+          ? '教师已暂停本机键盘与鼠标操作，解锁后立即恢复'
+          : seatLocked
+            ? '请先停下操作并专心听讲，老师解锁后会自动恢复画面'
+            : '老师暂停了课堂，等老师恢复后会自动回到刚才的画面'}
+      </p>
     </div>
-    <h2 className="mt-6 text-[44px] font-black tracking-wide">
-      {seatLocked ? '老师已锁定你的座位' : '请看老师'}
-    </h2>
-    <p className="mt-3 text-[20px] text-slate-300">
-      {seatLocked
-        ? '请先停下操作并专心听讲，老师解锁后会自动恢复画面'
-        : '老师暂停了课堂，等老师恢复后会自动回到刚才的画面'}
-    </p>
-  </div>
-);
+  );
+};

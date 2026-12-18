@@ -11,6 +11,8 @@ extraResources:
     to: client-dist
   - from: server-dist
     to: server-dist
+  - from: native/yq-system-guard.exe
+    to: native/yq-system-guard.exe
 win:
   icon: build/icon.ico
   target:

@@ -55,6 +55,27 @@ export interface DesktopAutoLaunchStatus {
   executablePath: string;
 }
 
+export interface DesktopSystemGuardStatus {
+  supported: boolean;
+  nativeHelperAvailable: boolean;
+  helperRunning: boolean;
+  keysLocked: boolean;
+  inputLocked: boolean;
+  blackScreen: boolean;
+  kbHookActive: boolean;
+  mouseHookActive: boolean;
+  elevated: boolean;
+  monitors: number;
+  classroomLocked?: boolean;
+  watchdogActive?: boolean;
+  policy?: {
+    supported: boolean;
+    taskMgrDisabled: boolean;
+    winKeysDisabled: boolean;
+    kioskPolicyActive: boolean;
+  };
+}
+
 export interface DesktopBridge {
   isElectron: boolean;
   isPackaged?: boolean;
@@ -68,10 +89,15 @@ export interface DesktopBridge {
   setAutoLaunch?: (enabled: boolean) => Promise<DesktopAutoLaunchStatus>;
   getHostStatus?: () => Promise<DesktopHostStatus>;
   setDeploymentMode?: (mode: 'host' | 'client') => Promise<DesktopHostStatus>;
-  setClassroomLock?: (locked: boolean) => Promise<{ locked: boolean }>;
+  setClassroomLock?: (locked: boolean) => Promise<{ locked: boolean; guard?: DesktopSystemGuardStatus }>;
+  setBlackScreen?: (enabled: boolean, message?: string) => Promise<{ enabled: boolean; guard?: DesktopSystemGuardStatus }>;
+  setInputLock?: (locked: boolean) => Promise<{ locked: boolean; guard?: DesktopSystemGuardStatus }>;
+  executePowerAction?: (mode: 'reboot' | 'shutdown' | 'cancel', delayS?: number) => Promise<{ ok: boolean }>;
+  getSystemGuardStatus?: () => Promise<DesktopSystemGuardStatus>;
   recallWindow?: () => Promise<{ ok: boolean }>;
   onWindowFocusChange?: (cb: (focused: boolean) => void) => () => void;
   onClassroomLockChanged?: (cb: (locked: boolean) => void) => () => void;
+  onSystemGuardEvent?: (cb: (payload: Record<string, unknown>) => void) => () => void;
 }
 
 export function getDesktopBridge(): DesktopBridge | null {

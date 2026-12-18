@@ -282,4 +282,75 @@ describe('Windows multi-NIC ranking & Electron desktop helpers', () => {
     expect(netUtils.isTeacherEmergencyUnlockShortcut(emergency)).toBe(true);
     expect(netUtils.shouldBlockLockedShortcut(emergency)).toBe(false);
   });
+
+  it('evaluates anti-kill watchdog relaunch state machine cleanly', () => {
+    const watchdog = require('../apps/desktop/src/watchdog-agent.cjs') as {
+      parseArgs: (argv: string[]) => { monitorPid: number; lockFile: string; agentMode: boolean; serverUrl: string; seatNo: number; dryRun: boolean };
+      evaluateWatchdogAction: (input: {
+        pidAlive: boolean;
+        lockState: { locked?: boolean; gracefulQuit?: boolean } | null;
+        relaunchCount: number;
+        maxRelaunches?: number;
+      }) => string;
+    };
+
+    const parsed = watchdog.parseArgs([
+      '--monitor-pid=4321',
+      '--lock-file=C:\\tmp\\lock.json',
+      '--agent-mode',
+      '--server-url=192.168.10.2:8780',
+      '--seat-no=12',
+      '--dry-run',
+    ]);
+    expect(parsed.monitorPid).toBe(4321);
+    expect(parsed.agentMode).toBe(true);
+    expect(parsed.serverUrl).toBe('http://192.168.10.2:8780');
+    expect(parsed.seatNo).toBe(12);
+    expect(parsed.dryRun).toBe(true);
+
+    expect(watchdog.evaluateWatchdogAction({ pidAlive: true, lockState: { locked: true, gracefulQuit: false }, relaunchCount: 0 })).toBe('wait');
+    expect(watchdog.evaluateWatchdogAction({ pidAlive: false, lockState: { locked: true, gracefulQuit: false }, relaunchCount: 0 })).toBe('relaunch');
+    expect(watchdog.evaluateWatchdogAction({ pidAlive: false, lockState: { locked: true, gracefulQuit: true }, relaunchCount: 0 })).toBe('exit_graceful');
+    expect(watchdog.evaluateWatchdogAction({ pidAlive: false, lockState: { locked: false, gracefulQuit: false }, relaunchCount: 0 })).toBe('exit_unlocked');
+    expect(watchdog.evaluateWatchdogAction({ pidAlive: false, lockState: { locked: true, gracefulQuit: false }, relaunchCount: 8, maxRelaunches: 8 })).toBe('exit_limit');
+    expect(watchdog.evaluateWatchdogAction({ pidAlive: false, lockState: null, relaunchCount: 0 })).toBe('exit_no_state');
+  });
+
+  it('verifies Windows native Win32 guard helper IPC & dry-run power command safely', async () => {
+    const sysGuard = require('../apps/desktop/src/system-guard.cjs') as {
+      resolveNativeGuardPath: () => string | null;
+      detectWindowsPolicyStatus: (platform?: string) => { supported: boolean; taskMgrDisabled: boolean; winKeysDisabled: boolean };
+      createSystemGuardController: (opts: { dryRunPower?: boolean; onEvent?: (ev: Record<string, unknown>) => void }) => {
+        ensureRunning: () => boolean;
+        executePower: (mode: string, delayS?: number) => { ok: boolean; dry_run?: boolean };
+        getStatus: () => { supported: boolean; nativeHelperAvailable: boolean };
+        stop: () => void;
+      };
+    };
+
+    const nonWinPol = sysGuard.detectWindowsPolicyStatus('linux');
+    expect(nonWinPol.supported).toBe(false);
+
+    if (process.platform === 'win32') {
+      const exe = sysGuard.resolveNativeGuardPath();
+      expect(exe).toBeTruthy();
+      const events: Array<Record<string, unknown>> = [];
+      const ctrl = sysGuard.createSystemGuardController({
+        dryRunPower: true,
+        onEvent: (ev) => events.push(ev),
+      });
+      try {
+        expect(ctrl.getStatus().nativeHelperAvailable).toBe(true);
+        expect(ctrl.ensureRunning()).toBe(true);
+        const pwr = ctrl.executePower('reboot', 15);
+        expect(pwr.ok).toBe(true);
+        expect(pwr.dry_run).toBe(true);
+        await new Promise((r) => setTimeout(r, 350));
+        expect(events.some((e) => e.event === 'ready' && e.ok === true)).toBe(true);
+        expect(events.some((e) => e.event === 'power_result' && e.dry_run === true)).toBe(true);
+      } finally {
+        ctrl.stop();
+      }
+    }
+  });
 });

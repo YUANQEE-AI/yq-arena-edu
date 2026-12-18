@@ -565,6 +565,10 @@ export type ClassroomPushEvent =
   | { event: 'pause_all'; session_id: string; paused: boolean }
   | { event: 'focus_lock'; session_id: string; locked: boolean }
   | { event: 'seat_lock'; session_id: string; seat_no: number; locked: boolean }
+  | { event: 'black_screen'; session_id: string; seat_no?: number; enabled: boolean; message?: string }
+  | { event: 'input_lock'; session_id: string; seat_no?: number; locked: boolean }
+  | { event: 'power_action'; session_id?: string; seat_no?: number; mode: 'reboot' | 'shutdown' | 'cancel'; delay_s: number }
+  | { event: 'launch_client'; session_id?: string; seat_no?: number }
   | { event: 'force_recall'; session_id: string; seat_no?: number; ts: string }
   | { event: 'reset_all'; session_id: string; ts: string }
   | { event: 'clear_all'; session_id: string; ts: string }
@@ -592,6 +596,10 @@ export type ClassroomPushEvent =
       paused: boolean;
       focus_locked: boolean;
       locked_seats?: number[];
+      black_screen?: boolean;
+      black_screen_seats?: number[];
+      input_locked?: boolean;
+      input_locked_seats?: number[];
       unit_index: number;
       active_unit_id: string;
       status: string;
@@ -618,6 +626,16 @@ export interface SeatDashboardItem {
   version_mismatch: boolean;
   /** 单座精准锁定（教师单独冻结该机位） */
   seat_locked: boolean;
+  /** 是否处于肃静黑屏状态（全班或单座黑屏） */
+  black_screen?: boolean;
+  /** 是否处于键鼠外设锁定状态 */
+  input_locked?: boolean;
+  /** 是否已激活 Windows 桌面底层系统护航（WH_KEYBOARD_LL + 守护） */
+  os_guard_active?: boolean;
+  /** 常驻后台机房守护代理是否在线（未打开学生端也可远程控机） */
+  agent_online?: boolean;
+  /** 终端类型：桌面客户端或纯浏览器 */
+  client_platform?: 'desktop' | 'web' | null;
   /** 学生窗口当前是否处于专注前台（false 表示已切屏/切出窗口） */
   focused: boolean;
   /** 本节课累计切出/脱离窗口次数 */
