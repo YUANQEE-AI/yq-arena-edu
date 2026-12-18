@@ -47,10 +47,10 @@ export const CURRICULUM_FRAMEWORK = {
   publisher: '珠海元企科技有限公司（YUANQEE）',
   academicSupport: '暨南大学可信空间计算与具身智能实验室',
   principles: [
-    '以「感知—判断—行动—反馈」为主线，不以干巴巴的工具操作代替原理学习。',
-    '做中学：先预测、再动手、再比较，一次只改一个条件。',
-    '坚持「人机协同中的人类主导」，任何场景下生命安全高于任务效率。',
-    '严格分龄：小学段禁用开放式生成对话并降维术语；初中强化逻辑检验与监督学习；高中强化系统权衡与确定性安全护栏。',
+    '以「感知—判断—行动—反馈」为教学主线，将原理认知融入仿真实践。',
+    '探究式学习：先预测、再实验、再对照，遵循单变量控制原则。',
+    '坚持人机协同中的人类主导原则，生命安全优先于任务效率。',
+    '分龄分级设计：小学阶段控制术语难度，初中强化逻辑检验，高中聚焦系统权衡与确定性安全护栏。',
   ],
   fiveDimensions: [
     {
@@ -58,7 +58,7 @@ export const CURRICULUM_FRAMEWORK = {
       order: 1,
       name: '身体与物理世界',
       enName: 'Embodiment & Physics',
-      focus: '认识不同机器人的身体结构与物理规律，理解「结构决定功能」',
+      focus: '认识不同机器人的本体结构与物理规律，理解结构与功能的对应关系',
       keyTopics: ['轮式/四足/机械臂/双足构型适配', '关节数量与运动范围', '重心、平衡、惯性与摩擦力'],
     },
     {
@@ -66,7 +66,7 @@ export const CURRICULUM_FRAMEWORK = {
       order: 2,
       name: '多模态环境感知',
       enName: 'Perception',
-      focus: '看懂传感器如何把现实世界的距离、颜色、温度和力气变成数字编码',
+      focus: '理解传感器如何将距离、颜色、温度与力度转化为数字编码',
       keyTopics: ['激光测距与距离数字编码', '颜色与目标识别', '触觉/力控区间与多传感器互补'],
     },
     {
@@ -74,7 +74,7 @@ export const CURRICULUM_FRAMEWORK = {
       order: 3,
       name: '规划与控制决策',
       enName: 'Planning & Control',
-      focus: '从顺序指令、条件判断到路径规划与闭环控制，让机器人学会做决定',
+      focus: '掌握顺序指令、条件分支、路径规划与闭环决策方法',
       keyTopics: ['感知—决策—执行闭环', '安全距离与速度权衡', '条件分支、循环与有限状态机'],
     },
     {
@@ -82,7 +82,7 @@ export const CURRICULUM_FRAMEWORK = {
       order: 4,
       name: '具身学习与仿真',
       enName: 'Embodied AI & Learning',
-      focus: '通过对照实验、样本采集与仿真训练理解数据如何驱动机器人变聪明',
+      focus: '通过对照实验、样本采集与仿真评估理解数据驱动决策',
       keyTopics: ['单变量对照与回放复盘', '数据样本质量与偏差', '多目标权重优化与仿真迁移'],
     },
     {
@@ -90,7 +90,7 @@ export const CURRICULUM_FRAMEWORK = {
       order: 5,
       name: '协同应用与安全伦理',
       enName: 'Collaboration & Safety',
-      focus: '在校园、社区、工厂、救援与养老等真实场景中建立安全边界与责任意识',
+      focus: '在校园、社区、工厂、救援与康养等场景中建立安全边界与责任意识',
       keyTopics: ['人机共融安全护栏', '隐私区域保护', '自主可控与人类主导原则'],
     },
   ] satisfies CurriculumDimension[],
@@ -112,8 +112,8 @@ export const CURRICULUM_FRAMEWORK = {
       hoursBaseline: '≥ 6 课时 / 学年',
       subjectAnchor: '信息科技《数据与编码》、科学（力与运动）',
       operationStyle: '情境导学 + 基础顺序积木 + 直观参数档位',
-      redline: '不堆砌英文缩写与复杂公式，禁用开放式生成模型',
-      outcome: '理解距离/颜色变数字编码，建立「看—想—动」闭环直觉',
+      redline: '控制专业术语难度，不引入复杂公式与开放式生成模型',
+      outcome: '理解距离与颜色的数字编码，建立「看—想—动」闭环认知',
     },
     {
       tier: '第二阶 Tier 2',
@@ -122,7 +122,7 @@ export const CURRICULUM_FRAMEWORK = {
       hoursBaseline: '≥ 10 课时 / 学年',
       subjectAnchor: '信息科技《身边的算法》《过程与控制》',
       operationStyle: '单层条件积木 + 精确参数滑块 + 样本与对照实验',
-      redline: '不强行手敲复杂文本代码，禁用开放式生成模型',
+      redline: '以图形化积木为主，不要求手写文本代码，禁用开放式生成模型',
       outcome: '用积木验证过程控制，解决速度与安全的双变量权衡',
     },
     {
@@ -142,7 +142,7 @@ export const CURRICULUM_FRAMEWORK = {
       hoursBaseline: '每两周 1 课时',
       subjectAnchor: '初中物理力学/光学、《物联网实践》',
       operationStyle: '进阶积木闭环 + 只读 Python 实时对照',
-      redline: '不强制手写深度学习训练框架',
+      redline: '不涉及深度学习底层框架编写',
       outcome: '掌握多传感互补与协同调度，衔接文本编程思维',
     },
     {
@@ -152,7 +152,7 @@ export const CURRICULUM_FRAMEWORK = {
       hoursBaseline: '每两周 1 课时',
       subjectAnchor: '牛顿力学、向量、《数据与计算》Python',
       operationStyle: '引导原理实验 + Python 逻辑对照与多目标权重调优',
-      redline: '避免普通高中通识班大学工科化超纲',
+      redline: '遵循高中信息科技课标边界，不引入大学工科超纲推导',
       outcome: '理解控制约束、算力延迟权衡与确定性安全护栏',
     },
     {
@@ -162,7 +162,7 @@ export const CURRICULUM_FRAMEWORK = {
       hoursBaseline: '每两周 1 课时',
       subjectAnchor: '概率统计、《人工智能初步》、系统优化',
       operationStyle: '开放课题攻关 + 指标权重实验 + 四维伦理审查',
-      redline: '不脱离真实物理约束与伦理底线空谈算法',
+      redline: '兼顾物理约束、工程权衡与安全伦理规范',
       outcome: '具备系统工程权衡能力与负责任的 AI 创新视野',
     },
   ] satisfies AgeTierOverview[],
@@ -220,15 +220,15 @@ export const CURRICULUM_FRAMEWORK = {
   ] satisfies SampleLessonDigest[],
   pacingModels: {
     guided45: [
-      { phase: '情境导入', minutes: '5 分钟', desc: '抛出真实生活/工程难题，观察 3D 场景中的障碍与约束，领取任务卡。' },
-      { phase: '看·想·动原理课', minutes: '8 分钟', desc: '讲清本课核心具身原理，完成「动手前先预测」，观察默认或极端参数带来的现象。' },
-      { phase: '分层实践调试', minutes: '20 分钟', desc: '按「一次只改一个条件」搭积木、调参数、运行 3D 仿真，看实时状态灯与原理解析胶囊。' },
-      { phase: '综合验收与投屏', minutes: '7 分钟', desc: '完善方案并提交作品，大屏展示典型成功轨迹与典型失误回放。' },
-      { phase: '复盘快答与思辨', minutes: '5 分钟', desc: '完成 2 道原理快问快答点亮素养徽章，讨论安全与生活应用思考题。' },
+      { phase: '情境导入', minutes: '5 分钟', desc: '呈现真实应用场景与环境约束，明确本课实训目标。' },
+      { phase: '看·想·动原理课', minutes: '8 分钟', desc: '讲解核心具身原理并完成实验前预测，观察不同参数对应的物理现象。' },
+      { phase: '分层实践调试', minutes: '20 分钟', desc: '按单变量控制原则搭建程序与调试参数，结合实时状态指示与原理解析持续优化。' },
+      { phase: '综合验收与投屏', minutes: '7 分钟', desc: '提交最终方案，通过大屏回放对比典型成功轨迹与异常案例。' },
+      { phase: '测验与思辨', minutes: '5 分钟', desc: '完成原理巩固测验获取本课徽章，开展安全边界与应用反思。' },
     ],
     inquiry45: [
-      { phase: '工程痛点切入', minutes: '4 分钟', desc: '审视真实场景中的多目标约束（效率、安全、稳定性）与评价权重。' },
-      { phase: '原理对照实验', minutes: '14 分钟', desc: '先预测并跑通基准方案，对照 Python 代码与 3D 轨迹定位瓶颈。' },
+      { phase: '工程问题导入', minutes: '4 分钟', desc: '分析真实场景中的多目标约束（效率、安全、稳定性）与评价权重。' },
+      { phase: '原理对照实验', minutes: '14 分钟', desc: '完成实验前预测并运行基准方案，结合 Python 代码与 3D 轨迹定位瓶颈。' },
       { phase: '开放优化攻坚', minutes: '20 分钟', desc: '自主重构路径、条件守卫与指标权重，多轮迭代比较回放数据。' },
       { phase: '复盘与伦理思辨', minutes: '7 分钟', desc: '对比大屏最优方案与风险案例，完成原理测验与伦理讨论。' },
     ],
@@ -283,15 +283,15 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       },
     ],
     predict_prompt: {
-      question: '动手前先猜一猜：如果把走路速度调得特别慢（0.2 m/s），到达车棚会怎样？',
-      options: ['走得很稳，但花的时间会明显变长', '会直接飞过去更快到达', '机器狗会走反方向'],
+      question: '如果将移动速度设为较低值（0.2 m/s），机器人到达车棚会出现什么情况？',
+      options: ['运行平稳，但总耗时明显增加', '速度不变，立即到达终点', '机器人会向反方向移动'],
       answer_index: 0,
-      hint: '速度越慢，走同样路程花的时间越长；速度越快用时越短，但遇到障碍时也更难刹住。',
+      hint: '速度越慢，通过相同路程所需时间越长；速度越快耗时越短，但遇障制动距离也会相应增加。',
     },
     failure_insights: {
-      E200: { title: '原理小发现：顺序指令成功！', body: '你已经把「起点→目标」排成了清晰的顺序步骤，机器狗的大脑读懂并顺利完成了第一趟巡检。' },
-      E203: { title: '原理小发现：为什么撞到了？', body: '机器狗只按直线往目标走，遇到路上的花坛或箱子不会自己拐弯，需要绕开障碍或调整路线。' },
-      E206: { title: '原理小发现：离目标还差一步', body: '检查一下你的积木里是不是少了「前往车棚」这一步，把目标点选对再试一次。' },
+      E200: { title: '顺序指令执行完成', body: '已按「起点→目标」建立清晰顺序逻辑，机器狗顺利完成首趟巡检。' },
+      E203: { title: '路线经过障碍区域', body: '机器狗沿直线前往目标，遇到花坛或箱体不会自动绕行，需要避开障碍或调整路线。' },
+      E206: { title: '尚未到达指定目标点', body: '请检查程序是否包含「前往车棚」指令，并确认目标点位选择正确。' },
     },
     real_world: {
       cases: ['小区与园区安防巡检机器狗', '变电站户外巡检机器人', '校园科普迎宾导览机器人'],
@@ -302,22 +302,22 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
         question: '为什么去有台阶和路沿的小区巡逻，更适合派四足机器狗而不是桌面机械臂？',
         options: ['机器狗有四条腿能移动和跨障碍，机械臂固定在桌面上不能走路', '机械臂颜色不好看', '机器狗不需要电'],
         answer_index: 0,
-        explanation: '不同机器人身体结构决定了它能干什么活，这就是「结构决定功能」。',
+        explanation: '不同机器人的本体结构决定了其适用场景，即「结构决定功能」。',
       },
       {
         question: '要让机器人从门岗走到车棚，下面哪种做法最合理？',
-        options: ['把「开始任务」和「前往车棚」按先后顺序拼好', '只放一个「开始任务」让它自己猜', '把积木随便乱放'],
+        options: ['将「开始任务」与「前往车棚」按先后顺序连接', '仅放置「开始任务」而不指定目标', '随意摆放不相连的积木'],
         answer_index: 0,
-        explanation: '顺序指令要清晰完整，明确告诉机器人要去哪个位置。',
+        explanation: '顺序指令需完整明确，清晰指定目标位置。',
       },
     ],
-    reflection: '想一想：如果在你家小区派一台机器狗帮忙，你最希望它帮大家做什么？它需要注意哪些安全规矩？',
-    badge: { name: '具身启蒙小先锋', tagline: '完成第一趟「看—想—动」顺序控制任务' },
+    reflection: '如果将四足机器狗部署到社区中，最适合承担哪类巡检任务？应当遵守哪些安全规范？',
+    badge: { name: '具身启蒙先锋', tagline: '完成首个「感知—决策—执行」顺序控制任务' },
     classroom_pacing: [
-      { phase: '情境导入', minutes: '5 分钟', teacher_action: '展示小区门岗与车棚 3D 场景，对比不同机器人身体形态。', student_action: '观察场景点位，思考为什么要派四足机器狗。' },
-      { phase: '原理导学', minutes: '8 分钟', teacher_action: '讲解「大脑 + 身体」概念与顺序指令，组织全班完成课前预测。', student_action: '阅读原理卡片，完成猜想题。' },
-      { phase: '动手实践', minutes: '18 分钟', teacher_action: '巡场指导拼接顺序积木并对比不同速度下的用时变化。', student_action: '拼接积木运行仿真，观察 3D 运动与用时。' },
-      { phase: '展示复盘', minutes: '9 分钟', teacher_action: '投屏展示不同速度对比结果，引导完成快问快答与安全讨论。', student_action: '提交作品，完成 2 道原理快答并领取徽章。' },
+      { phase: '情境导入', minutes: '5 分钟', teacher_action: '展示小区门岗与车棚 3D 场景，对比不同机器人本体形态。', student_action: '观察场景点位，思考四足结构的适用原因。' },
+      { phase: '原理导学', minutes: '8 分钟', teacher_action: '讲解「大脑 + 身体」概念与顺序指令，组织完成实验前预测。', student_action: '阅读原理卡片，完成预测选择。' },
+      { phase: '仿真实践', minutes: '18 分钟', teacher_action: '巡场指导拼接顺序积木并对比不同速度下的耗时变化。', student_action: '拼接积木运行仿真，观察 3D 运动与用时。' },
+      { phase: '展示复盘', minutes: '9 分钟', teacher_action: '投屏对比不同速度运行结果，组织巩固测验与安全讨论。', student_action: '提交作品，完成原理测验并获取徽章。' },
     ],
   },
 
@@ -352,15 +352,15 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       },
     ],
     predict_prompt: {
-      question: '动手前先猜一猜：如果不加绕行点，直接让机器人从起点冲向对面，会发生什么？',
-      options: ['直直撞上路中间的快递箱，或者停在箱子前过不去', '机器人会自动跳上快递箱翻过去', '快递箱会自动消失'],
+      question: '如果不添加绕行点，直接让机器人从起点直线前往对面，会出现什么情况？',
+      options: ['撞上路中央的快递箱，或在箱体前停等无法通过', '机器人会自动翻越快递箱', '障碍物会自动移开'],
       answer_index: 0,
-      hint: '开启避障守卫会让机器人遇障停等，想要顺利通过，还需要给它安排绕行路线。',
+      hint: '开启避障守卫可实现遇障停等，要顺利通过静态障碍还需规划绕行路径。',
     },
     failure_insights: {
-      E200: { title: '原理小发现：避障闭环跑通了！', body: '合理的绕行路线加上合适的安全距离，让机器人既没碰箱子又顺利到达了终点。' },
-      E203: { title: '原理小发现：直走撞上障碍了', body: '路中间有快递箱挡路！试试在前往终点前，先添加一个侧边绕行点，再配上「遇障碍停下」守卫。' },
-      E204: { title: '原理小发现：停在障碍前超时了', body: '机器人的「激光眼」看到了快递箱并安全停下，但因为没有规划绕行点，一直停在原地等超时了。' },
+      E200: { title: '避障闭环验证完成', body: '合理的绕行路径配合适当的安全距离，使机器人零碰撞到达终点。' },
+      E203: { title: '直行路径触发碰撞', body: '主干道存在静态快递箱阻挡，请在前往终点前添加侧边绕行点，并配合「遇障碍停下」守卫。' },
+      E204: { title: '遇障停等导致超时', body: '激光测距已识别快递箱并触发安全停等，但未规划绕行路径导致原地等待超时。' },
     },
     real_world: {
       cases: ['医院药房激光避障送药机器人', '商场与机场自主清洁机器人', '园区无人快递配送车'],
@@ -386,7 +386,7 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       { phase: '情境导入', minutes: '5 分钟', teacher_action: '展示被快递箱挡住的小区通道，提问直线走的后果。', student_action: '观察障碍位置，完成课前预测。' },
       { phase: '原理体验', minutes: '8 分钟', teacher_action: '演示直行撞箱与遇障停等对比，讲清距离编码与刹车惯性。', student_action: '理解「感知→决策→执行」避障闭环。' },
       { phase: '动手调试', minutes: '20 分钟', teacher_action: '引导添加绕行点与避障守卫，一次只改一个参数观察用时。', student_action: '拼接绕行路线，调试速度与安全距离。' },
-      { phase: '复盘提升', minutes: '7 分钟', teacher_action: '对比快慢两组轨迹回放，组织原理快答。', student_action: '提交作品并完成 2 道原理快问快答。' },
+      { phase: '复盘提升', minutes: '7 分钟', teacher_action: '对比快慢两组轨迹回放，组织原理测验。', student_action: '提交作品并完成原理巩固测验。' },
     ],
   },
 
@@ -427,16 +427,16 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       },
     ],
     predict_prompt: {
-      question: '动手前先猜一猜：把速度设为 0.2 m/s、安全距离设为 1.0 m，巡检三个点最可能出现什么结果？',
-      options: ['很稳，但因为走太慢或被过大的安全距离拦住导致超时', '一定拿全场最快纪录', '机器人会跳过拍照'],
+      question: '如果将速度设为 0.2 m/s、安全距离设为 1.0 m，执行三点巡检最可能出现什么结果？',
+      options: ['运行稳定，但因速度过慢或安全距离过大触发频繁停等而超时', '获得最短用时纪录', '机器人会自动跳过拍照步骤'],
       answer_index: 0,
-      hint: '太保守的参数虽然不容易撞，但在有限时间里可能完不成任务，待会用对比实验亲眼验证！',
+      hint: '过于保守的参数虽可降低碰撞风险，但在限定时间内可能无法完成任务，可通过对照实验验证。',
     },
     failure_insights: {
-      E200: { title: '原理小发现：找到安全与效率的平衡点了！', body: '你成功跑通了「感知—决策—执行」闭环。试试再微调一次速度或路线顺序，在 0 碰撞前提下看看能否更快！' },
-      E203: { title: '原理小发现：速度与路线没配好', body: '碰撞发生在快递箱附近。先检查是否绕开了障碍，再把安全距离适当调大一点点。' },
-      E204: { title: '原理小发现：过于保守导致超时', body: '速度太慢或安全距离设得太大，让机器狗在通道里停等太久。试试只改一个参数：把速度适当提高，或把安全距离调回 0.5 m 左右。' },
-      E206: { title: '原理小发现：任务还没全部打卡', body: '检查一下三个垃圾点是不是都到达并执行了「拍照」，最后别忘了让机器狗回到起点门岗。' },
+      E200: { title: '安全与效率达到平衡', body: '已顺利完成「感知—决策—执行」巡检闭环，可单变量微调速度或顺序进一步优化耗时。' },
+      E203: { title: '路径或安全距离不足', body: '碰撞发生在快递箱附近，请检查绕行路径并适当增大安全距离。' },
+      E204: { title: '参数过于保守导致超时', body: '速度过低或安全距离过大导致通道停等过久，建议每次仅调整一个参数（如提高速度或将安全距离调至 0.5 m 左右）。' },
+      E206: { title: '部分目标尚未完成', body: '请核对三个垃圾分类点是否均已到达并执行拍照，以及最终是否返回门岗。' },
     },
     real_world: {
       cases: ['智慧社区无人安防巡检机器狗', '智慧医院药房多窗口定时配送车', '大型光伏与变电站自动巡检系统'],
@@ -459,11 +459,11 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
     reflection: '如果小区通道里突然跑出一位追球的小朋友，而巡检任务只剩 5 秒就要超时，机器人应该怎么做？为什么？',
     badge: { name: '安全巡检小专家', tagline: '掌握三点巡检闭环与安全效率权衡' },
     classroom_pacing: [
-      { phase: '情境导入', minutes: '5 分钟', teacher_action: '展示小区三点巡检地图与快递箱障碍，提出「既不撞又不超时」难题。', student_action: '浏览情境卡片，观察 3 个垃圾点与门岗位置。' },
-      { phase: '原理与预测', minutes: '8 分钟', teacher_action: '讲清感知—决策—执行闭环与控制变量法，组织全班完成课前预测。', student_action: '查看看·想·动闭环图，提交课前猜想。' },
-      { phase: '多轮对照实践', minutes: '20 分钟', teacher_action: '引导学生先跑通，再一次只改一个参数记录对比表；利用大屏关注卡关座位。', student_action: '搭积木巡检拍照，对比 2–3 次调参结果。' },
-      { phase: '大屏讲评', minutes: '7 分钟', teacher_action: '在大屏展演中对比 1 例超时/碰撞与 1 例高效零碰撞轨迹。', student_action: '观摩同学路径优化思路并完善提交。' },
-      { phase: '快答与思辨', minutes: '5 分钟', teacher_action: '总结安全高于效率原则，点评快问快答正确率。', student_action: '完成 2 道原理快答，点亮「安全巡检小专家」徽章。' },
+      { phase: '情境导入', minutes: '5 分钟', teacher_action: '展示小区三点巡检地图与快递箱障碍，提出安全与效率兼顾的任务要求。', student_action: '查看情境说明，观察 3 个垃圾点与门岗位置。' },
+      { phase: '原理与预测', minutes: '8 分钟', teacher_action: '讲解感知—决策—执行闭环与单变量控制法，组织完成实验前预测。', student_action: '查看闭环图示并完成课前预测。' },
+      { phase: '多轮对照实践', minutes: '20 分钟', teacher_action: '引导学生先完成基准运行，再单变量调参对比；通过大屏关注进度滞后座位。', student_action: '搭建巡检与拍照流程，对比 2–3 次调参记录。' },
+      { phase: '大屏讲评', minutes: '7 分钟', teacher_action: '在大屏展演中对比超时/碰撞案例与高效零碰撞轨迹。', student_action: '观摩路径优化方案并完善提交。' },
+      { phase: '测验与思辨', minutes: '5 分钟', teacher_action: '总结安全高于效率原则，讲评巩固测验结果。', student_action: '完成 2 道原理测验，点亮「安全巡检小专家」徽章。' },
     ],
   },
 
@@ -487,7 +487,7 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       {
         title: '关节数量决定灵活度',
         explain: '机械臂像人的肩、肘、腕一样由多个转动关节串在一起。关节越多，它能摆出的姿态和够到的空间就越灵活。',
-        analogy: '试着不弯手肘去拿桌上的水杯，你就会发现关节配合有多重要！',
+        analogy: '就像手臂需要肩、肘、腕三个关节协同配合，才能平稳拿起桌上的水杯。',
         subject_link: '科学：人体关节结构与仿生机械',
       },
       {
@@ -498,15 +498,15 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       },
     ],
     predict_prompt: {
-      question: '动手前先猜一猜：把抓取高度调到 7 cm（离桌面太远），机械臂去抓包裹会怎样？',
-      options: ['夹爪停在包裹上方抓空，无法完成抓取', '包裹会自动吸到夹爪上', '机械臂会自动变长抓到'],
+      question: '将抓取高度设为 7 cm（高于包裹表面）时，机械臂执行抓取会出现什么结果？',
+      options: ['夹爪停留在包裹上方抓空，无法完成抓取', '包裹会自动吸附到夹爪上', '机械臂会自动向下延伸'],
       answer_index: 0,
-      hint: '机械臂严格执行设定好的高度数值，超出包裹有效高度就会抓空。',
+      hint: '机械臂严格执行设定的高度参数，超出物体有效高度范围会导致抓空。',
     },
     failure_insights: {
-      E200: { title: '原理小发现：精准区间抓取成功！', body: '机械臂多关节协同运动，精准落在有效高度区间里完成了抓取与放置。' },
-      E205: { title: '原理小发现：抓取高度超出有效区间', body: '夹爪停得太高或太低导致没抓稳。把「抓取高度」调到 1–3 cm 区间内再试一次！' },
-      E203: { title: '原理小发现：机械臂碰到了障碍', body: '检查抓取和放置之间的动作顺序，确保先抬起再移动。' },
+      E200: { title: '有效区间抓取完成', body: '机械臂多关节协同运动，在有效高度区间内准确完成抓取与放置。' },
+      E205: { title: '抓取高度超出有效区间', body: '夹爪位置偏高会抓空、偏低会接触台面，请将抓取高度调整至 1–3 cm 区间后重试。' },
+      E203: { title: '机械臂发生碰撞', body: '请检查抓取与放置之间的动作顺序，确保抬升后再横向移动。' },
     },
     real_world: {
       cases: ['生鲜果蔬无损柔性质检分拣线', '快递中心智能包裹分拣机械臂', '医院药房自动配药机械手'],
@@ -529,10 +529,10 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
     reflection: '如果今天抓的不是硬纸盒，而是一颗脆弱的生鸡蛋或软番茄，机械臂除了调整高度，还需要控制什么？',
     badge: { name: '温柔力控小达人', tagline: '理解机械臂多关节配合与区间抓取控制' },
     classroom_pacing: [
-      { phase: '情境导入', minutes: '5 分钟', teacher_action: '抛出“大力士机械臂怎么不捏碎番茄/抓稳包裹”问题，类比人的肩肘腕。', student_action: '观察桌面机械臂结构，完成课前预测。' },
-      { phase: '故意翻车与原理', minutes: '8 分钟', teacher_action: '演示高度设太高抓空现象，引出「区间控制」概念。', student_action: '理解多关节配合与有效抓取高度区间。' },
-      { phase: '动手分拣', minutes: '20 分钟', teacher_action: '引导调参完成抓取与放置，鼓励对比不同高度的结果。', student_action: '拼积木调高度，完成精准无损抓取。' },
-      { phase: '复盘与生活联结', minutes: '7 分钟', teacher_action: '联结生鲜分拣与医疗配药机械臂，组织快答。', student_action: '提交作品并完成原理快问快答。' },
+      { phase: '情境导入', minutes: '5 分钟', teacher_action: '引出工业机械臂如何无损抓取包裹的问题，类比人体肩肘腕结构。', student_action: '观察桌面机械臂结构，完成实验前预测。' },
+      { phase: '现象观察与原理', minutes: '8 分钟', teacher_action: '演示高度偏高导致的抓空现象，引出「有效区间控制」概念。', student_action: '理解多关节配合与有效抓取高度区间。' },
+      { phase: '分拣实践', minutes: '20 分钟', teacher_action: '指导调节参数完成抓取与放置，对比不同高度下的执行效果。', student_action: '搭建程序并调整高度，完成精准抓取。' },
+      { phase: '复盘与拓展', minutes: '7 分钟', teacher_action: '结合生鲜分拣与医疗配药机械臂案例，组织原理测验。', student_action: '提交作品并完成原理巩固测验。' },
     ],
   },
 
@@ -567,15 +567,15 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       },
     ],
     predict_prompt: {
-      question: '动手前先猜一猜：如果不先「识别」就直接抓取投放，红蓝包裹位置互换后会怎样？',
-      options: ['可能会把红包裹放进蓝框，造成错分', '机械臂会自己改程序', '包裹会自动变色'],
+      question: '如果不先执行颜色识别就直接抓取投放，红蓝包裹位置互换后会出现什么情况？',
+      options: ['可能将红包裹放入蓝框，造成分拣错误', '机械臂会自动改写程序', '包裹会自动变换颜色'],
       answer_index: 0,
-      hint: '只有先感知识别、再按结果决策，机器人才能应对变化中的分拣任务。',
+      hint: '只有先感知识别、再按结果决策，机器人才能适应动态变化的分拣任务。',
     },
     failure_insights: {
-      E200: { title: '原理小发现：视觉分拣闭环达成！', body: '你把「颜色识别」和「精准抓取」连成了一条完整的智能分拣流水线。' },
-      E205: { title: '原理小发现：抓取高度偏了', body: '识别对了颜色，但夹爪高度不在有效区间内导致抓空，调到 1–3 cm 试试。' },
-      E206: { title: '原理小发现：有包裹没分拣到位', body: '检查一下红蓝包裹是不是都放进了各自对应的目标区域。' },
+      E200: { title: '视觉分拣闭环完成', body: '已将颜色识别与精准抓取衔接为完整的智能分拣流程。' },
+      E205: { title: '抓取高度偏离有效区间', body: '颜色识别正常，但夹爪高度不在有效区间内导致抓空，请调整至 1–3 cm。' },
+      E206: { title: '部分包裹未分拣到位', body: '请核对红蓝包裹是否均已放入各自对应的目标分拣区。' },
     },
     real_world: {
       cases: ['水果成熟度自动视觉分选线', '快递物流条码与视觉分拣车间', '3C 电子主板良次品 AI 质检'],
@@ -601,7 +601,7 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       { phase: '情境导入', minutes: '5 分钟', teacher_action: '展示电商和生鲜分拣线，提问电脑如何识别颜色。', student_action: '观察红蓝包裹与目标框位置。' },
       { phase: '编码原理', minutes: '8 分钟', teacher_action: '讲解颜色数字编码与「如果…就…」条件决策，完成课前预测。', student_action: '理解先识别再分拣的逻辑。' },
       { phase: '实践调试', minutes: '20 分钟', teacher_action: '指导搭建双色分拣流程并调节抓取高度。', student_action: '完成红蓝双色精准分拣。' },
-      { phase: '复盘拓展', minutes: '7 分钟', teacher_action: '讨论未知颜色/光照变化对识别的影响。', student_action: '提交作品并完成快问快答。' },
+      { phase: '复盘拓展', minutes: '7 分钟', teacher_action: '讨论未知颜色与光照变化对识别的影响。', student_action: '提交作品并完成原理巩固测验。' },
     ],
   },
 
@@ -613,7 +613,7 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
     story: {
       title: '动态行人下的多目标优化挑战',
       scene_hook: '夜幕降临，小区通道不仅有静态快递箱，还有来回散步的动态行人。作为系统工程师，你不仅要确保绝对零碰撞，还要根据评价权重在「完成度」「用时效率」「零碰撞安全」之间交出最优工程方案。',
-      question: '面对会移动的行人，单纯追求最快速度为什么会翻车？如何用权重指标衡量一个机器人方案的好坏？',
+      question: '面对移动行人，单纯追求最高速度为什么容易发生碰撞？如何利用权重指标评估方案优劣？',
     },
     loop_breakdown: {
       see: '实时监测动态行人距离与路径上的静态障碍。',
@@ -648,7 +648,7 @@ const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
     },
     real_world: {
       cases: ['城市 L4 自动驾驶路口动态避险', '居家养老服务机器人突发避让与安全护栏', '黑灯工厂多车动态防死锁调度'],
-      safety_ethics: '坚持「确定性规则守住安全底线，优化算法提升运行效率」的工程伦理，杜绝为刷效率分放宽安全红线。',
+      safety_ethics: '坚持「确定性规则守住安全底线，优化算法提升运行效率」的工程伦理，不因追求效率指标放宽安全红线。',
     },
     quiz: [
       {
@@ -814,12 +814,12 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
     });
   } else {
     concepts.push({
-      title: input.level === 1 ? '身体结构决定能干什么活' : '感知—决策—执行闭环',
+      title: input.level === 1 ? '本体结构与任务适配' : '感知—决策—执行闭环',
       explain:
         input.level === 1
-          ? `${robotCn}靠专门的身体结构适应${sCtx.place}地形，再按你排好的顺序步骤稳步完成任务。`
-          : `${robotCn}一边用传感器测出距离与状态，一边按程序规则决定前进、停等或作业，形成持续闭环。`,
-      analogy: '就像人走路时眼睛看路、大脑判断、双脚配合行动。',
+          ? `${robotCn}依托特定本体结构适应${sCtx.place}环境，按预设顺序步骤稳定执行任务。`
+          : `${robotCn}持续通过传感器采集距离与状态信息，再依据程序规则决定前进、停等或作业，形成闭环控制。`,
+      analogy: '就像人走路时眼睛观察路况、大脑判断方向、双脚协同移动。',
       subject_link: input.level === 1 ? '信息科技（3–4 年级）：顺序步骤与《数据与编码》' : '信息科技（5–6 年级）：《过程与控制》闭环',
     });
     if (isReadOrRecog) {
@@ -856,23 +856,23 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
 
   const predictPrompt: LessonContent['predict_prompt'] = isArm
     ? {
-        question: '动手前先猜一猜：如果把抓取高度调得过高（例如 7 cm 以上），运行时最可能发生什么？',
-        options: ['夹爪离物体太远导致抓空', '物体会自动飞进夹爪里', '机械臂会加快一倍速度'],
+        question: '如果将抓取高度设为过高值（如 7 cm 以上），运行时最可能发生什么情况？',
+        options: ['夹爪距离物体过远导致抓空', '物体会自动吸附至夹爪', '机械臂运行速度加倍'],
         answer_index: 0,
-        hint: '抓取高度超出有效区间会触发抓空提示，建议先从 2 cm 左右开始测试。',
+        hint: '抓取高度超出有效区间会触发抓空提示，建议从 2 cm 左右开始测试。',
       }
     : isTransport
       ? {
-          question: '动手前先猜一猜：如果还没走到装货点就直接点击「装货」，机器人会怎样？',
-          options: ['提示装卸位置不对，无法装货', '隔空把货物变到车上', '自动跳到终点'],
+          question: '尚未抵达装货点就执行「装货」指令，机器人会如何响应？',
+          options: ['提示装卸位置不符，无法执行装货', '远程隔空完成装货', '自动跳转至终点'],
           answer_index: 0,
-          hint: '真实物流机器人必须先精准停靠在装货位或卸货位，才能执行装卸动作。',
+          hint: '物流机器人需精准停靠在指定装货或卸货工位，方可触发装卸动作。',
         }
       : {
-          question: '动手前先猜一猜：如果一味把速度拉到最高、又把安全距离调到最小，最容易出现什么情况？',
-          options: ['容易在障碍物附近刹不住发生碰撞', '一定更安全且不耗电', '机器人会自动瞬移绕过障碍'],
+          question: '如果同时将速度设为最高、将安全距离设为最小，运行时最容易出现什么情况？',
+          options: ['在障碍物附近制动不及而发生碰撞', '更安全且耗时更短', '机器人自动越过障碍物'],
           answer_index: 0,
-          hint: '速度越快惯性越大，安全距离要和速度匹配，动手后记得做对比实验验证！',
+          hint: '速度越快惯性越大，安全距离需与运行速度匹配，可在仿真中通过对照实验验证。',
         };
 
   const badgeName = isArm
@@ -915,28 +915,28 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
     predict_prompt: predictPrompt,
     failure_insights: {
       E200: {
-        title: '原理小发现：闭环任务已跑通！',
-        body: `你已经让${robotCn}顺利完成「${input.title}」。可以再微调一次参数并对比回放，看看能不能既稳又快。`,
+        title: '闭环任务执行完成',
+        body: `${robotCn}已顺利完成「${input.title}」。可单变量微调参数并对比回放，进一步兼顾稳定性与用时。`,
       },
       E203: {
-        title: '原理小发现：发生了碰撞',
-        body: '看看红圈标出的碰撞点：检查路线是否需要绕行点，并适当放慢速度或增大安全距离。',
+        title: '运行过程发生碰撞',
+        body: '请查看红圈标出的碰撞位置，确认是否需增加绕行点，并适当降低速度或增大安全距离。',
       },
       E204: {
-        title: '原理小发现：等待或行走超时',
-        body: '安全距离设太大或速度设太慢会让任务超时。试试保持路线不变，微调速度或安全距离再测一次。',
+        title: '等待或运行超时',
+        body: '安全距离过大或速度偏低会导致任务超时，建议保持路线不变并单变量微调参数后重测。',
       },
       E205: {
-        title: '原理小发现：抓取高度不在有效区间',
-        body: '夹爪停得太高会抓空、太低会撞台面，请把抓取高度调到 1–3 cm 区间内再试。',
+        title: '抓取高度偏离有效区间',
+        body: '夹爪位置偏高会抓空、偏低会接触台面，请将抓取高度调整至 1–3 cm 区间内再试。',
       },
       E206: {
-        title: '原理小发现：还差部分目标动作',
-        body: '程序运行完了，但还有目标点位、拍照、识别或返回步骤没补齐，对照任务卡逐项核对一下。',
+        title: '尚有目标动作未完成',
+        body: '程序已运行结束，但仍有目标点位、拍照、识别或返回步骤缺失，请对照课程指南逐项核对。',
       },
       E208: {
-        title: '原理小发现：装卸位置不对',
-        body: '机器人必须先移动到指定装货点再装货、到达卸货点再卸货，这就是真实产线的工位规范。',
+        title: '装卸工位不匹配',
+        body: '机器人需先抵达指定装货点再装货、抵达卸货点再卸货，遵循真实产线的工位规范。',
       },
     },
     real_world: {
@@ -945,21 +945,21 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
     },
     quiz: [
       {
-        question: `在「${input.title}」任务中，机器人完成自主工作最核心的三步闭环是？`,
-        options: ['感知（看）→ 决策（想）→ 执行（动）', '只靠猜想直接乱动', '不需要任何传感器只走直线'],
+        question: `在「${input.title}」任务中，机器人实现自主运行的核心闭环是？`,
+        options: ['感知（看）→ 决策（想）→ 执行（动）', '无传感器直接随机运动', '仅沿直线行进不作判断'],
         answer_index: 0,
-        explanation: '具身智能通过感知环境、做出判断、驱动身体执行并根据反馈改进，形成完整闭环。',
+        explanation: '具身智能通过感知环境、做出判断、驱动执行并根据反馈持续修正，形成完整闭环。',
       },
       {
         question: isArm
-          ? '想要找到最稳的抓取高度，下面哪种调参习惯最科学？'
-          : '想要比较参数调整带来的真实效果，最科学的调试方法是？',
-        options: ['一次只改一个参数，运行并对比前后结果', '每次把所有积木和参数全改乱', '撞到之后不看原因直接重跑'],
+          ? '要确定最稳定的抓取高度，以下哪种调试方法更科学？'
+          : '要准确评估某项参数调整带来的效果，最科学的实验方法是？',
+        options: ['每次仅调整一个参数，运行并对比前后结果', '每次同时修改全部积木与参数', '发生异常后不分析原因直接重试'],
         answer_index: 0,
-        explanation: '控制变量、一次只改一个条件，才能清楚知道每个参数对物理结果的影响。',
+        explanation: '控制变量、每次只改变一个条件，才能清晰验证单个参数对运行结果的实际影响。',
       },
     ],
-    reflection: `如果把今天这台${robotCn}真正放进现实中的${sCtx.place}，你觉得最需要给它加上哪条安全守则？`,
+    reflection: `若将${robotCn}实际部署到${sCtx.place}，你认为最优先需要设置哪一条安全规则？`,
     badge: {
       name: badgeName,
       tagline: `完成「${input.title}」原理探究与 3D 实训`,
@@ -967,16 +967,16 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
     classroom_pacing:
       input.level >= 4
         ? [
-            { phase: '工程痛点切入', minutes: '4 分钟', teacher_action: `展示${sCtx.place}任务约束与评分权重。`, student_action: '阅读情境与目标，完成课前预测。' },
-            { phase: '原理对照实验', minutes: '14 分钟', teacher_action: '剖析看·想·动闭环与关键物理约束，演示基准运行。', student_action: '跑通基准方案并观察 Python 代码映射。' },
+            { phase: '工程问题导入', minutes: '4 分钟', teacher_action: `展示${sCtx.place}任务约束与评分权重。`, student_action: '阅读情境与目标，完成实验前预测。' },
+            { phase: '原理对照实验', minutes: '14 分钟', teacher_action: '剖析看·想·动闭环与关键物理约束，演示基准运行。', student_action: '运行基准方案并对照 Python 代码映射。' },
             { phase: '开放优化攻坚', minutes: '20 分钟', teacher_action: '巡场指导单变量调优与回放诊断。', student_action: '多轮迭代优化速度、路径与安全策略。' },
-            { phase: '复盘与思辨', minutes: '7 分钟', teacher_action: '大屏展演典型案例并引导安全伦理讨论。', student_action: '提交方案，完成原理快答与反思。' },
+            { phase: '复盘与思辨', minutes: '7 分钟', teacher_action: '大屏展演典型案例并引导安全伦理讨论。', student_action: '提交方案，完成原理测验与反思。' },
           ]
         : [
-            { phase: '情境导入', minutes: '5 分钟', teacher_action: `引入${sCtx.place}故事，抛出核心探究问题。`, student_action: '看情境故事与场景图，思考机器人如何工作。' },
-            { phase: '看·想·动原理课', minutes: '8 分钟', teacher_action: '讲解本课 2 张核心原理卡，组织全班完成课前预测。', student_action: '学习原理卡片并提交猜想。' },
-            { phase: '动手分层调试', minutes: '20 分钟', teacher_action: '引导学生一次只改一个参数，借助大屏关注卡关与求助。', student_action: '拼积木运行 3D 仿真，观察大脑状态灯与原理解析。' },
-            { phase: '投屏与复盘快答', minutes: '7 分钟', teacher_action: '大屏点评典型成功与失误回放，总结安全规范。', student_action: '提交作品，完成 2 道原理快答点亮素养徽章。' },
+            { phase: '情境导入', minutes: '5 分钟', teacher_action: `呈现${sCtx.place}应用场景，明确核心探究问题。`, student_action: '查看情境说明与场景图，理解任务目标。' },
+            { phase: '看·想·动原理课', minutes: '8 分钟', teacher_action: '讲解本课核心原理卡，组织完成实验前预测。', student_action: '学习原理要点并完成预测选择。' },
+            { phase: '分层实践调试', minutes: '20 分钟', teacher_action: '引导学生单变量调试参数，通过大屏关注进度滞后与求助座位。', student_action: '搭建程序运行 3D 仿真，观察状态指示与原理解析。' },
+            { phase: '投屏与测验复盘', minutes: '7 分钟', teacher_action: '大屏点评典型成功与异常回放，总结安全规范。', student_action: '提交作品，完成原理测验点亮本课徽章。' },
           ],
   };
 }

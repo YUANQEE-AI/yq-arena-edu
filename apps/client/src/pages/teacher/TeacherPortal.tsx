@@ -3736,7 +3736,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                         value={evalComment}
                         onChange={(e) => setEvalComment(e.target.value)}
                         rows={2}
-                        placeholder="写下鼓励性的教师评语，例如：会主动比较三次结果，下次试着先预测再运行。"
+                        placeholder="请输入教师评语，例如：能通过单变量对比优化参数，路线规划清晰。"
                         className="mt-4 w-full yq-panel p-3 text-sm outline-none focus:border-[#0E3386]"
                       />
 
@@ -4752,7 +4752,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <span className="inline-flex items-center gap-2 rounded-full bg-[#EA5B18] px-3.5 py-1 text-xs font-black text-white">
                           <Lightbulb className="h-3.5 w-3.5" />
-                          动手前全班先预测
+                          实验前预测
                         </span>
                         <button
                           type="button"
@@ -4795,7 +4795,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 </span>
                                 {isPicked && !revealedPredict && (
                                   <span className="shrink-0 rounded bg-amber-400/30 px-2 py-0.5 text-[11px] font-black text-amber-200">
-                                    全班猜选
+                                    已选
                                   </span>
                                 )}
                               </div>
@@ -4816,7 +4816,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 {slideIndex === 3 && (
                   <div className="grid gap-6 lg:grid-cols-12">
                     <div className="space-y-4 lg:col-span-7">
-                      <div className="text-sm font-extrabold text-blue-300">结课原理快问快答（点击揭晓答案）</div>
+                      <div className="text-sm font-extrabold text-blue-300">课堂巩固测验（点击揭晓答案）</div>
                       {lesson.quiz.map((q, qIdx) => {
                         const shown = Boolean(revealedQuiz[qIdx]);
                         return (

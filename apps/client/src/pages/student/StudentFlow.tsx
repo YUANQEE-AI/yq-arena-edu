@@ -2017,7 +2017,7 @@ export const StudentFlow: React.FC<{
                 text: `第一步看，${lesson.loop_breakdown.see}；第二步想，${lesson.loop_breakdown.think}；第三步动，${lesson.loop_breakdown.act}；第四步反馈，${lesson.loop_breakdown.feedback}`,
               },
               ...(activeConcept ? [{ key: 'concept', text: `${activeConcept.title}。${activeConcept.explain}` }] : []),
-              { key: 'predict', text: `动手前先猜一猜：${lesson.predict_prompt.question}` },
+              { key: 'predict', text: `实验前预测：${lesson.predict_prompt.question}` },
             ]
           : [];
 
@@ -2359,7 +2359,7 @@ export const StudentFlow: React.FC<{
                     }}
                     className="text-xs font-bold text-[#64748B] transition hover:text-[#0E3386] cursor-pointer"
                   >
-                    熟悉本课，直接进入实训 →
+                    跳过导学，直接实训 →
                   </button>
                   {lesson ? (
                     <button
@@ -2397,7 +2397,7 @@ export const StudentFlow: React.FC<{
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-extrabold text-[#0E3386]">
-                            点一点，看机器人怎样「看 → 想 → 动 → 反馈」
+                            机器人工作闭环：看 → 想 → 动 → 反馈
                           </span>
                           <span className="text-[11px] font-semibold text-[#64748B]">点击节点切换</span>
                         </div>
@@ -2512,7 +2512,7 @@ export const StudentFlow: React.FC<{
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="inline-flex items-center gap-1 rounded-md bg-[#0E3386] px-2 py-0.5 text-[11px] font-extrabold text-white">
-                          动手前先猜一猜
+                          实验前预测
                         </span>
                         <p className="mt-1.5 text-[15px] font-black text-[#0F172A]">
                           {lesson.predict_prompt.question}
@@ -2561,7 +2561,7 @@ export const StudentFlow: React.FC<{
                             : 'bg-[#FFF3EC] text-[#9A3412]'
                         }`}
                       >
-                        {predictChoice === lesson.predict_prompt.answer_index ? '预测思路一致：' : '进仿真验证一下：'}
+                        {predictChoice === lesson.predict_prompt.answer_index ? '预测正确：' : '参考解析：'}
                         {lesson.predict_prompt.hint}
                       </div>
                     )}
@@ -2586,7 +2586,7 @@ export const StudentFlow: React.FC<{
                     }}
                     className="yq-start-btn"
                   >
-                    <span className="yq-start-btn__text">我看懂了，出发！</span>
+                    <span className="yq-start-btn__text">进入实训</span>
                     <span className="yq-start-btn__svg" aria-hidden="true">
                       <svg xmlns="http://www.w3.org/2000/svg" width="50" height="20" viewBox="0 0 38 15" fill="none">
                         <path
@@ -2728,7 +2728,7 @@ export const StudentFlow: React.FC<{
                             </span>
                           </div>
                           <p className="mt-1 text-xs font-semibold text-[#475569]">
-                            {allCorrect ? lesson.badge.tagline : '答对右侧 2 道原理快答即可点亮本课徽章'}
+                            {allCorrect ? lesson.badge.tagline : '完成右侧原理测验即可获取本课徽章'}
                           </p>
                         </div>
                       </div>
@@ -2824,7 +2824,7 @@ export const StudentFlow: React.FC<{
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-sm font-black text-[#0F172A]">
                           <Lightbulb className="h-4 w-4 text-[#EA5B18]" />
-                          本课原理快问快答
+                          原理巩固测验
                         </span>
                         <div className="flex items-center gap-1.5">
                           {quizList.map((q, idx) => {
@@ -2882,7 +2882,7 @@ export const StudentFlow: React.FC<{
                               </span>
                               {selected && (
                                 <span className="shrink-0 text-xs font-black">
-                                  {oIdx === currentQuiz.answer_index ? '✓ 正确' : '再想想'}
+                                  {oIdx === currentQuiz.answer_index ? '✓ 正确' : '未答对'}
                                 </span>
                               )}
                             </button>
@@ -3888,7 +3888,7 @@ export const StudentFlow: React.FC<{
                             </span>
                             <div className="min-w-0">
                               <div className="text-[13.5px] font-extrabold text-[#0E3386]">
-                                原理小发现 · {insight.title.replace(/^原理小发现[：:]\s*/, '')}
+                                原理解析 · {insight.title.replace(/^原理小发现[：:]\s*/, '')}
                               </div>
                               <p className="mt-1 text-xs leading-relaxed font-semibold text-[#334155]">
                                 {insight.body}
@@ -4073,7 +4073,7 @@ export const StudentFlow: React.FC<{
                   {/* 固定底栏：操作按钮永远清晰可见，绝不裁切 */}
                   <div className="yq-btn-group flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
                     <span className="hidden text-xs font-semibold text-[#475569] sm:inline">
-                      试试只改一个参数，看看用时与安全性怎么变化
+                      建议每次仅调整一个参数，对比用时与安全性变化
                     </span>
                     <div className="flex flex-wrap items-center gap-2.5 ml-auto">
                       <button
