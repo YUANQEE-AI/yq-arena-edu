@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { RobotModelId, SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
 import { Eye, Compass, Move3D } from 'lucide-react';
+import { RubberSegment } from '../components/RubberSegment';
 
 export type CameraMode = 'follow' | 'top' | 'free';
 
@@ -1413,31 +1414,27 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           </div>
         )}
 
-        {/* 右上角视角切换（跟随 / 俯视 / 自由，选中态使用功能蓝） */}
+        {/* 右上角视角切换（跟随 / 俯视 / 自由，弹性分段胶囊） */}
         {showCameraControls && (
-          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-white/92 p-0.5 shadow-sm backdrop-blur-md">
-            {(
-              [
-                { id: 'follow', label: '跟随', Icon: Eye },
-                { id: 'top', label: '俯视', Icon: Compass },
-                { id: 'free', label: '自由', Icon: Move3D },
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const active = cameraMode === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setMode(id)}
-                  className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
-                    active ? 'bg-[#0E3386] text-white shadow-xs' : 'text-[#475569] hover:bg-[#EFF3F8] hover:text-[#0F172A]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              );
-            })}
+          <div className="absolute top-2.5 right-2.5">
+            <RubberSegment
+              aria-label="3D 视角切换"
+              value={cameraMode}
+              onChange={(v) => setMode(v as CameraMode)}
+              items={[
+                { value: 'follow', label: '跟随', icon: <Eye className="h-3.5 w-3.5" /> },
+                { value: 'top', label: '俯视', icon: <Compass className="h-3.5 w-3.5" /> },
+                { value: 'free', label: '自由', icon: <Move3D className="h-3.5 w-3.5" /> },
+              ]}
+              size="sm"
+              radius={999}
+              inset={3}
+              trackColor="rgba(255, 255, 255, 0.92)"
+              thumbColor="#0F172A"
+              textColor="#334155"
+              activeTextColor="#FFFFFF"
+              className="shadow-sm backdrop-blur-sm"
+            />
           </div>
         )}
 

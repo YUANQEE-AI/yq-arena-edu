@@ -125,6 +125,19 @@ button, input[type="range"] {
   fill-opacity: 0.98 !important;
 }
 
+.blocklyScrollbarBackground {
+  opacity: 0 !important;
+}
+
+.blocklyScrollbarHandle {
+  fill: rgba(148, 163, 184, 0.42) !important;
+}
+
+.blocklyScrollbarVertical:hover .blocklyScrollbarHandle,
+.blocklyScrollbarHorizontal:hover .blocklyScrollbarHandle {
+  fill: rgba(100, 116, 139, 0.72) !important;
+}
+
 .blocklySelected > .blocklyPath {
   stroke: #0E3386 !important;
   stroke-width: 3px !important;
@@ -1866,4 +1879,144 @@ input[type="range"].yq-slider::-moz-range-thumb {
 }
 .yq-showcase-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(234, 91, 24, 0.55);
+}
+
+/* ================= 弹性胶囊分段器（RubberSegment）与小助手微动效 ================= */
+.rubber-segment {
+  --rs-track: #eff3f8;
+  --rs-thumb: #0f172a;
+  --rs-ink: #334155;
+  --rs-ink-active: #ffffff;
+  --rs-radius: 999px;
+  --rs-inset: 3px;
+  --rs-thumb-radius: 999px;
+  --rs-h: 36px;
+  --rs-font: 13px;
+  --rs-pad: 14px;
+  --rs-min: 40px;
+  --rs-idle: 0.78;
+  --rs-hover: 1;
+  --rs-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
+  vertical-align: middle;
+  padding: var(--rs-inset);
+  border-radius: var(--rs-radius);
+  background: var(--rs-track);
+  box-shadow:
+    inset 0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 0 0 1px rgba(15, 23, 42, 0.07);
+  font-family: inherit;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.rubber-segment[data-equal] {
+  grid-auto-columns: minmax(0, 1fr);
+}
+.rubber-segment[aria-disabled="true"] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+.rubber-segment__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: calc(var(--rs-h) - var(--rs-inset) * 2);
+  min-width: var(--rs-min);
+  margin: 0;
+  padding: 0 min(var(--rs-pad), max(6px, 5vw - 7px));
+  letter-spacing: -0.015em;
+  border: 0;
+  border-radius: var(--rs-thumb-radius);
+  background: none;
+  color: var(--rs-ink);
+  opacity: var(--rs-idle);
+  font: inherit;
+  font-size: var(--rs-font);
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: opacity 0.16s ease, transform 0.16s var(--rs-ease-out);
+}
+.rubber-segment__item[aria-checked="true"] {
+  cursor: default;
+}
+.rubber-segment__item:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.rubber-segment[data-draggable] .rubber-segment__item[aria-checked="true"] {
+  cursor: grab;
+}
+.rubber-segment[data-held],
+.rubber-segment[data-held] .rubber-segment__item {
+  cursor: grabbing;
+}
+.rubber-segment__item[data-pressed] {
+  transform: scale(0.96);
+}
+.rubber-segment__item:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--rs-thumb) 50%, transparent);
+  outline-offset: 4px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .rubber-segment__item[aria-checked="false"]:not(:disabled):hover {
+    opacity: var(--rs-hover);
+  }
+}
+.rubber-segment__thumb {
+  position: absolute;
+  inset: var(--rs-inset);
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
+  background: var(--rs-thumb);
+  color: var(--rs-ink-active);
+  pointer-events: none;
+  transition: clip-path 0.32s cubic-bezier(0.22, 1.24, 0.36, 1);
+  will-change: clip-path;
+}
+.rubber-segment[data-dragging] .rubber-segment__thumb {
+  transition: none;
+}
+.rubber-segment[data-equal] .rubber-segment__thumb {
+  grid-auto-columns: minmax(0, 1fr);
+}
+.rubber-segment__copy {
+  color: inherit;
+  opacity: 1;
+  cursor: default;
+}
+
+@keyframes yq-mascot-float {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-2.5px) scale(1.01); }
+}
+@keyframes yq-mascot-reading {
+  0%, 100% { transform: translateY(0) scale(1.05); }
+  50% { transform: translateY(-4px) scale(1.06); }
+}
+.yq-mascot-float {
+  animation: yq-mascot-float 3.6s ease-in-out infinite;
+}
+.yq-mascot-reading {
+  animation: yq-mascot-reading 1.35s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rubber-segment__item,
+  .rubber-segment__thumb {
+    transition: none;
+  }
+  .yq-mascot-float,
+  .yq-mascot-reading {
+    animation: none;
+  }
 }

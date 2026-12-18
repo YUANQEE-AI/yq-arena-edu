@@ -30,10 +30,8 @@ import {
   Hand,
   Send,
   CheckCircle2,
-  AlertCircle,
   AlertTriangle,
   Clock,
-  StopCircle,
   Code2,
   Sliders,
   Film,
@@ -50,7 +48,6 @@ import {
   Bot,
   Rocket,
   Target,
-  PartyPopper,
   ChevronRight,
   ChevronLeft,
   Volume2,
@@ -66,9 +63,19 @@ import {
 import { AppTopBar, SpeakButton, StatusPill } from '../../components/AppChrome';
 import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
+import { RubberSegment } from '../../components/RubberSegment';
+import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
 import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
+import ipCheerImg from '../../assets/ip-cheer.png';
+import ipConfusedImg from '../../assets/ip-confused.png';
+import ipEncourageImg from '../../assets/ip-encourage.png';
+import ipGuideImg from '../../assets/ip-guide.png';
+import ipInspectImg from '../../assets/ip-inspect.png';
+import ipOopsImg from '../../assets/ip-oops.png';
+import ipPassImg from '../../assets/ip-pass.png';
+import ipWaitImg from '../../assets/ip-wait.png';
 import {
   Select,
   SelectContent,
@@ -1734,6 +1741,11 @@ export const StudentFlow: React.FC<{
             <div className="w-full max-w-[560px] rounded-[28px] border border-white bg-white px-10 py-14 text-center shadow-[0_26px_64px_-32px_rgba(15,23,42,0.26),0_2px_6px_-2px_rgba(15,23,42,0.05),0_0_0_1px_#E2E8F0]">
               {activeSes ? (
                 <>
+                  <img
+                    src={ipWaitImg}
+                    alt=""
+                    className="mx-auto mb-2 h-40 w-40 object-contain select-none"
+                  />
                   <div className="text-[20px] font-semibold text-[#475569]">
                     {activeSes.plan_title} · {activeSes.unit_title}
                   </div>
@@ -1750,6 +1762,11 @@ export const StudentFlow: React.FC<{
               ) : identify && !identify.registered ? (
                 identify.lab_seat_claim_mode ? (
                   <>
+                    <img
+                      src={ipGuideImg}
+                      alt=""
+                      className="mx-auto mb-2 h-24 w-24 object-contain select-none"
+                    />
                     <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386]">
                       机房认座模式
                     </div>
@@ -1771,6 +1788,11 @@ export const StudentFlow: React.FC<{
                   </>
                 ) : (
                   <>
+                    <img
+                      src={ipGuideImg}
+                      alt=""
+                      className="mx-auto mb-2 h-40 w-40 object-contain select-none"
+                    />
                     <div className="text-[28px] font-extrabold text-[#0F172A]">这台电脑还没绑定座位</div>
                     <p className="mt-3 text-[19px] text-[#475569]">请点下面按钮，用老师给的 4 位班级码选座进入</p>
                     <button
@@ -1791,6 +1813,11 @@ export const StudentFlow: React.FC<{
                 )
               ) : (
                 <>
+                  <img
+                    src={ipWaitImg}
+                    alt=""
+                    className="mx-auto mb-2 h-40 w-40 object-contain select-none"
+                  />
                   <div className="text-[44px] font-black text-[#0F172A]">{seatNumStr} 号座位</div>
                   <p className="mt-4 text-[20px] font-semibold text-[#475569]">
                     {startError || '等老师开课后，这里会自动出现开始按钮'}
@@ -2496,24 +2523,12 @@ export const StudentFlow: React.FC<{
                       </div>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => readOne('safety', `安全规则：${ctx.task.meta.safety}`)}
-                      className={`group flex items-start justify-between gap-3 rounded-2xl border-l-4 border-l-[#EA5B18] px-4 py-3 text-left transition cursor-pointer ${
-                        readingKey === 'safety'
-                          ? 'bg-[#FFF3EC] ring-2 ring-[#EA5B18]/30'
-                          : 'bg-[#FFF9F5] hover:bg-[#FFF3EC]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-start gap-2 text-[13.5px] leading-snug">
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EA5B18]" />
-                        <div className="min-w-0">
-                          <span className="mr-1.5 font-extrabold text-[#9A3412]">安全红线</span>
-                          <span className="font-semibold text-[#334155]">{ctx.task.meta.safety}</span>
-                        </div>
-                      </div>
-                      <Volume2 className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${readingKey === 'safety' ? 'animate-pulse text-[#EA5B18]' : 'text-[#F4C4AC] group-hover:text-[#EA5B18]'}`} />
-                    </button>
+                    <SafetyMascotBanner
+                      safetyText={ctx.task.meta.safety}
+                      isReading={readingKey === 'safety'}
+                      onSpeak={() => readOne('safety', `安全规则：${ctx.task.meta.safety}`)}
+                      className="mt-5"
+                    />
                   </div>
                 </div>
 
@@ -2821,10 +2836,12 @@ export const StudentFlow: React.FC<{
           <div className="w-full overflow-hidden rounded-[28px] border border-[#E2E8F0] bg-white shadow-[0_24px_60px_-28px_rgba(15,23,42,0.22)]">
             {/* 紧凑顶部横幅 */}
             <div className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-r from-[#0E3386] via-[#1746A2] to-[#EA5B18] px-6 py-4 text-white sm:px-8">
-              <div className="flex items-center gap-3">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/18 backdrop-blur-xs">
-                  <PartyPopper className="h-6 w-6 text-[#FDBA74]" />
-                </div>
+              <div className="flex items-center gap-3.5">
+                <img
+                  src={allCorrect ? ipCheerImg : ipPassImg}
+                  alt=""
+                  className="-my-2.5 h-16 w-16 shrink-0 object-contain select-none drop-shadow-sm"
+                />
                 <div>
                   <div className="flex items-center gap-2">
                     <h1 className="text-[22px] font-black tracking-tight sm:text-[25px]">
@@ -3192,9 +3209,16 @@ export const StudentFlow: React.FC<{
 
         <div className="flex flex-1 flex-col gap-4 overflow-hidden p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-[26px] font-black text-[#0F172A]">
-              看回放　训练好的结果和我的结果
-            </h1>
+            <div className="flex items-center gap-3">
+              <img
+                src={ipInspectImg}
+                alt=""
+                className="h-16 w-16 shrink-0 object-contain select-none"
+              />
+              <h1 className="text-[26px] font-black text-[#0F172A]">
+                看回放　训练好的结果和我的结果
+              </h1>
+            </div>
             <div className="flex items-center gap-3">
               {recentRuns.length > 0 && (
                 <Select
@@ -3854,22 +3878,24 @@ export const StudentFlow: React.FC<{
             </div>
 
             <div className="flex items-center gap-1.5">
-              <div className="flex items-center rounded-full border border-[#E2E8F0] bg-[#F8FAFC] p-0.5">
-                {([1, 2, 4] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setSpeedMult(m)}
-                    className={`yq-seg yq-btn-sm min-h-[44px] min-w-[44px] rounded-full text-[15px] font-extrabold transition cursor-pointer ${
-                      speedMult === m
-                        ? 'yq-seg-active bg-[#252C34] text-white shadow-xs'
-                        : 'text-[#334155] hover:bg-[#EFF3F8]'
-                    }`}
-                  >
-                    {m}×
-                  </button>
-                ))}
-              </div>
+              <RubberSegment
+                aria-label="仿真倍速"
+                value={String(speedMult)}
+                onChange={(v) => setSpeedMult(Number(v) as 1 | 2 | 4)}
+                items={[
+                  { value: '1', label: '1×' },
+                  { value: '2', label: '2×' },
+                  { value: '4', label: '4×' },
+                ]}
+                size="md"
+                radius={999}
+                inset={3}
+                equalSlots
+                trackColor="#F1F5F9"
+                thumbColor="#0F172A"
+                textColor="#334155"
+                activeTextColor="#FFFFFF"
+              />
               {recentRuns.length > 0 && (
                 <button
                   type="button"
@@ -3973,7 +3999,7 @@ export const StudentFlow: React.FC<{
             role="dialog"
             aria-modal="true"
             aria-label="本次运行结果"
-            className="yq-scale-in flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border-2 border-[#E2E8F0] bg-white shadow-2xl"
+            className="yq-scale-in flex max-h-[88vh] w-full max-w-[860px] flex-col overflow-hidden rounded-[24px] border border-[#E2E8F0] bg-white shadow-[0_28px_70px_-24px_rgba(15,23,42,0.3)]"
           >
             {(() => {
               const latest = simResult;
@@ -3992,28 +4018,14 @@ export const StudentFlow: React.FC<{
                 outcome === 'completed' && prevRun && prevRun.outcome === 'completed'
                   ? Math.round((prevRun.duration_s - dur) * 10) / 10
                   : null;
-              const IconComp =
+              const mascotSrc =
                 outcome === 'completed'
-                  ? CheckCircle2
-                  : outcome === 'collision'
-                    ? AlertTriangle
-                    : outcome === 'timeout'
-                      ? Clock
-                      : outcome === 'aborted'
-                        ? StopCircle
-                        : AlertCircle;
-              const iconBg =
-                outcome === 'completed'
-                  ? 'bg-[#236B46] text-white'
+                  ? isNewBest
+                    ? ipCheerImg
+                    : ipPassImg
                   : outcome === 'collision' || outcome === 'timeout'
-                    ? 'bg-[#EA5B18] text-white'
-                    : 'bg-[#0E3386] text-white';
-              const heroGradient =
-                outcome === 'completed'
-                  ? 'from-[#1E7A4E] via-[#23885B] to-[#2E9E68]'
-                  : outcome === 'collision' || outcome === 'timeout'
-                    ? 'from-[#D44D0F] via-[#EA5B18] to-[#F5752F]'
-                    : 'from-[#0E3386] via-[#1E4BA8] to-[#2E63C8]';
+                    ? ipOopsImg
+                    : ipConfusedImg;
               const heroSoft =
                 outcome === 'completed'
                   ? 'bg-[#E9F5EE] text-[#1D5C3B] border-[#B6DFC7]'
@@ -4039,48 +4051,56 @@ export const StudentFlow: React.FC<{
 
               return (
                 <>
-                  {/* 固定顶部结果横幅 */}
-                  <div className={`relative shrink-0 overflow-hidden bg-gradient-to-br ${heroGradient} px-6 py-4 text-white`}>
-                    <div className="pointer-events-none absolute -right-6 -top-8 h-24 w-24 rounded-full bg-white/10" />
-                    <div className="relative flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/20 ring-2 ring-white/40">
-                          <Bot className="h-6 w-6" strokeWidth={2.1} />
-                          <span className={`absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full ring-2 ring-white ${iconBg}`}>
-                            <IconComp className="h-3 w-3" />
-                          </span>
-                        </span>
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <h2 className="text-[21px] font-black leading-tight">{headline}</h2>
-                            {isNewBest && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2 py-0.5 text-[11px] font-extrabold ring-1 ring-white/40">
-                                <Trophy className="h-3 w-3" />
-                                最好成绩
-                              </span>
-                            )}
-                            {fasterDelta !== null && fasterDelta > 0.2 && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2 py-0.5 text-[11px] font-extrabold ring-1 ring-white/40">
-                                比上次快 {fasterDelta} 秒
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold text-white/90">
-                            <span className="inline-flex items-baseline gap-1">
-                              用时 <strong className="text-lg font-black tabular-nums text-white">{dur}</strong> 秒
+                  {/* 固定顶部结果横幅（YuanQee IP 形象 + 清晰编辑排版） */}
+                  <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#EEF2F6] bg-white px-6 py-4 text-[#0F172A]">
+                    <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                      <img
+                        src={mascotSrc}
+                        alt=""
+                        className="-my-2.5 h-[96px] w-[96px] shrink-0 object-contain select-none drop-shadow-xs"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-[21px] font-black leading-tight text-[#0F172A]">{headline}</h2>
+                          {isNewBest && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#F0FDF4] px-2.5 py-0.5 text-[11px] font-bold text-[#15803D]">
+                              <Trophy className="h-3 w-3" />
+                              最好成绩
                             </span>
-                            <span>{outcome === 'collision' ? '发生碰撞' : '没有碰撞'}</span>
-                            {bestRun?.outcome === 'completed' && <span>最好 {bestRun.duration_s} 秒</span>}
-                            {showScore && <span className="rounded bg-white/20 px-2 py-0.5 font-extrabold">参考 {score} 分</span>}
-                          </div>
+                          )}
+                          {fasterDelta !== null && fasterDelta > 0.2 && (
+                            <span className="shrink-0 rounded-full bg-[#F1F5F9] px-2.5 py-0.5 text-[11px] font-bold text-[#0E3386]">
+                              快了 {fasterDelta}s
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-xs font-medium text-[#64748B]">
+                          {outcome === 'collision'
+                            ? '发生碰撞 · 调整安全距离或速度再试试'
+                            : outcome === 'timeout'
+                              ? '运行超时 · 检查路线或提升合理速度'
+                              : outcome === 'completed'
+                                ? '安全完成 · 无碰撞'
+                                : '暂未完成全部目标 · 检查积木顺序'}
+                          {bestRun?.outcome === 'completed' ? ` · 历史最快 ${bestRun.duration_s} 秒` : ''}
+                          {showScore ? ` · 参考得分 ${score} 分` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-4">
+                      <div className="text-right">
+                        <div className="text-[11px] font-bold text-[#94A3B8]">本次用时</div>
+                        <div className="flex items-baseline justify-end gap-1">
+                          <span className="text-[28px] font-black leading-none text-[#0F172A] tabular-nums">{dur}</span>
+                          <span className="text-xs font-bold text-[#64748B]">秒</span>
                         </div>
                       </div>
-                      <div className="relative flex shrink-0 items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 border-l border-[#EEF2F6] pl-4">
                         <SpeakButton text={`${headline}，用时${dur}秒`} label="读" size="sm" />
                         <button
                           type="button"
                           onClick={() => setShowResultModal(false)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/15 text-white transition hover:bg-white/25 cursor-pointer"
+                          className="flex h-8 w-8 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#64748B] transition hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
                           aria-label="关闭"
                         >
                           <X className="h-4 w-4" />
@@ -4521,6 +4541,11 @@ export const StudentFlow: React.FC<{
       {showClearConfirm && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+            <img
+              src={ipConfusedImg}
+              alt=""
+              className="mx-auto mb-2 h-36 w-36 object-contain select-none"
+            />
             <h3 className="text-[24px] font-black text-[#0F172A]">要清空积木吗？</h3>
             <p className="mt-2 text-[18px] text-[#475569]">清空后会只留下「开始任务」</p>
             <div className="yq-btn-group mt-6 flex gap-3">
@@ -4550,6 +4575,11 @@ export const StudentFlow: React.FC<{
       {showSubmitConfirm && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+            <img
+              src={ipEncourageImg}
+              alt=""
+              className="mx-auto mb-2 h-36 w-36 object-contain select-none"
+            />
             <h3 className="text-[24px] font-black text-[#0F172A]">准备好交作品了吗？</h3>
             <p className="mt-2 text-[18px] text-[#475569]">提交后本节课不能再改，需要修改可以请老师退回。</p>
             <div className="yq-btn-group mt-6 flex gap-3">

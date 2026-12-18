@@ -81,6 +81,7 @@ import {
 import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
+import { RubberSegment } from '../../components/RubberSegment';
 import { SceneIllustration } from '../../components/SceneIllustration';
 import {
   Select,
@@ -1092,26 +1093,23 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     <Plus className="h-4 w-4" />
                     新建班级
                   </button>
-                  <div className="flex rounded-full bg-[#EFF3F8] p-1">
-                    <button
-                      type="button"
-                      onClick={() => setClassSubTab('roster')}
-                      className={`yq-seg rounded-full px-4 py-1 text-sm font-bold cursor-pointer ${
-                        classSubTab === 'roster' ? 'yq-seg-active bg-[#252C34] text-white' : 'text-[#475569]'
-                      }`}
-                    >
-                      花名册
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setClassSubTab('seating')}
-                      className={`yq-seg rounded-full px-4 py-1 text-sm font-bold cursor-pointer ${
-                        classSubTab === 'seating' ? 'yq-seg-active bg-[#252C34] text-white' : 'text-[#475569]'
-                      }`}
-                    >
-                      座次表
-                    </button>
-                  </div>
+                  <RubberSegment
+                    aria-label="班级视图切换"
+                    value={classSubTab}
+                    onChange={(v) => setClassSubTab(v as 'roster' | 'seating')}
+                    items={[
+                      { value: 'roster', label: '花名册' },
+                      { value: 'seating', label: '座次表' },
+                    ]}
+                    size="sm"
+                    radius={999}
+                    inset={3}
+                    equalSlots
+                    trackColor="#EFF3F8"
+                    thumbColor="#0F172A"
+                    textColor="#475569"
+                    activeTextColor="#FFFFFF"
+                  />
                 </div>
 
                 <div className="yq-btn-group flex flex-wrap items-center gap-2">
@@ -2503,39 +2501,42 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             <span className="h-4 w-1 rounded-full bg-[#0E3386]" />
                             <span className="text-sm font-bold text-[#0F172A]">难度档</span>
                           </div>
-                          <div className="flex flex-wrap gap-2">
-                            {([1, 2, 3, 4] as const).map((lv) => (
-                              <button
-                                key={lv}
-                                type="button"
-                                onClick={() => {
-                                  const mp = maxOpenParamsForLevel(lv);
-                                  const wl = meta?.whitelist ?? [];
-                                  const filteredBlocks = pu.allowed_blocks.filter((bt) => {
-                                    const def = BLOCK_CATALOG[bt as keyof typeof BLOCK_CATALOG];
-                                    if (!def) return true;
-                                    return def.minLevel <= lv || wl.includes(bt);
-                                  });
-                                  updatePu({
-                                    level: lv,
-                                    allowed_blocks: filteredBlocks,
-                                    open_params: pu.open_params.slice(0, mp),
-                                    enable_python_view: lv >= 3 ? true : lv >= 2 ? pu.enable_python_view : false,
-                                    weight_ranges:
-                                      lv === 4
-                                        ? { 完成: { min: 0.3, max: 0.8, default: 0.6 }, 用时: { min: 0.1, max: 0.5, default: 0.2 }, 无碰撞: { min: 0.1, max: 0.5, default: 0.2 } }
-                                        : undefined,
-                                  });
-                                }}
-                                className={`yq-seg rounded-full border px-4 py-1.5 text-sm font-bold transition cursor-pointer ${
-                                  pu.level === lv
-                                    ? 'yq-seg-active border-[#252C34] bg-[#252C34] text-white'
-                                    : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#334155] hover:bg-[#EFF3F8]'
-                                }`}
-                              >
-                                {LEVEL_LABELS[lv].title}（{LEVEL_LABELS[lv].grades}）
-                              </button>
-                            ))}
+                          <div className="max-w-full overflow-x-auto pb-0.5">
+                            <RubberSegment
+                              aria-label="课程难度档"
+                              value={String(pu.level)}
+                              onChange={(v) => {
+                                const lv = Number(v) as DifficultyLevel;
+                                const mp = maxOpenParamsForLevel(lv);
+                                const wl = meta?.whitelist ?? [];
+                                const filteredBlocks = pu.allowed_blocks.filter((bt) => {
+                                  const def = BLOCK_CATALOG[bt as keyof typeof BLOCK_CATALOG];
+                                  if (!def) return true;
+                                  return def.minLevel <= lv || wl.includes(bt);
+                                });
+                                updatePu({
+                                  level: lv,
+                                  allowed_blocks: filteredBlocks,
+                                  open_params: pu.open_params.slice(0, mp),
+                                  enable_python_view: lv >= 3 ? true : lv >= 2 ? pu.enable_python_view : false,
+                                  weight_ranges:
+                                    lv === 4
+                                      ? { 完成: { min: 0.3, max: 0.8, default: 0.6 }, 用时: { min: 0.1, max: 0.5, default: 0.2 }, 无碰撞: { min: 0.1, max: 0.5, default: 0.2 } }
+                                      : undefined,
+                                });
+                              }}
+                              items={([1, 2, 3, 4] as const).map((lv) => ({
+                                value: String(lv),
+                                label: `${LEVEL_LABELS[lv].title}（${LEVEL_LABELS[lv].grades}）`,
+                              }))}
+                              size="md"
+                              radius={999}
+                              inset={3}
+                              trackColor="#EFF3F8"
+                              thumbColor="#0E3386"
+                              textColor="#334155"
+                              activeTextColor="#FFFFFF"
+                            />
                           </div>
                           <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-[#F5F8FF] px-2.5 py-1.5 text-xs font-medium text-[#0E3386]">
                             <Info className="h-3.5 w-3.5 shrink-0" />
@@ -3199,37 +3200,36 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           </span>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {filterTabs.map(({ id, label, count }) => {
-                          const highlightHelp = (id === 'help' || id === 'away') && count > 0 && seatFilter !== id;
-                          return (
-                            <button
-                              key={id}
-                              type="button"
-                              onClick={() => setSeatFilter(id)}
-                              className={`yq-seg yq-btn-sm tabular-nums cursor-pointer ${
-                                seatFilter === id
-                                  ? 'yq-seg-active'
-                                  : highlightHelp
-                                    ? 'border-[#F4C4AC] bg-[#FFF3EC] text-[#9A3412] hover:bg-[#FEE8DC]'
-                                    : ''
-                              }`}
-                            >
-                              <span>{label}</span>
-                              <span
-                                className={`text-[11px] font-bold ${
-                                  seatFilter === id
-                                    ? 'text-white/80'
-                                    : highlightHelp
-                                      ? 'text-[#EA5B18]'
-                                      : 'text-[#64748B]'
-                                }`}
-                              >
-                                {count}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <RubberSegment
+                          aria-label="座位状态筛选"
+                          value={seatFilter}
+                          onChange={(v) => setSeatFilter(v as typeof seatFilter)}
+                          items={filterTabs.map(({ id, label, count }) => ({
+                            value: id,
+                            label: (
+                              <span className="inline-flex items-center gap-1 tabular-nums">
+                                <span>{label}</span>
+                                <span
+                                  className={`text-[11px] ${
+                                    (id === 'help' || id === 'away') && count > 0 && seatFilter !== id
+                                      ? 'font-extrabold text-[#EA5B18]'
+                                      : 'opacity-75'
+                                  }`}
+                                >
+                                  {count}
+                                </span>
                               </span>
-                            </button>
-                          );
-                        })}
+                            ),
+                          }))}
+                          size="sm"
+                          radius={999}
+                          inset={3}
+                          trackColor="#EFF3F8"
+                          thumbColor="#0E3386"
+                          textColor="#475569"
+                          activeTextColor="#FFFFFF"
+                        />
                         <button
                           type="button"
                           onClick={() => setCompact45View((v) => !v)}
@@ -3956,32 +3956,36 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                                 title="调整该项量规权重"
                               />
                             </div>
-                            <div className="flex gap-2">
-                              {(['excellent', 'good', 'keep_going'] as const).map((g) => (
-                                <button
-                                  key={g}
-                                  type="button"
-                                  disabled={portfolio.archived}
-                                  onClick={() =>
-                                    setRubricScores((prev) => {
-                                      const base = prev.length ? prev : [
+                            <RubberSegment
+                              aria-label={row.item}
+                              disabled={portfolio.archived}
+                              value={row.grade}
+                              onChange={(v) => {
+                                const g = v as RubricGrade;
+                                setRubricScores((prev) => {
+                                  const base = prev.length
+                                    ? prev
+                                    : [
                                         { item: '能说清机器人要去哪里', weight: 0.4, grade: 'good' as RubricGrade },
                                         { item: '一次只改一个参数再试', weight: 0.3, grade: 'good' as RubricGrade },
                                         { item: '碰撞后能找到原因', weight: 0.3, grade: 'good' as RubricGrade },
                                       ];
-                                      return base.map((it, i) => (i === idx ? { ...it, grade: g } : it));
-                                    })
-                                  }
-                                  className={`yq-seg yq-btn-sm rounded-full border px-4 py-1 text-sm font-bold cursor-pointer ${
-                                    row.grade === g
-                                      ? 'yq-seg-active border-[#252C34] bg-[#252C34] text-white'
-                                      : 'border-[#E2E8F0] bg-white text-[#334155] hover:bg-[#EFF3F8]'
-                                  }`}
-                                >
-                                  {tGrade(g)}
-                                </button>
-                              ))}
-                            </div>
+                                  return base.map((it, i) => (i === idx ? { ...it, grade: g } : it));
+                                });
+                              }}
+                              items={(['excellent', 'good', 'keep_going'] as const).map((g) => ({
+                                value: g,
+                                label: tGrade(g),
+                              }))}
+                              size="sm"
+                              radius={999}
+                              inset={3}
+                              equalSlots
+                              trackColor="#EFF3F8"
+                              thumbColor="#0E3386"
+                              textColor="#334155"
+                              activeTextColor="#FFFFFF"
+                            />
                           </div>
                         ))}
                       </div>
