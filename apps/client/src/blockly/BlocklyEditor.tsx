@@ -35,6 +35,7 @@ export interface BlocklyEditorHandle {
   loadProgram: (program: Program) => void;
   appendBlock: (type: BlockType) => void;
   highlightBlock: (blockId: string | null) => void;
+  selectBlock: (blockId: string | null) => void;
   getProgram: () => Program;
 }
 
@@ -663,6 +664,23 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
         if (!ws) return;
         for (const b of ws.getAllBlocks(false)) {
           b.getSvgRoot()?.classList.toggle('yq-running-block', Boolean(bid && b.id === bid));
+        }
+      },
+      selectBlock(bid) {
+        const ws = wsRef.current;
+        if (!ws) return;
+        if (!bid) {
+          Blockly.common.setSelected(null);
+          return;
+        }
+        const blk = ws.getBlockById(bid);
+        if (blk) {
+          blk.select();
+          try {
+            ws.centerOnBlock(bid);
+          } catch {
+            // ignore
+          }
         }
       },
       getProgram() {

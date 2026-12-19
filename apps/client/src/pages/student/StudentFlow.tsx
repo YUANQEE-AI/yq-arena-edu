@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   APP_VERSION,
+  BLOCK_CATALOG,
   DEFAULT_STUDENT_SEATS,
   formatErrorMessage,
   MAX_STUDENT_SEATS,
   programToPythonLines,
   tOutcome,
+  type BlockType,
   type DifficultyLevel,
   type ErrorCode,
   type LicenseType,
@@ -59,7 +61,39 @@ import {
   Lightbulb,
   Award,
   Compass,
+  StepForward,
+  Copy,
+  Check,
+  Download,
 } from 'lucide-react';
+import {
+  downloadStudentReportPng,
+  openPrintableStudentReport,
+  type StudentReportData,
+} from '../../utils/student-report';
+
+function renderPythonSyntax(line: string): React.ReactNode {
+  if (!line) return ' ';
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith('#')) return <span className="text-slate-400">{line}</span>;
+  const parts = line.split(/("[^"]*"|\b(?:for|in|if|else|pass|and|or|not|is|None|True|False)\b|\b(?:robot|arm)\.[A-Za-z_][A-Za-z0-9_]*|\b\d+(?:\.\d+)?\b)/g);
+  return parts.map((tok, i) => {
+    if (!tok) return null;
+    if (tok.startsWith('"') && tok.endsWith('"')) {
+      return <span key={i} className="text-amber-300">{tok}</span>;
+    }
+    if (/^(?:for|in|if|else|pass|and|or|not|is|None|True|False)$/.test(tok)) {
+      return <span key={i} className="font-bold text-purple-300">{tok}</span>;
+    }
+    if (/^(?:robot|arm)\./.test(tok)) {
+      return <span key={i} className="text-sky-300">{tok}</span>;
+    }
+    if (/^\d+(?:\.\d+)?$/.test(tok)) {
+      return <span key={i} className="text-orange-300 tabular-nums">{tok}</span>;
+    }
+    return <span key={i} className="text-emerald-100">{tok}</span>;
+  });
+}
 import { AppTopBar, SpeakButton, StatusPill } from '../../components/AppChrome';
 import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
@@ -417,6 +451,10 @@ export const StudentFlow: React.FC<{
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPausedRun, setIsPausedRun] = useState(false);
   const [playTime, setPlayTime] = useState(0);
+  const [stepStatusText, setStepStatusText] = useState<string | null>(null);
+  const [copiedPy, setCopiedPy] = useState(false);
+  const stepStopTimeRef = useRef<number | null>(null);
+  const pyScrollRef = useRef<HTMLDivElement | null>(null);
   const [capturedPhotos, setCapturedPhotos] = useState<Array<{ label: string; t: number; url: string | null }>>([]);
   const [showResultModal, setShowResultModal] = useState(false);
   const [recentRuns, setRecentRuns] = useState<RunRecord[]>([]);
@@ -1361,6 +1399,8 @@ export const StudentFlow: React.FC<{
     if (!ctx) return;
     if (classPaused) return;
     if (isPlaying && isPausedRun) {
+      stepStopTimeRef.current = null;
+      setStepStatusText(null);
       setIsPausedRun(false);
       return;
     }
@@ -1382,6 +1422,8 @@ export const StudentFlow: React.FC<{
 
     setSimResult(result);
     setPlayTime(0);
+    stepStopTimeRef.current = null;
+    setStepStatusText(null);
     setIsPlaying(true);
     setIsPausedRun(false);
     setShowResultModal(false);
@@ -1477,7 +1519,17 @@ export const StudentFlow: React.FC<{
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       curT += dt * speedMult * 2.2; // 流畅教学播放节奏（真实判定时长仍以 simResult.durationS 精确展示）
+      const stepStop = stepStopTimeRef.current;
+      if (stepStop !== null && curT >= stepStop && stepStop < totalT - 0.02) {
+        playTimeRef.current = stepStop;
+        stepStopTimeRef.current = null;
+        setPlayTime(stepStop);
+        setIsPausedRun(true);
+        return;
+      }
       if (curT >= totalT) {
+        stepStopTimeRef.current = null;
+        setStepStatusText(null);
         playTimeRef.current = totalT;
         setPlayTime(totalT);
         setIsPlaying(false);
@@ -1590,6 +1642,94 @@ export const StudentFlow: React.FC<{
 
   const pythonLines = useMemo(() => programToPythonLines(program, params), [program, params]);
   const highlightedBlockId = activeBlockId ?? selectedBlockId;
+
+  useEffect(() => {
+    if (!showPython || !highlightedBlockId || !pyScrollRef.current) return;
+    const el = pyScrollRef.current.querySelector(`[data-block-id="${highlightedBlockId}"]`) as HTMLElement | null;
+    if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [showPython, highlightedBlockId]);
+
+  const computeStepSegments = (res: SimExecutionResult) => {
+    const segs: Array<{ blockId: string; startT: number; endT: number; label: string }> = [];
+    for (const f of res.frames) {
+      if (!f.blockId) continue;
+      const last = segs[segs.length - 1];
+      if (last && last.blockId === f.blockId) {
+        last.endT = f.t;
+      } else {
+        const bType = findBlockTypeById(program.blocks, f.blockId);
+        const label = bType ? (BLOCK_CATALOG[bType as BlockType]?.label ?? bType) : '执行步骤';
+        segs.push({ blockId: f.blockId, startT: f.t, endT: f.t, label });
+      }
+    }
+    return segs;
+  };
+
+  const handleStep = () => {
+    if (!ctx || classPaused) return;
+    let res = simResult;
+    let curT = playTimeRef.current;
+    if (!res || curT >= Math.max(0.4, res.durationS) - 0.02) {
+      const currentProg = editorRef.current?.getProgram() ?? program;
+      setProgram(currentProg);
+      const backend = new LightweightKinematicBackend();
+      backend.loadScene(ctx.scene, ctx.task.scene.anchors);
+      res = backend.executeProgram(ctx.task, currentProg, params, {
+        allowedBlocks: ctx.task.blocks.whitelist,
+        customWeights: ctx.level === 4 ? weights : undefined,
+        seed: ctx.task.seed,
+      });
+      setSimResult(res);
+      curT = 0;
+      playTimeRef.current = 0;
+      setPlayTime(0);
+    }
+    const segs = computeStepSegments(res);
+    const nextIdx = segs.findIndex((s) => s.endT > curT + 0.02);
+    if (nextIdx >= 0) {
+      const seg = segs[nextIdx];
+      stepStopTimeRef.current = seg.endT;
+      setStepStatusText(`单步 ${nextIdx + 1}/${segs.length} · ${seg.label}`);
+      setSelectedBlockId(seg.blockId);
+      setIsPlaying(true);
+      setIsPausedRun(false);
+    } else {
+      stepStopTimeRef.current = null;
+      setStepStatusText(null);
+      setIsPlaying(true);
+      setIsPausedRun(false);
+    }
+  };
+
+  const buildStudentReportData = (overrideOutcome?: SimExecutionResult | null): StudentReportData | null => {
+    if (!ctx) return null;
+    const targetRun = bestRun ?? recentRuns[recentRuns.length - 1] ?? null;
+    const sim = overrideOutcome ?? simResult;
+    const rawOut = sim?.outcome ?? targetRun?.outcome ?? 'draft';
+    const out: StudentReportData['outcome'] =
+      rawOut === 'completed' || rawOut === 'collision' || rawOut === 'timeout' || rawOut === 'incomplete'
+        ? rawOut
+        : 'draft';
+    const pyText = pythonLines.map((x) => x.line).join('\n');
+    return {
+      className: ctx.class_name,
+      seatNo: ctx.seat_no,
+      studentNames: ctx.display_names,
+      unitId: ctx.task.unit_id,
+      unitTitle: ctx.task.title,
+      sceneName: ctx.scene.name,
+      robotName: ctx.task.robot.model_id,
+      outcome: out,
+      durationS: sim?.durationS ?? targetRun?.duration_s ?? 0,
+      autoScore: sim?.autoScore ?? targetRun?.auto_score ?? 80,
+      attempts: Math.max(1, recentRuns.length),
+      blockCount: totalBlockCount,
+      photosCount: sim?.photosCount ?? targetRun?.photos_count ?? 0,
+      safetyDistanceM: params.safety_distance ?? ctx.task.constraints.safety_distance_m,
+      snapshotDataUrl: viewportRef.current?.captureSnapshot() ?? null,
+      pythonCode: pyText,
+    };
+  };
 
   const activeBrainEventType = useMemo(() => {
     if (!simResult || !isPlaying) return null;
@@ -3565,20 +3705,19 @@ export const StudentFlow: React.FC<{
         </div>
 
         <div className="yq-btn-group flex flex-wrap items-center gap-2">
-          {ctx.enable_python_view && (
-            <button
-              type="button"
-              onClick={() => setShowPython((v) => !v)}
-              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border-2 px-3.5 text-sm font-bold transition cursor-pointer ${
-                showPython
-                  ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-                  : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
-              }`}
-            >
-              <Code2 className="h-4 w-4" />
-              Python
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowPython((v) => !v)}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-xl border-2 px-3.5 text-sm font-bold transition cursor-pointer ${
+              showPython
+                ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
+                : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
+            }`}
+            title="打开积木 ↔ Python 代码双视图"
+          >
+            <Code2 className="h-4 w-4" />
+            Python
+          </button>
           {ctx.level === 4 && (
             <button
               type="button"
@@ -3872,36 +4011,58 @@ export const StudentFlow: React.FC<{
               </React.Suspense>
             </div>
 
-            {/* W06 Python 代码对照视图（ST-15 P0：积木拖拽/选中/运行 1 秒实时同步高亮） */}
+            {/* W06 Python 代码对照视图（ST-15 P0：语法着色 + 双向点击高亮 + 一键复制） */}
             {showPython && (
               <div className="flex flex-col overflow-hidden rounded-2xl border border-[#16202A] bg-[#16202A] text-slate-100 shadow-sm">
-                <div className="flex items-center justify-between border-b border-white/10 px-4 py-2">
+                <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-2">
                   <span className="flex items-center gap-2 text-sm font-bold">
                     <Code2 className="h-4 w-4 text-emerald-400" />
-                    Python 代码（只读）
+                    Python 双视图（点击代码行定位积木）
                   </span>
-                  <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/30">
-                    {activeBlockId ? '运行中' : selectedBlockId ? '已定位' : '点击积木定位'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const txt = pythonLines.map((x) => x.line).join('\n');
+                        void navigator.clipboard?.writeText(txt).then(() => {
+                          setCopiedPy(true);
+                          window.setTimeout(() => setCopiedPy(false), 1500);
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2 py-0.5 text-[11px] font-bold text-slate-200 transition hover:bg-white/15 cursor-pointer"
+                    >
+                      {copiedPy ? <Check className="h-3 w-3 text-emerald-300" /> : <Copy className="h-3 w-3" />}
+                      {copiedPy ? '已复制' : '复制代码'}
+                    </button>
+                    <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/30">
+                      {stepStatusText ?? (activeBlockId ? '运行中' : selectedBlockId ? '已定位' : '同步中')}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex-1 overflow-auto p-3 font-mono text-[14px] leading-relaxed select-text">
+                <div ref={pyScrollRef} className="flex-1 overflow-auto p-3 font-mono text-[13.5px] leading-relaxed select-text">
                   {pythonLines.map((item, idx) => {
                     const isHi = Boolean(highlightedBlockId && item.blockId === highlightedBlockId);
                     return (
                       <div
                         key={idx}
+                        data-block-id={item.blockId ?? undefined}
+                        onClick={() => {
+                          if (!item.blockId) return;
+                          setSelectedBlockId(item.blockId);
+                          editorRef.current?.selectBlock(item.blockId);
+                        }}
                         className={`flex rounded-md px-2 py-0.5 transition-colors duration-150 ${
+                          item.blockId ? 'cursor-pointer hover:bg-white/[0.06]' : ''
+                        } ${
                           isHi
                             ? 'bg-[#EA5B18]/30 text-amber-100 ring-1 ring-[#EA5B18]/60'
-                            : item.line.startsWith('#')
-                              ? 'text-slate-400'
-                              : 'text-emerald-200'
+                            : ''
                         }`}
                       >
                         <span className="mr-3 w-6 shrink-0 select-none text-right text-xs text-slate-500 tabular-nums">
                           {idx + 1}
                         </span>
-                        <span className="whitespace-pre">{item.line || ' '}</span>
+                        <span className="whitespace-pre">{renderPythonSyntax(item.line)}</span>
                       </div>
                     );
                   })}
@@ -3910,32 +4071,47 @@ export const StudentFlow: React.FC<{
             )}
           </div>
 
-          {/* 紧凑单行运行控制栏（释放更多 3D 视窗纵向空间） */}
-          <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto yq-panel px-2.5 py-2">
+          {/* 紧凑单行运行控制栏（零水平溢出，全部按钮直接可见） */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 yq-panel px-2.5 py-2">
             <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void handleRun()}
                 disabled={isPlaying && !isPausedRun}
                 title="快捷键：Ctrl+Enter / 空格"
-                className="yq-btn-primary inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#EA5B18] px-4 text-sm font-extrabold text-white shadow-xs transition hover:bg-[#D44D0F] active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                className="yq-btn-primary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl bg-[#EA5B18] px-3 text-[13px] font-extrabold text-white shadow-xs transition hover:bg-[#D44D0F] active:scale-[0.98] disabled:opacity-50 cursor-pointer"
               >
-                <Play className="h-4 w-4 fill-current" />
-                {isPlaying ? (isPausedRun ? '继续' : '运行中…') : recentRuns.length > 0 ? '再次运行' : '运行'}
+                <Play className="h-3.5 w-3.5 fill-current" />
+                {isPlaying ? (isPausedRun ? '继续' : '运行中') : recentRuns.length > 0 ? '再运行' : '运行'}
+              </button>
+              <button
+                type="button"
+                disabled={isPlaying && !isPausedRun}
+                onClick={handleStep}
+                title="逐块单步调试，观察当前积木与 3D 传感器响应"
+                className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#0E3386]/35 bg-[#EAEFFA] px-2.5 text-[13px] font-bold text-[#0E3386] hover:bg-[#dce7fa] disabled:opacity-40 cursor-pointer"
+              >
+                <StepForward className="h-3.5 w-3.5" />
+                单步
               </button>
               <button
                 type="button"
                 disabled={!isPlaying || isPausedRun}
-                onClick={() => setIsPausedRun(true)}
-                className="yq-btn-secondary inline-flex h-10 items-center gap-1 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
+                onClick={() => {
+                  stepStopTimeRef.current = null;
+                  setIsPausedRun(true);
+                }}
+                className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-2.5 text-[13px] font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
               >
-                <Pause className="h-4 w-4" />
+                <Pause className="h-3.5 w-3.5" />
                 暂停
               </button>
               <button
                 type="button"
                 onClick={() => {
                   const wasRunning = isPlaying;
+                  stepStopTimeRef.current = null;
+                  setStepStatusText(null);
                   setIsPlaying(false);
                   setIsPausedRun(false);
                   setPlayTime(0);
@@ -3944,9 +4120,9 @@ export const StudentFlow: React.FC<{
                   wsRef.current?.send({ type: 'running_state', running: false });
                   if (wasRunning) showToast(formatErrorMessage('E207', 'student'), 'info');
                 }}
-                className="yq-btn-secondary inline-flex h-10 items-center gap-1 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
+                className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-2.5 text-[13px] font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
               >
-                <RotateCcw className="h-4 w-4" />
+                <RotateCcw className="h-3.5 w-3.5" />
                 重置
               </button>
             </div>
@@ -3971,13 +4147,27 @@ export const StudentFlow: React.FC<{
                 activeTextColor="#FFFFFF"
               />
               {recentRuns.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowResultModal(true)}
-                  className="yq-btn-secondary h-9 whitespace-nowrap rounded-xl border border-[#0E3386]/30 bg-[#EAEFFA] px-2.5 text-xs font-extrabold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
-                >
-                  对比({recentRuns.length})
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const d = buildStudentReportData();
+                      if (d) void downloadStudentReportPng(d);
+                    }}
+                    className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#159957]/40 bg-[#EDF9F2] px-2.5 text-xs font-extrabold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"
+                    title="一键下载高清成果海报（PNG）"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    报告
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowResultModal(true)}
+                    className="yq-btn-secondary h-9 whitespace-nowrap rounded-xl border border-[#0E3386]/30 bg-[#EAEFFA] px-2.5 text-xs font-extrabold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
+                  >
+                    对比({recentRuns.length})
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -4403,8 +4593,30 @@ export const StudentFlow: React.FC<{
                     <div className="flex flex-wrap items-center gap-2.5 ml-auto">
                       <button
                         type="button"
+                        onClick={() => {
+                          const d = buildStudentReportData(latest);
+                          if (d) void downloadStudentReportPng(d);
+                        }}
+                        className="inline-flex h-11 items-center gap-1.5 rounded-xl border-2 border-[#159957] bg-[#EDF9F2] px-4 text-sm font-bold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"
+                      >
+                        <Download className="h-4 w-4" />
+                        下载成果海报
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = buildStudentReportData(latest);
+                          if (d) openPrintableStudentReport(d);
+                        }}
+                        className="inline-flex h-11 items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-white px-4 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
+                      >
+                        <Printer className="h-4 w-4" />
+                        打印报告
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setShowResultModal(false)}
-                        className="yq-btn-secondary h-11 min-w-[116px] rounded-xl px-5 text-sm font-bold cursor-pointer"
+                        className="yq-btn-secondary h-11 min-w-[100px] rounded-xl px-4 text-sm font-bold cursor-pointer"
                       >
                         再试一次
                       </button>

@@ -91,6 +91,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { StudentPreviewInput } from '../student/StudentFlow';
+import { downloadStudentReportPng } from '../../utils/student-report';
 
 const SimViewport3D = React.lazy(() =>
   import('../../sim3d/SimViewport3D').then((m) => ({ default: m.SimViewport3D })),
@@ -4070,6 +4071,38 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           className="yq-btn-primary rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#EA5B18] disabled:opacity-40 cursor-pointer"
                         >
                           保存评价
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const lastRun = portfolio.timeline.find((it) => it.kind === 'run');
+                            const curClass = classes.find((c) => c.class_id === portfolio.class_id);
+                            const rubricMap: Record<string, number> = {};
+                            const gradeScore = (g: RubricGrade) => (g === 'excellent' ? 96 : g === 'good' ? 84 : 70);
+                            for (const rs of rubricScores) rubricMap[rs.item] = gradeScore(rs.grade);
+                            void downloadStudentReportPng({
+                              schoolName: portfolio.school_name || 'YQ Arena OS 具身智能教育实训平台',
+                              className: curClass?.name ?? portfolio.class_name ?? '',
+                              seatNo: lastRun?.seat_no ?? 1,
+                              studentNames: [portfolio.name],
+                              unitId: evalUnitId || lastRun?.unit_id || 'BASE-XQ-03',
+                              unitTitle: lastRun?.unit_title ?? (evalUnitId || '实训任务'),
+                              sceneName: '实训仿真场景',
+                              robotName: '具身智能机器人',
+                              outcome: lastRun?.outcome === 'completed' ? 'completed' : lastRun?.outcome === 'collision' ? 'collision' : lastRun?.outcome === 'timeout' ? 'timeout' : 'draft',
+                              durationS: lastRun?.duration_s ?? 0,
+                              autoScore: lastRun?.outcome === 'completed' ? 92 : 76,
+                              attempts: portfolio.timeline.filter((it) => it.kind === 'run').length || 1,
+                              blockCount: 6,
+                              teacherComment: evalComment,
+                              rubricScores: rubricMap,
+                            });
+                            notify('已生成高清成果海报（PNG）');
+                          }}
+                          className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#159957] bg-[#EDF9F2] px-4 py-2.5 text-sm font-bold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"
+                        >
+                          <Download className="h-4 w-4" />
+                          成果海报 PNG
                         </button>
                         <a
                           href={buildDownloadUrl(`/api/v1/exports/portfolio/${portfolio.student_no}`, 'teacher')}

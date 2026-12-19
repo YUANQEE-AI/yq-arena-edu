@@ -4,7 +4,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { RobotModelId, SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
-import { Eye, Compass, Move3D, RotateCcw } from 'lucide-react';
+import { Eye, Compass, Move3D, RotateCcw, Radar } from 'lucide-react';
 import { RubberSegment } from '../components/RubberSegment';
 import {
   createGroundPbrSet,
@@ -46,6 +46,7 @@ export type CameraMode = 'follow' | 'top' | 'free';
 
 export interface SimViewportHandle {
   capturePhotoAtPose: (pos: [number, number, number], lookAt: [number, number, number]) => string | null;
+  captureSnapshot: () => string | null;
 }
 
 export interface SimViewport3DProps {
@@ -63,6 +64,7 @@ export interface SimViewport3DProps {
   onCameraModeChange?: (mode: CameraMode) => void;
   showCameraControls?: boolean;
   showFpsBadge?: boolean;
+  showSensors?: boolean;
   /** 根据当前积木实时计算的规划路线点位 ID 序列（绘制虚线预览 + 障碍交叉橙色预警） */
   plannedRouteAnchors?: string[];
   /** 回放中已到达的点位 ID 列表（圆环变绿反馈） */
@@ -296,6 +298,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       onCameraModeChange,
       showCameraControls = true,
       showFpsBadge = true,
+      showSensors,
       plannedRouteAnchors,
       reachedAnchorIds,
       photoFlashActive = false,
@@ -308,10 +311,12 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const labelsContainerRef = useRef<HTMLDivElement | null>(null);
+    const sensorHudRef = useRef<HTMLDivElement | null>(null);
     const [internalMode, setInternalMode] = useState<CameraMode>('follow');
     const [webglFailed, setWebglFailed] = useState(false);
     const [routeHasWarning, setRouteHasWarning] = useState(false);
     const [isNarrow, setIsNarrow] = useState(false);
+    const [sensorsEnabled, setSensorsEnabled] = useState<boolean>(showSensors ?? !compact);
 
     const cameraMode = controlledMode ?? internalMode;
     const setMode = (m: CameraMode) => {
@@ -332,6 +337,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       plannedRouteAnchors: plannedRouteAnchors ?? [],
       reachedAnchorIds: reachedAnchorIds ?? [],
       photoFlashActive,
+      sensorsEnabled,
     });
     liveRef.current = {
       frames,
@@ -346,6 +352,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       plannedRouteAnchors: plannedRouteAnchors ?? [],
       reachedAnchorIds: reachedAnchorIds ?? [],
       photoFlashActive,
+      sensorsEnabled,
     };
 
     const onTelemetryRef = useRef(onTelemetry);
@@ -372,6 +379,16 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           // 立即恢复主相机画面，避免拍照瞬间闪帧
           api.renderer.render(api.threeScene, api.camera);
           return dataUrl;
+        } catch {
+          return null;
+        }
+      },
+      captureSnapshot() {
+        const api = threeApiRef.current;
+        if (!api) return null;
+        try {
+          api.renderer.render(api.threeScene, api.camera);
+          return api.renderer.domElement.toDataURL('image/png');
         } catch {
           return null;
         }
@@ -681,6 +698,86 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       const previewGroup = new THREE.Group();
       threeScene.add(previewGroup);
       let lastPreviewKey = '';
+
+      // 3D 传感器可视化层（地面激光雷达扇区/扫描线/最近障碍锁定 + 机械臂垂直激光对准）
+      const sensorGroup = new THREE.Group();
+      sensorGroup.visible = false;
+      threeScene.add(sensorGroup);
+
+      const fanAngle = Math.PI * 0.48;
+      const lidarFanGeo = new THREE.CircleGeometry(1, 28, Math.PI / 2 - fanAngle / 2, fanAngle);
+      lidarFanGeo.rotateX(-Math.PI / 2);
+      const lidarFanMat = new THREE.MeshBasicMaterial({
+        color: '#10B981',
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const lidarFan = new THREE.Mesh(lidarFanGeo, lidarFanMat);
+
+      const rimPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 28; i++) {
+        const a = -fanAngle / 2 + (i / 28) * fanAngle;
+        rimPts.push(new THREE.Vector3(Math.sin(a), 0.005, Math.cos(a)));
+      }
+      const lidarRimMat = new THREE.LineBasicMaterial({ color: '#10B981', transparent: true, opacity: 0.72 });
+      const lidarRim = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rimPts), lidarRimMat);
+
+      const sweepMat = new THREE.LineBasicMaterial({ color: '#34D399', transparent: true, opacity: 0.92 });
+      const sweepGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0.012, 0.12),
+        new THREE.Vector3(0, 0.012, 1.0),
+      ]);
+      const sweepLine = new THREE.Line(sweepGeo, sweepMat);
+
+      const groundSensorLocal = new THREE.Group();
+      groundSensorLocal.position.y = 0.068;
+      groundSensorLocal.add(lidarFan, lidarRim, sweepLine);
+
+      const lockLineMat = new THREE.LineBasicMaterial({ color: '#EA5B18', transparent: true, opacity: 0.9 });
+      const lockLineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0.14, 0),
+        new THREE.Vector3(0, 0.14, 0.01),
+      ]);
+      const lockLine = new THREE.Line(lockLineGeo, lockLineMat);
+      lockLine.visible = false;
+
+      const lockRingMat = new THREE.MeshBasicMaterial({
+        color: '#EA5B18',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+      });
+      const lockRing = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.17, 24), lockRingMat);
+      lockRing.rotation.x = -Math.PI / 2;
+      lockRing.position.y = 0.025;
+      lockRing.visible = false;
+
+      const armLaserMat = new THREE.LineBasicMaterial({ color: '#06B6D4', transparent: true, opacity: 0.9 });
+      const armLaserGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0.28, 0.14),
+        new THREE.Vector3(0, 0.004, 0.14),
+      ]);
+      const armLaserLine = new THREE.Line(armLaserGeo, armLaserMat);
+      const armSpotMat = new THREE.MeshBasicMaterial({
+        color: '#06B6D4',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      });
+      const armSpotRing = new THREE.Mesh(new THREE.RingGeometry(0.018, 0.032, 24), armSpotMat);
+      armSpotRing.rotation.x = -Math.PI / 2;
+      armSpotRing.position.y = 0.005;
+
+      if (isTable) {
+        sensorGroup.add(armLaserLine, armSpotRing);
+      } else {
+        sensorGroup.add(groundSensorLocal, lockLine, lockRing);
+      }
+      let lastHudText = '';
 
       const rebuildPreviewRoute = (ids: string[]) => {
         while (previewGroup.children.length > 0) {
@@ -1045,6 +1142,102 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           }
         }
 
+        // 更新 3D 传感器可视化与实时距离遥测气泡（零 React 重渲染）
+        const hudEl = sensorHudRef.current;
+        if (cur.sensorsEnabled && !compact) {
+          sensorGroup.visible = true;
+          if (isTable) {
+            const end = frame?.armEnd ?? [0, 0.28, 0.14];
+            armLaserGeo.setFromPoints([
+              new THREE.Vector3(end[0], end[1], end[2]),
+              new THREE.Vector3(end[0], 0.005, end[2]),
+            ]);
+            armSpotRing.position.set(end[0], 0.005, end[2]);
+            const pulse = 1 + Math.sin(nowMs * 0.008) * 0.18;
+            armSpotRing.scale.set(pulse, pulse, 1);
+            const hCm = Math.max(0, end[1] * 100);
+            const nextTxt = `激光对准高度 ${hCm.toFixed(1)} cm`;
+            if (hudEl && nextTxt !== lastHudText) {
+              lastHudText = nextTxt;
+              hudEl.textContent = nextTxt;
+              hudEl.dataset.tone = 'info';
+            }
+          } else {
+            const rx = frame ? frame.x : startPos[0];
+            const rz = frame ? frame.z : startPos[2];
+            const yaw = frame ? frame.yaw : 0;
+            const sd = Math.max(0.2, Math.min(1.5, cur.safetyDistance));
+            const fanR = Math.max(1.15, sd * 2.2);
+            groundSensorLocal.position.set(rx, 0.068, rz);
+            groundSensorLocal.rotation.y = yaw;
+            lidarFan.scale.set(fanR, 1, fanR);
+            lidarRim.scale.set(fanR, 1, fanR);
+            const sweepAng = Math.sin(nowMs * 0.0042) * (fanAngle * 0.46);
+            sweepGeo.setFromPoints([
+              new THREE.Vector3(0, 0.012, 0.14),
+              new THREE.Vector3(Math.sin(sweepAng) * fanR, 0.012, Math.cos(sweepAng) * fanR),
+            ]);
+
+            let minDist = Infinity;
+            let hitX = rx;
+            let hitZ = rz;
+            const checkBox = (bx: number, bz: number, sx: number, sz: number) => {
+              const dx = bx - rx;
+              const dz = bz - rz;
+              const d = Math.max(0, Math.hypot(dx, dz) - Math.hypot(sx, sz) * 0.42);
+              if (d < minDist) {
+                minDist = d;
+                hitX = bx;
+                hitZ = bz;
+              }
+            };
+            for (const ob of obstacleBoxes) checkBox(ob.pos[0], ob.pos[2], ob.size[0], ob.size[2]);
+            for (const grp of movingObstacleMeshes.values()) {
+              checkBox(grp.position.x, grp.position.z, 0.6, 0.6);
+            }
+
+            const isCollided = Boolean(cur.collisionPos && cur.currentTime >= Math.max(0, (cur.frames.at(-1)?.t ?? 0) - 0.15));
+            const isWarn = Boolean(frame?.waitingObstacle || minDist <= sd + 0.25);
+            const sensorCol = isCollided ? '#EF4444' : isWarn ? '#EA5B18' : '#10B981';
+            lidarFanMat.color.set(sensorCol);
+            lidarRimMat.color.set(sensorCol);
+            sweepMat.color.set(isCollided ? '#FCA5A5' : isWarn ? '#FDBA74' : '#34D399');
+            lidarFanMat.opacity = isCollided ? 0.28 : isWarn ? 0.24 : 0.14;
+
+            if (minDist <= 2.8) {
+              lockLine.visible = true;
+              lockRing.visible = true;
+              lockLineGeo.setFromPoints([
+                new THREE.Vector3(rx, 0.14, rz),
+                new THREE.Vector3(hitX, 0.14, hitZ),
+              ]);
+              lockLineMat.color.set(sensorCol);
+              lockRingMat.color.set(sensorCol);
+              lockRing.position.set(hitX, 0.025, hitZ);
+              const rp = 1 + Math.sin(nowMs * 0.01) * 0.2;
+              lockRing.scale.set(rp, rp, 1);
+            } else {
+              lockLine.visible = false;
+              lockRing.visible = false;
+            }
+
+            const nextTxt = isCollided
+              ? `碰撞触发 · 最近障碍 ${minDist.toFixed(2)} m`
+              : isWarn
+                ? `避障预警 · 最近障碍 ${minDist.toFixed(2)} m (安全 ${sd.toFixed(1)} m)`
+                : Number.isFinite(minDist) && minDist < 9
+                  ? `雷达测距 ${minDist.toFixed(2)} m · 安全`
+                  : `雷达扫描中 · 安全`;
+            if (hudEl && nextTxt !== lastHudText) {
+              lastHudText = nextTxt;
+              hudEl.textContent = nextTxt;
+              hudEl.dataset.tone = isCollided ? 'red' : isWarn ? 'warn' : 'ok';
+            }
+          }
+        } else {
+          sensorGroup.visible = false;
+        }
+
         // 动态障碍物同步
         if (frame?.obstacleOffsets) {
           for (const [oid, opos] of Object.entries(frame.obstacleOffsets)) {
@@ -1339,18 +1532,42 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           />
         )}
 
-        {/* 左上角场景标签（自适应窄屏防重叠） */}
-        {showFpsBadge && !compact && (
-          <div className="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-1.5">
-            <span className="rounded-lg bg-[#16202A]/82 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
-              {isNarrow ? scene.name : `${scene.name} · 3D 仿真`}
-            </span>
+        {/* 左上角场景标签与传感器开关 */}
+        {!compact && (
+          <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5">
+            {showFpsBadge && (
+              <span className="pointer-events-none rounded-lg bg-[#16202A]/82 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
+                {isNarrow ? scene.name : `${scene.name} · 3D 仿真`}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setSensorsEnabled((v) => !v)}
+              className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-bold backdrop-blur-md transition cursor-pointer ${
+                sensorsEnabled
+                  ? 'bg-emerald-600/90 text-white shadow-xs hover:bg-emerald-600'
+                  : 'bg-[#16202A]/72 text-slate-200 hover:bg-[#16202A]/90'
+              }`}
+              title={sensorsEnabled ? '隐藏 3D 传感器扫描' : '显示 3D 传感器扫描'}
+            >
+              <Radar className="h-3.5 w-3.5" />
+              传感器
+            </button>
           </div>
         )}
 
-        {/* 左下角 HUD 堆叠容器（防止障碍预警与实时计时重叠） */}
-        {!compact && ((routeHasWarning && !isPlaying) || (totalDurationS > 0 && frames.length > 0)) && (
-          <div className="pointer-events-none absolute bottom-3 left-3 flex flex-col items-start gap-1.5">
+        {/* 左下角 HUD 堆叠容器（传感器实时测距 + 障碍预警 + 实时计时） */}
+        {!compact && (
+          <div className="pointer-events-none absolute bottom-3 left-3 z-20 flex flex-col items-start gap-1.5">
+            {sensorsEnabled && !webglFailed && (
+              <div
+                ref={sensorHudRef}
+                data-tone="ok"
+                className="rounded-lg bg-[#16202A]/85 px-2.5 py-1 font-mono text-[11px] font-bold text-emerald-300 backdrop-blur-md data-[tone=warn]:bg-[#9A3412]/90 data-[tone=warn]:text-amber-100 data-[tone=red]:bg-red-700/90 data-[tone=red]:text-white data-[tone=info]:text-cyan-200"
+              >
+                {scene.mode === 'tabletop' ? '激光对准就绪' : '雷达扫描中 · 安全'}
+              </div>
+            )}
             {routeHasWarning && !isPlaying && (
               <div className="rounded-full border border-[#F4C4AC] bg-[#FFF3EC]/95 px-3 py-1 text-xs font-bold text-[#9A3412] shadow-xs">
                 ⚠ 橙色虚线经过障碍物，注意绕行
@@ -1366,7 +1583,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
 
         {/* 右上角视角切换（跟随 / 俯视 / 自由 + 自由视角一键复位） */}
         {showCameraControls && (
-          <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+          <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
             {cameraMode === 'free' && (
               <button
                 type="button"

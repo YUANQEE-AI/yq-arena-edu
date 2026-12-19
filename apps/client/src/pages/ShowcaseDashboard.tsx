@@ -309,6 +309,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
   const [replaySpeed, setReplaySpeed] = useState<number>(2.5);
   const [replayT, setReplayT] = useState(0);
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
+  const [showcaseMode, setShowcaseMode] = useState<'live' | 'arena'>('live');
 
   // Live celebration floating toast + completion glow
   const [activeCelebration, setActiveCelebration] = useState<CelebrationEvent | null>(null);
@@ -659,6 +660,29 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return activeOnly.length > 0 ? activeOnly : seats;
   }, [seats, seatFilter]);
 
+  const arenaRankings = useMemo(() => {
+    const scoreBySeat = new Map<number, number>();
+    for (const fr of data?.featured_runs ?? []) {
+      const prev = scoreBySeat.get(fr.seat_no) ?? 0;
+      if (fr.auto_score > prev) scoreBySeat.set(fr.seat_no, fr.auto_score);
+    }
+    return [...seats]
+      .filter((s) => classifySeatHeat(s) !== 'empty')
+      .map((s) => {
+        const passed = s.best_outcome === 'completed' || s.status === 'completed' || s.status === 'submitted';
+        const score = scoreBySeat.get(s.seat_no) ?? (passed ? 90 : 60);
+        return { seat: s, passed, score };
+      })
+      .sort((a, b) => {
+        if (b.passed !== a.passed) return (b.passed ? 1 : 0) - (a.passed ? 1 : 0);
+        if (b.score !== a.score) return b.score - a.score;
+        const aDur = typeof a.seat.best_duration_s === 'number' && a.seat.best_duration_s > 0 ? a.seat.best_duration_s : 9999;
+        const bDur = typeof b.seat.best_duration_s === 'number' && b.seat.best_duration_s > 0 ? b.seat.best_duration_s : 9999;
+        if (aDur !== bDur) return aDur - bDur;
+        return (a.seat.run_count ?? 99) - (b.seat.run_count ?? 99);
+      });
+  }, [seats, data?.featured_runs]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoggingIn(true);
@@ -907,10 +931,33 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
             </div>
           </div>
 
-          {/* Clock + Compact Controls */}
+          {/* Clock + Mode Switch + Compact Controls */}
           <div className="ml-1 flex flex-col items-end gap-1 border-l border-white/10 pl-3">
-            <div className="yq-font-archivo text-sm font-bold tracking-wider text-slate-200 tabular-nums">
-              {clockText}
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-lg border border-white/12 bg-white/[0.04] p-0.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setShowcaseMode('live')}
+                  className={`rounded-md px-2 py-0.5 transition cursor-pointer ${
+                    showcaseMode === 'live' ? 'bg-[#EA5B18] text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  实况展演
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowcaseMode('arena')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 transition cursor-pointer ${
+                    showcaseMode === 'arena' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Trophy className="h-3 w-3" />
+                  课堂擂台
+                </button>
+              </div>
+              <div className="yq-font-archivo text-sm font-bold tracking-wider text-slate-200 tabular-nums">
+                {clockText}
+              </div>
             </div>
             <div className="flex items-center gap-1">
               <button
@@ -960,6 +1007,127 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
               教师在工作台点击「开始上课」后，此处会自动显示全班进度与 3D 运行轨迹。
             </p>
           </div>
+        </main>
+      ) : showcaseMode === 'arena' ? (
+        <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
+          {/* 课堂安全巡检 / 极速分拣擂台领奖台 */}
+          <section className="yq-showcase-panel rounded-2xl p-6">
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-2xl font-black tracking-tight text-white">
+                  <Trophy className="h-6 w-6 text-amber-400" />
+                  课堂挑战擂台榜 · {data.session.unit_title}
+                </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  综合排序规则：安全达标优先 → 最高综合得分 → 最短完成耗时 → 最少调试次数
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowcaseMode('live')}
+                className="rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2 text-xs font-bold text-white transition hover:border-[#EA5B18] hover:bg-[#EA5B18]/20 cursor-pointer"
+              >
+                返回 3D 实况展演
+              </button>
+            </div>
+
+            {arenaRankings.length === 0 ? (
+              <div className="flex h-56 items-center justify-center rounded-2xl border border-dashed border-white/12 text-sm text-slate-400">
+                等待学生入座并开始挑战...
+              </div>
+            ) : (
+              <>
+                <div className="mx-auto grid max-w-4xl grid-cols-3 items-end gap-4 pb-6">
+                  {[
+                    { entry: arenaRankings[1], rank: 2, h: 'h-36', ring: 'border-slate-300/60 bg-slate-300/10', badge: 'bg-slate-200 text-slate-900', label: '亚军' },
+                    { entry: arenaRankings[0], rank: 1, h: 'h-48', ring: 'border-amber-400/80 bg-amber-400/12 shadow-[0_0_40px_-10px_rgba(251,191,36,0.45)]', badge: 'bg-amber-400 text-slate-950', label: '冠军' },
+                    { entry: arenaRankings[2], rank: 3, h: 'h-32', ring: 'border-orange-400/60 bg-orange-400/10', badge: 'bg-orange-400 text-slate-950', label: '季军' },
+                  ].map(({ entry, rank, h, ring, badge, label }) => (
+                    <div key={rank} className="flex flex-col items-center">
+                      {entry ? (
+                        <div className={`flex w-full flex-col items-center justify-between rounded-2xl border-2 p-4 text-center ${h} ${ring}`}>
+                          <span className={`inline-flex items-center gap-1 rounded-full px-3 py-0.5 text-xs font-black ${badge}`}>
+                            <Medal className="h-3.5 w-3.5" />
+                            第 {rank} 名 · {label}
+                          </span>
+                          <div>
+                            <div className="yq-font-archivo text-2xl font-black text-white">
+                              {String(entry.seat.seat_no).padStart(2, '0')} 号座
+                            </div>
+                            <div className="mt-0.5 text-xs font-semibold text-slate-300">
+                              {(entry.seat.display_names ?? []).join(' / ') || '实训小组'}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-3 font-mono text-xs font-bold text-amber-200 tabular-nums">
+                            <span>{entry.score} 分</span>
+                            <span>{entry.seat.best_duration_s ? `${entry.seat.best_duration_s}s` : '进行中'}</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className={`flex w-full items-center justify-center rounded-2xl border border-dashed border-white/12 text-xs text-slate-500 ${h}`}>
+                          虚位以待
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#0A1015]/80">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-white/10 bg-white/[0.04] text-xs text-slate-400">
+                      <tr>
+                        <th className="px-4 py-2.5">名次</th>
+                        <th className="px-4 py-2.5">座位与成员</th>
+                        <th className="px-4 py-2.5">状态</th>
+                        <th className="px-4 py-2.5">综合得分</th>
+                        <th className="px-4 py-2.5">最快耗时</th>
+                        <th className="px-4 py-2.5">尝试</th>
+                        <th className="px-4 py-2.5 text-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.06]">
+                      {arenaRankings.map(({ seat: s, passed, score }, idx) => (
+                          <tr key={s.seat_no} className="hover:bg-white/[0.03]">
+                            <td className="px-4 py-2.5 font-mono font-black text-white">#{idx + 1}</td>
+                            <td className="px-4 py-2.5">
+                              <span className="font-bold text-white">{String(s.seat_no).padStart(2, '0')} 号座</span>
+                              <span className="ml-2 text-xs text-slate-400">{(s.display_names ?? []).join(' / ') || '实训小组'}</span>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${passed ? 'bg-emerald-500/20 text-emerald-300' : 'bg-sky-500/20 text-sky-300'}`}>
+                                {passed ? '已安全达标' : '挑战进行中'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <div className="flex items-center gap-2">
+                                <div className="h-2 w-24 overflow-hidden rounded-full bg-white/10">
+                                  <div className="h-full rounded-full bg-gradient-to-r from-[#EA5B18] to-amber-400" style={{ width: `${Math.min(100, Math.max(10, score))}%` }} />
+                                </div>
+                                <span className="font-mono text-xs font-bold text-white tabular-nums">{score}</span>
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-xs text-slate-200 tabular-nums">{s.best_duration_s ? `${s.best_duration_s}s` : '—'}</td>
+                            <td className="px-4 py-2.5 font-mono text-xs text-slate-400 tabular-nums">{s.run_count ?? 0} 次</td>
+                            <td className="px-4 py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPinnedSeatNo(s.seat_no);
+                                  setShowcaseMode('live');
+                                }}
+                                className="rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 text-xs font-bold text-sky-300 transition hover:border-sky-400 hover:bg-sky-400/15 cursor-pointer"
+                              >
+                                3D 复盘
+                              </button>
+                            </td>
+                          </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </section>
         </main>
       ) : (
         <main className="grid min-h-0 flex-1 grid-cols-12 gap-4 p-4">
