@@ -345,7 +345,8 @@ function fitWorkspaceView(ws: Blockly.WorkspaceSvg, host: HTMLElement | null): n
   return Math.round(nextScale * 100);
 }
 
-export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditorProps>(
+export const BlocklyEditor = React.memo(
+  React.forwardRef<BlocklyEditorHandle, BlocklyEditorProps>(
   function BlocklyEditor(
     {
       unitId,
@@ -1005,4 +1006,5 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       </div>
     );
   },
+  ),
 );

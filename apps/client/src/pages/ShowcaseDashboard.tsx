@@ -307,7 +307,12 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
   // 3D Playback controls
   const [replayPlaying, setReplayPlaying] = useState(true);
   const [replaySpeed, setReplaySpeed] = useState<number>(2.5);
-  const [replayT, setReplayT] = useState(0);
+  const [replayT, setReplayTState] = useState(0);
+  const replayTRef = useRef(0);
+  const setReplayT = useCallback((t: number) => {
+    replayTRef.current = t;
+    setReplayTState(t);
+  }, []);
   const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
   const [showcaseMode, setShowcaseMode] = useState<'live' | 'arena'>('live');
 
@@ -581,20 +586,25 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
 
   useEffect(() => {
     setReplayT(0);
-  }, [activeSubject?.key]);
+  }, [activeSubject?.key, setReplayT]);
 
   useEffect(() => {
     if (!simResult || !replayPlaying) return;
     let last = performance.now();
+    let lastUiSync = last;
     let raf = 0;
+    let curT = replayTRef.current;
     const dur = Math.max(1, simResult.durationS);
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
-      setReplayT((prev) => {
-        const next = prev + dt * replaySpeed;
-        return next > dur + 0.8 ? 0 : next;
-      });
+      curT += dt * replaySpeed;
+      if (curT > dur + 0.8) curT = 0;
+      replayTRef.current = curT;
+      if (now - lastUiSync >= 80) {
+        lastUiSync = now;
+        setReplayTState(curT);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -1492,6 +1502,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                     modelId={activeSubject.task.robot.model_id}
                     frames={simResult?.frames ?? []}
                     currentTime={replayT}
+                    liveTimeRef={replayTRef}
                     totalDurationS={simDur}
                     isPlaying={replayPlaying && Boolean(simResult)}
                     collisionPos={simResult?.collisionPos ?? null}

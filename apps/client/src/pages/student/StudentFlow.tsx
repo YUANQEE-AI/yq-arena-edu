@@ -99,14 +99,14 @@ import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
 import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
-import ipCheerImg from '../../assets/ip-cheer.png';
-import ipConfusedImg from '../../assets/ip-confused.png';
-import ipEncourageImg from '../../assets/ip-encourage.png';
-import ipGuideImg from '../../assets/ip-guide.png';
-import ipInspectImg from '../../assets/ip-inspect.png';
-import ipOopsImg from '../../assets/ip-oops.png';
-import ipPassImg from '../../assets/ip-pass.png';
-import ipWaitImg from '../../assets/ip-wait.png';
+import ipCheerImg from '../../assets/ip-cheer.webp';
+import ipConfusedImg from '../../assets/ip-confused.webp';
+import ipEncourageImg from '../../assets/ip-encourage.webp';
+import ipGuideImg from '../../assets/ip-guide.webp';
+import ipInspectImg from '../../assets/ip-inspect.webp';
+import ipOopsImg from '../../assets/ip-oops.webp';
+import ipPassImg from '../../assets/ip-pass.webp';
+import ipWaitImg from '../../assets/ip-wait.webp';
 import {
   Select,
   SelectContent,
@@ -447,7 +447,15 @@ export const StudentFlow: React.FC<{
   const [simResult, setSimResult] = useState<SimExecutionResult | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPausedRun, setIsPausedRun] = useState(false);
-  const [playTime, setPlayTime] = useState(0);
+  const [playTime, setPlayTimeState] = useState(0);
+  const playTimeRef = useRef(0);
+  const setPlayTime = useCallback((t: number) => {
+    playTimeRef.current = t;
+    setPlayTimeState(t);
+  }, []);
+  const handleViewportTelemetry = useCallback((info: { loadTimeMs: number; fps: number }) => {
+    telemetryRef.current = info;
+  }, []);
   const [stepStatusText, setStepStatusText] = useState<string | null>(null);
   const [copiedPy, setCopiedPy] = useState(false);
   const stepStopTimeRef = useRef<number | null>(null);
@@ -463,7 +471,12 @@ export const StudentFlow: React.FC<{
 
   // W05 双屏同步回放状态（ST-10）
   const [replayRunId, setReplayRunId] = useState<string | null>(null);
-  const [replayTime, setReplayTime] = useState(0);
+  const [replayTime, setReplayTimeState] = useState(0);
+  const replayTimeRef = useRef(0);
+  const setReplayTime = useCallback((t: number) => {
+    replayTimeRef.current = t;
+    setReplayTimeState(t);
+  }, []);
   const [replayPlaying, setReplayPlaying] = useState(true);
 
   // 具身智能课程学习旅程状态（2步课前导学、工作台课程指南抽屉、交互式大脑提示、课后快答与徽章）
@@ -1502,13 +1515,12 @@ export const StudentFlow: React.FC<{
   };
 
   // 仿真时间步回放驱动（1x / 2x / 4x 仅影响播放速率，判定 100% 不变 RT-10）
-  // 副作用移出 setPlayTime 纯更新函数，避免 StrictMode 重复播放音效/语音与 WS 上报
-  const playTimeRef = useRef(0);
-  playTimeRef.current = playTime;
-
+  // 副作用移出 setPlayTime 纯更新函数，避免 StrictMode 重复播放音效/语音与 WS 上报；
+  // 3D 视口直接读取 60fps playTimeRef，React 状态降频至 ~12Hz 同步高亮积木与事件气泡，减少约 80% 整树重渲染
   useEffect(() => {
     if (!isPlaying || isPausedRun || classPaused || !simResult) return;
     let last = performance.now();
+    let lastUiSync = last;
     let raf = 0;
     let curT = playTimeRef.current;
     const totalT = Math.max(0.4, simResult.durationS);
@@ -1540,7 +1552,10 @@ export const StudentFlow: React.FC<{
         return;
       }
       playTimeRef.current = curT;
-      setPlayTime(curT);
+      if (now - lastUiSync >= 80) {
+        lastUiSync = now;
+        setPlayTimeState(curT);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -1611,12 +1626,10 @@ export const StudentFlow: React.FC<{
     return Math.max(1, tA, tB);
   }, [ctx?.trained_replay, studentReplaySim]);
 
-  const replayTimeRef = useRef(0);
-  replayTimeRef.current = replayTime;
-
   useEffect(() => {
     if (screen !== 'replay' || !replayPlaying || classPaused) return;
     let last = performance.now();
+    let lastUiSync = last;
     let raf = 0;
     let curT = replayTimeRef.current;
     const loop = (now: number) => {
@@ -1630,7 +1643,10 @@ export const StudentFlow: React.FC<{
         return;
       }
       replayTimeRef.current = curT;
-      setReplayTime(curT);
+      if (now - lastUiSync >= 66) {
+        lastUiSync = now;
+        setReplayTimeState(curT);
+      }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -3457,6 +3473,7 @@ export const StudentFlow: React.FC<{
                     modelId={ctx.task.robot.model_id}
                     frames={trained?.frames ?? []}
                     currentTime={replayTime}
+                    liveTimeRef={replayTimeRef}
                     isPlaying={replayPlaying}
                     cameraMode="top"
                     showCameraControls={false}
@@ -3484,6 +3501,7 @@ export const StudentFlow: React.FC<{
                     modelId={ctx.task.robot.model_id}
                     frames={studentReplaySim?.frames ?? []}
                     currentTime={replayTime}
+                    liveTimeRef={replayTimeRef}
                     isPlaying={replayPlaying}
                     collisionPos={studentReplaySim?.collisionPos ?? null}
                     cameraMode="top"
@@ -3958,6 +3976,7 @@ export const StudentFlow: React.FC<{
                   modelId={ctx.task.robot.model_id}
                   frames={simResult?.frames ?? []}
                   currentTime={playTime}
+                  liveTimeRef={playTimeRef}
                   totalDurationS={simResult?.durationS ?? 0}
                   isPlaying={isPlaying && !isPausedRun}
                   collisionPos={simResult?.collisionPos ?? null}
@@ -3969,9 +3988,7 @@ export const StudentFlow: React.FC<{
                   reachedAnchorIds={reachedAnchorIds}
                   photoFlashActive={photoFlashActive}
                   activeOverlayLabel={activeOverlayLabel}
-                  onTelemetry={(info) => {
-                    telemetryRef.current = info;
-                  }}
+                  onTelemetry={handleViewportTelemetry}
                 />
               </React.Suspense>
             </div>

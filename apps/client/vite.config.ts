@@ -1,11 +1,35 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
+
+/** 构建后为 dist/assets/*.{js,css} 生成 .gz 预压缩副本，配合 @fastify/static preCompressed 实现零 CPU 局域网高速分发 */
+function precompressAssetsPlugin(): Plugin {
+  return {
+    name: 'yq-precompress-gzip',
+    apply: 'build',
+    closeBundle() {
+      const assetsDir = path.resolve(__dirname, 'dist/assets');
+      if (!fs.existsSync(assetsDir)) return;
+      for (const name of fs.readdirSync(assetsDir)) {
+        if (!name.endsWith('.js') && !name.endsWith('.css')) continue;
+        const full = path.join(assetsDir, name);
+        const raw = fs.readFileSync(full);
+        if (raw.length < 1024) continue;
+        const gz = zlib.gzipSync(raw, { level: 9 });
+        if (gz.length < raw.length * 0.92) {
+          fs.writeFileSync(`${full}.gz`, gz);
+        }
+      }
+    },
+  };
+}
 
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), precompressAssetsPlugin()],
   resolve: {
     dedupe: ['three'],
     alias: {

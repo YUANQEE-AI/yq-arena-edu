@@ -407,7 +407,12 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   const [selectedSeatNo, setSelectedSeatNo] = useState<number>(7);
   const [replayData, setReplayData] = useState<ReplayPayload | null>(null);
   const [replayRunId, setReplayRunId] = useState<string>('');
-  const [replayT, setReplayT] = useState(0);
+  const [replayT, setReplayTState] = useState(0);
+  const replayTRef = useRef(0);
+  const setReplayT = useCallback((t: number) => {
+    replayTRef.current = t;
+    setReplayTState(t);
+  }, []);
   const [replayPlaying, setReplayPlaying] = useState(true);
   const [fullscreenReplay, setFullscreenReplay] = useState(false);
   const [showClearAllModal, setShowClearAllModal] = useState(false);
@@ -739,15 +744,20 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   useEffect(() => {
     if (!projectionSim || !replayPlaying) return;
     let last = performance.now();
+    let lastUiSync = last;
     let raf = 0;
+    let curT = replayTRef.current;
     const dur = Math.max(1, projectionSim.durationS);
     const loop = (now: number) => {
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
-      setReplayT((t) => {
-        const next = t + dt * 3.5;
-        return next >= dur ? 0 : next;
-      });
+      curT += dt * 3.5;
+      if (curT >= dur) curT = 0;
+      replayTRef.current = curT;
+      if (now - lastUiSync >= 80) {
+        lastUiSync = now;
+        setReplayTState(curT);
+      }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
@@ -3654,6 +3664,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             modelId={replayData.task.robot.model_id}
                             frames={projectionSim?.frames ?? []}
                             currentTime={replayT}
+                            liveTimeRef={replayTRef}
                             totalDurationS={projectionSim?.durationS ?? 0}
                             isPlaying={replayPlaying}
                             collisionPos={projectionSim?.collisionPos ?? null}
@@ -4509,6 +4520,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 modelId={replayData.task.robot.model_id}
                 frames={projectionSim.frames}
                 currentTime={replayT}
+                liveTimeRef={replayTRef}
                 totalDurationS={projectionSim.durationS}
                 isPlaying={replayPlaying}
                 collisionPos={projectionSim.collisionPos}

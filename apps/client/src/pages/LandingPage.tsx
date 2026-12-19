@@ -25,7 +25,7 @@ import {
   setServerBaseUrl,
   type DesktopHostStatus,
 } from '../api/client';
-import heroHandsPlate from '../assets/hero-hands-child-v11.png';
+import heroHandsPlate from '../assets/hero-hands-child-v11.webp';
 import {
   Select,
   SelectContent,

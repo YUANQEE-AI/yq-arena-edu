@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Volume2 } from 'lucide-react';
-import ipWaveImg from '../assets/ip-wave.png';
+import ipWaveImg from '../assets/ip-wave.webp';
 
 export const SafetyMascotBanner: React.FC<{
   safetyText: string;

@@ -3822,6 +3822,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     await app.register(staticPlugin, {
       root: opts.staticClientDir,
       prefix: '/',
+      preCompressed: true,
       cacheControl: false,
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('index.html')) {

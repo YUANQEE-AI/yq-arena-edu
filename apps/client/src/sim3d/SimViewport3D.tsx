@@ -55,6 +55,8 @@ export interface SimViewport3DProps {
   modelId: RobotModelId;
   frames: TrajectoryFrame[];
   currentTime: number;
+  /** 可选高频时间 Ref：3D 渲染循环直接读取以保持 60fps 丝滑动画，同时允许外层 React 降频重渲染 */
+  liveTimeRef?: React.RefObject<number>;
   totalDurationS?: number;
   isPlaying?: boolean;
   collisionPos?: [number, number, number] | null;
@@ -281,7 +283,8 @@ function FallbackCanvas2D({
   return <canvas ref={ref} width={640} height={420} className="w-full h-full object-contain" />;
 }
 
-export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DProps>(
+export const SimViewport3D = React.memo(
+  React.forwardRef<SimViewportHandle, SimViewport3DProps>(
   function SimViewport3D(
     {
       scene,
@@ -289,6 +292,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       modelId,
       frames,
       currentTime,
+      liveTimeRef,
       totalDurationS = 0,
       isPlaying = false,
       collisionPos = null,
@@ -312,6 +316,8 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
     const containerRef = useRef<HTMLDivElement | null>(null);
     const labelsContainerRef = useRef<HTMLDivElement | null>(null);
     const sensorHudRef = useRef<HTMLDivElement | null>(null);
+    const timerHudRef = useRef<HTMLDivElement | null>(null);
+    const progressBarRef = useRef<HTMLDivElement | null>(null);
     const [internalMode, setInternalMode] = useState<CameraMode>('follow');
     const [webglFailed, setWebglFailed] = useState(false);
     const [routeHasWarning, setRouteHasWarning] = useState(false);
@@ -327,6 +333,8 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
     const liveRef = useRef({
       frames,
       currentTime,
+      liveTimeRef,
+      totalDurationS,
       isPlaying,
       collisionPos,
       safetyDistance,
@@ -342,6 +350,8 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
     liveRef.current = {
       frames,
       currentTime,
+      liveTimeRef,
+      totalDurationS,
       isPlaying,
       collisionPos,
       safetyDistance,
@@ -418,20 +428,23 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
 
       let renderer: THREE.WebGLRenderer;
       try {
-        // antialias: false 为 Spark.js 3DGS 官方推荐配置，配合 pixelRatio<=2 与高清投影铭牌依旧锐利流畅
+        // antialias: false 为 Spark.js 3DGS 官方推荐配置；captureSnapshot/capturePhotoAtPose 在 toDataURL 前会显式 render，因此无需 preserveDrawingBuffer 额外拷贝开销
         renderer = new THREE.WebGLRenderer({
           antialias: false,
           powerPreference: 'default',
-          preserveDrawingBuffer: true,
+          preserveDrawingBuffer: false,
         });
       } catch {
         setWebglFailed(true);
         return;
       }
       setWebglFailed(false);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      // 3D 铭牌采用独立 Retina HTML 叠加层，限制 WebGL DPR 上限可在高分屏/核显设备上大幅降低像素填充负载
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compact ? 1.25 : 1.5));
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.shadowMap.needsUpdate = true;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.05;
@@ -487,7 +500,8 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       const dir = new THREE.DirectionalLight('#FFF5E4', 1.5);
       dir.position.set(isTable ? 1.2 : 8.5, isTable ? 2.4 : 14.5, isTable ? -1.0 : -7.5);
       dir.castShadow = true;
-      dir.shadow.mapSize.set(2048, 2048);
+      const shadowMapRes = compact ? 1024 : 1536;
+      dir.shadow.mapSize.set(shadowMapRes, shadowMapRes);
       dir.shadow.radius = 2.5;
       dir.shadow.bias = -0.0004;
       dir.shadow.normalBias = 0.025;
@@ -549,14 +563,18 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       }
       addSceneEnvironmentDetails(threeScene, scene);
 
-      // Spark.js 3D Gaussian Splatting 体积植被/光效增强层（按需异步动态加载，纯桌面/无植被场景零下载开销）
+      // Spark.js 3D Gaussian Splatting 体积植被/光效增强层（按需异步动态加载，纯桌面/无植被场景与 compact 缩略视口零下载开销）
       let disposed = false;
       let sparkLayer: SparkSceneLayer | null = null;
-      if (renderer.capabilities.isWebGL2 && sceneNeedsSparkLayer(scene, splatUrl)) {
+      let shadowSettleFrames = 3;
+      let needsImmediateRender = true;
+      if (!compact && renderer.capabilities.isWebGL2 && sceneNeedsSparkLayer(scene, splatUrl)) {
         void import('./spark-layer')
           .then(({ createSparkSceneLayer }) => {
             if (disposed) return;
             sparkLayer = createSparkSceneLayer(renderer, threeScene, scene, { splatUrl, compact });
+            shadowSettleFrames = 2;
+            needsImmediateRender = true;
           })
           .catch((err) => {
             console.warn('[SparkLayer] lazy load failed, continuing with pure Three.js PBR:', err);
@@ -725,10 +743,11 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       const lidarRim = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rimPts), lidarRimMat);
 
       const sweepMat = new THREE.LineBasicMaterial({ color: '#34D399', transparent: true, opacity: 0.92 });
-      const sweepGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, 0.012, 0.12),
-        new THREE.Vector3(0, 0.012, 1.0),
-      ]);
+      const sweepPosArr = new Float32Array([0, 0.012, 0.12, 0, 0.012, 1.0]);
+      const sweepPosAttr = new THREE.BufferAttribute(sweepPosArr, 3);
+      sweepPosAttr.setUsage(THREE.DynamicDrawUsage);
+      const sweepGeo = new THREE.BufferGeometry();
+      sweepGeo.setAttribute('position', sweepPosAttr);
       const sweepLine = new THREE.Line(sweepGeo, sweepMat);
 
       const groundSensorLocal = new THREE.Group();
@@ -736,10 +755,11 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       groundSensorLocal.add(lidarFan, lidarRim, sweepLine);
 
       const lockLineMat = new THREE.LineBasicMaterial({ color: '#EA5B18', transparent: true, opacity: 0.9 });
-      const lockLineGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, 0.14, 0),
-        new THREE.Vector3(0, 0.14, 0.01),
-      ]);
+      const lockPosArr = new Float32Array([0, 0.14, 0, 0, 0.14, 0.01]);
+      const lockPosAttr = new THREE.BufferAttribute(lockPosArr, 3);
+      lockPosAttr.setUsage(THREE.DynamicDrawUsage);
+      const lockLineGeo = new THREE.BufferGeometry();
+      lockLineGeo.setAttribute('position', lockPosAttr);
       const lockLine = new THREE.Line(lockLineGeo, lockLineMat);
       lockLine.visible = false;
 
@@ -756,10 +776,11 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       lockRing.visible = false;
 
       const armLaserMat = new THREE.LineBasicMaterial({ color: '#06B6D4', transparent: true, opacity: 0.9 });
-      const armLaserGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(0, 0.28, 0.14),
-        new THREE.Vector3(0, 0.004, 0.14),
-      ]);
+      const armLaserPosArr = new Float32Array([0, 0.28, 0.14, 0, 0.004, 0.14]);
+      const armLaserPosAttr = new THREE.BufferAttribute(armLaserPosArr, 3);
+      armLaserPosAttr.setUsage(THREE.DynamicDrawUsage);
+      const armLaserGeo = new THREE.BufferGeometry();
+      armLaserGeo.setAttribute('position', armLaserPosAttr);
       const armLaserLine = new THREE.Line(armLaserGeo, armLaserMat);
       const armSpotMat = new THREE.MeshBasicMaterial({
         color: '#06B6D4',
@@ -848,13 +869,17 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       collisionMarker.visible = false;
       threeScene.add(collisionMarker);
 
-      // 屏幕投影高清 HTML/CSS 铭牌节点（零 React 重渲染，Retina 级文字锐度 + 避让防重叠）
+      // 屏幕投影高清 HTML/CSS 铭牌节点（零 React 重渲染，Retina 级文字锐度 + 缓存尺寸零强制回流 + 避让防重叠）
       const labelHost = labelsContainerRef.current;
       const domLabels: Array<{
         entry: LabelAnchorEntry;
         el: HTMLDivElement;
         w: number;
         h: number;
+        measured: boolean;
+        shown: boolean;
+        lastTx: number;
+        lastTy: number;
       }> = [];
       if (labelHost) {
         labelHost.innerHTML = '';
@@ -922,14 +947,24 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           el.appendChild(tip);
 
           labelHost.appendChild(el);
-          domLabels.push({ entry, el, w: 68, h: 24 });
+          domLabels.push({ entry, el, w: 68, h: 24, measured: false, shown: false, lastTx: NaN, lastTy: NaN });
         }
       }
 
+      let cachedVpW = Math.max(100, container.clientWidth || 640);
+      let cachedVpH = Math.max(100, container.clientHeight || 420);
+      let labelsDirty = true;
       let resizeRaf = 0;
       const handleResize = () => {
         const w = Math.max(100, container.clientWidth);
         const h = Math.max(100, container.clientHeight);
+        cachedVpW = w;
+        cachedVpH = h;
+        for (const lbl of domLabels) {
+          lbl.measured = false;
+        }
+        labelsDirty = true;
+        needsImmediateRender = true;
         setIsNarrow(w < 490);
         renderer.setSize(w, h, false);
         renderer.domElement.style.width = '100%';
@@ -983,6 +1018,8 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         orbitRef.current.lastY = e.clientY;
         orbitRef.current.theta -= dx * 0.008;
         orbitRef.current.phi = Math.max(0.22, Math.min(1.42, orbitRef.current.phi - dy * 0.006));
+        needsImmediateRender = true;
+        labelsDirty = true;
       };
       const onUp = () => {
         orbitRef.current.dragging = false;
@@ -998,6 +1035,8 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         orbitRef.current.radius = isTable
           ? Math.max(0.32, Math.min(1.5, orbitRef.current.radius * factor))
           : Math.max(3.5, Math.min(20, orbitRef.current.radius * factor));
+        needsImmediateRender = true;
+        labelsDirty = true;
       };
       const onContextLost = (ev: Event) => {
         ev.preventDefault();
@@ -1016,36 +1055,105 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       let lastFpsTick = performance.now();
       let reportedTelemetry = false;
       let animId = 0;
-      let lastTrailLen = -1;
       let lastFramesRef: typeof liveRef.current.frames | null = null;
       let lastTrailTime = -1;
+      let lastTrailCount = -1;
+      let lastPlannedRef: string[] | null = null;
+      let lastReachedRef: string[] | null = null;
+      let reachedSet = new Set<string>();
+      let lastSensorCol = '';
+      let lastGuardWait: boolean | null = null;
+      let lastRenderMs = 0;
+      let lastRenderedTime = -1;
+      let lastShadowTime = -1;
+      let lastCamMode: CameraMode | null = null;
+      let lastCamSig = '';
+      let lastTimerTxt = '';
+      let lastProgressWidth = '';
+      const tmpCamTarget = new THREE.Vector3();
+      const tmpProjVec = new THREE.Vector3();
+      const placedLabels: Array<{
+        item: (typeof domLabels)[number];
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+      }> = [];
+
+      const isTreeVisible = (obj: THREE.Object3D): boolean => {
+        let curNode: THREE.Object3D | null = obj;
+        while (curNode) {
+          if (!curNode.visible) return false;
+          curNode = curNode.parent;
+        }
+        return true;
+      };
 
       const startPos = anchorMap.get('start')?.position ?? scene.defaultAnchors.start?.position ?? [0, 0, 0];
 
       const renderLoop = (nowMs: number) => {
+        if (disposed || document.hidden) {
+          animId = 0;
+          return;
+        }
         animId = requestAnimationFrame(renderLoop);
         const cur = liveRef.current;
+        const curTime = cur.liveTimeRef ? cur.liveTimeRef.current : cur.currentTime;
 
-        // 动态更新规划路线虚线
-        const pk = cur.plannedRouteAnchors.join('>');
-        if (pk !== lastPreviewKey) {
-          lastPreviewKey = pk;
-          rebuildPreviewRoute(cur.plannedRouteAnchors);
+        const isInteractive =
+          cur.isPlaying ||
+          orbitRef.current.dragging ||
+          cur.photoFlashActive ||
+          curTime !== lastRenderedTime ||
+          cur.cameraMode !== lastCamMode ||
+          cur.plannedRouteAnchors !== lastPlannedRef ||
+          cur.reachedAnchorIds !== lastReachedRef ||
+          needsImmediateRender;
+
+        // 待机静止期间自动降频至 ~24fps（仍保持雷达温和扫掠与呼吸动画），学生拼积木时降低约 60% GPU/CPU 占用
+        if (!isInteractive && nowMs - lastRenderMs < 40) {
+          return;
+        }
+        lastRenderMs = nowMs;
+        needsImmediateRender = false;
+        const prevCamMode = lastCamMode;
+        lastCamMode = cur.cameraMode;
+        const timeChanged = curTime !== lastRenderedTime;
+        lastRenderedTime = curTime;
+
+        // 动态更新规划路线虚线（引用未变时跳过 join 与遍历）
+        if (cur.plannedRouteAnchors !== lastPlannedRef) {
+          lastPlannedRef = cur.plannedRouteAnchors;
+          const pk = cur.plannedRouteAnchors.join('>');
+          if (pk !== lastPreviewKey) {
+            lastPreviewKey = pk;
+            rebuildPreviewRoute(cur.plannedRouteAnchors);
+          }
         }
 
-        // 动态点位到达变绿光环反馈
-        const reachedSet = new Set(cur.reachedAnchorIds);
-        for (const [aid, refs] of anchorRingRefs.entries()) {
-          const isReached = aid !== 'start' && reachedSet.has(aid);
-          const col = isReached ? '#16A34A' : refs.baseColor;
-          (refs.ring.material as THREE.MeshBasicMaterial).color.set(col);
-          (refs.dot.material as THREE.MeshBasicMaterial).color.set(col);
-          const sc = isReached ? 1.08 + Math.sin(nowMs * 0.006) * 0.04 : 1;
-          refs.ring.scale.set(sc, sc, 1);
+        // 动态点位到达变绿光环反馈（仅在集合变更时更新颜色）
+        if (cur.reachedAnchorIds !== lastReachedRef) {
+          lastReachedRef = cur.reachedAnchorIds;
+          reachedSet = new Set(cur.reachedAnchorIds);
+          for (const [aid, refs] of anchorRingRefs.entries()) {
+            const isReached = aid !== 'start' && reachedSet.has(aid);
+            const col = isReached ? '#16A34A' : refs.baseColor;
+            (refs.ring.material as THREE.MeshBasicMaterial).color.set(col);
+            (refs.dot.material as THREE.MeshBasicMaterial).color.set(col);
+            if (!isReached) refs.ring.scale.set(1, 1, 1);
+          }
+        }
+        if (reachedSet.size > 0) {
+          const sc = 1.08 + Math.sin(nowMs * 0.006) * 0.04;
+          for (const aid of reachedSet) {
+            if (aid === 'start') continue;
+            const refs = anchorRingRefs.get(aid);
+            if (refs) refs.ring.scale.set(sc, sc, 1);
+          }
         }
 
-        const frame = interpolateFrame(cur.frames, cur.currentTime);
-        const activelyMoving = cur.frames.length > 0 && cur.currentTime > 0.02;
+        const frame = interpolateFrame(cur.frames, curTime);
+        const activelyMoving = cur.frames.length > 0 && curTime > 0.02;
 
         if (isTable && rig.armBase && rig.armShoulder && rig.armElbow && rig.armWrist) {
           const ang = frame?.armAngles ?? [0, 0.32, 1.35, 1.47];
@@ -1133,25 +1241,32 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           }
           if (rig.guardArc) {
             rig.guardArc.visible = Boolean(cur.guardActive);
-            const sd = Math.max(0.2, Math.min(1.5, cur.safetyDistance));
-            rig.guardArc.scale.set(1, sd / 0.5, 1);
-            rig.guardArc.position.z = 0.35 + sd / 2;
-            (rig.guardArc.material as THREE.MeshBasicMaterial).color.set(
-              frame?.waitingObstacle ? '#EA5B18' : '#2E7D52',
-            );
+            if (cur.guardActive) {
+              const sd = Math.max(0.2, Math.min(1.5, cur.safetyDistance));
+              rig.guardArc.scale.set(1, sd / 0.5, 1);
+              rig.guardArc.position.z = 0.35 + sd / 2;
+              const waiting = Boolean(frame?.waitingObstacle);
+              if (waiting !== lastGuardWait) {
+                lastGuardWait = waiting;
+                (rig.guardArc.material as THREE.MeshBasicMaterial).color.set(waiting ? '#EA5B18' : '#2E7D52');
+              }
+            }
           }
         }
 
-        // 更新 3D 传感器可视化与实时距离遥测气泡（零 React 重渲染）
+        // 更新 3D 传感器可视化与实时距离遥测气泡（零分配原位缓冲更新 + 零 React 重渲染）
         const hudEl = sensorHudRef.current;
         if (cur.sensorsEnabled && !compact) {
           sensorGroup.visible = true;
           if (isTable) {
             const end = frame?.armEnd ?? [0, 0.28, 0.14];
-            armLaserGeo.setFromPoints([
-              new THREE.Vector3(end[0], end[1], end[2]),
-              new THREE.Vector3(end[0], 0.005, end[2]),
-            ]);
+            armLaserPosArr[0] = end[0];
+            armLaserPosArr[1] = end[1];
+            armLaserPosArr[2] = end[2];
+            armLaserPosArr[3] = end[0];
+            armLaserPosArr[4] = 0.005;
+            armLaserPosArr[5] = end[2];
+            armLaserPosAttr.needsUpdate = true;
             armSpotRing.position.set(end[0], 0.005, end[2]);
             const pulse = 1 + Math.sin(nowMs * 0.008) * 0.18;
             armSpotRing.scale.set(pulse, pulse, 1);
@@ -1173,46 +1288,59 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
             lidarFan.scale.set(fanR, 1, fanR);
             lidarRim.scale.set(fanR, 1, fanR);
             const sweepAng = Math.sin(nowMs * 0.0042) * (fanAngle * 0.46);
-            sweepGeo.setFromPoints([
-              new THREE.Vector3(0, 0.012, 0.14),
-              new THREE.Vector3(Math.sin(sweepAng) * fanR, 0.012, Math.cos(sweepAng) * fanR),
-            ]);
+            sweepPosArr[0] = 0;
+            sweepPosArr[1] = 0.012;
+            sweepPosArr[2] = 0.14;
+            sweepPosArr[3] = Math.sin(sweepAng) * fanR;
+            sweepPosArr[4] = 0.012;
+            sweepPosArr[5] = Math.cos(sweepAng) * fanR;
+            sweepPosAttr.needsUpdate = true;
 
             let minDist = Infinity;
             let hitX = rx;
             let hitZ = rz;
-            const checkBox = (bx: number, bz: number, sx: number, sz: number) => {
-              const dx = bx - rx;
-              const dz = bz - rz;
-              const d = Math.max(0, Math.hypot(dx, dz) - Math.hypot(sx, sz) * 0.42);
+            for (let i = 0; i < obstacleBoxes.length; i++) {
+              const ob = obstacleBoxes[i];
+              const d = Math.max(0, Math.hypot(ob.pos[0] - rx, ob.pos[2] - rz) - Math.hypot(ob.size[0], ob.size[2]) * 0.42);
               if (d < minDist) {
                 minDist = d;
-                hitX = bx;
-                hitZ = bz;
+                hitX = ob.pos[0];
+                hitZ = ob.pos[2];
               }
-            };
-            for (const ob of obstacleBoxes) checkBox(ob.pos[0], ob.pos[2], ob.size[0], ob.size[2]);
+            }
             for (const grp of movingObstacleMeshes.values()) {
-              checkBox(grp.position.x, grp.position.z, 0.6, 0.6);
+              const d = Math.max(0, Math.hypot(grp.position.x - rx, grp.position.z - rz) - 0.35638);
+              if (d < minDist) {
+                minDist = d;
+                hitX = grp.position.x;
+                hitZ = grp.position.z;
+              }
             }
 
-            const isCollided = Boolean(cur.collisionPos && cur.currentTime >= Math.max(0, (cur.frames.at(-1)?.t ?? 0) - 0.15));
+            const lastFrameT = cur.frames.length > 0 ? cur.frames[cur.frames.length - 1].t : 0;
+            const isCollided = Boolean(cur.collisionPos && curTime >= Math.max(0, lastFrameT - 0.15));
             const isWarn = Boolean(frame?.waitingObstacle || minDist <= sd + 0.25);
             const sensorCol = isCollided ? '#EF4444' : isWarn ? '#EA5B18' : '#10B981';
-            lidarFanMat.color.set(sensorCol);
-            lidarRimMat.color.set(sensorCol);
-            sweepMat.color.set(isCollided ? '#FCA5A5' : isWarn ? '#FDBA74' : '#34D399');
-            lidarFanMat.opacity = isCollided ? 0.28 : isWarn ? 0.24 : 0.14;
+            if (sensorCol !== lastSensorCol) {
+              lastSensorCol = sensorCol;
+              lidarFanMat.color.set(sensorCol);
+              lidarRimMat.color.set(sensorCol);
+              sweepMat.color.set(isCollided ? '#FCA5A5' : isWarn ? '#FDBA74' : '#34D399');
+              lidarFanMat.opacity = isCollided ? 0.28 : isWarn ? 0.24 : 0.14;
+              lockLineMat.color.set(sensorCol);
+              lockRingMat.color.set(sensorCol);
+            }
 
             if (minDist <= 2.8) {
               lockLine.visible = true;
               lockRing.visible = true;
-              lockLineGeo.setFromPoints([
-                new THREE.Vector3(rx, 0.14, rz),
-                new THREE.Vector3(hitX, 0.14, hitZ),
-              ]);
-              lockLineMat.color.set(sensorCol);
-              lockRingMat.color.set(sensorCol);
+              lockPosArr[0] = rx;
+              lockPosArr[1] = 0.14;
+              lockPosArr[2] = rz;
+              lockPosArr[3] = hitX;
+              lockPosArr[4] = 0.14;
+              lockPosArr[5] = hitZ;
+              lockPosAttr.needsUpdate = true;
               lockRing.position.set(hitX, 0.025, hitZ);
               const rp = 1 + Math.sin(nowMs * 0.01) * 0.2;
               lockRing.scale.set(rp, rp, 1);
@@ -1253,66 +1381,125 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           }
         }
 
-        // 实际轨迹线（同步检测 frames 引用变化，避免同帧数两次运行残留旧轨迹）
-        if (cur.frames !== lastFramesRef || cur.currentTime !== lastTrailTime) {
+        // 实际轨迹线（仅在 frames 变更时一次性上传顶点缓冲，播放期间仅通过 setDrawRange O(log N) 更新，零 GC/VBO 抖动）
+        if (cur.frames !== lastFramesRef) {
           lastFramesRef = cur.frames;
-          lastTrailTime = cur.currentTime;
-          const pts: THREE.Vector3[] = [];
-          for (let i = 0; i < cur.frames.length; i++) {
+          lastTrailTime = -1;
+          lastTrailCount = -1;
+          const n = cur.frames.length;
+          const arr = new Float32Array(n * 3);
+          for (let i = 0; i < n; i++) {
             const f = cur.frames[i];
-            if (f.t > cur.currentTime + 0.001) break;
-            if (isTable && f.armEnd) pts.push(new THREE.Vector3(f.armEnd[0], f.armEnd[1], f.armEnd[2]));
-            else pts.push(new THREE.Vector3(f.x, 0.052, f.z));
+            if (isTable && f.armEnd) {
+              arr[i * 3] = f.armEnd[0];
+              arr[i * 3 + 1] = f.armEnd[1];
+              arr[i * 3 + 2] = f.armEnd[2];
+            } else {
+              arr[i * 3] = f.x;
+              arr[i * 3 + 1] = 0.052;
+              arr[i * 3 + 2] = f.z;
+            }
           }
-          lastTrailLen = pts.length;
-          trailGeo.setFromPoints(pts);
+          trailGeo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+          trailGeo.computeBoundingSphere();
+          trailGeo.setDrawRange(0, 0);
         }
-        void lastTrailLen;
+        if (curTime !== lastTrailTime) {
+          lastTrailTime = curTime;
+          const n = cur.frames.length;
+          let count = 0;
+          if (n > 0) {
+            const limit = curTime + 0.001;
+            if (cur.frames[n - 1].t <= limit) {
+              count = n;
+            } else if (cur.frames[0].t <= limit) {
+              let lo = 0;
+              let hi = n - 1;
+              while (lo < hi) {
+                const mid = (lo + hi + 1) >> 1;
+                if (cur.frames[mid].t <= limit) lo = mid;
+                else hi = mid - 1;
+              }
+              count = lo + 1;
+            }
+          }
+          if (count !== lastTrailCount) {
+            lastTrailCount = count;
+            trailGeo.setDrawRange(0, count);
+          }
+        }
+
+        // 实时同步底部细长进度条与左下计时器（与 liveTimeRef 60fps 联动，零 React 重渲染）
+        if (!compact && cur.totalDurationS > 0 && cur.frames.length > 0) {
+          const tEl = timerHudRef.current;
+          if (tEl) {
+            const nextTimer = `${curTime.toFixed(1)}s / ${cur.totalDurationS.toFixed(1)}s`;
+            if (nextTimer !== lastTimerTxt) {
+              lastTimerTxt = nextTimer;
+              tEl.textContent = nextTimer;
+            }
+          }
+          const pEl = progressBarRef.current;
+          if (pEl) {
+            const pct = Math.min(100, (curTime / cur.totalDurationS) * 100);
+            const nextW = `${pct.toFixed(1)}%`;
+            if (nextW !== lastProgressWidth) {
+              lastProgressWidth = nextW;
+              pEl.style.width = nextW;
+            }
+          }
+        }
 
         // 碰撞红圈脉动
         const lastT = cur.frames.length > 0 ? cur.frames[cur.frames.length - 1].t : 0;
-        if (cur.collisionPos && cur.currentTime >= Math.max(0, lastT - 0.15)) {
-          collisionMarker.visible = true;
+        const nextCollisionVis = Boolean(cur.collisionPos && curTime >= Math.max(0, lastT - 0.15));
+        if (nextCollisionVis !== collisionMarker.visible) {
+          collisionMarker.visible = nextCollisionVis;
+          labelsDirty = true;
+        }
+        if (nextCollisionVis && cur.collisionPos) {
           collisionMarker.position.set(cur.collisionPos[0], 0, cur.collisionPos[2]);
           const pulse = 1 + Math.sin(nowMs * 0.01) * 0.14;
           colRing.scale.set(pulse, pulse, 1);
-        } else {
-          collisionMarker.visible = false;
         }
 
-        // 三种视角（ST-06）：待机时跟随视角自动呈现优雅全景构图，运行时平滑跟踪机器人
+        // 三种视角（ST-06）：零 Vector3 分配平滑跟踪
         const focusX = isTable ? 0 : frame ? frame.x : startPos[0];
         const focusZ = isTable ? 0.08 : frame ? frame.z : startPos[2];
+        const prevCamX = camera.position.x;
+        const prevCamY = camera.position.y;
+        const prevCamZ = camera.position.z;
 
         if (cur.cameraMode === 'top') {
-          camera.position.lerp(
-            new THREE.Vector3(
-              0,
-              cur.scene.cameraPresets.topHeight * (isTable ? 1.28 : 1.38),
-              isTable ? -0.02 : -0.2,
-            ),
-            0.14,
+          tmpCamTarget.set(
+            0,
+            cur.scene.cameraPresets.topHeight * (isTable ? 1.28 : 1.38),
+            isTable ? -0.02 : -0.2,
           );
+          camera.position.lerp(tmpCamTarget, 0.14);
           camera.lookAt(0, 0, isTable ? 0.05 : -0.15);
         } else if (cur.cameraMode === 'follow') {
           if (isTable) {
             const off = cur.scene.cameraPresets.followOffset;
-            camera.position.lerp(new THREE.Vector3(off[0] * 1.24, off[1] * 1.24, off[2] * 1.24), 0.12);
+            tmpCamTarget.set(off[0] * 1.24, off[1] * 1.24, off[2] * 1.24);
+            camera.position.lerp(tmpCamTarget, 0.12);
             camera.lookAt(0, 0.06, 0.08);
           } else if (!activelyMoving) {
             if (cur.scene.sceneId === 'SCN-XIAOQU-01') {
-              camera.position.lerp(new THREE.Vector3(-0.35, 12.2, -10.8), 0.08);
+              tmpCamTarget.set(-0.35, 12.2, -10.8);
+              camera.position.lerp(tmpCamTarget, 0.08);
               camera.lookAt(0, 0.15, -0.35);
             } else {
               // 全景英雄构图：充足四边边距，确保小区门岗、非机动车棚与巡检点铭牌完整无遮挡
               const fp = cur.scene.cameraPresets.freePos;
               const ft = cur.scene.cameraPresets.freeTarget;
-              camera.position.lerp(new THREE.Vector3(fp[0], fp[1] + 2.1, fp[2] - 2.9), 0.08);
+              tmpCamTarget.set(fp[0], fp[1] + 2.1, fp[2] - 2.9);
+              camera.position.lerp(tmpCamTarget, 0.08);
               camera.lookAt(ft[0], ft[1], ft[2] - 0.15);
             }
           } else {
-            const targetCam = new THREE.Vector3(focusX * 0.42, 7.2, focusZ * 0.42 - 8.8);
-            camera.position.lerp(targetCam, 0.08);
+            tmpCamTarget.set(focusX * 0.42, 7.2, focusZ * 0.42 - 8.8);
+            camera.position.lerp(tmpCamTarget, 0.08);
             camera.lookAt(focusX * 0.6, 0.25, focusZ * 0.6);
           }
         } else {
@@ -1324,104 +1511,128 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           camera.lookAt(0, isTable ? 0.08 : 0.25, isTable ? 0.06 : 0.15);
         }
 
+        // 若镜头仍在向目标插值，下一帧保持 60fps 直至平稳落位
+        const camDeltaSq =
+          (camera.position.x - prevCamX) ** 2 +
+          (camera.position.y - prevCamY) ** 2 +
+          (camera.position.z - prevCamZ) ** 2;
+        if (camDeltaSq > 1e-5) {
+          needsImmediateRender = true;
+        }
+
+        // 按需刷新阴影贴图：仅在首帧稳定、场景运动或时间步变更时重绘阴影，待机时 0 次阴影渲染开销
+        if (shadowSettleFrames > 0 || cur.isPlaying || curTime !== lastShadowTime) {
+          renderer.shadowMap.needsUpdate = true;
+          lastShadowTime = curTime;
+          if (shadowSettleFrames > 0) shadowSettleFrames--;
+        }
+
         renderer.render(threeScene, camera);
 
-        // 实时屏幕投影 3D 铭牌 + 避让防重叠 + 安全边距裁切
+        // 实时屏幕投影 3D 铭牌（缓存视口与铭牌宽高，镜头与动态对象未变时跳过投影，零强制回流）
         if (domLabels.length > 0) {
-          const vpW = container.clientWidth || 640;
-          const vpH = container.clientHeight || 420;
-          const projVec = new THREE.Vector3();
-          const placed: Array<{
-            item: (typeof domLabels)[number];
-            x: number;
-            y: number;
-            w: number;
-            h: number;
-          }> = [];
+          const camSig = `${camera.position.x.toFixed(3)},${camera.position.y.toFixed(3)},${camera.position.z.toFixed(3)},${camera.quaternion.x.toFixed(3)},${camera.quaternion.y.toFixed(3)},${cur.cameraMode}`;
+          if (labelsDirty || timeChanged || cur.isPlaying || camSig !== lastCamSig || prevCamMode !== cur.cameraMode) {
+            labelsDirty = false;
+            lastCamSig = camSig;
+            const vpW = cachedVpW;
+            const vpH = cachedVpH;
+            placedLabels.length = 0;
 
-          const isTreeVisible = (obj: THREE.Object3D): boolean => {
-            let curNode: THREE.Object3D | null = obj;
-            while (curNode) {
-              if (!curNode.visible) return false;
-              curNode = curNode.parent;
-            }
-            return true;
-          };
+            for (let i = 0; i < domLabels.length; i++) {
+              const item = domLabels[i];
+              if (!isTreeVisible(item.entry.object)) {
+                if (item.shown) {
+                  item.el.style.display = 'none';
+                  item.shown = false;
+                }
+                continue;
+              }
+              item.entry.object.getWorldPosition(tmpProjVec);
+              if (item.entry.localOffset) {
+                tmpProjVec.x += item.entry.localOffset[0];
+                tmpProjVec.y += item.entry.localOffset[1];
+                tmpProjVec.z += item.entry.localOffset[2];
+              }
+              tmpProjVec.project(camera);
+              if (tmpProjVec.z < -1 || tmpProjVec.z > 1) {
+                if (item.shown) {
+                  item.el.style.display = 'none';
+                  item.shown = false;
+                }
+                continue;
+              }
+              const rawX = (tmpProjVec.x * 0.5 + 0.5) * vpW;
+              const rawY = (-tmpProjVec.y * 0.5 + 0.5) * vpH;
+              if (rawX < -36 || rawX > vpW + 36 || rawY < -28 || rawY > vpH + 28) {
+                if (item.shown) {
+                  item.el.style.display = 'none';
+                  item.shown = false;
+                }
+                continue;
+              }
 
-          for (const item of domLabels) {
-            if (!isTreeVisible(item.entry.object)) {
-              item.el.style.display = 'none';
-              continue;
-            }
-            item.entry.object.getWorldPosition(projVec);
-            if (item.entry.localOffset) {
-              projVec.x += item.entry.localOffset[0];
-              projVec.y += item.entry.localOffset[1];
-              projVec.z += item.entry.localOffset[2];
-            }
-            projVec.project(camera);
-            if (projVec.z < -1 || projVec.z > 1) {
-              item.el.style.display = 'none';
-              continue;
-            }
-            const rawX = (projVec.x * 0.5 + 0.5) * vpW;
-            const rawY = (-projVec.y * 0.5 + 0.5) * vpH;
-            // 若远超视口外则隐藏，防止无关建筑牌堆在边角
-            if (rawX < -36 || rawX > vpW + 36 || rawY < -28 || rawY > vpH + 28) {
-              item.el.style.display = 'none';
-              continue;
+              if (!item.shown) {
+                item.el.style.display = 'inline-flex';
+                item.shown = true;
+              }
+              if (!item.measured) {
+                const rw = item.el.offsetWidth;
+                const rh = item.el.offsetHeight;
+                if (rw > 0 && rh > 0) {
+                  item.w = rw;
+                  item.h = rh;
+                  item.measured = true;
+                }
+              }
+              const rw = item.w;
+              const rh = item.h;
+
+              const padX = rw / 2 + 8;
+              const rightHudW = cur.cameraMode === 'free' ? 316 : 240;
+              const topSafe = (rawX < 180 || rawX > vpW - rightHudW) && !compact ? 50 + rh : 10 + rh;
+              const botSafe = vpH - 10;
+              const x = Math.max(padX, Math.min(vpW - padX, rawX));
+              const y = Math.max(topSafe, Math.min(botSafe, rawY));
+              placedLabels.push({ item, x, y, w: rw, h: rh });
             }
 
-            if (item.el.style.display !== 'inline-flex') {
-              item.el.style.display = 'inline-flex';
-            }
-            const rw = item.el.offsetWidth || item.w;
-            const rh = item.el.offsetHeight || item.h;
-            item.w = rw;
-            item.h = rh;
-
-            const padX = rw / 2 + 8;
-            const rightHudW = cur.cameraMode === 'free' ? 316 : 240;
-            // 顶部避让左上角场景标签及右上角视角切换栏（含自由视角“复位”按钮）
-            const topSafe = (rawX < 180 || rawX > vpW - rightHudW) && !compact ? 50 + rh : 10 + rh;
-            const botSafe = vpH - 10;
-            const x = Math.max(padX, Math.min(vpW - padX, rawX));
-            const y = Math.max(topSafe, Math.min(botSafe, rawY));
-            placed.push({ item, x, y, w: rw, h: rh });
-          }
-
-          // 按优先级由高到低排布，若出现 2D 重叠则垂直轻轻避让（最多 2 轮）
-          placed.sort((a, b) => (b.item.entry.priority ?? 1) - (a.item.entry.priority ?? 1));
-          for (let pass = 0; pass < 2; pass++) {
-            for (let i = 0; i < placed.length; i++) {
-              const a = placed[i];
-              for (let j = i + 1; j < placed.length; j++) {
-                const b = placed[j];
-                const dx = Math.abs(a.x - b.x);
-                const dy = Math.abs(a.y - b.y);
-                const minW = (a.w + b.w) / 2 + 6;
-                const minH = (a.h + b.h) / 2 + 5;
-                if (dx < minW && dy < minH) {
-                  const push = minH - dy;
-                  // 优先将低优先级或原本偏下方的标签轻轻下推/上抬
-                  const dir = b.y >= a.y ? 1 : -1;
-                  const rightHudW = cur.cameraMode === 'free' ? 316 : 240;
-                  const topBound = (b.x < 180 || b.x > vpW - rightHudW) && !compact ? 50 + b.h : 10 + b.h;
-                  const nextY = b.y + dir * push;
-                  if (nextY >= topBound && nextY <= vpH - 10) {
-                    b.y = nextY;
-                  } else {
-                    b.y = Math.max(topBound, Math.min(vpH - 10, b.y - dir * push));
+            placedLabels.sort((a, b) => (b.item.entry.priority ?? 1) - (a.item.entry.priority ?? 1));
+            for (let pass = 0; pass < 2; pass++) {
+              for (let i = 0; i < placedLabels.length; i++) {
+                const a = placedLabels[i];
+                for (let j = i + 1; j < placedLabels.length; j++) {
+                  const b = placedLabels[j];
+                  const dx = Math.abs(a.x - b.x);
+                  const dy = Math.abs(a.y - b.y);
+                  const minW = (a.w + b.w) / 2 + 6;
+                  const minH = (a.h + b.h) / 2 + 5;
+                  if (dx < minW && dy < minH) {
+                    const push = minH - dy;
+                    const dir = b.y >= a.y ? 1 : -1;
+                    const rightHudW = cur.cameraMode === 'free' ? 316 : 240;
+                    const topBound = (b.x < 180 || b.x > vpW - rightHudW) && !compact ? 50 + b.h : 10 + b.h;
+                    const nextY = b.y + dir * push;
+                    if (nextY >= topBound && nextY <= vpH - 10) {
+                      b.y = nextY;
+                    } else {
+                      b.y = Math.max(topBound, Math.min(vpH - 10, b.y - dir * push));
+                    }
                   }
                 }
               }
             }
-          }
 
-          for (const p of placed) {
-            const tx = Math.round(p.x - p.w / 2);
-            const ty = Math.round(p.y - p.h);
-            p.item.el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+            for (let i = 0; i < placedLabels.length; i++) {
+              const p = placedLabels[i];
+              const tx = Math.round(p.x - p.w / 2);
+              const ty = Math.round(p.y - p.h);
+              if (tx !== p.item.lastTx || ty !== p.item.lastTy) {
+                p.item.lastTx = tx;
+                p.item.lastTy = ty;
+                p.item.el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+              }
+            }
           }
         }
 
@@ -1437,9 +1648,28 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         }
       };
 
-      animId = requestAnimationFrame(renderLoop);
+      const onVisibilityChange = () => {
+        if (disposed) return;
+        if (document.hidden) {
+          if (animId) {
+            cancelAnimationFrame(animId);
+            animId = 0;
+          }
+        } else if (!animId) {
+          needsImmediateRender = true;
+          labelsDirty = true;
+          lastFpsTick = performance.now();
+          frameCount = 0;
+          animId = requestAnimationFrame(renderLoop);
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      if (!document.hidden) {
+        animId = requestAnimationFrame(renderLoop);
+      }
 
       return () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
         cancelAnimationFrame(animId);
         cancelAnimationFrame(resizeRaf);
         ro.disconnect();
@@ -1574,7 +1804,10 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
               </div>
             )}
             {totalDurationS > 0 && frames.length > 0 && (
-              <div className="rounded-lg bg-[#16202A]/82 px-2.5 py-1 font-mono text-xs font-bold text-white backdrop-blur-md">
+              <div
+                ref={timerHudRef}
+                className="rounded-lg bg-[#16202A]/82 px-2.5 py-1 font-mono text-xs font-bold text-white backdrop-blur-md"
+              >
                 {currentTime.toFixed(1)}s / {totalDurationS.toFixed(1)}s
               </div>
             )}
@@ -1634,7 +1867,8 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         {totalDurationS > 0 && frames.length > 0 && !compact && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/10">
             <div
-              className="h-full bg-[#0E3386] transition-[width] duration-75"
+              ref={progressBarRef}
+              className="h-full bg-[#0E3386]"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -1642,4 +1876,5 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       </div>
     );
   },
+  ),
 );
