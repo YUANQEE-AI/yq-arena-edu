@@ -7,6 +7,7 @@ import type {
 } from '@yq-edu/shared';
 import { LightweightKinematicBackend } from '@yq-edu/sim-engine';
 import { getSceneDefinition } from './scenes.js';
+import { buildUnitLessonContent } from './lesson-content.js';
 
 export interface UnitBundle {
   task: TaskDescription;
@@ -107,9 +108,90 @@ interface QuickUnitCfg {
   scoringVisibleFrom?: DifficultyLevel;
 }
 
+function deriveCurriculumStandards(cfg: QuickUnitCfg): string[] {
+  const standards: string[] = [];
+  if (cfg.level === 1) {
+    standards.push('义务教育信息科技课程标准（2022年版）· 第二学段（3–4年级）：在线生活与顺序指令');
+    standards.push('能将日常机器人任务拆解为清晰有序的执行步骤');
+  } else if (cfg.level === 2) {
+    standards.push('义务教育信息科技课程标准（2022年版）· 第三学段（5–6年级）：身边的算法与过程控制');
+    standards.push('理解输入—计算—输出（感知—决策—执行）基本控制闭环');
+  } else if (cfg.level === 3) {
+    standards.push('义务教育信息科技课程标准（2022年版）· 第四学段（7–9年级）：物联网实践与智能系统');
+    standards.push('结合传感器反馈与条件分支设计闭环控制算法');
+  } else {
+    standards.push('普通高中信息技术课程标准 · 人工智能初步与综合探究');
+    standards.push('掌握多目标评价指标权衡、参数调优与系统级工程优化');
+  }
+  if (cfg.goal.type === 'sort_objects') {
+    standards.push('空间坐标定位与机械臂抓取分拣控制');
+  } else if (cfg.goal.type === 'patrol_and_read') {
+    standards.push('传感器数据采集、仪表识别与异常预警');
+  } else if (cfg.goal.type === 'transport_cargo') {
+    standards.push('路径规划与循环调度效率优化');
+  }
+  return standards;
+}
+
+function deriveGd2Plus1Grade(cfg: QuickUnitCfg): string {
+  const numMatch = cfg.id.match(/(\d+)$/);
+  const seq = numMatch ? Number(numMatch[1]) : 1;
+  switch (cfg.level) {
+    case 1:
+      return `广东“2+1”方案 · 3–4 年级（第 ${Math.min(10, seq)} 课时 · 感知与体验）`;
+    case 2:
+      return `广东“2+1”方案 · 5–6 年级（第 ${Math.min(10, seq + 2)} 课时 · 控制与实践）`;
+    case 3:
+      return `广东“2+1”方案 · 7–8 年级（第 ${Math.min(10, seq + 3)} 课时 · 算法与闭环）`;
+    case 4:
+      return `广东“2+1”方案 · 9 年级/高中（第 ${Math.min(10, seq + 4)} 课时 · 综合项目与优化）`;
+  }
+}
+
+function deriveCompetitionTags(cfg: QuickUnitCfg): string[] {
+  const tags: string[] = [];
+  if (cfg.modelId === 'QUAD-GO2') {
+    tags.push('全国青少年人工智能创新挑战赛 · 智能巡检赛项');
+  } else if (cfg.modelId === 'ARM-SO101') {
+    tags.push('世界机器人大赛（WRC）· 机械臂智能分拣赛项');
+  } else if (cfg.modelId === 'BIPED-MICRODUCK') {
+    tags.push('全国中小学信息技术创新与实践大赛（NOC）· 仿生交互赛项');
+  } else if (cfg.modelId === 'WHEEL-FHL') {
+    tags.push('全国青少年机器人技术等级考试 · 自主导航与调度');
+  }
+  if (cfg.whitelist.includes('guard_obstacle_stop') || cfg.whitelist.includes('if_do') || cfg.whitelist.includes('if_else')) {
+    tags.push('白名单赛事核心能力：避障感知与条件决策');
+  }
+  if (cfg.whitelist.includes('repeat')) {
+    tags.push('白名单赛事核心能力：循环控制与路径优化');
+  }
+  if (cfg.level >= 3) {
+    tags.push('蓝桥杯青少组 / 信息素养大赛 · Python 逻辑衔接');
+  }
+  return tags;
+}
+
 function buildUnit(cfg: QuickUnitCfg): UnitBundle {
   const slug = cfg.id.toLowerCase();
   const steps = cfg.steps ?? ['拼积木', '点运行', '看结果，再改一改'];
+  const curriculumStandards = deriveCurriculumStandards(cfg);
+  const gd2Plus1Grade = deriveGd2Plus1Grade(cfg);
+  const competitionTags = deriveCompetitionTags(cfg);
+  const lesson = buildUnitLessonContent({
+    id: cfg.id,
+    title: cfg.title,
+    sceneId: cfg.sceneId,
+    modelId: cfg.modelId,
+    level: cfg.level,
+    domain: cfg.domain,
+    summary: cfg.summary,
+    objectives: cfg.objectives,
+    safety: cfg.safety,
+    goal: cfg.goal,
+    hasSafetyParam: cfg.params.some((p) => p.name === 'safety_distance'),
+    hasSpeedParam: cfg.params.some((p) => p.name === 'speed'),
+    hasHeightParam: cfg.params.some((p) => p.name === 'grasp_height_cm'),
+  });
   const task: TaskDescription = {
     schema_version: '1.0',
     unit_id: cfg.id,
@@ -130,7 +212,11 @@ function buildUnit(cfg: QuickUnitCfg): UnitBundle {
       safety: cfg.safety,
       summary: cfg.summary,
       steps,
-      curriculum_standard: '义务教育信息科技课程标准（2022年版）· 过程与控制',
+      curriculum_standard: curriculumStandards[0],
+      curriculum_standards: curriculumStandards,
+      gd_2plus1_grade: gd2Plus1Grade,
+      competition_tags: competitionTags,
+      lesson,
       copyright: '珠海元企科技有限公司 © 2026–2027（原创教学资源）',
     },
     scene: {
@@ -193,20 +279,32 @@ function buildUnit(cfg: QuickUnitCfg): UnitBundle {
       view: 'blocks',
       blocks: cfg.refBlocks,
     },
-    teacherGuideMd: makeGuide(cfg.title, cfg.summary, cfg.safety, [
-      `展示任务卡，点读目标：「${cfg.summary}」。`,
-      `引导学生认识本节开放的积木与参数（默认第 ${cfg.level} 档）。`,
-      '学生动手编排并至少运行 2–3 次，观察最近三次对比表中的橙色参数变化。',
-      '选取 1–2 个典型座位大屏 3D 重放，师生共同总结改进方法。',
-      '提交作品并按量规完成课后评价。',
-    ]),
+    teacherGuideMd: [
+      makeGuide(cfg.title, cfg.summary, cfg.safety, lesson.classroom_pacing.map((p) => `【${p.phase}｜${p.minutes}】${p.teacher_action}`)),
+      '',
+      `## 五、情境导入：${lesson.story.title}`,
+      lesson.story.scene_hook,
+      `- 核心提问：${lesson.story.question}`,
+      '',
+      '## 六、具身原理与「看·想·动」闭环',
+      `- 看（感知）：${lesson.loop_breakdown.see}`,
+      `- 想（决策）：${lesson.loop_breakdown.think}`,
+      `- 动（执行）：${lesson.loop_breakdown.act}`,
+      `- 反馈改进：${lesson.loop_breakdown.feedback}`,
+      ...lesson.concepts.map((c) => `- **${c.title}**：${c.explain}${c.subject_link ? `（${c.subject_link}）` : ''}`),
+      '',
+      '## 七、现实应用与伦理思考',
+      `- 行业应用：${lesson.real_world.cases.join('、')}`,
+      `- 安全与伦理：${lesson.real_world.safety_ethics}`,
+      `- 课堂思辨题：${lesson.reflection}`,
+    ].join('\n'),
     slideOutline: [
-      `封面：${cfg.title}（${gradeText(cfg.level)} · 约 ${cfg.durationMin ?? 40} 分钟）`,
-      `情境导入：${cfg.domain}中的机器人小帮手`,
-      `任务目标：${cfg.summary}`,
-      `安全规则：${cfg.safety}`,
-      '动手探究：先跑一次，再每次只改一个数字',
-      '对比复盘：与训练好的结果同步看回放',
+      `封面：${cfg.title}（${lesson.module_name} · ${lesson.tier_label}）`,
+      `情境导入：${lesson.story.title} — ${lesson.story.question}`,
+      `看·想·动原理：${lesson.concepts.map((c) => c.title).join(' / ')}`,
+      `动手前先预测：${lesson.predict_prompt.question}`,
+      `任务与安全：${cfg.summary}（${cfg.safety}）`,
+      `复盘与伦理思辨：${lesson.reflection}`,
     ],
   };
 }
@@ -1594,6 +1692,93 @@ const replayCache = new Map<string, TrainedReplayData>();
  * RT-11 / ST-10：生成并缓存“完整仿真预训练参考结果”回放轨迹
  * 略高于默认教学速度（模拟强化学习最优策略，如 BASE-XQ-03 约 41 秒 vs 学生默认 48 秒）。
  */
+export interface SemesterPlanTemplate {
+  template_id: 'grade_3_4' | 'grade_5_6' | 'junior_high';
+  title: string;
+  grade_band: string;
+  total_lessons: number;
+  policy_alignment: string;
+  description: string;
+  lessons: Array<{
+    lesson_no: number;
+    title: string;
+    unit_id: string;
+    level: DifficultyLevel;
+    enable_python_view: boolean;
+    focus_point: string;
+  }>;
+}
+
+/**
+ * PRD V2.0 TE-21：新课标 & 广东省中小学人工智能教育“2+1”方案一键学期套餐
+ */
+export const SEMESTER_PLAN_TEMPLATES: SemesterPlanTemplate[] = [
+  {
+    template_id: 'grade_3_4',
+    title: '三四年级 10 课时 · 具身智能启蒙与感知控制',
+    grade_band: '三、四年级（第二学段）',
+    total_lessons: 10,
+    policy_alignment: '教育部义务教育信息科技新课标（第二学段） + 广东省中小学 AI 教育“2+1”方案小学中段',
+    description: '面向小学三四年级零基础学生，从顺序指令、坐标点位、避障规则到机械臂抓取启蒙，10 课时覆盖 4 大核心场景。',
+    lessons: [
+      { lesson_no: 1, title: '第 1 课时 · 初识四足机器狗：门岗到车棚', unit_id: 'BASE-XQ-01', level: 1, enable_python_view: false, focus_point: '认识起点与顺序执行' },
+      { lesson_no: 2, title: '第 2 课时 · 校园导览初体验：走廊西口到旗台', unit_id: 'BASE-XY-01', level: 1, enable_python_view: false, focus_point: '多点位直线规划' },
+      { lesson_no: 3, title: '第 3 课时 · 校园环线巡逻与返回起点', unit_id: 'BASE-XY-02', level: 1, enable_python_view: false, focus_point: '闭合路线与安全回航' },
+      { lesson_no: 4, title: '第 4 课时 · 认识机械臂：抓取第一个包裹', unit_id: 'BASE-CC-01', level: 1, enable_python_view: false, focus_point: '三维抓取高度调参' },
+      { lesson_no: 5, title: '第 5 课时 · 智慧小管家：积木放回收纳盒', unit_id: 'BASE-KT-01', level: 1, enable_python_view: false, focus_point: '桌面机械臂精准放置' },
+      { lesson_no: 6, title: '第 6 课时 · 家庭安全巡视：客厅绕茶几', unit_id: 'BASE-KT-02', level: 1, enable_python_view: false, focus_point: '绕障路线规划' },
+      { lesson_no: 7, title: '第 7 课时 · 避障安全距离实验：绕开快递箱', unit_id: 'BASE-XQ-02', level: 2, enable_python_view: false, focus_point: '控制变量法对比三次结果' },
+      { lesson_no: 8, title: '第 8 课时 · 小区多点巡检与自动拍照', unit_id: 'BASE-XQ-03', level: 2, enable_python_view: false, focus_point: '巡检拍照任务闭环' },
+      { lesson_no: 9, title: '第 9 课时 · 视觉初探：识别校园安全标识牌', unit_id: 'BASE-XY-03', level: 2, enable_python_view: false, focus_point: '图像识别积木应用' },
+      { lesson_no: 10, title: '第 10 课时 · 期末综合挑战：整理书桌三件套', unit_id: 'BASE-KT-03', level: 2, enable_python_view: false, focus_point: '多物品有序分拣展示' },
+    ],
+  },
+  {
+    template_id: 'grade_5_6',
+    title: '五六年级 10 课时 · 过程与控制及智能调度',
+    grade_band: '五、六年级（第三学段）',
+    total_lessons: 10,
+    policy_alignment: '教育部义务教育信息科技新课标（第三学段·过程与控制） + 广东省 AI 教育“2+1”方案小学高段',
+    description: '围绕“输入—计算—输出”闭环控制、循环搬运、视觉颜色识别与参数调优设计，高阶课时可选开启 Python 代码对照。',
+    lessons: [
+      { lesson_no: 1, title: '第 1 课时 · 避障参数控制：绕开快递箱', unit_id: 'BASE-XQ-02', level: 2, enable_python_view: false, focus_point: '安全距离与速度权衡' },
+      { lesson_no: 2, title: '第 2 课时 · 社区安防闭环：巡检三个点位', unit_id: 'BASE-XQ-03', level: 2, enable_python_view: false, focus_point: '多点位巡检与三次参数对比' },
+      { lesson_no: 3, title: '第 3 课时 · 智慧物流：驿站快递运送', unit_id: 'BASE-XQ-04', level: 2, enable_python_view: false, focus_point: '装卸点状态约束' },
+      { lesson_no: 4, title: '第 4 课时 · 校园标识视觉识别巡逻', unit_id: 'BASE-XY-03', level: 2, enable_python_view: false, focus_point: '标志识别与拍照留档' },
+      { lesson_no: 5, title: '第 5 课时 · 智慧校园：图书角送书到教室', unit_id: 'BASE-XY-04', level: 2, enable_python_view: false, focus_point: '校园搬运闭环任务' },
+      { lesson_no: 6, title: '第 6 课时 · 机械臂双色包裹智能分拣', unit_id: 'BASE-CC-02', level: 2, enable_python_view: false, focus_point: '多目标颜色分类放置' },
+      { lesson_no: 7, title: '第 7 课时 · 智慧仓储：装货点到卸货点', unit_id: 'BASE-CC-03', level: 2, enable_python_view: false, focus_point: '工业仓储搬运协议' },
+      { lesson_no: 8, title: '第 8 课时 · 循环算法提效：往返运货两次', unit_id: 'BASE-CC-04', level: 2, enable_python_view: true, focus_point: 'repeat 循环与 Python 对照初识' },
+      { lesson_no: 9, title: '第 9 课时 · 家庭视觉搜寻：寻找客厅红皮球', unit_id: 'BASE-KT-04', level: 2, enable_python_view: true, focus_point: '颜色感知定位' },
+      { lesson_no: 10, title: '第 10 课时 · 传感器读数进阶：读取消防栓仪表', unit_id: 'BASE-XQ-05', level: 3, enable_python_view: true, focus_point: '仪表读取与条件分支实战' },
+    ],
+  },
+  {
+    template_id: 'junior_high',
+    title: '初中 10 课时 · 具身智能算法、Python 衔接与多目标优化',
+    grade_band: '初中（第四学段 · 7–9 年级）',
+    total_lessons: 10,
+    policy_alignment: '教育部义务教育信息科技新课标（第四学段·智能系统） + 广东省 AI 教育“2+1”方案初中及白名单赛事衔接',
+    description: '全学期默认开启「积木 / Python 代码实时对照」，覆盖条件分支、循环变量、传感器判别、动态障碍等待与多目标评分权重优化。',
+    lessons: [
+      { lesson_no: 1, title: '第 1 课时 · 物流搬运建模与 Python 代码映射', unit_id: 'BASE-XQ-04', level: 2, enable_python_view: true, focus_point: '积木语句与 Python API 一一对照' },
+      { lesson_no: 2, title: '第 2 课时 · 循环调度与代码结构分析', unit_id: 'BASE-CC-04', level: 3, enable_python_view: true, focus_point: 'for 循环效率与路径缩短' },
+      { lesson_no: 3, title: '第 3 课时 · 传感器反馈与仪表状态判别', unit_id: 'BASE-XQ-05', level: 3, enable_python_view: true, focus_point: 'read_meter 与 if 条件分支' },
+      { lesson_no: 4, title: '第 4 课时 · 校园消防柜压力自动巡查系统', unit_id: 'BASE-XY-05', level: 3, enable_python_view: true, focus_point: '多点传感采集与异常响应' },
+      { lesson_no: 5, title: '第 5 课时 · 机械臂视觉分拣条件分支算法', unit_id: 'BASE-CC-05', level: 3, enable_python_view: true, focus_point: 'if_else 双路分拣控制' },
+      { lesson_no: 6, title: '第 6 课时 · 居家视觉目标检索与状态变量', unit_id: 'BASE-KT-05', level: 3, enable_python_view: true, focus_point: '视觉条件检索与变量计数' },
+      { lesson_no: 7, title: '第 7 课时 · 动态避障与多目标评分优化', unit_id: 'BASE-XQ-06', level: 4, enable_python_view: true, focus_point: '动态障碍等待与权重博弈' },
+      { lesson_no: 8, title: '第 8 课时 · 全校园综合巡检系统级优化', unit_id: 'BASE-XY-06', level: 4, enable_python_view: true, focus_point: '速度/安全/耗时多指标权衡' },
+      { lesson_no: 9, title: '第 9 课时 · 智慧仓储盘点与调度优化实战', unit_id: 'BASE-CC-06', level: 4, enable_python_view: true, focus_point: '高并发工业物流策略' },
+      { lesson_no: 10, title: '第 10 课时 · 综合项目答辩：居家收纳与安全巡护', unit_id: 'BASE-KT-06', level: 4, enable_python_view: true, focus_point: '综合系统设计与大屏展演答辩' },
+    ],
+  },
+];
+
+export function getSemesterPlanTemplate(templateId: string): SemesterPlanTemplate | undefined {
+  return SEMESTER_PLAN_TEMPLATES.find((t) => t.template_id === templateId);
+}
+
 export function getTrainedReplay(unitId: string, overrideSceneId?: string | null): TrainedReplayData | null {
   const key = `${unitId}::${overrideSceneId ?? ''}`;
   const cached = replayCache.get(key);

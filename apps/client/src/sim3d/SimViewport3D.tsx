@@ -1,8 +1,46 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { RobotModelId, SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
-import { Eye, Compass, Move3D } from 'lucide-react';
+import { Eye, Compass, Move3D, RotateCcw } from 'lucide-react';
+import { RubberSegment } from '../components/RubberSegment';
+import {
+  createGroundPbrSet,
+  createSkyGradientTexture,
+  registerWorldLabel,
+  type LabelAnchorEntry,
+} from './scene-textures';
+import {
+  addAnchorDetailMesh,
+  addRealisticProp,
+  addSceneEnvironmentDetails,
+  buildRealisticObstacle,
+} from './scene-props';
+import { buildRobotRig } from './robot-models';
+import type { SparkSceneLayer } from './spark-layer';
+
+const SPARK_GROUND_SCENE_IDS = new Set([
+  'SCN-XIAOQU-01',
+  'SCN-CAMPUS-01',
+  'SCN-PARK-01',
+  'SCN-CAMPUS-CUSTOM-01',
+]);
+
+function sceneNeedsSparkLayer(scene: SceneDefinition, splatUrl?: string): boolean {
+  const sceneSplatUrl = splatUrl ?? (scene as SceneDefinition & { splatUrl?: string }).splatUrl;
+  if (sceneSplatUrl) return true;
+  if (scene.mode === 'ground' && SPARK_GROUND_SCENE_IDS.has(scene.sceneId)) return true;
+  return scene.props.some((p) => {
+    if (p.kind === 'tree' || p.kind === 'plant' || p.kind === 'lamp' || p.kind === 'pond') return true;
+    if (p.kind === 'bench') {
+      const col = p.color.toLowerCase();
+      return col.includes('6e9a') || col.includes('5b9a');
+    }
+    return false;
+  });
+}
 
 export type CameraMode = 'follow' | 'top' | 'free';
 
@@ -32,6 +70,8 @@ export interface SimViewport3DProps {
   /** 拍照瞬间闪烁光环反馈 */
   photoFlashActive?: boolean;
   activeOverlayLabel?: string | null;
+  /** 可选外部真实 3DGS 实景扫描文件 URL（.spz / .ply / .splat / .sog），由 Spark.js 原生加载 */
+  splatUrl?: string;
   compact?: boolean;
   onTelemetry?: (info: { loadTimeMs: number; fps: number }) => void;
 }
@@ -121,326 +161,6 @@ function interpolateFrame(frames: TrajectoryFrame[], t: number): TrajectoryFrame
   };
 }
 
-function makeTextSprite(text: string, bg = '#FFFFFF', fg = '#0F172A', border = '#0E3386', scale = 1): THREE.Sprite {
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d')!;
-  const fontSize = 30;
-  ctx.font = `700 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-  const w = Math.ceil(ctx.measureText(text).width) + 34;
-  const h = 50;
-  canvas.width = w;
-  canvas.height = h;
-  ctx.font = `700 ${fontSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-
-  const r = 14;
-  ctx.fillStyle = bg;
-  ctx.strokeStyle = border;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.roundRect(3, 3, w - 6, h - 6, r);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = fg;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, w / 2, h / 2 + 1);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.minFilter = THREE.LinearFilter;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set((w / 100) * scale, (h / 100) * scale, 1);
-  sprite.renderOrder = 10;
-  return sprite;
-}
-
-interface RobotRig {
-  root: THREE.Group;
-  bodyGroup?: THREE.Group;
-  legs?: THREE.Mesh[];
-  wheels?: THREE.Mesh[];
-  wings?: THREE.Mesh[];
-  head?: THREE.Group;
-  cargo?: THREE.Mesh;
-  beacon?: THREE.Mesh;
-  guardArc?: THREE.Mesh;
-  photoFlash?: THREE.Mesh;
-  armBase?: THREE.Group;
-  armShoulder?: THREE.Group;
-  armElbow?: THREE.Group;
-  armWrist?: THREE.Group;
-}
-
-function buildRobotRig(modelId: RobotModelId): RobotRig {
-  const root = new THREE.Group();
-
-  if (modelId === 'ARM-SO101') {
-    const matDark = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.45, metalness: 0.35 });
-    const matBlue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35, metalness: 0.25 });
-    const matSilver = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.3, metalness: 0.55 });
-    const matOrange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.4 });
-
-    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.08, 0.04, 24), matDark);
-    pedestal.position.y = 0.02;
-    pedestal.castShadow = true;
-    root.add(pedestal);
-
-    // 0.35m 工作半径光环（表 C-3）
-    const ringGeo = new THREE.RingGeometry(0.344, 0.354, 64);
-    const ringMat = new THREE.MeshBasicMaterial({ color: '#0E3386', side: THREE.DoubleSide, transparent: true, opacity: 0.42 });
-    const workRing = new THREE.Mesh(ringGeo, ringMat);
-    workRing.rotation.x = -Math.PI / 2;
-    workRing.position.y = 0.002;
-    root.add(workRing);
-
-    const armBase = new THREE.Group();
-    armBase.position.y = 0.04;
-    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.052, 0.04, 20), matBlue);
-    turret.position.y = 0.02;
-    turret.castShadow = true;
-    armBase.add(turret);
-    root.add(armBase);
-
-    const armShoulder = new THREE.Group();
-    armShoulder.position.y = 0.04;
-    const joint1 = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.055, 16), matOrange);
-    joint1.rotation.z = Math.PI / 2;
-    armShoulder.add(joint1);
-    const link1 = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.20, 0.032), matSilver);
-    link1.position.y = 0.10;
-    link1.castShadow = true;
-    armShoulder.add(link1);
-    armBase.add(armShoulder);
-
-    const armElbow = new THREE.Group();
-    armElbow.position.y = 0.20;
-    const joint2 = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.05, 16), matOrange);
-    joint2.rotation.z = Math.PI / 2;
-    armElbow.add(joint2);
-    const link2 = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.19, 0.026), matBlue);
-    link2.position.y = 0.095;
-    link2.castShadow = true;
-    armElbow.add(link2);
-    armShoulder.add(armElbow);
-
-    const armWrist = new THREE.Group();
-    armWrist.position.y = 0.19;
-    const joint3 = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 12), matDark);
-    armWrist.add(joint3);
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.025, 0.028), matDark);
-    palm.position.y = 0.025;
-    armWrist.add(palm);
-    const fingerL = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.034, 0.016), matOrange);
-    fingerL.position.set(-0.02, 0.048, 0);
-    const fingerR = fingerL.clone();
-    fingerR.position.x = 0.02;
-    armWrist.add(fingerL, fingerR);
-    armElbow.add(armWrist);
-
-    return { root, armBase, armShoulder, armElbow, armWrist };
-  }
-
-  // 底部朝向指示箭头（帮助低龄学生直观辨认机器人车头方向）
-  const arrowShape = new THREE.Shape();
-  arrowShape.moveTo(0, 0.56);
-  arrowShape.lineTo(-0.14, 0.36);
-  arrowShape.lineTo(0.14, 0.36);
-  arrowShape.closePath();
-  const arrowMesh = new THREE.Mesh(
-    new THREE.ShapeGeometry(arrowShape),
-    new THREE.MeshBasicMaterial({ color: '#EA5B18', side: THREE.DoubleSide, transparent: true, opacity: 0.78 }),
-  );
-  arrowMesh.rotation.x = Math.PI / 2;
-  arrowMesh.position.y = 0.022;
-  root.add(arrowMesh);
-
-  // 安全距离前方探测区
-  const guardGeo = new THREE.PlaneGeometry(0.56, 0.5);
-  const guardMat = new THREE.MeshBasicMaterial({
-    color: '#2E7D52',
-    transparent: true,
-    opacity: 0.2,
-    side: THREE.DoubleSide,
-  });
-  const guardArc = new THREE.Mesh(guardGeo, guardMat);
-  guardArc.rotation.x = -Math.PI / 2;
-  guardArc.position.set(0, 0.018, 0.6);
-  guardArc.visible = false;
-  root.add(guardArc);
-
-  // 拍照瞬间闪光球
-  const photoFlash = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 14, 14),
-    new THREE.MeshBasicMaterial({ color: '#E0F2FE', transparent: true, opacity: 0.72 }),
-  );
-  photoFlash.position.set(0, 0.36, 0.52);
-  photoFlash.visible = false;
-  root.add(photoFlash);
-
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
-
-  if (modelId === 'BIPED-MICRODUCK') {
-    const yellow = new THREE.MeshStandardMaterial({ color: '#FACC15', roughness: 0.35 });
-    const blue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35 });
-    const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.4 });
-    const dark = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.3 });
-
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.20, 0.26), yellow);
-    body.position.y = 0.22;
-    body.castShadow = true;
-    bodyGroup.add(body);
-
-    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.03), blue);
-    chest.position.set(0, 0.22, 0.13);
-    bodyGroup.add(chest);
-
-    const head = new THREE.Group();
-    head.position.set(0, 0.36, 0.04);
-    const skull = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.14, 0.20), yellow);
-    skull.castShadow = true;
-    const beak = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, 0.10), orange);
-    beak.position.set(0, -0.02, 0.13);
-    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 10), dark);
-    eyeL.position.set(-0.055, 0.02, 0.095);
-    const eyeR = eyeL.clone();
-    eyeR.position.x = 0.055;
-    head.add(skull, beak, eyeL, eyeR);
-    bodyGroup.add(head);
-
-    const wingGeo = new THREE.BoxGeometry(0.04, 0.14, 0.16);
-    const wingL = new THREE.Mesh(wingGeo, blue);
-    wingL.position.set(-0.14, 0.23, 0);
-    const wingR = new THREE.Mesh(wingGeo, blue);
-    wingR.position.set(0.14, 0.23, 0);
-    bodyGroup.add(wingL, wingR);
-
-    const legGeo = new THREE.BoxGeometry(0.07, 0.12, 0.11);
-    const legL = new THREE.Mesh(legGeo, orange);
-    legL.position.set(-0.07, 0.06, 0);
-    const legR = new THREE.Mesh(legGeo, orange);
-    legR.position.set(0.07, 0.06, 0);
-    root.add(legL, legR);
-
-    return { root, bodyGroup, head, wings: [wingL, wingR], legs: [legL, legR], guardArc, photoFlash };
-  }
-
-  if (modelId === 'WHEEL-FHL') {
-    const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.35, metalness: 0.2 });
-    const slate = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.4, metalness: 0.3 });
-    const blue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35 });
-    const tire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.8 });
-
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.36), slate);
-    chassis.position.y = 0.22;
-    chassis.castShadow = true;
-    bodyGroup.add(chassis);
-
-    const shell = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.07, 0.30), orange);
-    shell.position.y = 0.33;
-    bodyGroup.add(shell);
-
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.03), blue);
-    visor.position.set(0, 0.24, 0.18);
-    bodyGroup.add(visor);
-
-    const beacon = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04, 0.04, 0.05, 16),
-      new THREE.MeshStandardMaterial({ color: '#F59E0B', emissive: '#F59E0B', emissiveIntensity: 0.25 }),
-    );
-    beacon.position.set(0, 0.39, 0.06);
-    bodyGroup.add(beacon);
-
-    const wheelGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.07, 20);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const wL = new THREE.Mesh(wheelGeo, tire);
-    wL.position.set(-0.20, 0.16, 0);
-    wL.castShadow = true;
-    const wR = new THREE.Mesh(wheelGeo, tire);
-    wR.position.set(0.20, 0.16, 0);
-    wR.castShadow = true;
-    root.add(wL, wR);
-
-    const cargo = new THREE.Mesh(
-      new THREE.BoxGeometry(0.26, 0.18, 0.24),
-      new THREE.MeshStandardMaterial({ color: '#C28A4B', roughness: 0.7 }),
-    );
-    cargo.position.set(0, 0.46, -0.02);
-    cargo.visible = false;
-    bodyGroup.add(cargo);
-
-    return { root, bodyGroup, wheels: [wL, wR], beacon, cargo, guardArc, photoFlash };
-  }
-
-  // QUAD-GO2 四足机器人（0.70 × 0.31 × 0.40 m，表 C-3）
-  const white = new THREE.MeshStandardMaterial({ color: '#F1F5F9', roughness: 0.3, metalness: 0.16 });
-  const navy = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35, metalness: 0.25 });
-  const dark = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.45, metalness: 0.3 });
-  const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.35 });
-
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.56), white);
-  torso.position.y = 0.29;
-  torso.castShadow = true;
-  bodyGroup.add(torso);
-
-  const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.03, 0.38), navy);
-  saddle.position.set(0, 0.37, -0.02);
-  bodyGroup.add(saddle);
-
-  const lidar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.045, 16), dark);
-  lidar.position.set(0, 0.39, 0.23);
-  bodyGroup.add(lidar);
-
-  const head = new THREE.Group();
-  const face = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.11, 0.15), dark);
-  face.position.set(0, 0.30, 0.31);
-  face.castShadow = true;
-  const eyeBar = new THREE.Mesh(
-    new THREE.BoxGeometry(0.16, 0.032, 0.02),
-    new THREE.MeshStandardMaterial({ color: '#38BDF8', emissive: '#0EA5E9', emissiveIntensity: 0.7 }),
-  );
-  eyeBar.position.set(0, 0.31, 0.385);
-  head.add(face, eyeBar);
-  bodyGroup.add(head);
-
-  const legGeo = new THREE.BoxGeometry(0.055, 0.27, 0.065);
-  legGeo.translate(0, -0.125, 0);
-  const legCoords: Array<[number, number, number]> = [
-    [-0.14, 0.26, 0.20],
-    [0.14, 0.26, 0.20],
-    [-0.14, 0.26, -0.20],
-    [0.14, 0.26, -0.20],
-  ];
-  const legs = legCoords.map(([lx, ly, lz]) => {
-    const leg = new THREE.Mesh(legGeo, dark);
-    leg.position.set(lx, ly, lz);
-    leg.castShadow = true;
-    const knee = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.04, 0.075), orange);
-    knee.position.set(0, -0.12, 0);
-    leg.add(knee);
-    root.add(leg);
-    return leg;
-  });
-
-  const cargo = new THREE.Mesh(
-    new THREE.BoxGeometry(0.28, 0.18, 0.30),
-    new THREE.MeshStandardMaterial({ color: '#C28A4B', roughness: 0.72 }),
-  );
-  cargo.position.set(0, 0.47, -0.04);
-  cargo.castShadow = true;
-  const tape = new THREE.Mesh(
-    new THREE.BoxGeometry(0.29, 0.03, 0.06),
-    new THREE.MeshStandardMaterial({ color: '#EA5B18' }),
-  );
-  tape.position.y = 0.08;
-  cargo.add(tape);
-  cargo.visible = false;
-  bodyGroup.add(cargo);
-
-  return { root, bodyGroup, head, legs, cargo, guardArc, photoFlash };
-}
-
 function FallbackCanvas2D({
   scene,
   taskAnchors,
@@ -522,10 +242,18 @@ function FallbackCanvas2D({
         ctx.fill();
         ctx.stroke();
       }
+      ctx.font = 'bold 13px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const tw = ctx.measureText(a.label).width + 14;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.beginPath();
+      ctx.roundRect(px - tw / 2, py - 30, tw, 20, 10);
+      ctx.fill();
+      ctx.strokeStyle = a.type === 'obstacle' ? '#EA5B18' : '#0E3386';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
       ctx.fillStyle = '#0F172A';
-      ctx.font = 'bold 12px "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(a.label, px, py - 16);
+      ctx.fillText(a.label, px, py - 15.5);
     }
 
     const cur = interpolateFrame(frames, currentTime);
@@ -572,12 +300,14 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       reachedAnchorIds,
       photoFlashActive = false,
       activeOverlayLabel = null,
+      splatUrl,
       compact = false,
       onTelemetry,
     },
     ref,
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
+    const labelsContainerRef = useRef<HTMLDivElement | null>(null);
     const [internalMode, setInternalMode] = useState<CameraMode>('follow');
     const [webglFailed, setWebglFailed] = useState(false);
     const [routeHasWarning, setRouteHasWarning] = useState(false);
@@ -650,12 +380,17 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
 
     const orbitRef = useRef({
       dragging: false,
+      moved: false,
       lastX: 0,
       lastY: 0,
+      startX: 0,
+      startY: 0,
       theta: scene.mode === 'tabletop' ? 0.72 : 0.0,
       phi: scene.mode === 'tabletop' ? 0.84 : 0.86,
       radius: scene.mode === 'tabletop' ? 0.72 : 11.2,
     });
+    const setModeRef = useRef(setMode);
+    setModeRef.current = setMode;
 
     const plannedKey = (plannedRouteAnchors ?? []).join('>');
 
@@ -666,8 +401,9 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
 
       let renderer: THREE.WebGLRenderer;
       try {
+        // antialias: false 为 Spark.js 3DGS 官方推荐配置，配合 pixelRatio<=2 与高清投影铭牌依旧锐利流畅
         renderer = new THREE.WebGLRenderer({
-          antialias: true,
+          antialias: false,
           powerPreference: 'default',
           preserveDrawingBuffer: true,
         });
@@ -676,63 +412,103 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         return;
       }
       setWebglFailed(false);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.05;
       container.innerHTML = '';
       container.appendChild(renderer.domElement);
 
       const threeScene = new THREE.Scene();
-      threeScene.background = new THREE.Color(scene.skyColor);
+      const skyTex = createSkyGradientTexture(scene.sceneId, scene.mode);
+      threeScene.background = skyTex;
       threeScene.fog = new THREE.Fog(
         scene.fogColor,
-        scene.mode === 'tabletop' ? 2.8 : 17,
-        scene.mode === 'tabletop' ? 6 : 38,
+        scene.mode === 'tabletop' ? 3.2 : 20,
+        scene.mode === 'tabletop' ? 7.5 : 46,
       );
-      const camera = new THREE.PerspectiveCamera(44, 16 / 10, 0.02, 80);
+      const camera = new THREE.PerspectiveCamera(44, 16 / 10, 0.02, 100);
       threeApiRef.current = { renderer, threeScene, camera };
       const isTable = scene.mode === 'tabletop';
+      const labelEntries: LabelAnchorEntry[] = [];
 
-      // 首帧直接定位于对应初始视角，避免入场镜头大幅拉升或边缘标签裁切
+      // RoomEnvironment IBL 环境反射光照（让玻璃窗、阳极铝、清漆车壳与水面呈现真实环境高光）
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      threeScene.environment = envRT.texture;
+      threeScene.environmentIntensity = isTable ? 0.72 : 0.56;
+
+      // 首帧直接定位于对应初始视角，预留充足四边边距防止门岗/巡检点铭牌裁切
       if (liveRef.current.cameraMode === 'top') {
-        camera.position.set(0, scene.cameraPresets.topHeight * (isTable ? 1.24 : 1.16), isTable ? -0.02 : -0.15);
-        camera.lookAt(0, 0, isTable ? 0.05 : 0.2);
+        camera.position.set(0, scene.cameraPresets.topHeight * (isTable ? 1.28 : 1.38), isTable ? -0.02 : -0.2);
+        camera.lookAt(0, 0, isTable ? 0.05 : -0.15);
       } else if (isTable) {
         const off = scene.cameraPresets.followOffset;
-        camera.position.set(off[0] * 1.22, off[1] * 1.22, off[2] * 1.22);
+        camera.position.set(off[0] * 1.24, off[1] * 1.24, off[2] * 1.24);
         camera.lookAt(0, 0.06, 0.08);
+      } else if (scene.sceneId === 'SCN-XIAOQU-01') {
+        camera.position.set(-0.35, 12.2, -10.8);
+        camera.lookAt(0, 0.15, -0.35);
       } else {
         camera.position.set(
           scene.cameraPresets.freePos[0],
-          scene.cameraPresets.freePos[1] + 0.9,
-          scene.cameraPresets.freePos[2] - 1.3,
+          scene.cameraPresets.freePos[1] + 2.1,
+          scene.cameraPresets.freePos[2] - 2.9,
         );
-        camera.lookAt(scene.cameraPresets.freeTarget[0], scene.cameraPresets.freeTarget[1], scene.cameraPresets.freeTarget[2]);
+        camera.lookAt(scene.cameraPresets.freeTarget[0], scene.cameraPresets.freeTarget[1], scene.cameraPresets.freeTarget[2] - 0.15);
       }
 
       orbitRef.current.radius = isTable ? 0.72 : 11.2;
       orbitRef.current.theta = isTable ? 0.72 : 0.0;
       orbitRef.current.phi = isTable ? 0.84 : 0.86;
 
-      // 柔和自然双光源
-      const hemi = new THREE.HemisphereLight('#FFFFFF', '#D6D3C8', 0.98);
+      // 三点自然光：冷暖天光半球 + 2048 暖金主阳光 + 天蓝色轮廓补光
+      const hemi = new THREE.HemisphereLight('#D4E8FF', '#9B9286', 0.62);
       threeScene.add(hemi);
-      const dir = new THREE.DirectionalLight('#FFFBF2', 1.12);
-      dir.position.set(isTable ? 1.2 : 8, isTable ? 2.2 : 14, isTable ? -1.0 : -6);
+      const dir = new THREE.DirectionalLight('#FFF5E4', 1.5);
+      dir.position.set(isTable ? 1.2 : 8.5, isTable ? 2.4 : 14.5, isTable ? -1.0 : -7.5);
       dir.castShadow = true;
-      dir.shadow.mapSize.set(1024, 1024);
-      const dBound = isTable ? 0.9 : 8.5;
+      dir.shadow.mapSize.set(2048, 2048);
+      dir.shadow.radius = 2.5;
+      dir.shadow.bias = -0.0004;
+      dir.shadow.normalBias = 0.025;
+      const dBound = isTable ? 0.9 : 9.5;
       dir.shadow.camera.left = -dBound;
       dir.shadow.camera.right = dBound;
       dir.shadow.camera.top = dBound;
       dir.shadow.camera.bottom = -dBound;
       threeScene.add(dir);
+      const rim = new THREE.DirectionalLight('#C2DCFA', 0.36);
+      rim.position.set(isTable ? -1.1 : -7, isTable ? 1.4 : 6.5, isTable ? 1.1 : 8);
+      threeScene.add(rim);
 
-      // 地面与网格
+      // 室外场景远景延伸地面，与大气雾效无缝过渡
+      if (!isTable && scene.sceneId !== 'SCN-LIVING-01' && scene.sceneId !== 'SCN-WAREHOUSE-01') {
+        const outerCol = scene.sceneId === 'SCN-PARK-01' ? '#7EAD6E' : '#CFCBC2';
+        const apron = new THREE.Mesh(
+          new THREE.PlaneGeometry(72, 72),
+          new THREE.MeshStandardMaterial({ color: outerCol, roughness: 0.98 }),
+        );
+        apron.rotation.x = -Math.PI / 2;
+        apron.position.y = -0.025;
+        apron.receiveShadow = true;
+        threeScene.add(apron);
+      }
+
+      // 1024×1024 同步 PBR 地面贴图组（map + bumpMap + roughnessMap）
+      const groundPbr = createGroundPbrSet(scene.sceneId, scene.mode, scene.floorColor);
       const floor = new THREE.Mesh(
         new THREE.PlaneGeometry(scene.floorSize[0], scene.floorSize[1]),
-        new THREE.MeshStandardMaterial({ color: scene.floorColor, roughness: 0.92 }),
+        new THREE.MeshStandardMaterial({
+          map: groundPbr.map,
+          bumpMap: groundPbr.bumpMap,
+          bumpScale: scene.sceneId === 'SCN-XIAOQU-01' || scene.sceneId === 'SCN-CAMPUS-01' ? 0.035 : 0.015,
+          roughnessMap: groundPbr.roughnessMap,
+          roughness: 1.0,
+          metalness: scene.sceneId === 'SCN-WAREHOUSE-01' ? 0.14 : 0.02,
+        }),
       );
       floor.rotation.x = -Math.PI / 2;
       floor.position.y = isTable ? -0.08 : 0;
@@ -745,108 +521,29 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         scene.gridColor,
         scene.gridColor,
       );
-      grid.position.y = isTable ? 0.001 : 0.003;
+      grid.position.y = isTable ? 0.001 : 0.004;
       (grid.material as THREE.Material).transparent = true;
-      (grid.material as THREE.Material).opacity = 0.42;
+      (grid.material as THREE.Material).opacity = isTable ? 0.1 : 0.09;
       threeScene.add(grid);
 
-      // 场景低多边形 3D 道具
+      // 高逼真 PBR 3D 场景道具 + 外围院墙栅栏景深环境细节
       for (const p of scene.props) {
-        const mat = new THREE.MeshStandardMaterial({ color: p.color, roughness: 0.78 });
-        const acc = new THREE.MeshStandardMaterial({ color: p.accentColor ?? '#64748B', roughness: 0.65 });
-        if (p.kind === 'tree') {
-          const g = new THREE.Group();
-          const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, p.size[1] * 0.42, 8), new THREE.MeshStandardMaterial({ color: '#785A3C' }));
-          trunk.position.y = p.size[1] * 0.21;
-          trunk.castShadow = true;
-          const crown1 = new THREE.Mesh(new THREE.ConeGeometry(p.size[0] * 0.78, p.size[1] * 0.48, 8), mat);
-          crown1.position.y = p.size[1] * 0.56;
-          crown1.castShadow = true;
-          const crown2 = new THREE.Mesh(new THREE.ConeGeometry(p.size[0] * 0.56, p.size[1] * 0.4, 8), mat);
-          crown2.position.y = p.size[1] * 0.82;
-          g.add(trunk, crown1, crown2);
-          g.position.set(p.position[0], p.position[1], p.position[2]);
-          threeScene.add(g);
-        } else if (p.kind === 'lamp') {
-          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, p.size[1], 8), mat);
-          pole.position.set(p.position[0], p.size[1] / 2, p.position[2]);
-          const bulb = new THREE.Mesh(
-            new THREE.SphereGeometry(0.14, 10, 10),
-            new THREE.MeshStandardMaterial({ color: '#FEF08A', emissive: '#FDE047', emissiveIntensity: 0.5 }),
-          );
-          bulb.position.set(p.position[0], p.size[1] + 0.06, p.position[2]);
-          threeScene.add(pole, bulb);
-        } else if (p.kind === 'flagpole') {
-          const base = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.45, 0.9), new THREE.MeshStandardMaterial({ color: '#C7C3B8' }));
-          base.position.set(p.position[0], 0.225, p.position[2]);
-          base.castShadow = true;
-          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, p.size[1], 10), mat);
-          pole.position.set(p.position[0], p.size[1] / 2, p.position[2]);
-          const flag = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.58, 0.03), acc);
-          flag.position.set(p.position[0] + 0.5, p.size[1] - 0.36, p.position[2]);
-          threeScene.add(base, pole, flag);
-        } else if (p.kind === 'shelf') {
-          const rack = new THREE.Mesh(new THREE.BoxGeometry(p.size[0], p.size[1], p.size[2]), mat);
-          rack.position.set(p.position[0], p.position[1], p.position[2]);
-          rack.castShadow = true;
-          rack.receiveShadow = true;
-          threeScene.add(rack);
-          for (let k = -1; k <= 1; k++) {
-            const box = new THREE.Mesh(new THREE.BoxGeometry(p.size[0] * 0.72, 0.34, 0.48), acc);
-            box.position.set(p.position[0], p.position[1] + 0.35, p.position[2] + k * (p.size[2] * 0.28));
-            threeScene.add(box);
-          }
-        } else if (p.kind === 'hydrant') {
-          const hyd = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, p.size[1], 12), mat);
-          hyd.position.set(p.position[0], p.position[1], p.position[2]);
-          hyd.castShadow = true;
-          const cap = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 10), mat);
-          cap.position.set(p.position[0], p.size[1], p.position[2]);
-          threeScene.add(hyd, cap);
-        } else if (p.kind === 'gazebo') {
-          const roof = new THREE.Mesh(new THREE.ConeGeometry(p.size[0] * 0.75, 0.85, 8), mat);
-          roof.position.set(p.position[0], 2.0, p.position[2]);
-          roof.castShadow = true;
-          threeScene.add(roof);
-          for (const [ox, oz] of [[-0.65, -0.65], [0.65, -0.65], [-0.65, 0.65], [0.65, 0.65]]) {
-            const col = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.65, 8), acc);
-            col.position.set(p.position[0] + ox, 0.825, p.position[2] + oz);
-            threeScene.add(col);
-          }
-        } else if (p.kind === 'gate' || p.kind === 'arch') {
-          const pL = new THREE.Mesh(new THREE.BoxGeometry(0.28, p.size[1], 0.28), mat);
-          pL.position.set(p.position[0] - p.size[0] / 2, p.size[1] / 2, p.position[2]);
-          const pR = pL.clone();
-          pR.position.x = p.position[0] + p.size[0] / 2;
-          const beam = new THREE.Mesh(new THREE.BoxGeometry(p.size[0] + 0.4, 0.42, 0.35), acc);
-          beam.position.set(p.position[0], p.size[1], p.position[2]);
-          threeScene.add(pL, pR, beam);
-          if (p.label) {
-            const sp = makeTextSprite(p.label, '#0E3386', '#FFFFFF', '#FFFFFF', 0.48);
-            sp.position.set(p.position[0], p.size[1] + 0.5, p.position[2]);
-            threeScene.add(sp);
-          }
-        } else if (p.kind === 'plant') {
-          const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.36, 10), acc);
-          pot.position.set(p.position[0], 0.18, p.position[2]);
-          const leaf = new THREE.Mesh(new THREE.DodecahedronGeometry(0.36, 0), mat);
-          leaf.position.set(p.position[0], 0.68, p.position[2]);
-          leaf.castShadow = true;
-          threeScene.add(pot, leaf);
-        } else {
-          const mesh = new THREE.Mesh(new THREE.BoxGeometry(p.size[0], p.size[1], p.size[2]), mat);
-          mesh.position.set(p.position[0], p.position[1], p.position[2]);
-          if (p.kind !== 'stripe' && p.kind !== 'rug' && p.kind !== 'track' && p.kind !== 'pond') {
-            mesh.castShadow = true;
-          }
-          mesh.receiveShadow = true;
-          threeScene.add(mesh);
-          if (p.kind === 'building' && p.label) {
-            const sp = makeTextSprite(p.label, '#252C34', '#FFFFFF', '#94A3B8', 0.55);
-            sp.position.set(p.position[0], p.size[1] + 0.55, p.position[2]);
-            threeScene.add(sp);
-          }
-        }
+        addRealisticProp(threeScene, p, isTable, labelEntries);
+      }
+      addSceneEnvironmentDetails(threeScene, scene);
+
+      // Spark.js 3D Gaussian Splatting 体积植被/光效增强层（按需异步动态加载，纯桌面/无植被场景零下载开销）
+      let disposed = false;
+      let sparkLayer: SparkSceneLayer | null = null;
+      if (renderer.capabilities.isWebGL2 && sceneNeedsSparkLayer(scene, splatUrl)) {
+        void import('./spark-layer')
+          .then(({ createSparkSceneLayer }) => {
+            if (disposed) return;
+            sparkLayer = createSparkSceneLayer(renderer, threeScene, scene, { splatUrl, compact });
+          })
+          .catch((err) => {
+            console.warn('[SparkLayer] lazy load failed, continuing with pure Three.js PBR:', err);
+          });
       }
 
       const movingObstacleMeshes = new Map<string, THREE.Group>();
@@ -871,62 +568,59 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       for (const a of anchorMap.values()) {
         const [ax, ay, az] = a.position;
         if (a.type === 'obstacle') {
-          const grp = new THREE.Group();
           const sz = a.size ?? [0.75, 0.54, 0.65];
           if (!a.moving) obstacleBoxes.push({ pos: [ax, ay, az], size: sz });
-          const box = new THREE.Mesh(
-            new THREE.BoxGeometry(sz[0], sz[1], sz[2]),
-            new THREE.MeshStandardMaterial({ color: a.color ?? '#C28B55', roughness: 0.72 }),
-          );
-          box.castShadow = true;
-          box.receiveShadow = true;
-          grp.add(box);
-          const band = new THREE.Mesh(
-            new THREE.BoxGeometry(sz[0] + 0.02, 0.08, sz[2] + 0.02),
-            new THREE.MeshStandardMaterial({ color: '#EA5B18' }),
-          );
-          band.position.y = sz[1] * 0.25;
-          grp.add(band);
-          const lbl = makeTextSprite(a.label, '#FFF3EC', '#9A3412', '#EA5B18', 0.4);
-          lbl.position.y = sz[1] / 2 + 0.45;
-          grp.add(lbl);
-          grp.position.set(ax, sz[1] / 2, az);
+          const grp = buildRealisticObstacle(a, labelEntries);
           threeScene.add(grp);
           movingObstacleMeshes.set(a.id, grp);
         } else if (a.type === 'object' && isTable) {
           const col = a.color ? (COLOR_HEX[a.color] ?? '#2563EB') : '#2563EB';
           const cube = new THREE.Mesh(
-            new THREE.BoxGeometry(0.042, 0.04, 0.042),
-            new THREE.MeshStandardMaterial({ color: col, roughness: 0.35 }),
+            new RoundedBoxGeometry(0.044, 0.042, 0.044, 3, 0.006),
+            new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.25, clearcoat: 0.65 }),
           );
           cube.position.set(ax, ay, az);
           cube.castShadow = true;
           threeScene.add(cube);
           dynamicObjectMeshes.set(a.id, cube);
 
-          const lbl = makeTextSprite(a.label, '#FFFFFF', '#0F172A', col, 0.068);
-          lbl.position.set(ax, 0.075, az);
-          threeScene.add(lbl);
+          registerWorldLabel(cube, a.label, [0, 0.055, 0], labelEntries, {
+            bg: '#FFFFFF',
+            fg: '#0F172A',
+            border: col,
+            accentDot: col,
+            priority: 2,
+            kind: 'point',
+          });
         } else if (a.type === 'target' && isTable) {
           const col = a.color ? (COLOR_HEX[a.color] ?? '#0E3386') : '#0E3386';
-          const pad = new THREE.Mesh(
-            new THREE.BoxGeometry(0.095, 0.008, 0.095),
-            new THREE.MeshStandardMaterial({ color: col, transparent: true, opacity: 0.32 }),
+          const trayBase = new THREE.Mesh(
+            new RoundedBoxGeometry(0.102, 0.008, 0.102, 2, 0.002),
+            new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.35, clearcoat: 0.35, transparent: true, opacity: 0.38 }),
           );
-          pad.position.set(ax, 0.004, az);
-          threeScene.add(pad);
-          const frame = new THREE.Mesh(
-            new THREE.RingGeometry(0.046, 0.054, 4),
-            new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }),
-          );
-          frame.rotation.x = -Math.PI / 2;
-          frame.rotation.z = Math.PI / 4;
-          frame.position.set(ax, 0.009, az);
-          threeScene.add(frame);
+          trayBase.position.set(ax, 0.004, az);
+          trayBase.receiveShadow = true;
+          threeScene.add(trayBase);
+          const rimMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.4, metalness: 0.2 });
+          for (const [rx, rz, rw, rd] of [
+            [0, -0.049, 0.102, 0.005],
+            [0, 0.049, 0.102, 0.005],
+            [-0.049, 0, 0.005, 0.094],
+            [0.049, 0, 0.005, 0.094],
+          ] as const) {
+            const wall = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.015, rd), rimMat);
+            wall.position.set(ax + rx, 0.008, az + rz);
+            threeScene.add(wall);
+          }
 
-          const lbl = makeTextSprite(a.label, '#FFFFFF', '#0F172A', col, 0.068);
-          lbl.position.set(ax, 0.06, az);
-          threeScene.add(lbl);
+          registerWorldLabel(threeScene, a.label, [ax, 0.055, az], labelEntries, {
+            bg: '#FFFFFF',
+            fg: '#0F172A',
+            border: col,
+            accentDot: col,
+            priority: 1,
+            kind: 'point',
+          });
         } else {
           const colorMap: Record<string, string> = {
             start: '#0E3386',
@@ -967,16 +661,18 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
             threeScene.add(propBall);
           }
 
+          addAnchorDetailMesh(threeScene, a, col, isTable);
+
           if (!isTable || a.id !== 'start') {
-            const lbl = makeTextSprite(
-              a.label,
-              a.type === 'start' ? '#0E3386' : '#FFFFFF',
-              a.type === 'start' ? '#FFFFFF' : '#0F172A',
-              col,
-              isTable ? 0.065 : 0.43,
-            );
-            lbl.position.set(ax, isTable ? 0.07 : 0.72, az);
-            threeScene.add(lbl);
+            const zBias = !isTable && a.type === 'start' ? 0.48 : 0;
+            registerWorldLabel(threeScene, a.label, [ax, isTable ? 0.068 : 0.72, az + zBias], labelEntries, {
+              bg: a.type === 'start' ? '#0E3386' : '#FFFFFF',
+              fg: a.type === 'start' ? '#FFFFFF' : '#0F172A',
+              border: col,
+              accentDot: a.type === 'start' ? '#FDBA74' : col,
+              priority: a.type === 'start' ? 3 : 2,
+              kind: 'point',
+            });
           }
         }
       }
@@ -1043,11 +739,95 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       );
       colRing.rotation.x = -Math.PI / 2;
       colRing.position.y = 0.05;
-      const colLbl = makeTextSprite('碰撞位置', '#FEECEB', '#B91C1C', '#DC2626', isTable ? 0.07 : 0.46);
-      colLbl.position.y = isTable ? 0.1 : 0.95;
-      collisionMarker.add(colRing, colLbl);
+      collisionMarker.add(colRing);
+      registerWorldLabel(collisionMarker, '碰撞位置', [0, isTable ? 0.11 : 0.96, 0], labelEntries, {
+        bg: '#FEECEB',
+        fg: '#B91C1C',
+        border: '#DC2626',
+        accentDot: '#DC2626',
+        priority: 5,
+        kind: 'alert',
+      });
       collisionMarker.visible = false;
       threeScene.add(collisionMarker);
+
+      // 屏幕投影高清 HTML/CSS 铭牌节点（零 React 重渲染，Retina 级文字锐度 + 避让防重叠）
+      const labelHost = labelsContainerRef.current;
+      const domLabels: Array<{
+        entry: LabelAnchorEntry;
+        el: HTMLDivElement;
+        w: number;
+        h: number;
+      }> = [];
+      if (labelHost) {
+        labelHost.innerHTML = '';
+        for (const entry of labelEntries) {
+          const el = document.createElement('div');
+          el.style.position = 'absolute';
+          el.style.left = '0';
+          el.style.top = '0';
+          el.style.pointerEvents = 'none';
+          el.style.display = 'none';
+          el.style.alignItems = 'center';
+          el.style.gap = compact ? '3px' : '5px';
+          el.style.whiteSpace = 'nowrap';
+          el.style.borderRadius = '999px';
+          el.style.background = entry.bg;
+          el.style.color = entry.fg;
+          el.style.border = `${compact ? '1px' : '1.5px'} solid ${entry.border}`;
+          el.style.boxShadow = '0 3px 10px rgba(15, 23, 42, 0.2), 0 1px 2px rgba(15, 23, 42, 0.12)';
+          el.style.padding = compact
+            ? '1.5px 6px'
+            : entry.kind === 'landmark' || entry.kind === 'alert'
+              ? '3px 9px'
+              : '2.5px 8px';
+          el.style.fontSize = compact
+            ? '10px'
+            : entry.kind === 'alert'
+              ? '13px'
+              : entry.kind === 'landmark'
+                ? '12.5px'
+                : '12px';
+          el.style.fontWeight = entry.kind === 'landmark' || entry.kind === 'alert' ? '800' : '700';
+          el.style.lineHeight = '1.2';
+          el.style.letterSpacing = '0.01em';
+          el.style.fontFamily = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif';
+          el.style.setProperty('-webkit-font-smoothing', 'antialiased');
+          el.style.willChange = 'transform';
+          el.style.zIndex = String(10 + (entry.priority ?? 1));
+
+          if (entry.accentDot) {
+            const dot = document.createElement('span');
+            dot.style.display = 'inline-block';
+            dot.style.width = compact ? '5px' : '7px';
+            dot.style.height = compact ? '5px' : '7px';
+            dot.style.borderRadius = '999px';
+            dot.style.background = entry.accentDot;
+            dot.style.flexShrink = '0';
+            el.appendChild(dot);
+          }
+
+          const txt = document.createElement('span');
+          txt.textContent = entry.text;
+          el.appendChild(txt);
+
+          // 底部指向小三角，强化与物理对象的对应关系
+          const tip = document.createElement('span');
+          tip.style.position = 'absolute';
+          tip.style.left = '50%';
+          tip.style.bottom = '-4.5px';
+          tip.style.width = '7px';
+          tip.style.height = '7px';
+          tip.style.background = entry.bg;
+          tip.style.borderRight = `${compact ? '1px' : '1.5px'} solid ${entry.border}`;
+          tip.style.borderBottom = `${compact ? '1px' : '1.5px'} solid ${entry.border}`;
+          tip.style.transform = 'translateX(-50%) rotate(45deg)';
+          el.appendChild(tip);
+
+          labelHost.appendChild(el);
+          domLabels.push({ entry, el, w: 68, h: 24 });
+        }
+      }
 
       let resizeRaf = 0;
       const handleResize = () => {
@@ -1068,15 +848,38 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       ro.observe(container);
 
       const dom = renderer.domElement;
+      const syncOrbitFromCamera = () => {
+        const tgtX = 0;
+        const tgtY = isTable ? 0.08 : 0.25;
+        const tgtZ = isTable ? 0.06 : 0.15;
+        const dx = camera.position.x - tgtX;
+        const dy = camera.position.y - tgtY;
+        const dz = camera.position.z - tgtZ;
+        const r = Math.max(isTable ? 0.32 : 3.5, Math.hypot(dx, dy, dz));
+        orbitRef.current.radius = r;
+        orbitRef.current.phi = Math.max(0.22, Math.min(1.42, Math.acos(Math.max(-1, Math.min(1, dy / r)))));
+        orbitRef.current.theta = Math.atan2(dx, -dz);
+      };
       const onDown = (e: PointerEvent) => {
-        if (liveRef.current.cameraMode !== 'free') return;
+        if (e.button !== 0) return;
         orbitRef.current.dragging = true;
+        orbitRef.current.moved = false;
         orbitRef.current.lastX = e.clientX;
         orbitRef.current.lastY = e.clientY;
+        orbitRef.current.startX = e.clientX;
+        orbitRef.current.startY = e.clientY;
         dom.setPointerCapture(e.pointerId);
       };
       const onMove = (e: PointerEvent) => {
         if (!orbitRef.current.dragging) return;
+        if (!orbitRef.current.moved) {
+          if (Math.hypot(e.clientX - orbitRef.current.startX, e.clientY - orbitRef.current.startY) < 4) return;
+          orbitRef.current.moved = true;
+          if (liveRef.current.cameraMode !== 'free') {
+            syncOrbitFromCamera();
+            setModeRef.current('free');
+          }
+        }
         const dx = e.clientX - orbitRef.current.lastX;
         const dy = e.clientY - orbitRef.current.lastY;
         orbitRef.current.lastX = e.clientX;
@@ -1086,10 +889,14 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       };
       const onUp = () => {
         orbitRef.current.dragging = false;
+        orbitRef.current.moved = false;
       };
       const onWheel = (e: WheelEvent) => {
-        if (liveRef.current.cameraMode !== 'free') return;
         e.preventDefault();
+        if (liveRef.current.cameraMode !== 'free') {
+          syncOrbitFromCamera();
+          setModeRef.current('free');
+        }
         const factor = e.deltaY > 0 ? 1.08 : 0.92;
         orbitRef.current.radius = isTable
           ? Math.max(0.32, Math.min(1.5, orbitRef.current.radius * factor))
@@ -1188,11 +995,20 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           }
 
           if (rig.legs && rig.legs.length === 4) {
-            const swing = frame && !frame.waitingObstacle ? Math.sin(gp) * 0.36 : 0;
+            const walking = Boolean(frame && !frame.waitingObstacle);
+            const swing = walking ? Math.sin(gp) * 0.34 : 0;
             rig.legs[0].rotation.x = swing;
             rig.legs[3].rotation.x = swing;
             rig.legs[1].rotation.x = -swing;
             rig.legs[2].rotation.x = -swing;
+            if (rig.lowerLegs && rig.lowerLegs.length === 4) {
+              const bendA = walking ? Math.max(0, -Math.cos(gp)) * 0.28 : 0;
+              const bendB = walking ? Math.max(0, Math.cos(gp)) * 0.28 : 0;
+              rig.lowerLegs[0].rotation.x = bendA;
+              rig.lowerLegs[3].rotation.x = bendA;
+              rig.lowerLegs[1].rotation.x = bendB;
+              rig.lowerLegs[2].rotation.x = bendB;
+            }
           }
           if (rig.legs && rig.legs.length === 2) {
             const swing = frame ? Math.sin(gp) * 0.35 : 0;
@@ -1279,27 +1095,32 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           camera.position.lerp(
             new THREE.Vector3(
               0,
-              cur.scene.cameraPresets.topHeight * (isTable ? 1.24 : 1.16),
-              isTable ? -0.02 : -0.15,
+              cur.scene.cameraPresets.topHeight * (isTable ? 1.28 : 1.38),
+              isTable ? -0.02 : -0.2,
             ),
             0.14,
           );
-          camera.lookAt(0, 0, isTable ? 0.05 : 0.2);
+          camera.lookAt(0, 0, isTable ? 0.05 : -0.15);
         } else if (cur.cameraMode === 'follow') {
           if (isTable) {
             const off = cur.scene.cameraPresets.followOffset;
-            camera.position.lerp(new THREE.Vector3(off[0] * 1.22, off[1] * 1.22, off[2] * 1.22), 0.12);
+            camera.position.lerp(new THREE.Vector3(off[0] * 1.24, off[1] * 1.24, off[2] * 1.24), 0.12);
             camera.lookAt(0, 0.06, 0.08);
           } else if (!activelyMoving) {
-            // 全景英雄构图：预留边距，确保巡检点、门岗/障碍标签与机器人完整可见
-            const fp = cur.scene.cameraPresets.freePos;
-            const ft = cur.scene.cameraPresets.freeTarget;
-            camera.position.lerp(new THREE.Vector3(fp[0], fp[1] + 0.9, fp[2] - 1.3), 0.08);
-            camera.lookAt(ft[0], ft[1], ft[2]);
+            if (cur.scene.sceneId === 'SCN-XIAOQU-01') {
+              camera.position.lerp(new THREE.Vector3(-0.35, 12.2, -10.8), 0.08);
+              camera.lookAt(0, 0.15, -0.35);
+            } else {
+              // 全景英雄构图：充足四边边距，确保小区门岗、非机动车棚与巡检点铭牌完整无遮挡
+              const fp = cur.scene.cameraPresets.freePos;
+              const ft = cur.scene.cameraPresets.freeTarget;
+              camera.position.lerp(new THREE.Vector3(fp[0], fp[1] + 2.1, fp[2] - 2.9), 0.08);
+              camera.lookAt(ft[0], ft[1], ft[2] - 0.15);
+            }
           } else {
-            const targetCam = new THREE.Vector3(focusX * 0.48, 6.2, focusZ * 0.48 - 7.2);
+            const targetCam = new THREE.Vector3(focusX * 0.42, 7.2, focusZ * 0.42 - 8.8);
             camera.position.lerp(targetCam, 0.08);
-            camera.lookAt(focusX * 0.65, 0.25, focusZ * 0.65);
+            camera.lookAt(focusX * 0.6, 0.25, focusZ * 0.6);
           }
         } else {
           const o = orbitRef.current;
@@ -1311,6 +1132,105 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         }
 
         renderer.render(threeScene, camera);
+
+        // 实时屏幕投影 3D 铭牌 + 避让防重叠 + 安全边距裁切
+        if (domLabels.length > 0) {
+          const vpW = container.clientWidth || 640;
+          const vpH = container.clientHeight || 420;
+          const projVec = new THREE.Vector3();
+          const placed: Array<{
+            item: (typeof domLabels)[number];
+            x: number;
+            y: number;
+            w: number;
+            h: number;
+          }> = [];
+
+          const isTreeVisible = (obj: THREE.Object3D): boolean => {
+            let curNode: THREE.Object3D | null = obj;
+            while (curNode) {
+              if (!curNode.visible) return false;
+              curNode = curNode.parent;
+            }
+            return true;
+          };
+
+          for (const item of domLabels) {
+            if (!isTreeVisible(item.entry.object)) {
+              item.el.style.display = 'none';
+              continue;
+            }
+            item.entry.object.getWorldPosition(projVec);
+            if (item.entry.localOffset) {
+              projVec.x += item.entry.localOffset[0];
+              projVec.y += item.entry.localOffset[1];
+              projVec.z += item.entry.localOffset[2];
+            }
+            projVec.project(camera);
+            if (projVec.z < -1 || projVec.z > 1) {
+              item.el.style.display = 'none';
+              continue;
+            }
+            const rawX = (projVec.x * 0.5 + 0.5) * vpW;
+            const rawY = (-projVec.y * 0.5 + 0.5) * vpH;
+            // 若远超视口外则隐藏，防止无关建筑牌堆在边角
+            if (rawX < -36 || rawX > vpW + 36 || rawY < -28 || rawY > vpH + 28) {
+              item.el.style.display = 'none';
+              continue;
+            }
+
+            if (item.el.style.display !== 'inline-flex') {
+              item.el.style.display = 'inline-flex';
+            }
+            const rw = item.el.offsetWidth || item.w;
+            const rh = item.el.offsetHeight || item.h;
+            item.w = rw;
+            item.h = rh;
+
+            const padX = rw / 2 + 8;
+            const rightHudW = cur.cameraMode === 'free' ? 316 : 240;
+            // 顶部避让左上角场景标签及右上角视角切换栏（含自由视角“复位”按钮）
+            const topSafe = (rawX < 180 || rawX > vpW - rightHudW) && !compact ? 50 + rh : 10 + rh;
+            const botSafe = vpH - 10;
+            const x = Math.max(padX, Math.min(vpW - padX, rawX));
+            const y = Math.max(topSafe, Math.min(botSafe, rawY));
+            placed.push({ item, x, y, w: rw, h: rh });
+          }
+
+          // 按优先级由高到低排布，若出现 2D 重叠则垂直轻轻避让（最多 2 轮）
+          placed.sort((a, b) => (b.item.entry.priority ?? 1) - (a.item.entry.priority ?? 1));
+          for (let pass = 0; pass < 2; pass++) {
+            for (let i = 0; i < placed.length; i++) {
+              const a = placed[i];
+              for (let j = i + 1; j < placed.length; j++) {
+                const b = placed[j];
+                const dx = Math.abs(a.x - b.x);
+                const dy = Math.abs(a.y - b.y);
+                const minW = (a.w + b.w) / 2 + 6;
+                const minH = (a.h + b.h) / 2 + 5;
+                if (dx < minW && dy < minH) {
+                  const push = minH - dy;
+                  // 优先将低优先级或原本偏下方的标签轻轻下推/上抬
+                  const dir = b.y >= a.y ? 1 : -1;
+                  const rightHudW = cur.cameraMode === 'free' ? 316 : 240;
+                  const topBound = (b.x < 180 || b.x > vpW - rightHudW) && !compact ? 50 + b.h : 10 + b.h;
+                  const nextY = b.y + dir * push;
+                  if (nextY >= topBound && nextY <= vpH - 10) {
+                    b.y = nextY;
+                  } else {
+                    b.y = Math.max(topBound, Math.min(vpH - 10, b.y - dir * push));
+                  }
+                }
+              }
+            }
+          }
+
+          for (const p of placed) {
+            const tx = Math.round(p.x - p.w / 2);
+            const ty = Math.round(p.y - p.h);
+            p.item.el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+          }
+        }
 
         frameCount++;
         if (nowMs - lastFpsTick >= 1000) {
@@ -1338,7 +1258,13 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         dom.removeEventListener('lostpointercapture', onUp);
         dom.removeEventListener('wheel', onWheel);
         dom.removeEventListener('webglcontextlost', onContextLost);
-        // 完整释放 Three.js 几何体、材质与文字精灵纹理，防止反复切单元耗尽 WebGL 上下文
+        // 完整释放 Spark.js、IBL 环境光与全部 Three.js PBR 贴图资源，防止切单元耗尽 WebGL 上下文
+        disposed = true;
+        sparkLayer?.dispose();
+        sparkLayer = null;
+        threeScene.environment = null;
+        envRT.dispose();
+        pmrem.dispose();
         threeScene.traverse((obj) => {
           const disposable = obj as THREE.Object3D & {
             geometry?: THREE.BufferGeometry;
@@ -1351,11 +1277,24 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
               ? [disposable.material]
               : [];
           for (const m of mats) {
-            const withMap = m as THREE.Material & { map?: THREE.Texture | null };
-            withMap.map?.dispose();
+            const pbr = m as THREE.Material & {
+              map?: THREE.Texture | null;
+              bumpMap?: THREE.Texture | null;
+              roughnessMap?: THREE.Texture | null;
+              normalMap?: THREE.Texture | null;
+              alphaMap?: THREE.Texture | null;
+            };
+            pbr.map?.dispose();
+            pbr.bumpMap?.dispose();
+            pbr.roughnessMap?.dispose();
+            pbr.normalMap?.dispose();
+            pbr.alphaMap?.dispose();
             m.dispose();
           }
         });
+        if (threeScene.background instanceof THREE.Texture) {
+          threeScene.background.dispose();
+        }
         trailGeo.dispose();
         trailMat.dispose();
         renderer.dispose();
@@ -1367,9 +1306,12 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         if (dom.parentNode === container) {
           container.removeChild(dom);
         }
+        if (labelHost) {
+          labelHost.innerHTML = '';
+        }
         threeApiRef.current = null;
       };
-    }, [scene.sceneId, modelId, JSON.stringify(taskAnchors)]);
+    }, [scene.sceneId, modelId, JSON.stringify(taskAnchors), splatUrl, compact]);
 
     void plannedKey;
     const progressPct = totalDurationS > 0 ? Math.min(100, (currentTime / totalDurationS) * 100) : 0;
@@ -1386,6 +1328,15 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           />
         ) : (
           <div ref={containerRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
+        )}
+
+        {/* 屏幕投影 Retina 高清 3D 对象铭牌层（与 WebGL 解耦，文字始终清晰不糊） */}
+        {!webglFailed && (
+          <div
+            ref={labelsContainerRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 overflow-hidden"
+          />
         )}
 
         {/* 左上角场景标签（自适应窄屏防重叠） */}
@@ -1413,31 +1364,38 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           </div>
         )}
 
-        {/* 右上角视角切换（跟随 / 俯视 / 自由，选中态使用功能蓝） */}
+        {/* 右上角视角切换（跟随 / 俯视 / 自由 + 自由视角一键复位） */}
         {showCameraControls && (
-          <div className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-white/92 p-0.5 shadow-sm backdrop-blur-md">
-            {(
-              [
-                { id: 'follow', label: '跟随', Icon: Eye },
-                { id: 'top', label: '俯视', Icon: Compass },
-                { id: 'free', label: '自由', Icon: Move3D },
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const active = cameraMode === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setMode(id)}
-                  className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold transition cursor-pointer ${
-                    active ? 'bg-[#0E3386] text-white shadow-xs' : 'text-[#475569] hover:bg-[#EFF3F8] hover:text-[#0F172A]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              );
-            })}
+          <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+            {cameraMode === 'free' && (
+              <button
+                type="button"
+                onClick={() => setMode('follow')}
+                className="inline-flex h-8 items-center gap-1 rounded-full border border-[#E2E8F0] bg-white/92 px-2.5 text-xs font-bold text-[#0E3386] shadow-sm backdrop-blur-sm transition hover:bg-[#EAEFFA] cursor-pointer"
+                title="一键回到默认跟随视角"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                复位
+              </button>
+            )}
+            <RubberSegment
+              aria-label="3D 视角切换"
+              value={cameraMode}
+              onChange={(v) => setMode(v as CameraMode)}
+              items={[
+                { value: 'follow', label: '跟随', icon: <Eye className="h-3.5 w-3.5" /> },
+                { value: 'top', label: '俯视', icon: <Compass className="h-3.5 w-3.5" /> },
+                { value: 'free', label: '自由', icon: <Move3D className="h-3.5 w-3.5" /> },
+              ]}
+              size="sm"
+              radius={999}
+              inset={3}
+              trackColor="rgba(255, 255, 255, 0.92)"
+              thumbColor="#0F172A"
+              textColor="#334155"
+              activeTextColor="#FFFFFF"
+              className="shadow-sm backdrop-blur-sm"
+            />
           </div>
         )}
 

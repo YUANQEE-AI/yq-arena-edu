@@ -159,7 +159,7 @@ describe('School Server, Licensing, Security & Privacy (SV-01 ~ SV-18, IF-01 ~ I
     expect(srv.db.getConfig().server_version).toBe(prevVer);
   });
 
-  it('enforces teacher quota (E108), seat concurrency 20->21 (E104), duplicate seat (E102) & class code lockout (E106)', async () => {
+  it('enforces teacher quota (E108), seat concurrency 45->46 (E104), duplicate seat (E102) & class code lockout (E106)', async () => {
     // 1. 教师账号上限 1 -> 第 2 个拒绝 E108
     const t2 = await srv.app.inject({
       method: 'POST',
@@ -187,7 +187,7 @@ describe('School Server, Licensing, Security & Privacy (SV-01 ~ SV-18, IF-01 ~ I
     expect(r5.statusCode).toBe(429);
     expect(r5.json().code).toBe('E106');
 
-    // 3. 研学批次测满 20 席位，第 21 个拒绝 E104，重复座位拒绝 E102
+    // 3. 研学批次测满 45 席位（PRD V2.0 标准整班容量），第 46 个拒绝 E104，重复座位拒绝 E102
     const bCls = (
       await srv.app.inject({
         method: 'POST',
@@ -217,7 +217,7 @@ describe('School Server, Licensing, Security & Privacy (SV-01 ~ SV-18, IF-01 ~ I
       })
     ).json();
 
-    for (let s = 1; s <= 20; s++) {
+    for (let s = 1; s <= 45; s++) {
       const jr = await srv.app.inject({
         method: 'POST',
         url: '/api/v1/student/join',
@@ -235,14 +235,14 @@ describe('School Server, Licensing, Security & Privacy (SV-01 ~ SV-18, IF-01 ~ I
     expect(dup.statusCode).toBe(409);
     expect(dup.json().code).toBe('E102');
 
-    // 第 21 个座位 -> E104
-    const s21 = await srv.app.inject({
+    // 第 46 个座位 -> E104
+    const s46 = await srv.app.inject({
       method: 'POST',
       url: '/api/v1/student/join',
-      payload: { seat_no: 21, class_code: bSes.class_code, client_id: 'seat_21' },
+      payload: { seat_no: 46, class_code: bSes.class_code, client_id: 'seat_46' },
     });
-    expect(s21.statusCode).toBe(403);
-    expect(s21.json().code).toBe('E104');
+    expect(s46.statusCode).toBe(403);
+    expect(s46.json().code).toBe('E104');
 
     // 清理临时研学批次（TE-19）
     const purge = await srv.app.inject({

@@ -13,7 +13,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson, LicensePayloadSchema, type LicensePayload } from '@yq-edu/shared';
+import {
+  canonicalJson,
+  LicensePayloadSchema,
+  VoucherPayloadSchema,
+  type LicensePayload,
+  type LicenseType,
+  type VoucherPayload,
+} from '@yq-edu/shared';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../../..');
@@ -130,26 +137,60 @@ if (cmd === 'keygen') {
   }
   const school = args.school ?? '示例学校';
   const venue = args.venue ?? '信息科技教室 1';
-  const seats = Number(args.seats ?? 20);
-  const teachers = Number(args.teachers ?? 1);
-  const packIds = (args.packs ?? 'PACK-BASE-1.0')
+  const licType = (args.type ?? 'perpetual') as LicenseType;
+  if (!['perpetual', 'subscription', 'metered', 'demo'].includes(licType)) {
+    console.error('❌ --type 仅支持 perpetual | subscription | metered | demo');
+    process.exit(1);
+  }
+  const seats = Number(args.seats ?? 45);
+  const teachers = Number(args.teachers ?? 3);
+  const defaultPacks =
+    licType === 'demo'
+      ? 'PACK-BASE-1.0,PACK-SCN-PARK-1.0,PACK-BOT-MICRODUCK-1.0,PACK-BOT-FENGHUOLUN-1.0,PACK-CAMPUS-CUSTOM-1.0'
+      : 'PACK-BASE-1.0';
+  const packIds = (args.packs ?? defaultPacks)
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
   const now = new Date();
   const trialDays = args['trial-days'] ? Number(args['trial-days']) : 0;
   const start = args.start ?? formatDateIso(now);
+  const defaultDays = licType === 'demo' ? 90 : trialDays > 0 ? trialDays : 365;
   const end =
     args.end ??
-    formatDateIso(
-      new Date(
-        now.getTime() + (trialDays > 0 ? trialDays : 365) * 24 * 60 * 60 * 1000,
-      ),
-    );
+    formatDateIso(new Date(now.getTime() + defaultDays * 24 * 60 * 60 * 1000));
+  const expireAt =
+    args.expire ??
+    (licType === 'subscription' || licType === 'demo' ? end : null);
+  const watermarkText =
+    licType === 'demo'
+      ? (args.watermark ?? `演示专用 · ${school}授权演示`)
+      : (args.watermark ?? null);
+  const countryCode = (args.country ?? 'CN').toUpperCase();
+  const locale = (args.locale === 'en-US' ? 'en-US' : 'zh-CN') as 'zh-CN' | 'en-US';
+  const defaultSku =
+    licType === 'subscription'
+      ? 'EDU-S1'
+      : licType === 'metered'
+        ? 'EDU-Y1'
+        : licType === 'demo'
+          ? 'DEMO-KIT'
+          : 'EDU-H1';
+  const sku = args.sku ?? defaultSku;
   const licId =
     args.id ??
-    `${trialDays > 0 ? 'YQTRIAL' : 'YQEDU'}-${now.getFullYear()}-${String(crypto.randomInt(100000, 999999))}`;
-  const tierLabel = args['tier-label'] ?? (trialDays > 0 ? `科创教室（${trialDays}天试用）` : '科创教室（正式商业授权）');
+    `${sku.replace(/[^A-Z0-9]/g, '')}-${now.getFullYear()}-${String(crypto.randomInt(100000, 999999))}`;
+  const defaultTierLabel =
+    licType === 'subscription'
+      ? '0 押金轻量年租版（EDU-S1）'
+      : licType === 'metered'
+        ? '研学与 430 课后计次版（EDU-Y1）'
+        : licType === 'demo'
+          ? '代理商便携演示盒（DEMO-KIT · 90天）'
+          : trialDays > 0
+            ? `科创教室（${trialDays}天试用）`
+            : '科创教室 45 席永久买断版（EDU-H1）';
+  const tierLabel = args['tier-label'] ?? defaultTierLabel;
 
   const payload: LicensePayload = LicensePayloadSchema.parse({
     license_id: licId,
@@ -161,14 +202,23 @@ if (cmd === 'keygen') {
     modes: ['guided'],
     student_seats: seats,
     teacher_accounts: teachers,
-    packs: packIds.map((pid) => ({ pack_id: pid, version: '1.0.0' })),
+    packs: packIds.map((pid) => ({ pack_id: pid, version: '2.0.0' })),
     service_start_date: start,
     service_end_date: end,
     issued_at: now.toISOString(),
+    license_type: licType,
+    sku,
+    expire_at: expireAt,
+    watermark_text: watermarkText,
+    meter_enabled: licType === 'metered',
+    country_code: countryCode,
+    locale,
+    enabled_packs: packIds,
+    service_until: end,
   });
 
   const sig = crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), priv).toString('base64');
-  const signed = { format: 'yq-license-v1' as const, payload, signature: sig };
+  const signed = { format: 'yq-license-v2' as const, payload, signature: sig };
 
   fs.mkdirSync(outDir, { recursive: true });
   const target = args.out ? path.resolve(args.out) : path.join(outDir, `${licId}_${serial}.yqlic.json`);
@@ -176,15 +226,20 @@ if (cmd === 'keygen') {
 
   appendLedger({
     timestamp: now.toISOString(),
-    action: trialDays > 0 ? 'issue_trial_license' : 'issue_commercial_license',
+    action: `issue_${licType}_license`,
     operator: args.operator ?? 'yq-ops',
     license_id: licId,
+    license_type: licType,
+    sku,
     server_serial: serial,
     school_name: school,
     venue_name: venue,
     seats,
     teachers,
     packs: packIds,
+    expire_at: expireAt,
+    country_code: countryCode,
+    locale,
     service_start_date: start,
     service_end_date: end,
     key_source: path.basename(keySource),
@@ -192,10 +247,54 @@ if (cmd === 'keygen') {
     sha256: crypto.createHash('sha256').update(JSON.stringify(signed)).digest('hex'),
   });
 
-  console.log(`✅ 已签发离线授权文件：${target}`);
-  console.log(`   授权编号：${licId} | 类型：${tierLabel}`);
-  console.log(`   绑定序列号：${serial} | 学校：${school}（${venue}）`);
-  console.log(`   席位：${seats} | 教师：${teachers} | 服务期：${start} ~ ${end}`);
+  console.log(`✅ 已签发 V2.0 离线授权文件：${target}`);
+  console.log(`   授权编号：${licId} | 模式：${licType} (${sku}) | 类型：${tierLabel}`);
+  console.log(`   绑定序列号：${serial} | 学校：${school}（${venue}）| 区域：${countryCode}/${locale}`);
+  console.log(`   席位：${seats} | 教师：${teachers} | 服务期：${start} ~ ${end}${expireAt ? ` | 到期锁机：${expireAt}` : ''}`);
+  if (watermarkText) console.log(`   演示水印：${watermarkText}`);
+  console.log(`   已写入追溯台账：${ledgerPath}`);
+} else if (cmd === 'voucher') {
+  const useDemoKey = args.demo === 'true';
+  const { priv, keySource } = loadSigningKey(useDemoKey);
+  const serial = (args.serial ?? '').trim();
+  const points = Number(args.points ?? 1000);
+  if (!serial) {
+    console.error('❌ 请通过 --serial 指定目标服务器设备序列号（例如 --serial YQSRV-8F3A-C219）');
+    process.exit(1);
+  }
+  if (!Number.isInteger(points) || points <= 0) {
+    console.error('❌ --points 必须为正整数（标准档：500 / 1000 / 3000）');
+    process.exit(1);
+  }
+  const now = new Date();
+  const voucherId =
+    args.id ?? `YQV-${now.getFullYear()}-${String(points)}P-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const tierLabel = args.label ?? `${points} 点离线加密充值包`;
+  const payload: VoucherPayload = VoucherPayloadSchema.parse({
+    voucher_id: voucherId,
+    server_serial: serial,
+    points,
+    tier_label: tierLabel,
+    issued_at: now.toISOString(),
+  });
+  const sig = crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), priv).toString('base64');
+  const signed = { format: 'yq-voucher-v1' as const, payload, signature: sig };
+  fs.mkdirSync(outDir, { recursive: true });
+  const target = args.out ? path.resolve(args.out) : path.join(outDir, `${voucherId}_${serial}.yqvoucher.json`);
+  fs.writeFileSync(target, JSON.stringify(signed, null, 2), 'utf8');
+  appendLedger({
+    timestamp: now.toISOString(),
+    action: 'issue_meter_voucher',
+    operator: args.operator ?? 'yq-ops',
+    voucher_id: voucherId,
+    server_serial: serial,
+    points,
+    key_source: path.basename(keySource),
+    output_file: target,
+    sha256: crypto.createHash('sha256').update(JSON.stringify(signed)).digest('hex'),
+  });
+  console.log(`✅ 已签发防重放离线点卡充值包：${target}`);
+  console.log(`   点卡编号：${voucherId} | 绑定序列号：${serial} | 充值点数：${points} 点`);
   console.log(`   已写入追溯台账：${ledgerPath}`);
 } else if (cmd === 'ledger') {
   if (!fs.existsSync(ledgerPath)) {
@@ -212,36 +311,43 @@ if (cmd === 'keygen') {
   const { priv } = loadSigningKey(true);
   const sampleOut = path.join(rootDir, 'data/issued-licenses');
   fs.mkdirSync(sampleOut, { recursive: true });
-  const payload: LicensePayload = {
+  const payload: LicensePayload = LicensePayloadSchema.parse({
     license_id: 'YQEDU-2027-000888',
     school_name: '香洲区暨大未来小学',
     venue_name: '信息科技教室 1',
     server_serial: 'YQSRV-24A7-0091',
     tier: 'maker_classroom',
-    tier_label: '科创教室（全包扩展）',
+    tier_label: '科创教室（45席全包扩展）',
     modes: ['guided'],
-    student_seats: 40,
+    student_seats: 45,
     teacher_accounts: 3,
     packs: [
-      { pack_id: 'PACK-BASE-1.0', version: '1.0.0', name: '基础课程库' },
-      { pack_id: 'PACK-SCN-PARK-1.0', version: '1.0.0', name: '公园巡检场景课程包' },
-      { pack_id: 'PACK-BOT-MICRODUCK-1.0', version: '1.0.0', name: 'YQ MicroDuck 机型课程包' },
-      { pack_id: 'PACK-BOT-FENGHUOLUN-1.0', version: '1.0.0', name: 'YQ 风火轮机器人机型课程包' },
-      { pack_id: 'PACK-CAMPUS-CUSTOM-1.0', version: '1.0.0', name: '校园专属场景包' },
+      { pack_id: 'PACK-BASE-1.0', version: '2.0.0', name: '基础课程库' },
+      { pack_id: 'PACK-SCN-PARK-1.0', version: '2.0.0', name: '公园巡检场景课程包' },
+      { pack_id: 'PACK-BOT-MICRODUCK-1.0', version: '2.0.0', name: 'YQ MicroDuck 机型课程包' },
+      { pack_id: 'PACK-BOT-FENGHUOLUN-1.0', version: '2.0.0', name: 'YQ 风火轮机器人机型课程包' },
+      { pack_id: 'PACK-CAMPUS-CUSTOM-1.0', version: '2.0.0', name: '校园专属场景包' },
     ],
     service_start_date: '2026-09-01',
     service_end_date: '2028-08-31',
     issued_at: new Date().toISOString(),
-  };
+    license_type: 'perpetual',
+    sku: 'EDU-H1',
+    country_code: 'CN',
+    locale: 'zh-CN',
+  });
   const sig = crypto.sign(null, Buffer.from(canonicalJson(payload), 'utf8'), priv).toString('base64');
   const out = path.join(sampleOut, 'sample_full_expansion.yqlic.json');
-  fs.writeFileSync(out, JSON.stringify({ format: 'yq-license-v1', payload, signature: sig }, null, 2), 'utf8');
-  appendLedger({ timestamp: new Date().toISOString(), action: 'generate_sample', license_id: payload.license_id, server_serial: payload.server_serial, school_name: payload.school_name, seats: 40 });
+  fs.writeFileSync(out, JSON.stringify({ format: 'yq-license-v2', payload, signature: sig }, null, 2), 'utf8');
+  appendLedger({ timestamp: new Date().toISOString(), action: 'generate_sample', license_id: payload.license_id, server_serial: payload.server_serial, school_name: payload.school_name, seats: 45 });
   console.log(`✅ 已生成示例扩展授权：${out}`);
 } else {
-  console.log(`用法：
+  console.log(`用法（PRD V2.0）：
   pnpm tools:keygen [--force]
-  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --school "某某实验小学" --venue "科创教室1" --seats 40 --teachers 3 --packs "PACK-BASE-1.0,PACK-SCN-PARK-1.0"
-  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --school "某某小学" --trial-days 30
+  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --type perpetual --school "暨大未来小学" --venue "科创教室1" --seats 45 --teachers 3
+  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --type subscription --expire 2027-12-31 --school "某某小学" --seats 45
+  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --type metered --school "某研学基地" --seats 45
+  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --type demo --watermark "演示专用 · 珠海某某科技授权演示"
+  pnpm tools:voucher -- --serial YQSRV-XXXX-XXXX --points 1000
   pnpm tools:ledger`);
 }

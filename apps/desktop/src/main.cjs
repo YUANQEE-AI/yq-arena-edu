@@ -10,6 +10,7 @@
  * - 通过 UDP 41234（本机回环 + 局域网子网定向广播 + 全局广播）及本机 HTTP 回退探测校内服务器
  */
 const { app, BrowserWindow, ipcMain } = require('electron');
+const { spawn } = require('node:child_process');
 const dgram = require('node:dgram');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -28,6 +29,7 @@ const {
   setAutoLaunchState: writeAutoLaunchState,
 } = require('./auto-launch.cjs');
 const { createEmbeddedServerManager } = require('./embedded-server.cjs');
+const { createSystemGuardController } = require('./system-guard.cjs');
 
 function getCliArgValue(prefix) {
   const found = process.argv.find((a) => a.startsWith(prefix));
@@ -61,14 +63,113 @@ const launchedAtLogin = isLaunchedAtLogin(process.argv);
 let mainWindow = null;
 let embeddedServer = null;
 let classroomLocked = false;
+let blackScreenActive = false;
+let blackScreenMessage = '';
+let inputLockedActive = false;
 let isQuitting = false;
+let systemGuard = null;
+let watchdogSpawned = false;
 
-function applyClassroomLock(locked) {
-  classroomLocked = Boolean(locked);
-  const win = mainWindow;
-  if (!win || win.isDestroyed()) return { locked: classroomLocked };
+function getWatchdogLockFilePath() {
   try {
-    if (classroomLocked) {
+    return path.join(app.getPath('userData'), 'classroom-watchdog-state.json');
+  } catch {
+    return path.join(os.tmpdir(), 'yq-arena-watchdog-state.json');
+  }
+}
+
+function writeWatchdogLockFile(gracefulQuit = false) {
+  const locked = !gracefulQuit && (classroomLocked || blackScreenActive || inputLockedActive);
+  try {
+    const file = getWatchdogLockFilePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        pid: process.pid,
+        locked,
+        gracefulQuit,
+        updatedAt: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+  } catch {
+    // ignore file write failure
+  }
+}
+
+function ensureAntiKillWatchdog() {
+  if (watchdogSpawned || process.platform !== 'win32') return;
+  const anyLocked = classroomLocked || blackScreenActive || inputLockedActive;
+  if (!anyLocked) return;
+  const scriptPath = path.join(__dirname, 'watchdog-agent.cjs');
+  if (!fs.existsSync(scriptPath)) return;
+  try {
+    const lockFile = getWatchdogLockFilePath();
+    const clientArgs = [];
+    if (!app.isPackaged) clientArgs.push(app.getAppPath());
+    if (configuredServerUrl) clientArgs.push(`--server-url=${configuredServerUrl}`);
+    if (customCacheDir) clientArgs.push(`--cache-dir=${customCacheDir}`);
+    const watchdogArgs = [
+      scriptPath,
+      `--monitor-pid=${process.pid}`,
+      `--lock-file=${lockFile}`,
+      `--client-exec=${process.execPath}`,
+      ...clientArgs.map((a) => `--client-arg=${a}`),
+    ];
+    const child = spawn(process.execPath, watchdogArgs, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
+    child.unref();
+    watchdogSpawned = true;
+    child.on('exit', () => {
+      watchdogSpawned = false;
+    });
+  } catch {
+    // non-fatal if watchdog cannot spawn
+  }
+}
+
+function getOrCreateSystemGuard() {
+  if (systemGuard) return systemGuard;
+  systemGuard = createSystemGuardController({
+    resourcesPath: process.resourcesPath,
+    onEvent: (ev) => {
+      if (ev && ev.event === 'emergency_unlock') {
+        classroomLocked = false;
+        blackScreenActive = false;
+        inputLockedActive = false;
+        syncWindowLockAppearance();
+        writeWatchdogLockFile(false);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          try {
+            mainWindow.webContents.send('yq:classroom-lock-changed', false);
+            mainWindow.webContents.send('yq:system-guard-event', ev);
+          } catch {
+            // ignore
+          }
+        }
+      } else if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          mainWindow.webContents.send('yq:system-guard-event', ev);
+        } catch {
+          // ignore
+        }
+      }
+    },
+  });
+  return systemGuard;
+}
+
+function syncWindowLockAppearance() {
+  const win = mainWindow;
+  const anyHardLock = classroomLocked || blackScreenActive || inputLockedActive;
+  if (!win || win.isDestroyed()) return;
+  try {
+    if (anyHardLock) {
       if (win.isMinimized()) win.restore();
       win.show();
       win.setKiosk(true);
@@ -85,12 +186,56 @@ function applyClassroomLock(locked) {
   } catch (err) {
     console.warn('切换课堂防脱离锁定状态失败:', err.message);
   }
-  try {
-    win.webContents.send('yq:classroom-lock-changed', classroomLocked);
-  } catch {
-    // ignore
+}
+
+function syncAllSystemGuardLayers() {
+  syncWindowLockAppearance();
+  const guard = getOrCreateSystemGuard();
+  guard.setState({
+    keysLocked: classroomLocked,
+    inputLocked: inputLockedActive,
+    blackScreen: blackScreenActive,
+    message: blackScreenMessage,
+  });
+  writeWatchdogLockFile(false);
+  if (classroomLocked || blackScreenActive || inputLockedActive) {
+    ensureAntiKillWatchdog();
   }
-  return { locked: classroomLocked };
+}
+
+function applyClassroomLock(locked) {
+  classroomLocked = Boolean(locked);
+  syncAllSystemGuardLayers();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('yq:classroom-lock-changed', classroomLocked);
+    } catch {
+      // ignore
+    }
+  }
+  return { locked: classroomLocked, guard: getOrCreateSystemGuard().getStatus() };
+}
+
+function applyBlackScreen(enabled, message = '') {
+  blackScreenActive = Boolean(enabled);
+  blackScreenMessage = message ? String(message) : '';
+  syncAllSystemGuardLayers();
+  return { enabled: blackScreenActive, guard: getOrCreateSystemGuard().getStatus() };
+}
+
+function applyInputLock(locked) {
+  inputLockedActive = Boolean(locked);
+  syncAllSystemGuardLayers();
+  return { locked: inputLockedActive, guard: getOrCreateSystemGuard().getStatus() };
+}
+
+function getFullSystemGuardStatus() {
+  const st = getOrCreateSystemGuard().getStatus();
+  return {
+    ...st,
+    classroomLocked,
+    watchdogActive: watchdogSpawned,
+  };
 }
 
 function recallMainWindow() {
@@ -309,7 +454,7 @@ function createWindow() {
 
   mainWindow = win;
   win.on('close', (e) => {
-    if (classroomLocked && !isQuitting) {
+    if ((classroomLocked || blackScreenActive || inputLockedActive) && !isQuitting) {
       e.preventDefault();
       recallMainWindow();
     }
@@ -327,9 +472,9 @@ function createWindow() {
     } catch {
       // ignore
     }
-    if (classroomLocked && !isQuitting) {
+    if ((classroomLocked || blackScreenActive || inputLockedActive) && !isQuitting) {
       setTimeout(() => {
-        if (classroomLocked && mainWindow && !mainWindow.isDestroyed()) {
+        if ((classroomLocked || blackScreenActive || inputLockedActive) && mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.show();
           mainWindow.focus();
         }
@@ -337,10 +482,19 @@ function createWindow() {
     }
   });
   win.webContents.on('before-input-event', (event, input) => {
-    if (!classroomLocked) return;
+    if (!(classroomLocked || blackScreenActive || inputLockedActive)) return;
     if (isTeacherEmergencyUnlockShortcut(input)) {
       event.preventDefault();
-      applyClassroomLock(false);
+      classroomLocked = false;
+      blackScreenActive = false;
+      inputLockedActive = false;
+      syncAllSystemGuardLayers();
+      try {
+        win.webContents.send('yq:classroom-lock-changed', false);
+        win.webContents.send('yq:system-guard-event', { event: 'emergency_unlock' });
+      } catch {
+        // ignore
+      }
       return;
     }
     if (shouldBlockLockedShortcut(input)) {
@@ -407,6 +561,12 @@ ipcMain.handle('yq:set-deployment-mode', async (_ev, nextMode) =>
   embeddedServer ? embeddedServer.setDeploymentMode(nextMode) : null,
 );
 ipcMain.handle('yq:set-classroom-lock', (_ev, locked) => applyClassroomLock(Boolean(locked)));
+ipcMain.handle('yq:set-black-screen', (_ev, enabled, message) => applyBlackScreen(Boolean(enabled), message));
+ipcMain.handle('yq:set-input-lock', (_ev, locked) => applyInputLock(Boolean(locked)));
+ipcMain.handle('yq:execute-power-action', (_ev, mode, delayS) =>
+  getOrCreateSystemGuard().executePower(String(mode || ''), Number(delayS || 10)),
+);
+ipcMain.handle('yq:get-system-guard-status', () => getFullSystemGuardStatus());
 ipcMain.handle('yq:recall-window', () => recallMainWindow());
 
 // 单实例保护：开机自启动后再点击桌面快捷方式时唤醒已有窗口，不重复多开
@@ -443,6 +603,13 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     classroomLocked = false;
+    blackScreenActive = false;
+    inputLockedActive = false;
+    writeWatchdogLockFile(true);
+    if (systemGuard) {
+      systemGuard.stop();
+      systemGuard = null;
+    }
     if (embeddedServer) {
       void embeddedServer.stop();
     }

@@ -24,6 +24,7 @@ import {
   waitForSystemVoices,
 } from '../utils/tts';
 import { playSnapSound, playSuccessChord } from '../utils/sound';
+import { RubberSegment } from './RubberSegment';
 
 const PREVIEW_TEXT = '你好呀！我是元企小助手，现在用自然人声为你朗读任务';
 
@@ -146,196 +147,206 @@ export const AudioSettingsPopover: React.FC = () => {
         <div
           role="dialog"
           aria-label="语音与音效设置"
-          className="yq-scale-in absolute right-0 top-full z-50 mt-2 w-[316px] rounded-2xl border border-[#E2E8F0] bg-white p-4 text-[#0F172A] shadow-xl"
+          className="yq-scale-in absolute right-0 top-full z-50 mt-2.5 w-[368px] rounded-[20px] border border-[#E2E8F0] bg-white p-5 text-[#0F172A] shadow-[0_24px_56px_-16px_rgba(15,23,42,0.24),0_4px_12px_-4px_rgba(15,23,42,0.08)]"
         >
           {/* 标题栏 */}
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#EFF3F8]">
+          <div className="flex items-center justify-between gap-3 border-b border-[#EEF2F6] pb-3.5">
             <div>
-              <div className="text-sm font-extrabold text-[#0F172A]">语音与音效设置</div>
-              <div className="text-[11px] text-[#616E7C]">低龄点读与课堂提示音</div>
+              <div className="text-[15px] font-extrabold text-[#0F172A]">语音与音效</div>
+              <div className="text-[11px] text-[#64748B]">低龄点读与课堂提示音</div>
             </div>
-            <span className="inline-flex items-center rounded-full border border-[#B6DFC7] bg-[#E9F5EE] px-2 py-0.5 text-[10px] font-bold text-[#1D5C3B] whitespace-nowrap">
+            <span className="inline-flex items-center rounded-full border border-[#B6DFC7] bg-[#E9F5EE] px-2.5 py-0.5 text-[11px] font-bold text-[#1D5C3B] whitespace-nowrap">
               本地离线
             </span>
           </div>
 
-          {/* 人声来源 */}
-          <div className="mt-3">
-            <div className="mb-1.5 text-[11px] font-bold text-[#475569]">点读人声模式</div>
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F3F6FA] p-1">
-              <button
-                type="button"
-                disabled={!hasPrerecorded}
-                onClick={() => {
-                  setAudioPrefs({ voiceMode: 'prerecorded' });
-                }}
-                className={`yq-seg yq-seg-box rounded-lg px-2.5 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-45 ${
-                  prefs.voiceMode === 'prerecorded' && hasPrerecorded
-                    ? 'yq-seg-active bg-white text-[#0E3386] shadow-xs'
-                    : 'text-[#475569] hover:text-[#0F172A]'
-                }`}
-              >
-                预录自然人声
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAudioPrefs({ voiceMode: 'system' });
-                }}
-                className={`yq-seg yq-seg-box rounded-lg px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
-                  prefs.voiceMode === 'system' || !hasPrerecorded
-                    ? 'yq-seg-active bg-white text-[#0E3386] shadow-xs'
-                    : 'text-[#475569] hover:text-[#0F172A]'
-                }`}
-              >
-                本机系统语音
-              </button>
+          <div className="mt-4 space-y-4">
+            {/* 人声来源 */}
+            <div>
+              <div className="mb-2 text-xs font-bold text-[#475569]">点读人声</div>
+              <RubberSegment
+                aria-label="点读人声模式"
+                value={prefs.voiceMode === 'prerecorded' && hasPrerecorded ? 'prerecorded' : 'system'}
+                onChange={(v) => setAudioPrefs({ voiceMode: v as 'prerecorded' | 'system' })}
+                items={[
+                  { value: 'prerecorded', label: '预录自然人声', disabled: !hasPrerecorded },
+                  { value: 'system', label: '本机系统语音' },
+                ]}
+                size="md"
+                radius={12}
+                inset={3}
+                equalSlots
+                trackColor="#F1F5F9"
+                thumbColor="#0E3386"
+                textColor="#475569"
+                activeTextColor="#FFFFFF"
+                className="w-full"
+              />
             </div>
-          </div>
 
-          {/* 音色选择 */}
-          {prefs.voiceMode === 'prerecorded' && hasPrerecorded && manifest ? (
-            <div className="mt-3">
-              <div className="mb-1.5 text-[11px] font-bold text-[#475569]">选择离线人声音色</div>
-              <div className="space-y-1.5">
-                {manifest.voices.map((v) => {
-                  const selected = (activePrerecorded?.id ?? '') === v.id;
-                  return (
-                    <div
-                      key={v.id}
-                      className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition ${
-                        selected
-                          ? 'border-[#0E3386] bg-[#EAEFFA]/70'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#C5D6F5]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAudioPrefs({ voiceMode: 'prerecorded', prerecordedVoiceId: v.id });
-                        }}
-                        className="flex flex-1 items-center gap-2 text-left cursor-pointer"
+            {/* 音色选择 */}
+            {prefs.voiceMode === 'prerecorded' && hasPrerecorded && manifest ? (
+              <div>
+                <div className="mb-2 text-xs font-bold text-[#475569]">音色</div>
+                <div className="space-y-2">
+                  {manifest.voices.map((v) => {
+                    const selected = (activePrerecorded?.id ?? '') === v.id;
+                    return (
+                      <div
+                        key={v.id}
+                        className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition ${
+                          selected
+                            ? 'border-[#0E3386] bg-[#F3F6FD]'
+                            : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#CBD5E1]'
+                        }`}
                       >
-                        <span
-                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                            selected
-                              ? 'border-[#0E3386] bg-[#0E3386] text-white'
-                              : 'border-[#CBD2D9] bg-white'
-                          }`}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAudioPrefs({ voiceMode: 'prerecorded', prerecordedVoiceId: v.id });
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                         >
-                          {selected && <Check className="h-2.5 w-2.5" />}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-bold text-[#0F172A]">{v.label}</div>
-                          {v.description && (
-                            <div className="truncate text-[10px] text-[#616E7C]">{v.description}</div>
-                          )}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAudioPrefs({ voiceMode: 'prerecorded', prerecordedVoiceId: v.id });
-                          handlePreviewVoice({ forceMode: 'prerecorded', voiceId: v.id });
-                        }}
-                        className="yq-btn-secondary yq-btn-sm shrink-0 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] font-semibold text-[#0E3386] hover:bg-[#EAEFFA] cursor-pointer"
-                        title={`试听${v.label}`}
-                      >
-                        试听
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : (
-            <div className="mt-3">
-              <div className="mb-1.5 text-[11px] font-bold text-[#475569]">本机离线中文语音</div>
-              {sysVoices.length > 0 ? (
-                <Select
-                  value={prefs.systemVoiceUri}
-                  onValueChange={(uri) => {
-                    setAudioPrefs({ voiceMode: 'system', systemVoiceUri: uri });
-                  }}
-                >
-                  <SelectTrigger className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 text-xs font-medium text-[#0F172A]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="">自动优选：{sysVoices[0].label}</SelectItem>
-                    {sysVoices.map((r) => (
-                      <SelectItem key={r.voice.voiceURI} value={r.voice.voiceURI}>
-                        {r.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              ) : (
-                <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11px] text-[#616E7C]">
-                  未检测到可用的本机离线中文语音，建议切换回「预录自然人声」。
+                          <span
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                              selected
+                                ? 'border-[#0E3386] bg-[#0E3386] text-white'
+                                : 'border-[#CBD5E1] bg-white'
+                            }`}
+                          >
+                            {selected && <Check className="h-2.5 w-2.5" />}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-bold text-[#0F172A]">{v.label}</div>
+                            {v.description && (
+                              <div className="mt-0.5 truncate text-[11px] text-[#64748B]">{v.description}</div>
+                            )}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAudioPrefs({ voiceMode: 'prerecorded', prerecordedVoiceId: v.id });
+                            handlePreviewVoice({ forceMode: 'prerecorded', voiceId: v.id });
+                          }}
+                          className="yq-btn-secondary yq-btn-sm shrink-0 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-semibold text-[#0E3386] hover:bg-[#EAEFFA] cursor-pointer"
+                          title={`试听${v.label}`}
+                        >
+                          试听
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
-              <div className="mt-1 text-[10px] text-[#7B8794]">
-                已自动屏蔽机械合成音（如 Eddy / Flo 等）与云端语音，确保离线自然听感。
               </div>
-            </div>
-          )}
-
-          {/* 朗读语速 */}
-          <div className="mt-3">
-            <div className="mb-1.5 text-[11px] font-bold text-[#475569]">朗读语速（保音高不变调）</div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {RATE_OPTIONS.map((opt) => {
-                const active = Math.abs(prefs.rate - opt.value) < 0.03;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setAudioPrefs({ rate: opt.value })}
-                    className={`yq-seg yq-seg-box rounded-xl border px-2 py-1.5 text-center transition cursor-pointer ${
-                      active
-                        ? 'yq-seg-active border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-                        : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:border-[#C5D6F5]'
-                    }`}
+            ) : (
+              <div>
+                <div className="mb-2 text-xs font-bold text-[#475569]">本机离线中文语音</div>
+                {sysVoices.length > 0 ? (
+                  <Select
+                    value={prefs.systemVoiceUri}
+                    onValueChange={(uri) => {
+                      setAudioPrefs({ voiceMode: 'system', systemVoiceUri: uri });
+                    }}
                   >
-                    <div className="text-xs font-bold">{opt.label}</div>
-                    <div className="text-[10px] opacity-75">{opt.sub}</div>
-                  </button>
-                );
-              })}
+                    <SelectTrigger className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5 text-xs font-medium text-[#0F172A]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="">自动优选：{sysVoices[0].label}</SelectItem>
+                      {sysVoices.map((r) => (
+                        <SelectItem key={r.voice.voiceURI} value={r.voice.voiceURI}>
+                          {r.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs text-[#64748B]">
+                    未检测到可用的本机离线中文语音，建议切换回「预录自然人声」。
+                  </div>
+                )}
+                <div className="mt-1.5 text-[11px] text-[#94A3B8]">
+                  已自动屏蔽机械合成音与云端语音，确保离线自然听感。
+                </div>
+              </div>
+            )}
+
+            {/* 朗读语速 */}
+            <div>
+              <div className="mb-2 text-xs font-bold text-[#475569]">朗读语速（保音高不变调）</div>
+              <RubberSegment
+                aria-label="朗读语速"
+                value={
+                  RATE_OPTIONS.find((opt) => Math.abs(prefs.rate - opt.value) < 0.03)?.value.toString() ?? '1'
+                }
+                onChange={(v) => setAudioPrefs({ rate: Number(v) })}
+                items={RATE_OPTIONS.map((opt) => ({
+                  value: opt.value.toString(),
+                  label: `${opt.label} ${opt.sub}`,
+                }))}
+                size="md"
+                radius={12}
+                inset={3}
+                equalSlots
+                trackColor="#F1F5F9"
+                thumbColor="#0E3386"
+                textColor="#475569"
+                activeTextColor="#FFFFFF"
+                className="w-full"
+              />
             </div>
-          </div>
 
-          {/* 开关项 */}
-          <div className="mt-3 space-y-2 border-t border-[#EFF3F8] pt-3">
-            <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <div>
-                <div className="text-xs font-bold text-[#0F172A]">自动语音鼓励</div>
-                <div className="text-[10px] text-[#616E7C]">运行完成/交作业自动开口，手动点读始终可用</div>
+            {/* 开关项 */}
+            <div className="space-y-3 border-t border-[#EEF2F6] pt-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-bold text-[#0F172A]">自动语音鼓励</div>
+                  <div className="mt-0.5 text-[11px] text-[#64748B]">运行完成 / 交作业自动开口</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={prefs.autoVoiceEnabled}
+                  aria-label="自动语音鼓励"
+                  onClick={() => setAudioPrefs({ autoVoiceEnabled: !prefs.autoVoiceEnabled })}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    prefs.autoVoiceEnabled ? 'bg-[#0E3386]' : 'bg-[#CBD5E1]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                      prefs.autoVoiceEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
               </div>
-              <input
-                type="checkbox"
-                checked={prefs.autoVoiceEnabled}
-                onChange={(e) => setAudioPrefs({ autoVoiceEnabled: e.target.checked })}
-                className="h-4 w-4 accent-[#0E3386] cursor-pointer"
-              />
-            </label>
-            <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <div>
-                <div className="text-xs font-bold text-[#0F172A]">温润木质交互音效</div>
-                <div className="text-[10px] text-[#616E7C]">积木轻扣、柔和快门与木琴提示和弦</div>
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-bold text-[#0F172A]">温润木质交互音效</div>
+                  <div className="mt-0.5 text-[11px] text-[#64748B]">积木轻扣、快门与木琴提示音</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={prefs.sfxEnabled}
+                  aria-label="温润木质交互音效"
+                  onClick={() => setAudioPrefs({ sfxEnabled: !prefs.sfxEnabled })}
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                    prefs.sfxEnabled ? 'bg-[#0E3386]' : 'bg-[#CBD5E1]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                      prefs.sfxEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
               </div>
-              <input
-                type="checkbox"
-                checked={prefs.sfxEnabled}
-                onChange={(e) => setAudioPrefs({ sfxEnabled: e.target.checked })}
-                className="h-4 w-4 accent-[#0E3386] cursor-pointer"
-              />
-            </label>
-          </div>
+            </div>
 
-          {/* 试听区 */}
-          <div className="yq-btn-group mt-3 flex items-center gap-1.5 border-t border-[#EFF3F8] pt-3">
+            {/* 试听区 */}
+            <div className="yq-btn-group flex items-center gap-1.5 border-t border-[#EEF2F6] pt-3.5">
             <button
               type="button"
               onClick={() => handlePreviewVoice()}
@@ -365,6 +376,7 @@ export const AudioSettingsPopover: React.FC = () => {
             >
               积木
             </button>
+          </div>
           </div>
         </div>
       )}

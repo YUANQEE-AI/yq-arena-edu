@@ -164,20 +164,20 @@ export const SceneIllustration: React.FC<{
         </g>
       )}
 
-      {/* 语义点位与防重叠胶囊标签 */}
+      {/* 语义点位与高对比胶囊标签 */}
       {list.map((a) => {
         const px = Math.max(36, Math.min(W - 36, sx(a.position[0])));
         const py = Math.max(36, Math.min(H - 36, sy(a.position[2])));
-        const shortLabel = a.label.length > 6 ? a.label.slice(0, 6) : a.label;
+        const shortLabel = a.label.length > 8 ? a.label.slice(0, 8) : a.label;
 
         if (a.type === 'obstacle') {
-          const pillW = Math.max(42, shortLabel.length * 10.5 + 12);
+          const pillW = Math.max(48, shortLabel.length * 11.8 + 16);
           return (
             <g key={a.id}>
-              <rect x={px - 15} y={py - 11} width="30" height="22" rx="5" fill="#FDE68A" fillOpacity="0.65" stroke="#D97706" strokeWidth="1.4" />
+              <rect x={px - 15} y={py - 11} width="30" height="22" rx="5" fill="#FDE68A" fillOpacity="0.72" stroke="#D97706" strokeWidth="1.5" />
               <line x1={px - 14} y1={py} x2={px + 14} y2={py} stroke="#EA5B18" strokeWidth="2.2" />
-              <rect x={px - pillW / 2} y={py + 15} width={pillW} height="16" rx="8" fill="#FFFFFF" fillOpacity="0.92" stroke="#F4C4AC" strokeWidth="0.9" />
-              <text x={px} y={py + 26} fontSize="9.5" fontWeight="700" fill="#9A3412" textAnchor="middle">
+              <rect x={px - pillW / 2} y={py + 14} width={pillW} height="19" rx="9.5" fill="#FFF7ED" fillOpacity="0.96" stroke="#EA5B18" strokeWidth="1.1" />
+              <text x={px} y={py + 27.2} fontSize="11" fontWeight="800" fill="#9A3412" textAnchor="middle">
                 {shortLabel}
               </text>
             </g>
@@ -193,9 +193,9 @@ export const SceneIllustration: React.FC<{
               ? '#EA5B18'
               : '#FFFFFF';
 
-        const labelY = py <= centerY ? Math.max(16, py - 21) : Math.min(H - 18, py + 21);
-        const pillW = Math.max(38, shortLabel.length * 10.5 + 12);
-        const labelX = Math.max(pillW / 2 + 8, Math.min(W - pillW / 2 - 8, px));
+        const labelY = py <= centerY ? Math.max(18, py - 23) : Math.min(H - 19, py + 23);
+        const pillW = Math.max(44, shortLabel.length * 11.8 + 16);
+        const labelX = Math.max(pillW / 2 + 6, Math.min(W - pillW / 2 - 6, px));
 
         return (
           <g key={a.id}>
@@ -205,24 +205,24 @@ export const SceneIllustration: React.FC<{
                 <animate attributeName="fill-opacity" values="0.22;0.04;0.22" dur="2.6s" repeatCount="indefinite" />
               </circle>
             )}
-            <circle cx={px} cy={py} r={isStart ? 7 : 6.5} fill={dotColor} stroke="#0E3386" strokeWidth="2" />
+            <circle cx={px} cy={py} r={isStart ? 7.5 : 7} fill={dotColor} stroke="#0E3386" strokeWidth="2" />
             <rect
               x={labelX - pillW / 2}
-              y={labelY - 8.5}
+              y={labelY - 9.5}
               width={pillW}
-              height="16"
-              rx="8"
+              height="19"
+              rx="9.5"
               fill="#FFFFFF"
-              fillOpacity="0.94"
-              stroke={isStart ? '#0E3386' : '#CBD5E1'}
-              strokeOpacity={isStart ? 0.35 : 0.9}
-              strokeWidth="0.9"
+              fillOpacity="0.96"
+              stroke={isStart ? '#0E3386' : '#94A3B8'}
+              strokeOpacity={isStart ? 0.55 : 0.9}
+              strokeWidth="1.1"
             />
             <text
               x={labelX}
-              y={labelY + 2.8}
-              fontSize="9.5"
-              fontWeight="700"
+              y={labelY + 3.6}
+              fontSize="11"
+              fontWeight="800"
               fill={isStart ? '#0E3386' : '#0F172A'}
               textAnchor="middle"
             >

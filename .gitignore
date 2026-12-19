@@ -8,6 +8,7 @@ dist/
 **/dist/
 server-dist/
 **/server-dist/
+apps/desktop/native/*.exe
 dist-installers/
 **/dist-installers/
 out/

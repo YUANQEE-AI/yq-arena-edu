@@ -19,6 +19,10 @@ contextBridge.exposeInMainWorld('yqDesktop', {
   getHostStatus: () => ipcRenderer.invoke('yq:get-host-status'),
   setDeploymentMode: (mode) => ipcRenderer.invoke('yq:set-deployment-mode', mode),
   setClassroomLock: (locked) => ipcRenderer.invoke('yq:set-classroom-lock', Boolean(locked)),
+  setBlackScreen: (enabled, message) => ipcRenderer.invoke('yq:set-black-screen', Boolean(enabled), message || ''),
+  setInputLock: (locked) => ipcRenderer.invoke('yq:set-input-lock', Boolean(locked)),
+  executePowerAction: (mode, delayS) => ipcRenderer.invoke('yq:execute-power-action', String(mode || ''), Number(delayS || 10)),
+  getSystemGuardStatus: () => ipcRenderer.invoke('yq:get-system-guard-status'),
   recallWindow: () => ipcRenderer.invoke('yq:recall-window'),
   onWindowFocusChange: (cb) => {
     const handler = (_ev, focused) => cb(Boolean(focused));
@@ -29,5 +33,10 @@ contextBridge.exposeInMainWorld('yqDesktop', {
     const handler = (_ev, locked) => cb(Boolean(locked));
     ipcRenderer.on('yq:classroom-lock-changed', handler);
     return () => ipcRenderer.removeListener('yq:classroom-lock-changed', handler);
+  },
+  onSystemGuardEvent: (cb) => {
+    const handler = (_ev, payload) => cb(payload);
+    ipcRenderer.on('yq:system-guard-event', handler);
+    return () => ipcRenderer.removeListener('yq:system-guard-event', handler);
   },
 });

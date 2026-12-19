@@ -2,7 +2,7 @@ export type ErrorCode =
   | 'E101' | 'E102' | 'E103' | 'E104' | 'E105' | 'E106' | 'E107' | 'E108' | 'E109' | 'E110'
   | 'E200' | 'E201' | 'E202' | 'E203' | 'E204' | 'E205' | 'E206' | 'E207' | 'E208'
   | 'E301' | 'E302'
-  | 'E401' | 'E402' | 'E403' | 'E404'
+  | 'E401' | 'E402' | 'E403' | 'E404' | 'E405' | 'E406' | 'E407' | 'E408' | 'E409'
   | 'E501';
 
 export interface ErrorCatalogEntry {
@@ -193,11 +193,46 @@ export const ERROR_CATALOG: Record<ErrorCode, ErrorCatalogEntry> = {
     staffMessage: '升级失败，已回到升级前的版本',
     severity: 'error',
   },
+  E405: {
+    code: 'E405',
+    situation: '授权已到期',
+    studentMessage: '授权已到期，请举手告诉老师',
+    staffMessage: '授权已到期，暂不能新开课；历史档案仍可查看与导出，导入新授权文件即可恢复',
+    severity: 'error',
+  },
+  E406: {
+    code: 'E406',
+    situation: '点数不足',
+    studentMessage: '课堂点数不足，请举手告诉老师',
+    staffMessage: '点数余额不足，请管理员导入充值点卡后再开课',
+    severity: 'error',
+  },
+  E407: {
+    code: 'E407',
+    situation: '点卡无效或已使用',
+    studentMessage: null,
+    staffMessage: '点卡无效、已使用过，或与本机序列号不符',
+    severity: 'error',
+  },
+  E408: {
+    code: 'E408',
+    situation: '时间或计次记录异常',
+    studentMessage: '系统校验异常，请告诉老师',
+    staffMessage: '系统时间或计次记录异常，已暂停开课，请校准时间后联系技术支持',
+    severity: 'error',
+  },
+  E409: {
+    code: 'E409',
+    situation: '授权地区不匹配',
+    studentMessage: null,
+    staffMessage: '授权文件适用地区与当前服务器不符，无法导入',
+    severity: 'error',
+  },
   E501: {
     code: 'E501',
-    situation: '客户端版本不一致',
-    studentMessage: '请举手告诉老师',
-    staffMessage: '学生机版本与服务器不一致，请更新机房镜像',
+    situation: '页面已更新',
+    studentMessage: '请刷新浏览器获取新版本',
+    staffMessage: '系统页面已更新，刷新浏览器即可使用新版',
     severity: 'warning',
   },
 };

@@ -11,6 +11,7 @@ async function main() {
   const dataDir = process.env.YQ_DATA_DIR
     ? path.resolve(process.env.YQ_DATA_DIR)
     : path.resolve(__dirname, '../../../data/server');
+  const backupDir = process.env.YQ_BACKUP_DIR ? path.resolve(process.env.YQ_BACKUP_DIR) : undefined;
   const freshInstall = productionMode ? true : process.env.FRESH_INSTALL === '1';
   const staticClientDir = process.env.YQ_STATIC_CLIENT_DIR
     ? path.resolve(process.env.YQ_STATIC_CLIENT_DIR)
@@ -18,6 +19,7 @@ async function main() {
 
   const { app, db } = await createArenaServer({
     dataDir,
+    backupDir,
     freshInstall,
     productionMode,
     staticClientDir,
@@ -53,12 +55,12 @@ async function main() {
 
   console.log('══════════════════════════════════════════════════════════════');
   console.log(
-    `  YQ Arena OS 教育版 · 校内预装服务器 v${cfg.server_version} [${productionMode ? '正式商业版' : '开发演示模式'}]`,
+    `  YQ Arena OS 具身智能教育实训平台 · 校内预装服务器 v${cfg.server_version} [${productionMode ? '正式商业版' : '开发演示模式'}]`,
   );
   console.log(`  设备序列号：${cfg.server_serial}（${cfg.school_name} · ${cfg.venue_name}）`);
   console.log(`  本机地址：  http://127.0.0.1:${port}`);
   console.log(`  局域网地址：http://${ips[0]}:${port}  (UDP 发现端口 41234)`);
-  console.log(`  数据目录：  ${dataDir}`);
+  console.log(`  数据目录：  ${dataDir} | 备份目录：${db.backupDir}`);
   if (!cfg.setup_completed) {
     if (productionMode) {
       console.log(`  [等待激活] 首次初始化凭据已写入：${db.firstRunPasswordFile}`);

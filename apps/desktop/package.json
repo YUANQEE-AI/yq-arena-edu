@@ -1,8 +1,8 @@
 {
   "name": "@yq-edu/desktop",
-  "version": "1.0.3",
+  "version": "2.0.0",
   "author": "珠海元企科技有限公司",
-  "description": "YQ Arena OS 教育版 Windows/macOS 统一桌面客户端封装（支持机房静默安装与还原卡外置缓存）",
+  "description": "YQ Arena OS 具身智能教育实训平台 Windows/macOS 可选桌面客户端与内置服务端封装",
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",

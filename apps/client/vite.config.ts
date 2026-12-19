@@ -7,6 +7,7 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   resolve: {
+    dedupe: ['three'],
     alias: {
       '@': path.resolve(__dirname, 'src'),
       '@yq-edu/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
@@ -29,15 +30,26 @@ export default defineConfig({
     },
   },
   build: {
+    target: 'esnext',
     outDir: 'dist',
     sourcemap: false,
-    chunkSizeWarningLimit: 1200,
+    chunkSizeWarningLimit: 1800,
     rollupOptions: {
       output: {
-        manualChunks: {
-          three: ['three'],
-          blockly: ['blockly'],
-          react: ['react', 'react-dom'],
+        manualChunks(id) {
+          if (id.includes('commonjsHelpers')) return 'react';
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('/node_modules/@sparkjsdev/spark/')) return 'spark';
+          if (normalized.includes('/node_modules/three/')) return 'three';
+          if (normalized.includes('/node_modules/blockly/')) return 'blockly';
+          if (
+            normalized.includes('/node_modules/react/') ||
+            normalized.includes('/node_modules/react-dom/') ||
+            normalized.includes('/node_modules/scheduler/')
+          ) {
+            return 'react';
+          }
+          return undefined;
         },
       },
     },

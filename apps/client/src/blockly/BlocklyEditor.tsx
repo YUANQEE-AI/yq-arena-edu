@@ -9,7 +9,22 @@ import {
   type Program,
   type SceneAnchor,
 } from '@yq-edu/shared';
-import { Volume2, PanelLeftClose, PanelLeftOpen, Crosshair } from 'lucide-react';
+import {
+  Volume2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Crosshair,
+  Flag,
+  Navigation,
+  Hand,
+  Package,
+  Eye,
+  Repeat,
+  Sparkles,
+  Plus,
+  Check,
+  type LucideIcon,
+} from 'lucide-react';
 import { speakOffline, stopSpeaking } from '../utils/tts';
 import { playSnapSound } from '../utils/sound';
 
@@ -33,28 +48,53 @@ export interface BlocklyEditorProps {
   readOnly?: boolean;
   onChange: (program: Program) => void;
   onUndoRedoState?: (canUndo: boolean, canRedo: boolean) => void;
+  onSelectBlock?: (blockId: string | null) => void;
 }
+
+const CATEGORY_ICONS: Record<BlockCategory, LucideIcon> = {
+  task: Flag,
+  motion: Navigation,
+  manipulation: Hand,
+  transport: Package,
+  perception: Eye,
+  control: Repeat,
+  robot_action: Sparkles,
+};
+
+const CATEGORY_PALETTE: Record<
+  BlockCategory,
+  { highlight: string; primary: string; secondary: string; tertiary: string }
+> = {
+  task: { highlight: '#F17A3A', primary: '#E56522', secondary: '#CC5214', tertiary: '#AC410B' },
+  motion: { highlight: '#3B82F6', primary: '#256FE8', secondary: '#1B5AC4', tertiary: '#15479E' },
+  manipulation: { highlight: '#8B68F5', primary: '#744EE8', secondary: '#5E38CE', tertiary: '#4B29AD' },
+  transport: { highlight: '#18AEB7', primary: '#0C9199', secondary: '#09767D', tertiary: '#075E63' },
+  perception: { highlight: '#22B36A', primary: '#159957', secondary: '#0F7D46', tertiary: '#0B6337' },
+  control: { highlight: '#EC9A1F', primary: '#D9820B', secondary: '#B86B06', tertiary: '#965504' },
+  robot_action: { highlight: '#DE5593', primary: '#C83E7D', secondary: '#A92D66', tertiary: '#8A2152' },
+};
 
 const YQ_THEME = Blockly.Theme.defineTheme('yq_edu_theme', {
   name: 'yq_edu_theme',
   base: Blockly.Themes.Classic,
+  startHats: true,
   blockStyles: {
-    task: { colourPrimary: '#4E5D6C', colourSecondary: '#3E4B57', colourTertiary: '#323D47' },
-    motion: { colourPrimary: '#2D66A8', colourSecondary: '#235187', colourTertiary: '#1B3F69' },
-    manipulation: { colourPrimary: '#5A4CA6', colourSecondary: '#473B87', colourTertiary: '#392F6E' },
-    transport: { colourPrimary: '#1F7A7A', colourSecondary: '#175E5E', colourTertiary: '#114A4A' },
-    perception: { colourPrimary: '#2E7D52', colourSecondary: '#236340', colourTertiary: '#1B4E32' },
-    control: { colourPrimary: '#A6660F', colourSecondary: '#85510A', colourTertiary: '#6B4007' },
-    robot_action: { colourPrimary: '#9C3D6E', colourSecondary: '#7D2F57', colourTertiary: '#632445' },
+    task: { colourPrimary: '#E56522', colourSecondary: '#CC5214', colourTertiary: '#AC410B' },
+    motion: { colourPrimary: '#256FE8', colourSecondary: '#1B5AC4', colourTertiary: '#15479E' },
+    manipulation: { colourPrimary: '#744EE8', colourSecondary: '#5E38CE', colourTertiary: '#4B29AD' },
+    transport: { colourPrimary: '#0C9199', colourSecondary: '#09767D', colourTertiary: '#075E63' },
+    perception: { colourPrimary: '#159957', colourSecondary: '#0F7D46', colourTertiary: '#0B6337' },
+    control: { colourPrimary: '#D9820B', colourSecondary: '#B86B06', colourTertiary: '#965504' },
+    robot_action: { colourPrimary: '#C83E7D', colourSecondary: '#A92D66', colourTertiary: '#8A2152' },
   },
   categoryStyles: {
-    task: { colour: '#4E5D6C' },
-    motion: { colour: '#2D66A8' },
-    manipulation: { colour: '#5A4CA6' },
-    transport: { colour: '#1F7A7A' },
-    perception: { colour: '#2E7D52' },
-    control: { colour: '#A6660F' },
-    robot_action: { colour: '#9C3D6E' },
+    task: { colour: '#E56522' },
+    motion: { colour: '#256FE8' },
+    manipulation: { colour: '#744EE8' },
+    transport: { colour: '#0C9199' },
+    perception: { colour: '#159957' },
+    control: { colour: '#D9820B' },
+    robot_action: { colour: '#C83E7D' },
   },
   componentStyles: {
     workspaceBackgroundColour: '#F8FAFC',
@@ -68,8 +108,8 @@ const YQ_THEME = Blockly.Theme.defineTheme('yq_edu_theme', {
   },
   fontStyle: {
     family: '"PingFang SC", "Microsoft YaHei", sans-serif',
-    weight: '600',
-    size: 12,
+    weight: '700',
+    size: 13,
   },
 });
 
@@ -267,11 +307,31 @@ function programToWorkspace(
 
     const head = buildChain(program.blocks);
     if (head) {
-      head.moveBy(18, 18);
+      head.moveBy(14, 24);
     }
   } finally {
     Blockly.Events.enable();
   }
+}
+
+function fitWorkspaceView(ws: Blockly.WorkspaceSvg, host: HTMLElement | null) {
+  if (!ws || !host) return;
+  const tops = ws.getTopBlocks(true);
+  const availW = host.clientWidth - 28;
+  if (tops.length > 0 && availW > 80) {
+    const bbox = ws.getBlocksBoundingBox();
+    const blockW = bbox.right - bbox.left;
+    const nextScale =
+      blockW > 0 ? Math.max(0.72, Math.min(0.88, availW / Math.max(1, blockW))) : 0.85;
+    ws.setScale(nextScale);
+    const hasHat = tops.some((b) => unprefixType(b.type) === 'start_task');
+    const targetY = hasHat ? 24 : 18;
+    const xy = tops[0].getRelativeToSurfaceXY();
+    tops[0].moveBy(14 - xy.x, targetY - xy.y);
+  } else {
+    ws.setScale(0.85);
+  }
+  ws.scroll(0, 0);
 }
 
 export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditorProps>(
@@ -286,6 +346,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       readOnly = false,
       onChange,
       onUndoRedoState,
+      onSelectBlock,
     },
     ref,
   ) {
@@ -309,6 +370,8 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
     onChangeRef.current = onChange;
     const onUndoRef = useRef(onUndoRedoState);
     onUndoRef.current = onUndoRedoState;
+    const onSelectBlockRef = useRef(onSelectBlock);
+    onSelectBlockRef.current = onSelectBlock;
 
     const allowedKey = allowedBlocks.join(',');
     const anchorsKey = anchors.map((a) => `${a.id}:${a.label}:${a.type}`).join('|');
@@ -337,6 +400,28 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
 
       const ws = Blockly.inject(host, {
         renderer: 'zelos',
+        rendererOverrides: {
+          CORNER_RADIUS: 8,
+          NOTCH_OFFSET_LEFT: 16,
+          STATEMENT_INPUT_NOTCH_OFFSET: 16,
+          NOTCH_WIDTH: 34,
+          NOTCH_HEIGHT: 6,
+          START_HAT_HEIGHT: 18,
+          START_HAT_WIDTH: 96,
+          MIN_BLOCK_HEIGHT: 44,
+          TOP_ROW_MIN_HEIGHT: 6,
+          BOTTOM_ROW_MIN_HEIGHT: 6,
+          MEDIUM_PADDING: 7,
+          SMALL_PADDING: 4,
+          FIELD_BORDER_RECT_RADIUS: 14,
+          FIELD_BORDER_RECT_HEIGHT: 28,
+          FIELD_DROPDOWN_BORDER_RECT_HEIGHT: 28,
+          FIELD_BORDER_RECT_X_PADDING: 9,
+          FIELD_DROPDOWN_SVG_ARROW: true,
+          FIELD_DROPDOWN_COLOURED_DIV: false,
+          SELECTED_GLOW_COLOUR: '#0E3386',
+          SELECTED_GLOW_SIZE: 1.5,
+        },
         theme: YQ_THEME,
         media: `${import.meta.env.BASE_URL}blockly-media/`,
         readOnly,
@@ -351,14 +436,14 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
         zoom: {
           controls: true,
           wheel: false,
-          startScale: 0.87,
+          startScale: 0.85,
           maxScale: 1.35,
           minScale: 0.6,
         },
         grid: {
-          spacing: 24,
-          length: 2,
-          colour: '#E4E0D5',
+          spacing: 22,
+          length: 1.5,
+          colour: '#CBD5E1',
           snap: true,
         },
       });
@@ -371,8 +456,24 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       suppressChangeRef.current = false;
       onUndoRef.current?.(false, false);
 
+      const initialFitRaf = requestAnimationFrame(() => {
+        if (wsRef.current && hostRef.current) {
+          fitWorkspaceView(wsRef.current, hostRef.current);
+        }
+      });
+
       const listener = (ev: Blockly.Events.Abstract) => {
-        if (suppressChangeRef.current || ev.isUiEvent) return;
+        if (suppressChangeRef.current) return;
+        if (ev.type === Blockly.Events.SELECTED) {
+          const sel = ev as Blockly.Events.Selected;
+          onSelectBlockRef.current?.(sel.newElementId ?? null);
+          return;
+        }
+        if (ev.isUiEvent) return;
+        const maybeBlockId = (ev as { blockId?: string }).blockId;
+        if (maybeBlockId) {
+          onSelectBlockRef.current?.(maybeBlockId);
+        }
         if (!readOnly && ev.type === Blockly.Events.BLOCK_MOVE) {
           const mv = ev as Blockly.Events.BlockMove;
           if (mv.newParentId && mv.newParentId !== mv.oldParentId) {
@@ -395,6 +496,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       ro.observe(host);
 
       return () => {
+        cancelAnimationFrame(initialFitRaf);
         if (resizeRaf) cancelAnimationFrame(resizeRaf);
         ro.disconnect();
         ws.removeChangeListener(listener);
@@ -403,10 +505,13 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       };
     }, [unitId, allowedKey, anchorsKey, readOnly]);
 
-    // 抽屉折叠/展开时触发平滑尺寸重算
+    // 抽屉折叠/展开时触发平滑尺寸重算与自适应缩放
     useEffect(() => {
       const id = requestAnimationFrame(() => {
-        if (wsRef.current) Blockly.svgResize(wsRef.current);
+        if (wsRef.current) {
+          Blockly.svgResize(wsRef.current);
+          fitWorkspaceView(wsRef.current, hostRef.current);
+        }
       });
       return () => cancelAnimationFrame(id);
     }, [drawerOpen]);
@@ -492,6 +597,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       }
 
       playSnapSound();
+      onSelectBlockRef.current?.(blk.id);
       setJustAddedType(type);
       window.setTimeout(() => setJustAddedType((cur) => (cur === type ? null : cur)), 550);
       try {
@@ -504,13 +610,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
     const recenterWorkspace = () => {
       const ws = wsRef.current;
       if (!ws) return;
-      ws.setScale(0.87);
-      const tops = ws.getTopBlocks(true);
-      if (tops[0]) {
-        const xy = tops[0].getRelativeToSurfaceXY();
-        tops[0].moveBy(18 - xy.x, 18 - xy.y);
-      }
-      ws.scroll(0, 0);
+      fitWorkspaceView(ws, hostRef.current);
     };
 
     useImperativeHandle(ref, () => ({
@@ -553,6 +653,9 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
         suppressChangeRef.current = false;
         onChangeRef.current(workspaceToProgram(ws, unitId, new Set(allowedBlocks)));
         onUndoRef.current?.(false, false);
+        requestAnimationFrame(() => {
+          if (wsRef.current) fitWorkspaceView(wsRef.current, hostRef.current);
+        });
       },
       appendBlock: appendBlockToChain,
       highlightBlock(bid) {
@@ -573,13 +676,14 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
 
     return (
       <div className="flex h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] shadow-[0_1px_2px_rgba(20,20,20,0.04)]">
-        {/* 左侧积木工具箱：大字号类别列 + 可折叠单行积木抽屉 */}
+        {/* 左侧积木工具箱：图标化分类轨道 + 拟真拼插式积木卡片抽屉 */}
         {!readOnly && (
           <div className="flex h-full shrink-0 border-r border-[#E2E8F0] bg-[#EFF3F8]">
-            <div className="flex w-[74px] flex-col gap-1.5 border-r border-[#E2E8F0] p-1.5">
-              <div className="pt-0.5 pb-1 text-center text-xs font-extrabold text-[#475569]">积木</div>
+            <div className="flex w-[64px] flex-col gap-1.5 border-r border-[#E2E8F0] p-1.5">
+              <div className="pt-0.5 pb-1 text-center text-[11px] font-extrabold tracking-wide text-[#475569]">积木</div>
               {groupedBlocks.map(({ meta }) => {
                 const active = drawerOpen && activeGroup?.meta.id === meta.id;
+                const Icon = CATEGORY_ICONS[meta.id];
                 return (
                   <button
                     key={meta.id}
@@ -592,14 +696,29 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
                         setDrawerOpen(true);
                       }
                     }}
-                    className={`yq-nav-item flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[14px] font-bold transition cursor-pointer ${
+                    className={`relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[12px] font-bold transition cursor-pointer ${
                       active
-                        ? 'yq-nav-item-active text-[#0F172A]'
+                        ? 'bg-white text-[#0F172A] shadow-[0_2px_6px_rgba(15,23,42,0.08)] ring-1 ring-[#E2E8F0]'
                         : 'text-[#475569] hover:bg-white/70 hover:text-[#0F172A]'
                     }`}
                   >
-                    <span className="h-3 w-7 rounded-full" style={{ backgroundColor: meta.color }} />
-                    <span>{meta.label}</span>
+                    {active && (
+                      <span
+                        className="absolute left-0.5 top-2.5 bottom-2.5 w-[3px] rounded-full"
+                        style={{ backgroundColor: meta.color }}
+                      />
+                    )}
+                    <span
+                      className="flex h-7 w-7 items-center justify-center rounded-lg transition"
+                      style={{
+                        backgroundColor: active ? meta.color : meta.bgTint,
+                        color: active ? '#FFFFFF' : meta.color,
+                        boxShadow: active ? `0 2px 6px -1px ${meta.color}66` : 'none',
+                      }}
+                    >
+                      <Icon className="h-3.5 w-3.5 stroke-[2.4]" />
+                    </span>
+                    <span className="leading-none">{meta.label}</span>
                   </button>
                 );
               })}
@@ -616,40 +735,99 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
             </div>
 
             {drawerOpen && (
-              <div className="flex w-[168px] xl:w-[184px] flex-col gap-2 overflow-y-auto bg-[#F8FAFC] p-2">
+              <div className="flex w-[158px] xl:w-[172px] flex-col gap-2.5 overflow-y-auto bg-[#F8FAFC] p-2">
                 <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-[#475569]">
                   <span>点击添加到末尾</span>
-                  <span className="rounded-md bg-[#E9EAE4] px-1.5 py-0.5 text-[10px] font-bold text-[#0F172A]">
+                  <span className="rounded-md bg-[#E2E8F0]/80 px-1.5 py-0.5 text-[10px] font-bold text-[#0F172A] tabular-nums">
                     {activeGroup?.items.length ?? 0}
                   </span>
                 </div>
                 {activeGroup?.items.map((def) => {
-                  const catMeta = BLOCK_CATEGORIES[def.category];
+                  const pal = CATEGORY_PALETTE[def.category];
                   const added = justAddedType === def.type;
+                  const isSpeaking = speakingBlockType === def.type;
+                  const visibleParams = def.params.slice(0, 2);
                   return (
                     <div
                       key={def.type}
-                      className={`group flex items-stretch overflow-hidden rounded-xl border-2 bg-white transition ${
-                        added ? 'scale-[0.97] ring-2 ring-[#EA5B18]/45' : 'shadow-[0_1px_2px_rgba(20,20,20,0.05)] hover:shadow-sm'
+                      className={`group relative flex items-center transition duration-150 ${
+                        def.isHat ? 'rounded-t-[18px] rounded-b-[11px]' : 'rounded-[11px]'
+                      } ${
+                        added
+                          ? 'scale-[0.97] ring-2 ring-[#FDE047] ring-offset-1'
+                          : 'hover:-translate-y-[1px] hover:brightness-[1.03] active:translate-y-[1px]'
                       }`}
-                      style={{ borderColor: added ? '#EA5B18' : catMeta.borderColor }}
+                      style={{
+                        background: `linear-gradient(180deg, ${pal.highlight} 0%, ${pal.primary} 100%)`,
+                        borderTop: `1px solid ${pal.secondary}`,
+                        borderLeft: `1px solid ${pal.secondary}`,
+                        borderRight: `1px solid ${pal.secondary}`,
+                        borderBottom: `3px solid ${pal.tertiary}`,
+                        boxShadow:
+                          'inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 5px rgba(15, 23, 42, 0.1)',
+                      }}
                     >
+                      {!def.isHat && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-3.5 top-0 h-[4px] w-7 rounded-b-md bg-black/15"
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={() => appendBlockToChain(def.type)}
-                        className="flex min-h-[48px] flex-1 items-center justify-between gap-1 px-2.5 py-2 text-left text-[15px] font-bold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
-                        style={{ borderLeft: `6px solid ${catMeta.color}` }}
+                        className="flex min-h-[48px] min-w-0 flex-1 flex-col justify-center gap-1 py-2 pl-2.5 pr-1 text-left cursor-pointer"
                         title={`点击添加：${def.ttsText}`}
                       >
-                        <span className="leading-snug">{def.label}</span>
-                        <span className="shrink-0 text-xs font-extrabold text-[#0E3386] opacity-0 transition group-hover:opacity-100">
-                          {added ? '✓' : '+'}
-                        </span>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[13px] font-bold leading-snug text-white drop-shadow-[0_1px_1px_rgba(15,23,42,0.2)]">
+                            {def.label}
+                          </span>
+                          <span
+                            className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white/22 text-white transition ${
+                              added ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                            }`}
+                          >
+                            {added ? <Check className="h-2.5 w-2.5 stroke-[3]" /> : <Plus className="h-2.5 w-2.5 stroke-[3]" />}
+                          </span>
+                        </div>
+                        {visibleParams.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {visibleParams.map((p) => {
+                              if (p.kind === 'number') {
+                                const val =
+                                  typeof globalParams[p.name] === 'number'
+                                    ? globalParams[p.name]
+                                    : p.defaultValue;
+                                return (
+                                  <span
+                                    key={p.name}
+                                    className="inline-flex items-center rounded-full bg-white/95 px-1.5 py-[1px] text-[10px] font-bold leading-tight text-[#0F172A] tabular-nums shadow-[0_1px_1px_rgba(15,23,42,0.12)]"
+                                  >
+                                    {val}
+                                    {p.unit ?? ''}
+                                  </span>
+                                );
+                              }
+                              const optLabel =
+                                p.options?.find((o) => o.value === String(p.defaultValue))?.label ??
+                                p.label;
+                              return (
+                                <span
+                                  key={p.name}
+                                  className="inline-flex items-center rounded-full border border-white/30 bg-black/18 px-1.5 py-[1px] text-[10px] font-semibold leading-tight text-white/95"
+                                >
+                                  {optLabel}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
                       </button>
                       <button
                         type="button"
                         onClick={() => {
-                          if (speakingBlockType === def.type) {
+                          if (isSpeaking) {
                             stopSpeaking();
                             setSpeakingBlockType(null);
                             return;
@@ -660,15 +838,15 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
                               setSpeakingBlockType((cur) => (cur === def.type ? null : cur)),
                           });
                         }}
-                        aria-label={speakingBlockType === def.type ? '停止点读' : `点读${def.label}`}
-                        title={speakingBlockType === def.type ? '点击停止朗读' : '点读积木说明'}
-                        className={`flex w-8 shrink-0 items-center justify-center border-l border-[#E2E8F0] transition cursor-pointer ${
-                          speakingBlockType === def.type
-                            ? 'bg-[#FFF3EC] text-[#EA5B18]'
-                            : 'text-[#475569] hover:bg-[#EAEFFA] hover:text-[#0E3386]'
+                        aria-label={isSpeaking ? '停止点读' : `点读${def.label}`}
+                        title={isSpeaking ? '点击停止朗读' : '点读积木说明'}
+                        className={`mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition cursor-pointer ${
+                          isSpeaking
+                            ? 'bg-[#FEF3C7] text-[#B45309] shadow-sm'
+                            : 'bg-white/18 text-white hover:bg-white/30'
                         }`}
                       >
-                        <Volume2 className={`h-3.5 w-3.5 ${speakingBlockType === def.type ? 'animate-pulse' : ''}`} />
+                        <Volume2 className={`h-3.5 w-3.5 ${isSpeaking ? 'animate-pulse' : ''}`} />
                       </button>
                     </div>
                   );
@@ -680,12 +858,18 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
 
         {/* 积木拖拽画布：顶部独立非遮挡标题栏 + 画布区 */}
         <div className="flex h-full min-w-0 flex-1 flex-col">
-          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white/92 px-2.5">
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white/95 px-2.5">
             <span
-              className="min-w-0 truncate whitespace-nowrap text-xs font-semibold text-[#475569]"
+              className="inline-flex min-w-0 items-center gap-1.5 truncate whitespace-nowrap text-xs font-semibold text-[#475569]"
               title={readOnly ? '积木程序（只读）' : '编辑区 · 拖拽拼接或改选项'}
             >
-              {readOnly ? '积木程序（只读）' : '编辑区 · 拖拽拼接或改选项'}
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: activeGroup?.meta.color ?? '#0E3386' }}
+              />
+              <span className="truncate">
+                {readOnly ? '积木程序（只读）' : '编辑区 · 拖拽拼接或改选项'}
+              </span>
             </span>
             {!readOnly && (
               <button

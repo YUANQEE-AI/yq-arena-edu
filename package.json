@@ -1,8 +1,8 @@
 {
   "name": "yq-arena-os-edu",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "YQ Arena OS 教育版一期（V1.0）— 科创教室引导模式、教师端、课程库、轻量仿真运行环境与校内预装服务器",
+  "description": "YQ Arena OS 具身智能教育实训平台（V2.0）— 纯浏览器免安装、45 席整班、四大商业化授权与大屏展演看板",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n SERVER,CLIENT -c blue,green \"pnpm --filter @yq-edu/server dev\" \"pnpm --filter @yq-edu/client dev\"",
@@ -13,8 +13,9 @@
     "start:desktop": "npm --prefix apps/desktop start",
     "desktop:install": "npm --prefix apps/desktop install",
     "desktop:bundle-server": "node scripts/bundle-desktop-server.mjs",
-    "desktop:pack:win": "pnpm build && node scripts/bundle-desktop-server.mjs && npm --prefix apps/desktop run pack:win",
-    "desktop:dist:win": "pnpm build && node scripts/bundle-desktop-server.mjs && npm --prefix apps/desktop run dist:win",
+    "desktop:build-guard": "node scripts/build-win-guard.mjs",
+    "desktop:pack:win": "pnpm build && node scripts/build-win-guard.mjs && node scripts/bundle-desktop-server.mjs && npm --prefix apps/desktop run pack:win",
+    "desktop:dist:win": "pnpm build && node scripts/build-win-guard.mjs && node scripts/bundle-desktop-server.mjs && npm --prefix apps/desktop run dist:win",
     "release:win": "node scripts/release-win.mjs",
     "build": "pnpm --filter @yq-edu/shared build && pnpm --filter @yq-edu/sim-engine build && pnpm --filter @yq-edu/curriculum build && pnpm --filter @yq-edu/server build && pnpm --filter @yq-edu/client build && pnpm --filter @yq-edu/tools build",
     "start": "pnpm --filter @yq-edu/server start",
@@ -24,6 +25,7 @@
     "tools:consistency": "pnpm --filter @yq-edu/tools exec tsx src/unit-tool.ts consistency-all",
     "tools:keygen": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts keygen",
     "tools:issue": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts issue",
+    "tools:voucher": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts voucher",
     "tools:ledger": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts ledger",
     "tools:issue-samples": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts generate-samples",
     "typecheck": "pnpm -r exec tsc --noEmit"
