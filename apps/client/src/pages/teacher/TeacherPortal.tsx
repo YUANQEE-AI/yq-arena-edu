@@ -90,8 +90,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { SimViewport3D } from '../../sim3d/SimViewport3D';
-import { StudentFlow, type StudentPreviewInput } from '../student/StudentFlow';
+import type { StudentPreviewInput } from '../student/StudentFlow';
+
+const SimViewport3D = React.lazy(() =>
+  import('../../sim3d/SimViewport3D').then((m) => ({ default: m.SimViewport3D })),
+);
+const StudentFlow = React.lazy(() =>
+  import('../student/StudentFlow').then((m) => ({ default: m.StudentFlow })),
+);
 import {
   ApiError,
   apiRequest,
@@ -781,7 +787,17 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
   // 全屏学生端预览覆盖层
   if (previewInput) {
-    return <StudentFlow preview={previewInput} onGoHome={() => setPreviewInput(null)} />;
+    return (
+      <React.Suspense
+        fallback={
+          <div className="flex h-screen w-full items-center justify-center bg-[#F3F6FA] text-sm font-semibold text-[#475569]">
+            正在载入学生视角预览...
+          </div>
+        }
+      >
+        <StudentFlow preview={previewInput} onGoHome={() => setPreviewInput(null)} />
+      </React.Suspense>
+    );
   }
 
   // 教师登录页
@@ -3624,20 +3640,28 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
 
                     <div className="mt-3 aspect-[4/3] w-full overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#EFF3F8]">
                       {replayData && !fullscreenReplay ? (
-                        <SimViewport3D
-                          scene={replayData.scene}
-                          taskAnchors={replayData.task.scene.anchors}
-                          modelId={replayData.task.robot.model_id}
-                          frames={projectionSim?.frames ?? []}
-                          currentTime={replayT}
-                          totalDurationS={projectionSim?.durationS ?? 0}
-                          isPlaying={replayPlaying}
-                          collisionPos={projectionSim?.collisionPos ?? null}
-                          cameraMode="top"
-                          showCameraControls={false}
-                          showFpsBadge={false}
-                          compact
-                        />
+                        <React.Suspense
+                          fallback={
+                            <div className="flex h-full items-center justify-center bg-[#EFF3F8] text-xs font-semibold text-[#64748B]">
+                              正在载入 3D 视口...
+                            </div>
+                          }
+                        >
+                          <SimViewport3D
+                            scene={replayData.scene}
+                            taskAnchors={replayData.task.scene.anchors}
+                            modelId={replayData.task.robot.model_id}
+                            frames={projectionSim?.frames ?? []}
+                            currentTime={replayT}
+                            totalDurationS={projectionSim?.durationS ?? 0}
+                            isPlaying={replayPlaying}
+                            collisionPos={projectionSim?.collisionPos ?? null}
+                            cameraMode="top"
+                            showCameraControls={false}
+                            showFpsBadge={false}
+                            compact
+                          />
+                        </React.Suspense>
                       ) : (
                         <div className="flex h-full items-center justify-center bg-[#EFF3F8] text-sm text-[#64748B]">
                           请选择有记录的座位
@@ -4439,16 +4463,24 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             </button>
           </div>
           <div className="flex-1 min-h-0">
-            <SimViewport3D
-              scene={replayData.scene}
-              taskAnchors={replayData.task.scene.anchors}
-              modelId={replayData.task.robot.model_id}
-              frames={projectionSim.frames}
-              currentTime={replayT}
-              totalDurationS={projectionSim.durationS}
-              isPlaying={replayPlaying}
-              collisionPos={projectionSim.collisionPos}
-            />
+            <React.Suspense
+              fallback={
+                <div className="flex h-full items-center justify-center rounded-2xl bg-slate-900/60 text-sm font-semibold text-slate-300">
+                  正在载入 3D 投屏视口...
+                </div>
+              }
+            >
+              <SimViewport3D
+                scene={replayData.scene}
+                taskAnchors={replayData.task.scene.anchors}
+                modelId={replayData.task.robot.model_id}
+                frames={projectionSim.frames}
+                currentTime={replayT}
+                totalDurationS={projectionSim.durationS}
+                isPlaying={replayPlaying}
+                collisionPos={projectionSim.collisionPos}
+              />
+            </React.Suspense>
           </div>
           <div className="mt-3 flex items-center gap-4">
             <button

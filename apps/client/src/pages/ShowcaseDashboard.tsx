@@ -38,7 +38,11 @@ import {
   setAuthToken,
   setRuntimeMode,
 } from '../api/client';
-import { SimViewport3D, type CameraMode } from '../sim3d/SimViewport3D';
+import type { CameraMode } from '../sim3d/SimViewport3D';
+
+const SimViewport3D = React.lazy(() =>
+  import('../sim3d/SimViewport3D').then((m) => ({ default: m.SimViewport3D })),
+);
 
 interface FeaturedRun {
   run_id: string;
@@ -1307,25 +1311,33 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
             {/* Hero 3D WebGL Viewport with Integrated HUD & Floating Celebration Toast */}
             <div className="relative min-h-[280px] flex-1 overflow-hidden rounded-2xl border border-white/12 bg-[#070B0E] shadow-inner">
               {activeSubject?.scene && activeSubject.task ? (
-                <SimViewport3D
-                  scene={activeSubject.scene}
-                  taskAnchors={activeSubject.task.scene.anchors}
-                  modelId={activeSubject.task.robot.model_id}
-                  frames={simResult?.frames ?? []}
-                  currentTime={replayT}
-                  totalDurationS={simDur}
-                  isPlaying={replayPlaying && Boolean(simResult)}
-                  collisionPos={simResult?.collisionPos ?? null}
-                  reachedAnchorIds={reachedAnchorIds}
-                  cameraMode={cameraMode}
-                  onCameraModeChange={setCameraMode}
-                  showCameraControls
-                  activeOverlayLabel={
-                    activeSubject.seatNo
-                      ? `${String(activeSubject.seatNo).padStart(2, '0')}号座 · ${activeSubject.displayNames.join('/')}`
-                      : undefined
+                <React.Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center text-sm text-slate-400">
+                      正在加载 3D 场景...
+                    </div>
                   }
-                />
+                >
+                  <SimViewport3D
+                    scene={activeSubject.scene}
+                    taskAnchors={activeSubject.task.scene.anchors}
+                    modelId={activeSubject.task.robot.model_id}
+                    frames={simResult?.frames ?? []}
+                    currentTime={replayT}
+                    totalDurationS={simDur}
+                    isPlaying={replayPlaying && Boolean(simResult)}
+                    collisionPos={simResult?.collisionPos ?? null}
+                    reachedAnchorIds={reachedAnchorIds}
+                    cameraMode={cameraMode}
+                    onCameraModeChange={setCameraMode}
+                    showCameraControls
+                    activeOverlayLabel={
+                      activeSubject.seatNo
+                        ? `${String(activeSubject.seatNo).padStart(2, '0')}号座 · ${activeSubject.displayNames.join('/')}`
+                        : undefined
+                    }
+                  />
+                </React.Suspense>
               ) : (
                 <div className="flex h-full items-center justify-center text-sm text-slate-500">
                   正在加载 3D 场景...

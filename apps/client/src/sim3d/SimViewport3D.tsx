@@ -19,7 +19,28 @@ import {
   buildRealisticObstacle,
 } from './scene-props';
 import { buildRobotRig } from './robot-models';
-import { createSparkSceneLayer } from './spark-layer';
+import type { SparkSceneLayer } from './spark-layer';
+
+const SPARK_GROUND_SCENE_IDS = new Set([
+  'SCN-XIAOQU-01',
+  'SCN-CAMPUS-01',
+  'SCN-PARK-01',
+  'SCN-CAMPUS-CUSTOM-01',
+]);
+
+function sceneNeedsSparkLayer(scene: SceneDefinition, splatUrl?: string): boolean {
+  const sceneSplatUrl = splatUrl ?? (scene as SceneDefinition & { splatUrl?: string }).splatUrl;
+  if (sceneSplatUrl) return true;
+  if (scene.mode === 'ground' && SPARK_GROUND_SCENE_IDS.has(scene.sceneId)) return true;
+  return scene.props.some((p) => {
+    if (p.kind === 'tree' || p.kind === 'plant' || p.kind === 'lamp' || p.kind === 'pond') return true;
+    if (p.kind === 'bench') {
+      const col = p.color.toLowerCase();
+      return col.includes('6e9a') || col.includes('5b9a');
+    }
+    return false;
+  });
+}
 
 export type CameraMode = 'follow' | 'top' | 'free';
 
@@ -511,8 +532,19 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       }
       addSceneEnvironmentDetails(threeScene, scene);
 
-      // Spark.js 3D Gaussian Splatting 体积植被/光效增强层（支持外部真实 .spz/.ply 扫描模型叠加）
-      const sparkLayer = createSparkSceneLayer(renderer, threeScene, scene, { splatUrl, compact });
+      // Spark.js 3D Gaussian Splatting 体积植被/光效增强层（按需异步动态加载，纯桌面/无植被场景零下载开销）
+      let disposed = false;
+      let sparkLayer: SparkSceneLayer | null = null;
+      if (renderer.capabilities.isWebGL2 && sceneNeedsSparkLayer(scene, splatUrl)) {
+        void import('./spark-layer')
+          .then(({ createSparkSceneLayer }) => {
+            if (disposed) return;
+            sparkLayer = createSparkSceneLayer(renderer, threeScene, scene, { splatUrl, compact });
+          })
+          .catch((err) => {
+            console.warn('[SparkLayer] lazy load failed, continuing with pure Three.js PBR:', err);
+          });
+      }
 
       const movingObstacleMeshes = new Map<string, THREE.Group>();
       const dynamicObjectMeshes = new Map<string, THREE.Mesh>();
@@ -1227,7 +1259,9 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         dom.removeEventListener('wheel', onWheel);
         dom.removeEventListener('webglcontextlost', onContextLost);
         // 完整释放 Spark.js、IBL 环境光与全部 Three.js PBR 贴图资源，防止切单元耗尽 WebGL 上下文
-        sparkLayer.dispose();
+        disposed = true;
+        sparkLayer?.dispose();
+        sparkLayer = null;
         threeScene.environment = null;
         envRT.dispose();
         pmrem.dispose();

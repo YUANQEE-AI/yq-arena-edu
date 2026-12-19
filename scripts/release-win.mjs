@@ -43,27 +43,43 @@ console.log('══════════════════════�
 // 1. 全量编译所有工作区包与前端
 run(`${pnpmCmd} build`);
 
-// 2. 打包独立内置校内服务端（自动校验已内嵌厂商公钥且零私钥泄漏）
+// 2. 编译并冒烟自检 Windows 系统级守护助手
+run('node scripts/build-win-guard.mjs');
+
+// 3. 打包独立内置校内服务端（自动校验已内嵌厂商公钥且零私钥泄漏）
 run('node scripts/bundle-desktop-server.mjs');
 
-// 3. 构建 Windows NSIS 正式商业安装包
+// 4. 清理旧版本安装包产物，确保 SHA256SUMS.txt 仅包含本次发版
+const distDir = path.join(rootDir, 'apps/desktop/dist-installers');
+if (fs.existsSync(distDir)) {
+  for (const name of fs.readdirSync(distDir)) {
+    if (/^YQ-Arena-OS-Edu-Setup-.*\.(exe|blockmap)$/i.test(name)) {
+      fs.unlinkSync(path.join(distDir, name));
+    }
+  }
+}
+
+// 5. 构建 Windows NSIS 正式商业安装包
 run(`${npmCmd} --prefix apps/desktop run dist:win`);
 
-// 4. 审计打包输出目录，确保不含任何厂商私钥或示例授权文件
+// 6. 审计打包输出目录，确保不含任何厂商私钥或示例授权文件
 const unpackedResources = path.join(rootDir, 'apps/desktop/dist-installers/win-unpacked/resources');
 auditResourcesDir(unpackedResources);
 
 const serverBundleOut = path.join(unpackedResources, 'server-dist/server.cjs');
 const clientIndexOut = path.join(unpackedResources, 'client-dist/index.html');
+const guardExeOut = path.join(unpackedResources, 'native/yq-system-guard.exe');
 if (!fs.existsSync(serverBundleOut)) {
   throw new Error(`构建校验失败：缺少内置服务端产物 ${serverBundleOut}`);
 }
 if (!fs.existsSync(clientIndexOut)) {
   throw new Error(`构建校验失败：缺少客户端静态资源 ${clientIndexOut}`);
 }
+if (!fs.existsSync(guardExeOut)) {
+  throw new Error(`构建校验失败：缺少 Windows 系统守护助手 ${guardExeOut}`);
+}
 
-// 5. 生成交付校验文件 SHA256SUMS.txt
-const distDir = path.join(rootDir, 'apps/desktop/dist-installers');
+// 7. 生成交付校验文件 SHA256SUMS.txt
 const installers = fs
   .readdirSync(distDir)
   .filter((f) => /^YQ-Arena-OS-Edu-Setup-.*\.exe$/i.test(f))

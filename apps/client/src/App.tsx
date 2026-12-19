@@ -1,13 +1,37 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { LandingPage } from './pages/LandingPage';
-import { StudentFlow } from './pages/student/StudentFlow';
-import { TeacherPortal } from './pages/teacher/TeacherPortal';
-import { AdminPortal } from './pages/admin/AdminPortal';
-import { ShowcaseDashboard } from './pages/ShowcaseDashboard';
 import { DesktopOnlyGate } from './components/DesktopOnlyGate';
 import { DemoWatermarkOverlay } from './components/DemoWatermarkOverlay';
 import { apiRequest } from './api/client';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from './utils/device-guard';
+
+const StudentFlow = React.lazy(() =>
+  import('./pages/student/StudentFlow').then((m) => ({ default: m.StudentFlow })),
+);
+const TeacherPortal = React.lazy(() =>
+  import('./pages/teacher/TeacherPortal').then((m) => ({ default: m.TeacherPortal })),
+);
+const AdminPortal = React.lazy(() =>
+  import('./pages/admin/AdminPortal').then((m) => ({ default: m.AdminPortal })),
+);
+const ShowcaseDashboard = React.lazy(() =>
+  import('./pages/ShowcaseDashboard').then((m) => ({ default: m.ShowcaseDashboard })),
+);
+
+const RouteFallback: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
+  <div
+    className={`flex h-screen w-full flex-col items-center justify-center gap-3 ${
+      dark ? 'bg-[#070B0E] text-slate-300' : 'bg-[#F3F6FA] text-[#475569]'
+    }`}
+  >
+    <div
+      className={`h-8 w-8 animate-spin rounded-full border-[3px] border-t-transparent ${
+        dark ? 'border-sky-400' : 'border-[#0E3386]'
+      }`}
+    />
+    <span className="text-sm font-semibold">正在载入实训模块...</span>
+  </div>
+);
 
 type AppRoute = 'landing' | 'student' | 'teacher' | 'admin' | 'wizard' | 'showcase';
 
@@ -99,7 +123,7 @@ export const App: React.FC = () => {
 
   return (
     <>
-      {page}
+      <Suspense fallback={<RouteFallback dark={route === 'showcase'} />}>{page}</Suspense>
       <DemoWatermarkOverlay text={watermarkText} dark={route === 'showcase'} />
     </>
   );

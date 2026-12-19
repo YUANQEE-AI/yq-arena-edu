@@ -83,8 +83,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { SimViewport3D, type CameraMode, type SimViewportHandle } from '../../sim3d/SimViewport3D';
-import { BlocklyEditor, type BlocklyEditorHandle } from '../../blockly/BlocklyEditor';
+import type { CameraMode, SimViewportHandle } from '../../sim3d/SimViewport3D';
+import type { BlocklyEditorHandle } from '../../blockly/BlocklyEditor';
+
+const SimViewport3D = React.lazy(() =>
+  import('../../sim3d/SimViewport3D').then((m) => ({ default: m.SimViewport3D })),
+);
+const BlocklyEditor = React.lazy(() =>
+  import('../../blockly/BlocklyEditor').then((m) => ({ default: m.BlocklyEditor })),
+);
+
+const WorkspaceModuleFallback: React.FC<{ label?: string }> = ({ label = '正在载入实训组件...' }) => (
+  <div className="flex h-full w-full items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-semibold text-[#64748B]">
+    {label}
+  </div>
+);
 import {
   ApiError,
   apiRequest,
@@ -3300,18 +3313,20 @@ export const StudentFlow: React.FC<{
                 <span className="text-sm text-[#475569]">完整仿真参考轨迹</span>
               </div>
               <div className="flex-1 min-h-0">
-                <SimViewport3D
-                  scene={ctx.scene}
-                  taskAnchors={ctx.task.scene.anchors}
-                  modelId={ctx.task.robot.model_id}
-                  frames={trained?.frames ?? []}
-                  currentTime={replayTime}
-                  isPlaying={replayPlaying}
-                  cameraMode="top"
-                  showCameraControls={false}
-                  showFpsBadge={false}
-                  compact
-                />
+                <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入 3D 视口..." />}>
+                  <SimViewport3D
+                    scene={ctx.scene}
+                    taskAnchors={ctx.task.scene.anchors}
+                    modelId={ctx.task.robot.model_id}
+                    frames={trained?.frames ?? []}
+                    currentTime={replayTime}
+                    isPlaying={replayPlaying}
+                    cameraMode="top"
+                    showCameraControls={false}
+                    showFpsBadge={false}
+                    compact
+                  />
+                </React.Suspense>
               </div>
             </div>
 
@@ -3325,19 +3340,21 @@ export const StudentFlow: React.FC<{
                 </span>
               </div>
               <div className="flex-1 min-h-0">
-                <SimViewport3D
-                  scene={ctx.scene}
-                  taskAnchors={ctx.task.scene.anchors}
-                  modelId={ctx.task.robot.model_id}
-                  frames={studentReplaySim?.frames ?? []}
-                  currentTime={replayTime}
-                  isPlaying={replayPlaying}
-                  collisionPos={studentReplaySim?.collisionPos ?? null}
-                  cameraMode="top"
-                  showCameraControls={false}
-                  showFpsBadge={false}
-                  compact
-                />
+                <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入 3D 视口..." />}>
+                  <SimViewport3D
+                    scene={ctx.scene}
+                    taskAnchors={ctx.task.scene.anchors}
+                    modelId={ctx.task.robot.model_id}
+                    frames={studentReplaySim?.frames ?? []}
+                    currentTime={replayTime}
+                    isPlaying={replayPlaying}
+                    collisionPos={studentReplaySim?.collisionPos ?? null}
+                    cameraMode="top"
+                    showCameraControls={false}
+                    showFpsBadge={false}
+                    compact
+                  />
+                </React.Suspense>
               </div>
             </div>
           </div>
@@ -3654,22 +3671,24 @@ export const StudentFlow: React.FC<{
           style={{ '--split-pct': `${splitPct}%` } as React.CSSProperties}
         >
           <div className="flex-1 min-h-0">
-            <BlocklyEditor
-              ref={editorRef}
-              unitId={ctx.task.unit_id}
-              allowedBlocks={ctx.task.blocks.whitelist}
-              anchors={ctx.task.scene.anchors}
-              program={program}
-              globalParams={params}
-              activeBlockId={activeBlockId}
-              readOnly={lockedBySubmit}
-              onChange={(next) => setProgram(next)}
-              onSelectBlock={(bid) => setSelectedBlockId(bid)}
-              onUndoRedoState={(u, r) => {
-                setCanUndo(u);
-                setCanRedo(r);
-              }}
-            />
+            <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入积木编辑器..." />}>
+              <BlocklyEditor
+                ref={editorRef}
+                unitId={ctx.task.unit_id}
+                allowedBlocks={ctx.task.blocks.whitelist}
+                anchors={ctx.task.scene.anchors}
+                program={program}
+                globalParams={params}
+                activeBlockId={activeBlockId}
+                readOnly={lockedBySubmit}
+                onChange={(next) => setProgram(next)}
+                onSelectBlock={(bid) => setSelectedBlockId(bid)}
+                onUndoRedoState={(u, r) => {
+                  setCanUndo(u);
+                  setCanRedo(r);
+                }}
+              />
+            </React.Suspense>
           </div>
           <div className="flex shrink-0 items-center justify-between gap-2 yq-panel px-3 py-2">
             <div className="yq-btn-group flex items-center gap-2.5">
@@ -3827,28 +3846,30 @@ export const StudentFlow: React.FC<{
           })()}
           <div className={`grid flex-1 min-h-0 gap-2.5 ${showPython ? 'grid-rows-2' : 'grid-rows-1'}`}>
             <div className="min-h-0">
-              <SimViewport3D
-                ref={viewportRef}
-                scene={ctx.scene}
-                taskAnchors={ctx.task.scene.anchors}
-                modelId={ctx.task.robot.model_id}
-                frames={simResult?.frames ?? []}
-                currentTime={playTime}
-                totalDurationS={simResult?.durationS ?? 0}
-                isPlaying={isPlaying && !isPausedRun}
-                collisionPos={simResult?.collisionPos ?? null}
-                safetyDistance={params.safety_distance ?? ctx.task.constraints.safety_distance_m}
-                guardActive={guardInProgram}
-                cameraMode={cameraMode}
-                onCameraModeChange={setCameraMode}
-                plannedRouteAnchors={plannedRouteAnchors}
-                reachedAnchorIds={reachedAnchorIds}
-                photoFlashActive={photoFlashActive}
-                activeOverlayLabel={activeOverlayLabel}
-                onTelemetry={(info) => {
-                  telemetryRef.current = info;
-                }}
-              />
+              <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入 3D 仿真视口..." />}>
+                <SimViewport3D
+                  ref={viewportRef}
+                  scene={ctx.scene}
+                  taskAnchors={ctx.task.scene.anchors}
+                  modelId={ctx.task.robot.model_id}
+                  frames={simResult?.frames ?? []}
+                  currentTime={playTime}
+                  totalDurationS={simResult?.durationS ?? 0}
+                  isPlaying={isPlaying && !isPausedRun}
+                  collisionPos={simResult?.collisionPos ?? null}
+                  safetyDistance={params.safety_distance ?? ctx.task.constraints.safety_distance_m}
+                  guardActive={guardInProgram}
+                  cameraMode={cameraMode}
+                  onCameraModeChange={setCameraMode}
+                  plannedRouteAnchors={plannedRouteAnchors}
+                  reachedAnchorIds={reachedAnchorIds}
+                  photoFlashActive={photoFlashActive}
+                  activeOverlayLabel={activeOverlayLabel}
+                  onTelemetry={(info) => {
+                    telemetryRef.current = info;
+                  }}
+                />
+              </React.Suspense>
             </div>
 
             {/* W06 Python 代码对照视图（ST-15 P0：积木拖拽/选中/运行 1 秒实时同步高亮） */}
