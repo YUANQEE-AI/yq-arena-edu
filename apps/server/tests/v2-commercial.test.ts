@@ -588,15 +588,18 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
       expect(u.task.meta.competition_tags?.length, u.task.unit_id).toBeGreaterThan(0);
     }
 
-    // 3 semester templates x 10 lessons
-    expect(SEMESTER_PLAN_TEMPLATES).toHaveLength(3);
+    // 5 semester templates x 10 lessons (includes junior_high_intro & senior_high virtual lab tracks)
+    expect(SEMESTER_PLAN_TEMPLATES).toHaveLength(5);
     const tplRes = await srv.app.inject({
       method: 'GET',
       url: '/api/v1/curriculum/semester-templates',
       headers: { authorization: `Bearer ${teacherToken}` },
     });
     expect(tplRes.statusCode).toBe(200);
-    expect(tplRes.json().templates).toHaveLength(3);
+    expect(tplRes.json().templates).toHaveLength(5);
+    const tplIds = tplRes.json().templates.map((t: { template_id: string }) => t.template_id);
+    expect(tplIds).toContain('junior_high_intro');
+    expect(tplIds).toContain('senior_high');
 
     const impRes = await srv.app.inject({
       method: 'POST',

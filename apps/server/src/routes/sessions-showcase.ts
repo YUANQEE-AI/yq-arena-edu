@@ -1,0 +1,769 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import {
+  APP_VERSION,
+  formatErrorMessage,
+  MAX_STUDENT_SEATS,
+  maxOpenParamsForLevel,
+  TrainingJobRequestSchema,
+  type ClassroomPushEvent,
+  type DifficultyLevel,
+  type LessonPlanUnitConfig,
+  type MeterBillingMode,
+} from '@yq-edu/shared';
+import {
+  ALL_UNITS,
+  canSwitchUnitToScene,
+  COURSE_PACK_CATALOG,
+  CURRICULUM_FRAMEWORK,
+  getSceneDefinition,
+  getSceneFamilyName,
+  getSemesterPlanTemplate,
+  getTrainedReplay,
+  getUnitBundle,
+  SCENE_DEFINITIONS,
+  SECONDARY_SIM_TRACKS,
+  SEMESTER_PLAN_TEMPLATES,
+  VIRTUAL_ROBOT_SPECS,
+} from '@yq-edu/curriculum';
+import {
+  createAuthToken,
+  hashPassword,
+  verifyAuthToken,
+  verifyPassword,
+  verifySignedCoursePackFile,
+  verifySignedLicenseFile,
+  verifySignedUpdatePackFile,
+  verifySignedVoucherFile,
+} from '../crypto.js';
+import { DEMO_SCHOOL_OPTIONS } from '../db.js';
+import { getLanIpAddresses } from '../discovery.js';
+import {
+  buildCertificatesPrintableHtml,
+  buildDiagnosticZip,
+  buildGradesCsv,
+  buildGradesXlsx,
+  buildLabPolicyKitZip,
+  buildMeterStatementCsv,
+  buildMeterStatementPrintableHtml,
+  buildPortfolioPrintableHtml,
+  buildRosterTemplateXlsx,
+  buildSemesterSyllabusHtml,
+  escapeCsvCell,
+  parseRosterXlsx,
+  type GradeExportRow,
+} from '../exports.js';
+import { apiError, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
+
+export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: ServerContext) {
+  const {
+    db,
+    wsClients,
+    activeSeatClaims,
+    runningSeatsBySession,
+    focusStateBySession,
+    guardStateBySession,
+    classCodeFailures,
+    getOnlineAgentSeats,
+    getOnlineSeatsMap,
+    safeWsSend,
+    broadcastToStudents,
+    broadcastToAgents,
+    broadcastDashboard,
+    broadcastToShowcaseAndTeachers,
+    requireRole,
+    getEffectiveSeatStudents,
+    buildUnitContextForSession,
+    buildDiscoveryPayload,
+  } = ctx;
+
+  // ============================================================================
+  // IF-19 课堂控制（开课、下课、统一下发、暂停/恢复、复位、清空、临时调座/缺勤）
+  // ============================================================================
+  app.get('/api/v1/sessions/active', { preHandler: requireRole(['teacher']) }, async () => {
+    const ses = db.db
+      .prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
+      .get() as Record<string, unknown> | undefined;
+    if (!ses) return { ok: true, session: null };
+    const sessionId = String(ses.session_id);
+    const dash = db.buildDashboard(
+      sessionId,
+      getOnlineSeatsMap(sessionId),
+      runningSeatsBySession.get(sessionId) ?? new Set(),
+      focusStateBySession.get(sessionId),
+      guardStateBySession.get(sessionId),
+      getOnlineAgentSeats(),
+    );
+    const ctx = buildUnitContextForSession(ses);
+    const cls = db.db.prepare('SELECT name, grade, is_batch, display_mode FROM classes WHERE class_id = ?').get(String(ses.class_id)) as Record<string, unknown>;
+    return {
+      ok: true,
+      session: {
+        ...ses,
+        paused: Boolean(ses.paused),
+        focus_locked: Boolean(ses.focus_locked),
+        locked_seats: JSON.parse(String(ses.locked_seats_json || '[]')),
+        black_screen: Boolean(ses.black_screen),
+        black_screen_seats: JSON.parse(String(ses.black_screen_seats_json || '[]')),
+        input_locked: Boolean(ses.input_locked),
+        input_locked_seats: JSON.parse(String(ses.input_locked_seats_json || '[]')),
+        class_name: cls.name,
+        grade: cls.grade,
+        is_batch: Boolean(cls.is_batch),
+        display_mode: cls.display_mode,
+        plan_title: ctx.plan.title,
+        units: ctx.planUnits.map((u) => ({
+          unit_id: u.unit_id,
+          title: getUnitBundle(u.unit_id)?.task.title ?? u.unit_id,
+          level: u.level,
+        })),
+        active_unit_id: ctx.task.unit_id,
+        active_unit_title: ctx.task.title,
+        temp_seating: JSON.parse(String(ses.temp_seating_json || '{}')),
+        absent_nos: JSON.parse(String(ses.absent_nos_json || '[]')),
+      },
+      seats: dash?.seats ?? [],
+      help_queue: dash?.help_queue ?? [],
+    };
+  });
+
+  app.post('/api/v1/sessions/start', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+    const cfg = db.getConfig();
+    const lic = db.getCurrentLicense();
+    if (!cfg.setup_completed || !lic) {
+      return apiError(reply, 403, 'E109', 'staff');
+    }
+    const evalLic = db.evaluateCurrentLicense();
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'staff');
+    }
+
+    const body = (req.body ?? {}) as { class_id: string; plan_id: string; billing_mode?: MeterBillingMode };
+    const cls = db.db.prepare('SELECT * FROM classes WHERE class_id = ?').get(body.class_id) as Record<string, unknown> | undefined;
+    const plan = db.db.prepare('SELECT * FROM lesson_plans WHERE plan_id = ?').get(body.plan_id) as Record<string, unknown> | undefined;
+    if (!cls || !plan) return reply.code(404).send({ ok: false, message: '班级或课堂计划不存在' });
+    if (cls.archived) return reply.code(400).send({ ok: false, message: '已归档班级不可开课' });
+
+    const effectiveBilling: MeterBillingMode | null = evalLic.meter_enabled
+      ? ((body.billing_mode || cls.billing_mode || 'study_tour') === 'afterschool_430'
+          ? 'afterschool_430'
+          : 'study_tour')
+      : (body.billing_mode ?? (cls.billing_mode ? (String(cls.billing_mode) as MeterBillingMode) : null));
+
+    if (evalLic.meter_enabled) {
+      const integrity = db.checkAndTouchMonotonicClock();
+      if (!integrity.ok) {
+        return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
+      }
+      if (db.getMeterState().balance <= 0) {
+        return apiError(reply, 403, 'E406', 'staff');
+      }
+    }
+
+    // 先结束旧的进行中课堂，并自动提交未交作品（TE-09）
+    const oldActive = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active'").all() as Array<{ session_id: string }>;
+    const now = new Date().toISOString();
+    for (const old of oldActive) {
+      db.db
+        .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1, saved_at = ? WHERE session_id = ? AND status IN ('editing', 'returned')")
+        .run(now, old.session_id);
+      db.db.prepare("UPDATE sessions SET status = 'ended', ended_at = ? WHERE session_id = ?").run(now, old.session_id);
+      broadcastToStudents(old.session_id, { event: 'session_ended', session_id: old.session_id, ts: now });
+      broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: old.session_id, ts: now });
+      activeSeatClaims.delete(old.session_id);
+      runningSeatsBySession.delete(old.session_id);
+      focusStateBySession.delete(old.session_id);
+      guardStateBySession.delete(old.session_id);
+    }
+
+    const classCode = String(1000 + crypto.randomInt(0, 9000));
+    const sessionId = `ses_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const planUnits = JSON.parse(String(plan.units_json)) as LessonPlanUnitConfig[];
+    db.db
+      .prepare(
+        `INSERT INTO sessions (session_id, class_id, plan_id, class_code, active_unit_index, paused, status, billing_mode, started_at)
+         VALUES (?, ?, ?, ?, 0, 0, 'active', ?, ?)`,
+      )
+      .run(sessionId, body.class_id, body.plan_id, classCode, effectiveBilling, now);
+
+    db.logAudit(
+      req.authUser!.username,
+      'teacher',
+      'start_session',
+      `开课：${cls.name} · ${plan.title}（班级码 ${classCode}${effectiveBilling ? ` · 计次口径 ${effectiveBilling}` : ''}）`,
+    );
+    const startPayload: ClassroomPushEvent = {
+      event: 'session_started',
+      session_id: sessionId,
+      unit_id: planUnits[0].unit_id,
+      unit_index: 0,
+      class_code: classCode,
+    };
+    broadcastToStudents(sessionId, startPayload);
+    broadcastToShowcaseAndTeachers(startPayload);
+    broadcastDashboard(sessionId);
+    return { ok: true, session_id: sessionId, class_code: classCode, billing_mode: effectiveBilling };
+  });
+
+  app.post('/api/v1/sessions/:sessionId/control', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+    const { sessionId } = req.params as { sessionId: string };
+    const body = (req.body ?? {}) as {
+      action:
+        | 'pause'
+        | 'resume'
+        | 'focus_lock'
+        | 'focus_unlock'
+        | 'lock_seat'
+        | 'unlock_seat'
+        | 'black_screen_all'
+        | 'unblack_screen_all'
+        | 'black_screen_seat'
+        | 'unblack_screen_seat'
+        | 'lock_input_all'
+        | 'unlock_input_all'
+        | 'lock_input_seat'
+        | 'unlock_input_seat'
+        | 'launch_client_seat'
+        | 'launch_client_all'
+        | 'reboot_seat'
+        | 'shutdown_seat'
+        | 'reboot_all'
+        | 'shutdown_all'
+        | 'cancel_power_all'
+        | 'recall_seat'
+        | 'recall_all'
+        | 'reset_all'
+        | 'clear_all'
+        | 'dispatch_unit'
+        | 'end'
+        | 'temp_seat'
+        | 'toggle_absent';
+      unit_index?: number;
+      seat_no?: number;
+      student_nos?: string[];
+      student_no?: string;
+      absent?: boolean;
+      confirmed?: boolean;
+      message?: string;
+      delay_s?: number;
+    };
+    const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;
+    if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
+    if (ses.status === 'ended') return reply.code(400).send({ ok: false, message: '该课堂已结束，不可再执行课堂控制' });
+    const now = new Date().toISOString();
+
+    switch (body.action) {
+      case 'pause':
+        db.db.prepare('UPDATE sessions SET paused = 1 WHERE session_id = ?').run(sessionId);
+        broadcastToStudents(sessionId, { event: 'pause_all', session_id: sessionId, paused: true });
+        break;
+      case 'resume':
+        db.db.prepare('UPDATE sessions SET paused = 0 WHERE session_id = ?').run(sessionId);
+        broadcastToStudents(sessionId, { event: 'pause_all', session_id: sessionId, paused: false });
+        break;
+      case 'focus_lock':
+        db.db.prepare('UPDATE sessions SET focus_locked = 1 WHERE session_id = ?').run(sessionId);
+        broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: true });
+        broadcastToAgents({ event: 'focus_lock', session_id: sessionId, locked: true });
+        db.logAudit(req.authUser!.username, 'teacher', 'focus_lock', `开启全班防脱离专注锁定：${sessionId}`);
+        break;
+      case 'focus_unlock':
+        db.db.prepare('UPDATE sessions SET focus_locked = 0 WHERE session_id = ?').run(sessionId);
+        broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: false });
+        broadcastToAgents({ event: 'focus_lock', session_id: sessionId, locked: false });
+        db.logAudit(req.authUser!.username, 'teacher', 'focus_unlock', `解除全班防脱离专注锁定：${sessionId}`);
+        break;
+      case 'black_screen_all':
+      case 'unblack_screen_all': {
+        const enabled = body.action === 'black_screen_all';
+        db.db
+          .prepare(enabled ? 'UPDATE sessions SET black_screen = 1 WHERE session_id = ?' : "UPDATE sessions SET black_screen = 0, black_screen_seats_json = '[]' WHERE session_id = ?")
+          .run(sessionId);
+        const ev: ClassroomPushEvent = {
+          event: 'black_screen',
+          session_id: sessionId,
+          enabled,
+          message: body.message || (enabled ? '请抬头看老师 · 课堂肃静模式' : undefined),
+        };
+        broadcastToStudents(sessionId, ev);
+        broadcastToAgents(ev);
+        db.logAudit(req.authUser!.username, 'teacher', body.action, `${enabled ? '开启' : '解除'}全班肃静黑屏：${sessionId}`);
+        break;
+      }
+      case 'black_screen_seat':
+      case 'unblack_screen_seat': {
+        const seatNo = Number(body.seat_no);
+        const cap = Math.max(db.getSeatCapacity(), 45);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > Math.min(MAX_STUDENT_SEATS, cap)) {
+          return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${Math.min(MAX_STUDENT_SEATS, cap)}）` });
+        }
+        const blkSet = new Set(JSON.parse(String(ses.black_screen_seats_json || '[]')) as number[]);
+        const enabled = body.action === 'black_screen_seat';
+        if (enabled) blkSet.add(seatNo);
+        else blkSet.delete(seatNo);
+        db.db
+          .prepare('UPDATE sessions SET black_screen_seats_json = ? WHERE session_id = ?')
+          .run(JSON.stringify(Array.from(blkSet).sort((a, b) => a - b)), sessionId);
+        const ev: ClassroomPushEvent = {
+          event: 'black_screen',
+          session_id: sessionId,
+          seat_no: seatNo,
+          enabled,
+          message: body.message || (enabled ? '请抬头看老师 · 教师已单独肃静黑屏' : undefined),
+        };
+        broadcastToStudents(sessionId, ev, seatNo);
+        broadcastToAgents(ev, seatNo);
+        db.logAudit(
+          req.authUser!.username,
+          'teacher',
+          body.action,
+          `${enabled ? '开启' : '解除'} ${String(seatNo).padStart(2, '0')} 号机位肃静黑屏（课堂 ${sessionId}）`,
+        );
+        break;
+      }
+      case 'lock_input_all':
+      case 'unlock_input_all': {
+        const locked = body.action === 'lock_input_all';
+        db.db
+          .prepare(locked ? 'UPDATE sessions SET input_locked = 1 WHERE session_id = ?' : "UPDATE sessions SET input_locked = 0, input_locked_seats_json = '[]' WHERE session_id = ?")
+          .run(sessionId);
+        const ev: ClassroomPushEvent = { event: 'input_lock', session_id: sessionId, locked };
+        broadcastToStudents(sessionId, ev);
+        broadcastToAgents(ev);
+        db.logAudit(req.authUser!.username, 'teacher', body.action, `${locked ? '锁定' : '解锁'}全班键鼠外设：${sessionId}`);
+        break;
+      }
+      case 'lock_input_seat':
+      case 'unlock_input_seat': {
+        const seatNo = Number(body.seat_no);
+        const cap = Math.max(db.getSeatCapacity(), 45);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > Math.min(MAX_STUDENT_SEATS, cap)) {
+          return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${Math.min(MAX_STUDENT_SEATS, cap)}）` });
+        }
+        const inpSet = new Set(JSON.parse(String(ses.input_locked_seats_json || '[]')) as number[]);
+        const locked = body.action === 'lock_input_seat';
+        if (locked) inpSet.add(seatNo);
+        else inpSet.delete(seatNo);
+        db.db
+          .prepare('UPDATE sessions SET input_locked_seats_json = ? WHERE session_id = ?')
+          .run(JSON.stringify(Array.from(inpSet).sort((a, b) => a - b)), sessionId);
+        const ev: ClassroomPushEvent = { event: 'input_lock', session_id: sessionId, seat_no: seatNo, locked };
+        broadcastToStudents(sessionId, ev, seatNo);
+        broadcastToAgents(ev, seatNo);
+        db.logAudit(
+          req.authUser!.username,
+          'teacher',
+          body.action,
+          `${locked ? '锁定' : '解锁'} ${String(seatNo).padStart(2, '0')} 号机位键鼠（课堂 ${sessionId}）`,
+        );
+        break;
+      }
+      case 'launch_client_seat': {
+        const seatNo = Number(body.seat_no);
+        const cap = Math.max(db.getSeatCapacity(), 45);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > Math.min(MAX_STUDENT_SEATS, cap)) {
+          return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${Math.min(MAX_STUDENT_SEATS, cap)}）` });
+        }
+        broadcastToAgents({ event: 'launch_client', session_id: sessionId, seat_no: seatNo }, seatNo);
+        db.logAudit(req.authUser!.username, 'teacher', 'launch_client_seat', `远程拉起 ${String(seatNo).padStart(2, '0')} 号机位学生客户端`);
+        break;
+      }
+      case 'launch_client_all':
+        broadcastToAgents({ event: 'launch_client', session_id: sessionId });
+        db.logAudit(req.authUser!.username, 'teacher', 'launch_client_all', `远程拉起全班机位学生客户端（课堂 ${sessionId}）`);
+        break;
+      case 'reboot_seat':
+      case 'shutdown_seat':
+      case 'reboot_all':
+      case 'shutdown_all':
+      case 'cancel_power_all': {
+        if (body.action !== 'cancel_power_all' && !body.confirmed) {
+          return reply.code(400).send({ ok: false, message: '远程重启或关机指令需要二次确认' });
+        }
+        const isSingle = body.action === 'reboot_seat' || body.action === 'shutdown_seat';
+        let targetSeat: number | undefined;
+        if (isSingle) {
+          const sno = Number(body.seat_no);
+          const cap = Math.max(db.getSeatCapacity(), 45);
+          if (!Number.isInteger(sno) || sno < 1 || sno > Math.min(MAX_STUDENT_SEATS, cap)) {
+            return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${Math.min(MAX_STUDENT_SEATS, cap)}）` });
+          }
+          targetSeat = sno;
+        }
+        const mode: 'reboot' | 'shutdown' | 'cancel' =
+          body.action === 'cancel_power_all'
+            ? 'cancel'
+            : body.action.startsWith('reboot')
+              ? 'reboot'
+              : 'shutdown';
+        const delayS = Math.max(5, Math.min(300, Number(body.delay_s ?? 10)));
+        const ev: ClassroomPushEvent = {
+          event: 'power_action',
+          session_id: sessionId,
+          seat_no: targetSeat,
+          mode,
+          delay_s: delayS,
+        };
+        broadcastToStudents(sessionId, ev, targetSeat);
+        broadcastToAgents(ev, targetSeat);
+        db.logAudit(
+          req.authUser!.username,
+          'teacher',
+          body.action,
+          `${targetSeat ? `${String(targetSeat).padStart(2, '0')} 号机位` : '全班终端'}执行远程电源指令：${mode}（倒计时 ${delayS} 秒）`,
+        );
+        break;
+      }
+      case 'lock_seat':
+      case 'unlock_seat': {
+        const seatNo = Number(body.seat_no);
+        const cap = Math.max(db.getSeatCapacity(), 45);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > Math.min(MAX_STUDENT_SEATS, cap)) {
+          return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${Math.min(MAX_STUDENT_SEATS, cap)}）` });
+        }
+        const lockedSet = new Set(JSON.parse(String(ses.locked_seats_json || '[]')) as number[]);
+        const locking = body.action === 'lock_seat';
+        if (locking) lockedSet.add(seatNo);
+        else lockedSet.delete(seatNo);
+        db.db
+          .prepare('UPDATE sessions SET locked_seats_json = ? WHERE session_id = ?')
+          .run(JSON.stringify(Array.from(lockedSet).sort((a, b) => a - b)), sessionId);
+        broadcastToStudents(sessionId, { event: 'seat_lock', session_id: sessionId, seat_no: seatNo, locked: locking }, seatNo);
+        db.logAudit(
+          req.authUser!.username,
+          'teacher',
+          body.action,
+          `${locking ? '单独锁定' : '解除锁定'} ${String(seatNo).padStart(2, '0')} 号机位（课堂 ${sessionId}）`,
+        );
+        break;
+      }
+      case 'recall_seat': {
+        const seatNo = Number(body.seat_no);
+        const cap = Math.max(db.getSeatCapacity(), 45);
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > Math.min(MAX_STUDENT_SEATS, cap)) {
+          return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${Math.min(MAX_STUDENT_SEATS, cap)}）` });
+        }
+        broadcastToStudents(sessionId, { event: 'force_recall', session_id: sessionId, seat_no: seatNo, ts: now }, seatNo);
+        break;
+      }
+      case 'recall_all':
+        broadcastToStudents(sessionId, { event: 'force_recall', session_id: sessionId, ts: now });
+        break;
+      case 'reset_all':
+        runningSeatsBySession.get(sessionId)?.clear();
+        broadcastToStudents(sessionId, { event: 'reset_all', session_id: sessionId, ts: now });
+        break;
+      case 'clear_all': {
+        if (!body.confirmed) {
+          return reply.code(400).send({ ok: false, message: '全班清空需要二次确认' });
+        }
+        // TE-12：清空前自动保存一份作品快照
+        const ctx = buildUnitContextForSession(ses);
+        const works = db.db
+          .prepare('SELECT * FROM works WHERE session_id = ? AND unit_id = ?')
+          .all(sessionId, ctx.task.unit_id) as Array<Record<string, unknown>>;
+        const insSnap = db.db.prepare(
+          `INSERT INTO work_snapshots (snapshot_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, reason, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '全班清空前自动快照', ?)`,
+        );
+        for (const w of works) {
+          insSnap.run(
+            `snp_${Date.now()}_${w.seat_no}_${crypto.randomBytes(2).toString('hex')}`,
+            sessionId,
+            Number(w.seat_no),
+            String(w.student_nos_json),
+            ctx.task.unit_id,
+            String(w.program_json),
+            String(w.params_json),
+            now,
+          );
+          db.db
+            .prepare("UPDATE works SET program_json = ?, saved_at = ?, status = 'editing' WHERE work_id = ?")
+            .run(JSON.stringify(ctx.bundle.initialProgram), now, String(w.work_id));
+        }
+        broadcastToStudents(sessionId, { event: 'clear_all', session_id: sessionId, ts: now });
+        break;
+      }
+      case 'dispatch_unit': {
+        if (db.evaluateCurrentLicense().expired) {
+          return apiError(reply, 403, 'E405', 'staff');
+        }
+        const plan = db.db.prepare('SELECT units_json FROM lesson_plans WHERE plan_id = ?').get(String(ses.plan_id)) as { units_json: string };
+        const planUnits = JSON.parse(plan.units_json) as LessonPlanUnitConfig[];
+        const targetIdx = body.unit_index !== undefined ? Number(body.unit_index) : Math.min(Number(ses.active_unit_index) + 1, planUnits.length - 1);
+        if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= planUnits.length) {
+          return reply.code(400).send({ ok: false, message: '没有更多单元可下发' });
+        }
+        db.db.prepare('UPDATE sessions SET active_unit_index = ?, paused = 0 WHERE session_id = ?').run(targetIdx, sessionId);
+        broadcastToStudents(sessionId, {
+          event: 'dispatch_unit',
+          session_id: sessionId,
+          unit_id: planUnits[targetIdx].unit_id,
+          unit_index: targetIdx,
+        });
+        broadcastToShowcaseAndTeachers({
+          event: 'unit_changed',
+          session_id: sessionId,
+          unit_id: planUnits[targetIdx].unit_id,
+          unit_index: targetIdx,
+        });
+        break;
+      }
+      case 'end': {
+        // TE-09：下课时未提交的作品自动提交，并标注“下课自动提交”
+        db.db
+          .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1, saved_at = ? WHERE session_id = ? AND status IN ('editing', 'returned')")
+          .run(now, sessionId);
+        db.db
+          .prepare(
+            "UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]', ended_at = ? WHERE session_id = ?",
+          )
+          .run(now, sessionId);
+        broadcastToStudents(sessionId, { event: 'black_screen', session_id: sessionId, enabled: false });
+        broadcastToStudents(sessionId, { event: 'input_lock', session_id: sessionId, locked: false });
+        broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: false });
+        broadcastToStudents(sessionId, { event: 'session_ended', session_id: sessionId, ts: now });
+        broadcastToAgents({ event: 'session_ended', session_id: sessionId, ts: now });
+        broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: sessionId, ts: now });
+        db.logAudit(req.authUser!.username, 'teacher', 'end_session', `下课收作品：${sessionId}`);
+        activeSeatClaims.delete(sessionId);
+        runningSeatsBySession.delete(sessionId);
+        focusStateBySession.delete(sessionId);
+        guardStateBySession.delete(sessionId);
+        break;
+      }
+      case 'temp_seat': {
+        if (!body.seat_no || !Array.isArray(body.student_nos) || body.student_nos.length > 2) {
+          return reply.code(400).send({ ok: false, message: '每座最多安排 2 名学生' });
+        }
+        const ts = JSON.parse(String(ses.temp_seating_json || '{}')) as Record<string, string[]>;
+        ts[String(body.seat_no)] = body.student_nos;
+        db.db.prepare('UPDATE sessions SET temp_seating_json = ? WHERE session_id = ?').run(JSON.stringify(ts), sessionId);
+        broadcastToStudents(sessionId, { event: 'seating_updated', session_id: sessionId, seat_no: body.seat_no }, body.seat_no);
+        break;
+      }
+      case 'toggle_absent': {
+        if (!body.student_no) return reply.code(400).send({ ok: false, message: '缺少学号' });
+        const set = new Set(JSON.parse(String(ses.absent_nos_json || '[]')) as string[]);
+        if (body.absent) set.add(body.student_no);
+        else set.delete(body.student_no);
+        db.db.prepare('UPDATE sessions SET absent_nos_json = ? WHERE session_id = ?').run(JSON.stringify(Array.from(set)), sessionId);
+        break;
+      }
+      default:
+        return reply.code(400).send({ ok: false, message: '不支持的课堂控制指令' });
+    }
+
+    broadcastDashboard(sessionId);
+    return { ok: true };
+  });
+
+  // ============================================================================
+  // IF-28 求助处理与作品退回
+  // ============================================================================
+  app.post('/api/v1/sessions/:sessionId/help/:seatNo/resolve', { preHandler: requireRole(['teacher']) }, async (req) => {
+    const { sessionId, seatNo } = req.params as { sessionId: string; seatNo: string };
+    const now = new Date().toISOString();
+    db.db
+      .prepare("UPDATE help_records SET status = 'resolved', resolved_at = ? WHERE session_id = ? AND seat_no = ? AND status = 'open'")
+      .run(now, sessionId, Number(seatNo));
+    broadcastToStudents(sessionId, { event: 'help_resolved', session_id: sessionId, seat_no: Number(seatNo) }, Number(seatNo));
+    broadcastDashboard(sessionId);
+    return { ok: true };
+  });
+
+  app.post('/api/v1/sessions/:sessionId/works/:seatNo/return', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+    const { sessionId, seatNo } = req.params as { sessionId: string; seatNo: string };
+    const { unit_id } = (req.body ?? {}) as { unit_id?: string };
+    const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;
+    if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
+    const uid = unit_id || buildUnitContextForSession(ses).task.unit_id;
+    const now = new Date().toISOString();
+    db.db
+      .prepare("UPDATE works SET status = 'returned', auto_submitted = 0 WHERE session_id = ? AND seat_no = ? AND unit_id = ?")
+      .run(sessionId, Number(seatNo), uid);
+    // 退回作品时同步关闭该座未处理的“请老师退回”举手记录，保持求助队列闭环
+    const resolved = db.db
+      .prepare("UPDATE help_records SET status = 'resolved', resolved_at = ? WHERE session_id = ? AND seat_no = ? AND status = 'open'")
+      .run(now, sessionId, Number(seatNo));
+    if (Number(resolved.changes ?? 0) > 0) {
+      broadcastToStudents(sessionId, { event: 'help_resolved', session_id: sessionId, seat_no: Number(seatNo) }, Number(seatNo));
+    }
+    broadcastToStudents(sessionId, { event: 'work_returned', session_id: sessionId, seat_no: Number(seatNo), unit_id: uid }, Number(seatNo));
+    broadcastDashboard(sessionId);
+    return { ok: true };
+  });
+
+  // ============================================================================
+  // IF-10 投屏重放（按任务描述、程序与运行记录重放，不传视频流 TE-14）
+  // ============================================================================
+  app.get('/api/v1/sessions/:sessionId/replay', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
+    const { sessionId } = req.params as { sessionId: string };
+    const q = req.query as { seat_no?: string; run_id?: string; unit_id?: string };
+    const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;
+    if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
+
+    const ctx = buildUnitContextForSession(ses);
+    const uid = q.unit_id || ctx.task.unit_id;
+    const seatNo = Number(q.seat_no ?? 1);
+    const runs = db.getSeatRuns(sessionId, seatNo, uid);
+    const targetRun = q.run_id ? runs.find((r) => r.run_id === q.run_id) : runs[runs.length - 1];
+    const work = db.getSeatWork(sessionId, seatNo, uid);
+    const seatInfo = getEffectiveSeatStudents(sessionId, seatNo);
+    const bundle = getUnitBundle(uid);
+    if (!bundle) return reply.code(404).send({ ok: false, message: '单元不存在' });
+    const unitOverride = ctx.planUnits.find((u) => u.unit_id === uid)?.override_scene_id;
+    const sceneId = unitOverride || bundle.task.scene.scene_id;
+    const snapshots = db.db
+      .prepare('SELECT snapshot_id, reason, created_at, program_json, params_json FROM work_snapshots WHERE session_id = ? AND seat_no = ? AND unit_id = ? ORDER BY created_at DESC')
+      .all(sessionId, seatNo, uid) as Array<Record<string, unknown>>;
+
+    return {
+      ok: true,
+      seat_no: seatNo,
+      display_names: seatInfo.displayNames,
+      task: { ...bundle.task, scene: { ...bundle.task.scene, scene_id: sceneId } },
+      scene: getSceneDefinition(sceneId),
+      runs,
+      selected_run: targetRun ?? null,
+      work,
+      snapshots: snapshots.map((s) => ({
+        snapshot_id: s.snapshot_id,
+        reason: s.reason,
+        created_at: s.created_at,
+        program: JSON.parse(String(s.program_json)),
+        params: JSON.parse(String(s.params_json)),
+      })),
+    };
+  });
+
+  // ============================================================================
+  // PRD V2.0 TE-20：1 键 45 机同屏大屏展演看板 API（/#/showcase）
+  // ============================================================================
+  app.get('/api/v1/showcase/live', { preHandler: requireRole(['teacher', 'admin']) }, async () => {
+    const cfg = db.getConfig();
+    const evalLic = db.evaluateCurrentLicense();
+    const ses = db.db
+      .prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
+      .get() as Record<string, unknown> | undefined;
+    if (!ses) {
+      return {
+        ok: true,
+        school_name: cfg.school_name,
+        venue_name: cfg.venue_name,
+        seat_capacity: db.getSeatCapacity(),
+        watermark_text: evalLic.watermark_text,
+        license_type: evalLic.license_type,
+        session: null,
+        seats: [],
+        kpis: {
+          online_count: 0,
+          active_count: 0,
+          seat_capacity: db.getSeatCapacity(),
+          completed_count: 0,
+          completion_rate_pct: 0,
+          avg_duration_s: null,
+          fastest_duration_s: null,
+          fastest_seat_no: null,
+          help_count: 0,
+        },
+        featured_runs: [],
+      };
+    }
+
+    const sessionId = String(ses.session_id);
+    const dash = db.buildDashboard(
+      sessionId,
+      getOnlineSeatsMap(sessionId),
+      runningSeatsBySession.get(sessionId) ?? new Set(),
+      focusStateBySession.get(sessionId),
+      guardStateBySession.get(sessionId),
+      getOnlineAgentSeats(),
+    );
+    const ctx = buildUnitContextForSession(ses);
+    const cls = db.db.prepare('SELECT name, grade FROM classes WHERE class_id = ?').get(String(ses.class_id)) as Record<string, unknown>;
+    const seats = dash?.seats ?? [];
+
+    const onlineCount = seats.filter((s) => s.online).length;
+    const assignedOrActive = seats.filter((s) => s.display_names.length > 0 || s.online || s.run_count > 0);
+    const completedSeats = seats.filter((s) => s.best_outcome === 'completed' || s.status === 'completed' || s.status === 'submitted');
+    const durations = completedSeats.map((s) => s.best_duration_s).filter((d): d is number => typeof d === 'number' && d > 0);
+    const avgDuration = durations.length ? Math.round((durations.reduce((a, b) => a + b, 0) / durations.length) * 10) / 10 : null;
+    let fastestDuration: number | null = null;
+    let fastestSeatNo: number | null = null;
+    for (const s of completedSeats) {
+      if (s.best_duration_s !== null && (fastestDuration === null || s.best_duration_s < fastestDuration)) {
+        fastestDuration = s.best_duration_s;
+        fastestSeatNo = s.seat_no;
+      }
+    }
+    const denom = Math.max(1, assignedOrActive.length);
+    const completionRate = Math.round((completedSeats.length / denom) * 100);
+
+    // 最新完成任务的 10 条记录（供右侧 3D 视窗无视频流自动轮播）
+    const completedRunRows = db.db
+      .prepare(
+        `SELECT run_id, seat_no, duration_s, auto_score, started_at, program_json, params_json, seed
+         FROM run_records
+         WHERE session_id = ? AND unit_id = ? AND outcome = 'completed'
+         ORDER BY started_at DESC LIMIT 12`,
+      )
+      .all(sessionId, ctx.task.unit_id) as Array<Record<string, unknown>>;
+
+    const seatMap = new Map(seats.map((s) => [s.seat_no, s]));
+    const featuredRuns = completedRunRows.map((r) => {
+      const sno = Number(r.seat_no);
+      return {
+        run_id: String(r.run_id),
+        seat_no: sno,
+        display_names: seatMap.get(sno)?.display_names ?? [`${String(sno).padStart(2, '0')} 号座`],
+        duration_s: Number(r.duration_s),
+        auto_score: Number(r.auto_score),
+        started_at: String(r.started_at),
+        program: JSON.parse(String(r.program_json)),
+        params: JSON.parse(String(r.params_json)),
+        seed: Number(r.seed),
+      };
+    });
+
+    return {
+      ok: true,
+      school_name: cfg.school_name,
+      venue_name: cfg.venue_name,
+      seat_capacity: db.getSeatCapacity(),
+      watermark_text: evalLic.watermark_text,
+      license_type: evalLic.license_type,
+      session: {
+        session_id: sessionId,
+        class_name: cls.name,
+        grade: cls.grade,
+        plan_title: ctx.plan.title,
+        class_code: ses.class_code,
+        unit_id: ctx.task.unit_id,
+        unit_title: ctx.task.title,
+        curriculum_standards: ctx.task.meta.curriculum_standards ?? [],
+        gd_2plus1_grade: ctx.task.meta.gd_2plus1_grade ?? '',
+        competition_tags: ctx.task.meta.competition_tags ?? [],
+        paused: Boolean(ses.paused),
+      },
+      task: ctx.task,
+      scene: ctx.scene,
+      seats,
+      kpis: {
+        online_count: onlineCount,
+        active_count: assignedOrActive.length,
+        seat_capacity: db.getSeatCapacity(),
+        completed_count: completedSeats.length,
+        completion_rate_pct: completionRate,
+        avg_duration_s: avgDuration,
+        fastest_duration_s: fastestDuration,
+        fastest_seat_no: fastestSeatNo,
+        help_count: dash?.help_queue.length ?? 0,
+      },
+      featured_runs: featuredRuns,
+    };
+  });
+
+}

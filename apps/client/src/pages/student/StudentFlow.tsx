@@ -68,29 +68,6 @@ import {
   openPrintableStudentReport,
   type StudentReportData,
 } from '../../utils/student-report';
-
-function renderPythonSyntax(line: string): React.ReactNode {
-  if (!line) return ' ';
-  const trimmed = line.trimStart();
-  if (trimmed.startsWith('#')) return <span className="text-slate-400">{line}</span>;
-  const parts = line.split(/("[^"]*"|\b(?:for|in|if|else|pass|and|or|not|is|None|True|False)\b|\b(?:robot|arm)\.[A-Za-z_][A-Za-z0-9_]*|\b\d+(?:\.\d+)?\b)/g);
-  return parts.map((tok, i) => {
-    if (!tok) return null;
-    if (tok.startsWith('"') && tok.endsWith('"')) {
-      return <span key={i} className="text-amber-300">{tok}</span>;
-    }
-    if (/^(?:for|in|if|else|pass|and|or|not|is|None|True|False)$/.test(tok)) {
-      return <span key={i} className="font-bold text-purple-300">{tok}</span>;
-    }
-    if (/^(?:robot|arm)\./.test(tok)) {
-      return <span key={i} className="text-sky-300">{tok}</span>;
-    }
-    if (/^\d+(?:\.\d+)?$/.test(tok)) {
-      return <span key={i} className="text-orange-300 tabular-nums">{tok}</span>;
-    }
-    return <span key={i} className="text-emerald-100">{tok}</span>;
-  });
-}
 import { AppTopBar, SpeakButton, StatusPill } from '../../components/AppChrome';
 import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
@@ -99,14 +76,6 @@ import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
 import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
-import ipCheerImg from '../../assets/ip-cheer.webp';
-import ipConfusedImg from '../../assets/ip-confused.webp';
-import ipEncourageImg from '../../assets/ip-encourage.webp';
-import ipGuideImg from '../../assets/ip-guide.webp';
-import ipInspectImg from '../../assets/ip-inspect.webp';
-import ipOopsImg from '../../assets/ip-oops.webp';
-import ipPassImg from '../../assets/ip-pass.webp';
-import ipWaitImg from '../../assets/ip-wait.webp';
 import {
   Select,
   SelectContent,
@@ -124,11 +93,6 @@ const BlocklyEditor = React.lazy(() =>
   import('../../blockly/BlocklyEditor').then((m) => ({ default: m.BlocklyEditor })),
 );
 
-const WorkspaceModuleFallback: React.FC<{ label?: string }> = ({ label = '正在载入实训组件...' }) => (
-  <div className="flex h-full w-full items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-semibold text-[#64748B]">
-    {label}
-  </div>
-);
 import {
   ApiError,
   apiRequest,
@@ -162,181 +126,43 @@ import {
   playTapSound,
 } from '../../utils/sound';
 
-function extractPlannedAnchors(blocks: Program['blocks']): string[] {
-  const out: string[] = ['start'];
-  const walk = (list: Program['blocks'], depth = 0) => {
-    if (depth > 4 || out.length > 32) return;
-    for (const b of list) {
-      if (b.type === 'goto' && typeof b.params?.anchor === 'string') {
-        if (out[out.length - 1] !== b.params.anchor) out.push(b.params.anchor);
-      } else if (b.type === 'back_to_start') {
-        if (out[out.length - 1] !== 'start') out.push('start');
-      } else if (b.type === 'repeat' && b.children) {
-        const times = Math.min(3, Math.max(1, Number(b.params?.times ?? 1)));
-        for (let i = 0; i < times; i++) walk(b.children, depth + 1);
-      } else if (b.children) {
-        walk(b.children, depth + 1);
-      }
-    }
-  };
-  walk(blocks);
-  return out;
-}
+import {
+  classifyBrainStage,
+  countAllBlocks,
+  extractPlannedAnchors,
+  findBlockTypeById,
+  formatClock,
+  hasGuardBlock,
+  renderPythonSyntax,
+  STUDENT_MASCOTS,
+  WorkspaceModuleFallback,
+} from './student-helpers';
+import type {
+  BrainStage,
+  CapturedPhoto,
+  DemoQuickUnit,
+  JoinResponse,
+  SeatIdentifyResp,
+  StudentPreviewInput,
+  StudentScreen,
+  StudentToast,
+} from './student-types';
+import { ExitConfirmModal, PauseOverlay, PhotoLightbox } from './StudentOverlays';
+import { StudentStartScreen } from './StudentStartScreen';
+import { StudentCodeEntryScreen } from './StudentCodeEntryScreen';
+import { StudentTaskCardScreen } from './StudentTaskCardScreen';
+import { StudentSubmittedScreen } from './StudentSubmittedScreen';
+import { StudentReplayScreen } from './StudentReplayScreen';
+import { StudentResultModal } from './StudentResultModal';
+import { StudentLessonDrawer } from './StudentLessonDrawer';
 
-type StudentScreen = 'start' | 'code_entry' | 'task_card' | 'workspace' | 'replay' | 'submitted';
+export type { StudentPreviewInput };
 
-interface DemoQuickUnit {
-  unit_id: string;
-  title: string;
-  pack_id: string;
-  scene_id: string;
-  scene_name: string;
-  model_id: string;
-  level: DifficultyLevel;
-  summary: string;
-}
-
-interface JoinResponse {
-  ok: true;
-  claim_token: string;
-  session_id: string;
-  class_id: string;
-  class_name: string;
-  plan_title: string;
-  seat_no: number;
-  display_names: string[];
-  display_mode: string;
-  is_batch: boolean;
-  paused: boolean;
-  focus_locked?: boolean;
-  seat_locked?: boolean;
-  black_screen?: boolean;
-  input_locked?: boolean;
-  unit_index: number;
-  unit_total: number;
-  level: DifficultyLevel;
-  enable_python_view: boolean;
-  weight_ranges: Record<string, { min: number; max: number; default: number }> | null;
-  license_type?: LicenseType;
-  watermark_text?: string | null;
-  task: TaskDescription;
-  scene: SceneDefinition;
-  initial_program: Program;
-  reference_program?: Program;
-  work: {
-    program: Program;
-    params: Record<string, number>;
-    weights?: Record<string, number>;
-    status: 'editing' | 'submitted' | 'returned' | 'pending_sync';
-    saved_at: string;
-  } | null;
-  quiz_state?: {
-    answers: Record<number, number>;
-    correct_count: number;
-    total_count: number;
-    passed: boolean;
-    badge_name: string | null;
-    updated_at?: string;
-  } | null;
-  recent_runs: RunRecord[];
-  help_active: boolean;
-  trained_replay: TrainedReplayData | null;
-  version_mismatch: boolean;
-}
-
-export interface StudentPreviewInput {
-  task: TaskDescription;
-  scene: SceneDefinition;
-  initialProgram: Program;
-  referenceProgram?: Program;
-  level: DifficultyLevel;
-  enablePythonView?: boolean;
-  trainedReplay: TrainedReplayData | null;
-}
-
-interface SeatIdentifyResp {
-  registered: boolean;
-  seat_no: number | null;
-  mac_address?: string;
-  ip_address?: string | null;
-  matched_by?: 'ip' | 'browser' | 'mac' | 'seat' | null;
-  client_ip?: string;
-  lab_seat_claim_mode?: boolean;
-  seat_capacity?: number;
-  occupied_seats?: number[];
-  active_session_id?: string | null;
-  version_mismatch?: boolean;
-  active_session?: {
-    session_id: string;
-    class_name: string;
-    plan_title: string;
-    unit_id: string;
-    unit_title: string;
-    display_names: string[];
-    display_mode: string;
-    has_students: boolean;
-  } | null;
-}
-
-function countAllBlocks(blocks: Program['blocks'], depth = 0): number {
-  if (depth > 8) return 0;
-  let total = 0;
-  for (const b of blocks) {
-    total += 1;
-    if (b.children?.length) total += countAllBlocks(b.children, depth + 1);
-    if (b.elseChildren?.length) total += countAllBlocks(b.elseChildren, depth + 1);
-  }
-  return total;
-}
-
-function hasGuardBlock(blocks: Program['blocks'], depth = 0): boolean {
-  if (depth > 8) return false;
-  for (const b of blocks) {
-    if (b.type === 'guard_obstacle_stop') return true;
-    if (b.children?.length && hasGuardBlock(b.children, depth + 1)) return true;
-    if (b.elseChildren?.length && hasGuardBlock(b.elseChildren, depth + 1)) return true;
-  }
-  return false;
-}
-
-function findBlockTypeById(blocks: Program['blocks'], targetId: string | null, depth = 0): string | null {
-  if (!targetId || depth > 8) return null;
-  for (const b of blocks) {
-    if (b.id === targetId) return b.type;
-    if (b.children?.length) {
-      const hit = findBlockTypeById(b.children, targetId, depth + 1);
-      if (hit) return hit;
-    }
-    if (b.elseChildren?.length) {
-      const hit = findBlockTypeById(b.elseChildren, targetId, depth + 1);
-      if (hit) return hit;
-    }
-  }
-  return null;
-}
-
-type BrainStage = 'see' | 'think' | 'act';
-
-function classifyBrainStage(blockType: string | null, eventType: string | null): BrainStage | null {
-  if (eventType && ['photo', 'recognize', 'read_meter', 'obstacle_wait'].includes(eventType)) {
-    return 'see';
-  }
-  if (!blockType) return null;
-  if (['guard_obstacle_stop', 'recognize', 'read_meter', 'photo'].includes(blockType)) {
-    return 'see';
-  }
-  if (['if_do', 'if_else', 'repeat'].includes(blockType)) {
-    return 'think';
-  }
-  return 'act';
-}
-
-function formatClock(sec: number): string {
-  const s = Math.max(0, Math.round(sec));
-  const mm = String(Math.floor(s / 60)).padStart(2, '0');
-  const ss = String(s % 60).padStart(2, '0');
-  return `${mm}:${ss}`;
-}
+const ipGuideImg = STUDENT_MASCOTS.guide;
+const ipInspectImg = STUDENT_MASCOTS.inspect;
+const ipConfusedImg = STUDENT_MASCOTS.confused;
+const ipEncourageImg = STUDENT_MASCOTS.encourage;
+const ipWaitImg = STUDENT_MASCOTS.wait;
 
 export const StudentFlow: React.FC<{
   onGoHome: () => void;
@@ -428,7 +254,7 @@ export const StudentFlow: React.FC<{
   const [blackScreenMsg, setBlackScreenMsg] = useState('');
   const [inputLocked, setInputLocked] = useState(false);
   const [powerNotice, setPowerNotice] = useState<{ mode: 'reboot' | 'shutdown'; delayS: number } | null>(null);
-  const [showPython, setShowPython] = useState(false);
+  const [showPython, setShowPython] = useState(() => Boolean(preview && (preview.enablePythonView || preview.level >= 3)));
   const [showWeights, setShowWeights] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
@@ -762,7 +588,7 @@ export const StudentFlow: React.FC<{
     setPlayTime(0);
     setShowResultModal(false);
     setSessionEnded(false);
-    setShowPython(Boolean(data.enable_python_view && data.level >= 3));
+    setShowPython(Boolean(data.enable_python_view || data.level >= 3));
     setCapturedPhotos([]);
     setCodeConflictSeat(null);
     setCardStep('brief');
@@ -1854,1733 +1680,167 @@ export const StudentFlow: React.FC<{
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [screen, ctx?.task.meta.lesson, isPlaying, isPausedRun, showResultModal, showClearConfirm, showSubmitConfirm, showLessonDrawer]);
 
-  // ============================================================================
-  // 页面 1：W01 登录与开始（ST-01，大字号无键盘）
-  // ============================================================================
+
   if (screen === 'start') {
-    const activeSes = identify?.active_session;
-    const seatNumStr = identify?.seat_no ? String(identify.seat_no).padStart(2, '0') : '--';
     return (
-      <div className="flex h-screen flex-col yq-page-canvas">
-        <AppTopBar
-          roleLabel="学生端"
-          connected={wsConnected && !startError}
-          onGoHome={onGoHome}
-          rightSlot={
-            demoMode ? (
-              <label className="flex items-center gap-1.5 text-xs text-[#475569]">
-                <span>模拟机位:</span>
-                <Select
-                  value={simSeatMac}
-                  onValueChange={(next) => {
-                    setSimMacManual(true);
-                    setSimSeatMac(next);
-                  }}
-                >
-                  <SelectTrigger className="rounded-md border border-[#E2E8F0] bg-white px-2 py-1 text-xs text-[#0F172A]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="00:1A:2B:07:01:07">07 号座（张同学 李同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:01">01 号座（王同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:02">02 号座（赵同学 钱同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:05">05 号座（吴同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:13">19 号座（空座位）</SelectItem>
-                    <SelectItem value="FF:FF:FF:00:00:99">未登记电脑（需班级码/认座）</SelectItem>
-                  </SelectContent>
-                </Select>
-              </label>
-            ) : (
-              <AudioSettingsPopover />
-            )
-          }
-        />
-
-        <div className="relative flex flex-1 flex-col items-center justify-center p-6">
-          {/* 无学生或未开课时在右上角保留举手求助按钮 */}
-          {!(activeSes && activeSes.has_students) && (
-            <button
-              type="button"
-              onClick={() => void toggleHelp()}
-              className={`student-btn absolute top-6 right-6 inline-flex items-center gap-2 rounded-2xl border-2 px-6 font-bold shadow-2xs transition cursor-pointer ${
-                helpActive
-                  ? 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
-                  : 'border-[#1E293B] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
-              }`}
-            >
-              <Hand className="h-5 w-5" />
-              {helpActive ? '已举手' : '举手求助'}
-            </button>
-          )}
-
-          {activeSes && activeSes.has_students ? (
-            <div className="flex w-full max-w-[780px] flex-col items-center text-center">
-              <SeatSwipeCheckin
-                seatNo={seatNumStr}
-                planTitle={activeSes.plan_title}
-                unitTitle={activeSes.unit_title}
-                studentNames={activeSes.display_names}
-                onVerified={() => {
-                  if (identify?.seat_no) {
-                    void joinSeat({ seatNo: identify.seat_no });
-                  }
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => void toggleHelp()}
-                className={`mt-3 inline-flex items-center gap-1.5 rounded-full border px-4 py-1.5 text-[14px] font-semibold transition cursor-pointer ${
-                  helpActive
-                    ? 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
-                    : 'border-transparent bg-transparent text-[#64748B] hover:border-[#CBD5E1] hover:bg-white hover:text-[#0F172A]'
-                }`}
-              >
-                <Hand className="h-4 w-4 shrink-0" />
-                {helpActive ? '已举手 · 等老师过来' : '不是我？举手求助'}
-              </button>
-              {startError && (
-                <div className="mt-4 rounded-xl bg-[#FFF3EC] px-4 py-2.5 text-[16px] font-bold text-[#9A3412]">
-                  {startError}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="w-full max-w-[560px] rounded-[28px] border border-white bg-white px-10 py-14 text-center shadow-[0_26px_64px_-32px_rgba(15,23,42,0.26),0_2px_6px_-2px_rgba(15,23,42,0.05),0_0_0_1px_#E2E8F0]">
-              {activeSes ? (
-                <>
-                  <img
-                    src={ipWaitImg}
-                    alt=""
-                    className="mx-auto mb-2 h-40 w-40 object-contain select-none"
-                  />
-                  <div className="text-[20px] font-semibold text-[#475569]">
-                    {activeSes.plan_title} · {activeSes.unit_title}
-                  </div>
-                  <div className="mt-5 text-[58px] font-black leading-none tracking-tight text-[#0F172A]">
-                    {seatNumStr} 号座位
-                  </div>
-                  <div className="mt-8 rounded-2xl border-2 border-[#EA5B18]/50 bg-[#FFF3EC] p-5">
-                    <div className="text-[22px] font-bold text-[#9A3412]">
-                      {formatErrorMessage('E105', 'student')}
-                    </div>
-                    <div className="mt-1 text-base text-[#7C2D12]">本座位暂未安排学生，请举手告诉老师</div>
-                  </div>
-                </>
-              ) : identify && !identify.registered ? (
-                identify.lab_seat_claim_mode ? (
-                  <>
-                    <img
-                      src={ipGuideImg}
-                      alt=""
-                      className="mx-auto mb-2 h-24 w-24 object-contain select-none"
-                    />
-                    <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386]">
-                      机房认座模式
-                    </div>
-                    <div className="mt-3 text-[26px] font-extrabold text-[#0F172A]">请点一下你面前的座位号</div>
-                    <p className="mt-1.5 text-sm text-[#475569]">点选后本机浏览器会记住座位号，下次直接进入</p>
-                    <div className="mt-5 grid max-h-[260px] grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-9">
-                      {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          disabled={claimingSeat}
-                          onClick={() => void handleBrowserSeatClaim(s)}
-                          className="h-11 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] font-mono text-base font-extrabold text-[#0F172A] transition hover:border-[#EA5B18] hover:bg-[#FFF3EC] hover:text-[#EA5B18] disabled:opacity-45 cursor-pointer"
-                        >
-                          {String(s).padStart(2, '0')}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <img
-                      src={ipGuideImg}
-                      alt=""
-                      className="mx-auto mb-2 h-40 w-40 object-contain select-none"
-                    />
-                    <div className="text-[28px] font-extrabold text-[#0F172A]">这台电脑还没绑定座位</div>
-                    <p className="mt-3 text-[19px] text-[#475569]">请点下面按钮，用老师给的 4 位班级码选座进入</p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setClassCodeInput('');
-                        setCodeStep(1);
-                        setCodeError(null);
-                        setCodeConflictSeat(null);
-                        void refreshIdentify(simSeatMac, simMacManual);
-                        setScreen('code_entry');
-                      }}
-                      className="mt-8 inline-flex min-h-[60px] items-center justify-center rounded-2xl bg-[#EA5B18] px-10 text-[22px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
-                    >
-                      用班级码进入
-                    </button>
-                  </>
-                )
-              ) : (
-                <>
-                  <img
-                    src={ipWaitImg}
-                    alt=""
-                    className="mx-auto mb-2 h-40 w-40 object-contain select-none"
-                  />
-                  <div className="text-[44px] font-black text-[#0F172A]">{seatNumStr} 号座位</div>
-                  <p className="mt-4 text-[20px] font-semibold text-[#475569]">
-                    {startError || '等老师开课后，这里会自动出现开始按钮'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void refreshIdentify(simSeatMac, simMacManual)}
-                    className="student-btn mt-7 rounded-2xl border-2 border-[#E2E8F0] bg-[#F3F6FA] px-7 font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
-                  >
-                    再看一次
-                  </button>
-                </>
-              )}
-
-              {startError && activeSes && (
-                <div className="mt-5 rounded-xl bg-[#FFF3EC] px-4 py-3 text-[18px] font-bold text-[#9A3412]">
-                  {startError}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* 右下角用班级码进入（线框图 W01） */}
-          <button
-            type="button"
-            onClick={() => {
-              setClassCodeInput('');
-              setCodeStep(1);
-              setCodeError(null);
-              setCodeConflictSeat(null);
-              void refreshIdentify(simSeatMac, simMacManual);
-              setScreen('code_entry');
-            }}
-            className="student-btn absolute right-6 bottom-6 rounded-2xl border-2 border-[#E2E8F0] bg-white px-6 font-bold text-[#334155] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
-          >
-            用班级码进入
-          </button>
-        </div>
-      </div>
+      <StudentStartScreen
+        onGoHome={onGoHome}
+        wsConnected={wsConnected}
+        startError={startError}
+        demoMode={demoMode}
+        helpActive={helpActive}
+        toggleHelp={toggleHelp}
+        simSeatMac={simSeatMac}
+        setSimSeatMac={setSimSeatMac}
+        simMacManual={simMacManual}
+        setSimMacManual={setSimMacManual}
+        identify={identify}
+        seatCapacity={seatCapacity}
+        claimingSeat={claimingSeat}
+        refreshIdentify={refreshIdentify}
+        handleBrowserSeatClaim={handleBrowserSeatClaim}
+        joinSeat={joinSeat}
+        setClassCodeInput={setClassCodeInput}
+        setCodeError={setCodeError}
+        setCodeConflictSeat={setCodeConflictSeat}
+        setCodeStep={setCodeStep}
+        setScreen={setScreen}
+      />
     );
   }
 
-  // ============================================================================
-  // 页面 1B：班级码进入（三步滑块向导：输入班级码 -> 选择座位 -> 确认进入）
-  // ============================================================================
   if (screen === 'code_entry') {
-    const codeReady = classCodeInput.length === 4;
-    const seatLabel = String(pickedSeat).padStart(2, '0');
-    const canNextFrom1 = codeReady && lockCountdown === 0;
-    const canSubmit = codeReady && lockCountdown === 0;
-    const pressDigit = (d: string) => {
-      if (classCodeInput.length >= 4 || lockCountdown > 0) return;
-      playTapSound();
-      setCodeError(null);
-      setClassCodeInput((prev) => prev + d);
-    };
-    const isFinalStep = codeStep === 3;
-
     return (
-      <div className="flex h-screen flex-col yq-page-canvas">
-        <AppTopBar
-          roleLabel="学生端 · 班级码进入"
-          onGoHome={() => setScreen('start')}
-          rightSlot={<AudioSettingsPopover />}
-        />
-        <div className="mx-auto flex w-full max-w-[820px] flex-1 flex-col items-center justify-center p-4 sm:p-6">
-          <Stepper
-            step={codeStep}
-            onStepChange={(next) => {
-              setCodeError(null);
-              setCodeStep(next);
-            }}
-            indicator="numbers"
-            orientation="horizontal"
-            transition="slide"
-            width={740}
-            radius={26}
-            frame
-            linear
-            disableStepIndicators={false}
-            showFooter
-            theme="light"
-            accentColor={isFinalStep ? '#EA5B18' : '#0F172A'}
-            backButtonText="上一步"
-            nextButtonText={codeStep === 1 ? '下一步：选座位' : '下一步：确认'}
-            completeButtonText={`进入 ${seatLabel} 号座位`}
-            nextButtonProps={{
-              disabled: codeStep === 1 ? !canNextFrom1 : isFinalStep ? !canSubmit : false,
-              onClick: isFinalStep
-                ? (ev) => {
-                    ev.preventDefault();
-                    void joinSeat({
-                      seatNo: pickedSeat,
-                      classCode: classCodeInput,
-                      forceReclaim: false,
-                    });
-                  }
-                : undefined,
-            }}
-          >
-            <Step title="输入班级码">
-              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-[22px] font-black text-[#0F172A]">点老师给的 4 位数字</h2>
-                    <p className="mt-1 text-sm text-[#64748B]">填满 4 位后点右下角继续</p>
-                  </div>
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-bold tabular-nums ${
-                      codeReady ? 'bg-[#0F172A] text-white' : 'bg-[#F1F5F9] text-[#64748B]'
-                    }`}
-                  >
-                    {codeReady ? '已填好' : `${classCodeInput.length} / 4`}
-                  </span>
-                </div>
+      <StudentCodeEntryScreen
+        onGoHome={onGoHome}
+        wsConnected={wsConnected}
+        helpActive={helpActive}
+        toggleHelp={toggleHelp}
+        identify={identify}
+        ctx={ctx}
+        seatCapacity={seatCapacity}
+        occupiedSeats={occupiedSeats}
+        classCodeInput={classCodeInput}
+        setClassCodeInput={setClassCodeInput}
+        codeError={codeError}
+        setCodeError={setCodeError}
+        codeConflictSeat={codeConflictSeat}
+        setCodeConflictSeat={setCodeConflictSeat}
+        codeStep={codeStep}
+        setCodeStep={setCodeStep}
+        pickedSeat={pickedSeat}
+        setPickedSeat={setPickedSeat}
+        lockCountdown={lockCountdown}
+        joinSeat={joinSeat}
+        setScreen={setScreen}
+      />
+    );
+  }
 
-                <div className="mt-5 flex gap-3">
-                  {[0, 1, 2, 3].map((i) => {
-                    const ch = classCodeInput[i];
-                    const isCursor = !codeReady && i === classCodeInput.length;
-                    return (
-                      <div
-                        key={i}
-                        className={`flex h-16 flex-1 items-center justify-center rounded-2xl border-2 font-mono text-[32px] font-black tabular-nums transition-all ${
-                          ch
-                            ? 'border-[#0F172A] bg-[#F8FAFC] text-[#0F172A]'
-                            : isCursor
-                              ? 'border-[#0F172A] bg-white text-[#0F172A] shadow-[0_0_0_4px_rgba(15,23,42,0.08)]'
-                              : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#94A3B8]'
-                        }`}
-                      >
-                        {ch ?? (isCursor ? <span className="h-6 w-0.5 animate-pulse rounded-full bg-[#0F172A]" /> : '·')}
-                      </div>
-                    );
-                  })}
-                </div>
+  if (screen === 'task_card' && ctx) {
+    return (
+      <StudentTaskCardScreen
+        ctx={ctx}
+        isPreview={isPreview}
+        onGoHome={onGoHome}
+        wsConnected={wsConnected}
+        simOffline={simOffline}
+        workStatus={workStatus}
+        recentRuns={recentRuns}
+        cardStep={cardStep}
+        setCardStep={setCardStep}
+        selectedLoopNode={selectedLoopNode}
+        setSelectedLoopNode={setSelectedLoopNode}
+        selectedConceptIdx={selectedConceptIdx}
+        setSelectedConceptIdx={setSelectedConceptIdx}
+        predictChoice={predictChoice}
+        setPredictChoice={setPredictChoice}
+        readingKey={readingKey}
+        setReadingKey={setReadingKey}
+        readTokenRef={readTokenRef}
+        setScreen={setScreen}
+        setShowExitConfirm={setShowExitConfirm}
+        classPaused={classPaused}
+        seatLocked={seatLocked}
+        blackScreen={blackScreen}
+        blackScreenMsg={blackScreenMsg}
+        inputLocked={inputLocked}
+        powerNotice={powerNotice}
+        antiEscapeActive={antiEscapeActive}
+        showExitConfirm={showExitConfirm}
+        returnToStart={returnToStart}
+      />
+    );
+  }
 
-                <div className="mt-5 grid grid-cols-3 gap-2.5">
-                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => pressDigit(d)}
-                      disabled={lockCountdown > 0}
-                      className="h-14 rounded-2xl border border-[#CBD5E1] bg-white text-[24px] font-extrabold text-[#0F172A] shadow-[0_2px_0_#E2E8F0] transition hover:border-[#0F172A] hover:bg-[#F8FAFC] active:translate-y-[2px] active:shadow-none disabled:opacity-40 cursor-pointer"
-                    >
-                      {d}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClassCodeInput('');
-                      setCodeError(null);
-                    }}
-                    className="h-14 rounded-2xl border border-[#E2E8F0] bg-[#F1F5F9] text-[17px] font-bold text-[#475569] transition hover:bg-[#E2E8F0] active:translate-y-[1px] cursor-pointer"
-                  >
-                    重输
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => pressDigit('0')}
-                    disabled={lockCountdown > 0}
-                    className="h-14 rounded-2xl border border-[#CBD5E1] bg-white text-[24px] font-extrabold text-[#0F172A] shadow-[0_2px_0_#E2E8F0] transition hover:border-[#0F172A] hover:bg-[#F8FAFC] active:translate-y-[2px] active:shadow-none disabled:opacity-40 cursor-pointer"
-                  >
-                    0
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClassCodeInput((s) => s.slice(0, -1));
-                      setCodeError(null);
-                    }}
-                    className="flex h-14 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F1F5F9] text-[#475569] transition hover:bg-[#E2E8F0] active:translate-y-[1px] cursor-pointer"
-                    aria-label="退格"
-                  >
-                    <Delete className="h-6 w-6" />
-                  </button>
-                </div>
-              </div>
-            </Step>
+  if (screen === 'submitted' && ctx) {
+    return (
+      <StudentSubmittedScreen
+        ctx={ctx}
+        isPreview={isPreview}
+        wsConnected={wsConnected}
+        simOffline={simOffline}
+        sessionEnded={sessionEnded}
+        helpActive={helpActive}
+        toggleHelp={toggleHelp}
+        workStatus={workStatus}
+        recentRuns={recentRuns}
+        bestRun={bestRun}
+        activeQuizIdx={activeQuizIdx}
+        setActiveQuizIdx={setActiveQuizIdx}
+        quizAnswers={quizAnswers}
+        setQuizAnswers={setQuizAnswers}
+        setReplayRunId={setReplayRunId}
+        setReplayTime={setReplayTime}
+        setReplayPlaying={setReplayPlaying}
+        setScreen={setScreen}
+        showExitConfirm={showExitConfirm}
+        setShowExitConfirm={setShowExitConfirm}
+        returnToStart={returnToStart}
+        toast={toast}
+        setToast={setToast}
+        showToast={showToast}
+        classPaused={classPaused}
+        seatLocked={seatLocked}
+        blackScreen={blackScreen}
+        blackScreenMsg={blackScreenMsg}
+        inputLocked={inputLocked}
+        powerNotice={powerNotice}
+        antiEscapeActive={antiEscapeActive}
+      />
+    );
+  }
 
-            <Step title="选择座位">
-              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-[20px] font-black text-[#0F172A]">
-                      选你的座位号（共 {seatCapacity} 座）
-                    </h2>
-                    <p className="mt-0.5 text-xs text-[#64748B]">看一眼桌面编号再点选 · 标有「已占」的座位如系本人换机，可继续点选并在下一步接管</p>
-                  </div>
-                  <span className="rounded-full bg-[#F1F5F9] px-3 py-1 font-mono text-xs font-bold text-[#475569] tabular-nums">
-                    班级码 {classCodeInput || '----'}
-                  </span>
-                </div>
-
-                <div
-                  className={`mt-4 grid gap-2 ${
-                    seatCapacity > 45
-                      ? 'max-h-[320px] grid-cols-5 overflow-y-auto pr-1 sm:grid-cols-9'
-                      : 'grid-cols-5 sm:grid-cols-9'
-                  }`}
-                >
-                  {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => {
-                    const active = pickedSeat === s;
-                    const occupied = occupiedSeats.includes(s) && s !== identify?.seat_no;
-                    return (
-                      <button
-                        key={s}
-                        type="button"
-                        title={
-                          occupied
-                            ? `${String(s).padStart(2, '0')} 号座已有同学入座（换机可点选并在下一步确认接管）`
-                            : `选择 ${String(s).padStart(2, '0')} 号座`
-                        }
-                        onClick={() => {
-                          playTapSound();
-                          setPickedSeat(s);
-                          setCodeError(null);
-                          setCodeConflictSeat(null);
-                        }}
-                        className={`relative flex h-12 flex-col items-center justify-center rounded-xl border font-mono text-[17px] font-extrabold tabular-nums transition active:translate-y-[1px] cursor-pointer ${
-                          active
-                            ? 'border-[#0F172A] bg-[#0F172A] text-white shadow-sm'
-                            : occupied
-                              ? 'border-[#F4C4AC] bg-[#FFF7F2] text-[#9A3412] hover:border-[#EA5B18]'
-                              : 'border-[#CBD5E1] bg-white text-[#0F172A] shadow-[0_2px_0_#E2E8F0] hover:border-[#0F172A] hover:bg-[#F8FAFC]'
-                        }`}
-                      >
-                        <span className="leading-none">{String(s).padStart(2, '0')}</span>
-                        {occupied && (
-                          <span
-                            className={`mt-0.5 text-[9px] font-sans font-bold leading-none ${
-                              active ? 'text-[#FDBA74]' : 'text-[#EA5B18]'
-                            }`}
-                          >
-                            已占
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </Step>
-
-            <Step title="确认进入">
-              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
-                <h2 className="text-[22px] font-black text-[#0F172A]">确认你的入座信息</h2>
-                <p className="mt-1 text-sm text-[#64748B]">核对无误后点击下方按钮进入课堂</p>
-
-                <div className="mt-5 grid grid-cols-2 gap-3">
-                  <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center">
-                    <div className="text-xs font-bold tracking-wider text-[#64748B]">班级码</div>
-                    <div className="mt-2 font-mono text-[32px] font-black tracking-[0.14em] text-[#0F172A] tabular-nums">
-                      {classCodeInput || '----'}
-                    </div>
-                  </div>
-                  <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center">
-                    <div className="text-xs font-bold tracking-wider text-[#64748B]">座位号</div>
-                    <div className="mt-2 font-mono text-[32px] font-black text-[#0F172A] tabular-nums">
-                      {seatLabel}
-                    </div>
-                  </div>
-                </div>
-
-                {codeError && (
-                  <div className="mt-4 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-3 text-[15px] font-bold text-[#9A3412]">
-                    <div>
-                      {codeError}
-                      {lockCountdown > 0 && `（${lockCountdown} 秒）`}
-                    </div>
-                    {codeConflictSeat === pickedSeat && (
-                      <div className="yq-btn-group mt-2.5 flex flex-wrap gap-2 text-sm">
-                        <button
-                          type="button"
-                          onClick={() => void toggleHelp()}
-                          className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-[#EA5B18] bg-white px-3 py-1.5 font-bold text-[#9A3412] hover:bg-[#FFF3EC] cursor-pointer"
-                        >
-                          <Hand className="h-4 w-4" />
-                          {helpActive ? '已举手' : '举手求助'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void joinSeat({
-                              seatNo: pickedSeat,
-                              classCode: classCodeInput,
-                              forceReclaim: true,
-                            })
-                          }
-                          className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl bg-[#EA5B18] px-3.5 py-1.5 font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
-                        >
-                          是我换了电脑，接管 {seatLabel} 号座
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </Step>
-          </Stepper>
-
-          <button
-            type="button"
-            onClick={() => setScreen('start')}
-            className="mt-5 rounded-full px-4 py-1.5 text-sm font-semibold text-[#64748B] transition hover:bg-white hover:text-[#0F172A] cursor-pointer"
-          >
-            ← 返回刷卡页
-          </button>
-        </div>
-      </div>
+  if (screen === 'replay' && ctx) {
+    return (
+      <StudentReplayScreen
+        ctx={ctx}
+        isPreview={isPreview}
+        workStatus={workStatus}
+        wsConnected={wsConnected}
+        recentRuns={recentRuns}
+        bestRun={bestRun}
+        selectedReplayRun={selectedReplayRun}
+        studentReplaySim={studentReplaySim}
+        maxReplayDuration={maxReplayDuration}
+        replayTime={replayTime}
+        replayTimeRef={replayTimeRef}
+        replayPlaying={replayPlaying}
+        setReplayRunId={setReplayRunId}
+        setReplayTime={setReplayTime}
+        setReplayPlaying={setReplayPlaying}
+        setScreen={setScreen}
+        classPaused={classPaused}
+        seatLocked={seatLocked}
+        blackScreen={blackScreen}
+        blackScreenMsg={blackScreenMsg}
+        inputLocked={inputLocked}
+        powerNotice={powerNotice}
+      />
     );
   }
 
   if (!ctx) return null;
-
-  // ============================================================================
-  // 页面 2：W02 课前引导卡（2 步聚焦流：① 情境与目标 → ② 看·想·动原理与先预测）
-  // ============================================================================
-  if (screen === 'task_card') {
-    const lesson = ctx.task.meta.lesson;
-    const activeCardStep: 'brief' | 'principles' = lesson ? cardStep : 'brief';
-    const steps = ctx.task.meta.steps ?? ['拼积木', '点运行', '看结果，再改一改'];
-    const goalText = ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，');
-    const stepIcons = [Code2, Play, Trophy];
-
-    const loopNodes = lesson
-      ? ([
-          {
-            id: 'see' as const,
-            short: '看',
-            badge: '看 · 感知',
-            text: lesson.loop_breakdown.see,
-            icon: Eye,
-            pillActive: 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] shadow-xs',
-            panelCls: 'border-[#BFDBFE] bg-[#F5F9FF]',
-            accent: 'text-[#1D4ED8]',
-          },
-          {
-            id: 'think' as const,
-            short: '想',
-            badge: '想 · 决策',
-            text: lesson.loop_breakdown.think,
-            icon: Cpu,
-            pillActive: 'border-[#7C3AED] bg-[#F5F3FF] text-[#6D28D9] shadow-xs',
-            panelCls: 'border-[#DDD6FE] bg-[#FAF8FF]',
-            accent: 'text-[#6D28D9]',
-          },
-          {
-            id: 'act' as const,
-            short: '动',
-            badge: '动 · 执行',
-            text: lesson.loop_breakdown.act,
-            icon: Zap,
-            pillActive: 'border-[#EA5B18] bg-[#FFF7ED] text-[#C2410C] shadow-xs',
-            panelCls: 'border-[#FED7AA] bg-[#FFFBF5]',
-            accent: 'text-[#C2410C]',
-          },
-          {
-            id: 'feedback' as const,
-            short: '改',
-            badge: '再看 · 反馈',
-            text: lesson.loop_breakdown.feedback,
-            icon: RotateCcw,
-            pillActive: 'border-[#16A34A] bg-[#F0FDF4] text-[#15803D] shadow-xs',
-            panelCls: 'border-[#BBF7D0] bg-[#F4FBF6]',
-            accent: 'text-[#15803D]',
-          },
-        ] as const)
-      : [];
-
-    const activeLoop = loopNodes.find((n) => n.id === selectedLoopNode) ?? loopNodes[0];
-    const safeConceptIdx = lesson ? Math.min(selectedConceptIdx, Math.max(0, lesson.concepts.length - 1)) : 0;
-    const activeConcept = lesson?.concepts[safeConceptIdx];
-
-    const readQueue: Array<{ key: string; text: string }> =
-      activeCardStep === 'brief'
-        ? [
-            ...(lesson ? [{ key: 'story-hook', text: `${lesson.story.title}。${lesson.story.scene_hook}` }] : []),
-            { key: 'goal', text: `今日目标：${goalText}` },
-            { key: 'safety', text: `安全规则：${ctx.task.meta.safety}` },
-          ]
-        : lesson
-          ? [
-              {
-                key: 'loop',
-                text: `第一步看，${lesson.loop_breakdown.see}；第二步想，${lesson.loop_breakdown.think}；第三步动，${lesson.loop_breakdown.act}；第四步反馈，${lesson.loop_breakdown.feedback}`,
-              },
-              ...(activeConcept ? [{ key: 'concept', text: `${activeConcept.title}。${activeConcept.explain}` }] : []),
-              { key: 'predict', text: `实验前预测：${lesson.predict_prompt.question}` },
-            ]
-          : [];
-
-    const cancelRead = () => {
-      readTokenRef.current += 1;
-      stopSpeaking();
-      setReadingKey(null);
-    };
-
-    const readOne = (key: string, text: string) => {
-      if (readingKey === key) {
-        cancelRead();
-        return;
-      }
-      const token = ++readTokenRef.current;
-      stopSpeaking();
-      setReadingKey(key);
-      speakOffline(text, {
-        onEnd: () => {
-          if (readTokenRef.current === token) setReadingKey(null);
-        },
-      });
-    };
-
-    const toggleFullRead = () => {
-      if (readingKey) {
-        cancelRead();
-        return;
-      }
-      const token = ++readTokenRef.current;
-      stopSpeaking();
-      const playAt = (idx: number) => {
-        if (readTokenRef.current !== token) return;
-        if (idx >= readQueue.length) {
-          setReadingKey(null);
-          return;
-        }
-        const item = readQueue[idx];
-        setReadingKey(item.key);
-        speakOffline(item.text, {
-          onEnd: () => {
-            if (readTokenRef.current === token) playAt(idx + 1);
-          },
-        });
-      };
-      playAt(0);
-    };
-
-    const switchCardStep = (next: 'brief' | 'principles') => {
-      cancelRead();
-      setCardStep(next);
-    };
-
-    return (
-      <div className="flex min-h-screen flex-col yq-page-canvas">
-        <AppTopBar
-          roleLabel={isPreview ? '教师预览 · 课前导学' : `学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座`}
-          subtitle={isPreview ? ctx.task.title : ctx.display_names.join(' ')}
-          connected={wsConnected && !simOffline}
-          onGoHome={
-            isPreview
-              ? onGoHome
-              : workStatus === 'submitted'
-                ? () => {
-                    cancelRead();
-                    setScreen('submitted');
-                  }
-                : antiEscapeActive
-                  ? undefined
-                  : () => {
-                      cancelRead();
-                      if (recentRuns.length > 0) setScreen('workspace');
-                      else setShowExitConfirm(true);
-                    }
-          }
-          rightSlot={
-            <div className="flex items-center gap-2">
-              {antiEscapeActive && (
-                <StatusPill tone="blue">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  专注课堂中
-                </StatusPill>
-              )}
-              <AudioSettingsPopover />
-            </div>
-          }
-        />
-
-        <div className="mx-auto flex w-full max-w-[1020px] flex-1 items-center justify-center p-4 sm:p-6">
-          <div className="w-full overflow-hidden rounded-[28px] border border-white bg-white shadow-[0_26px_64px_-32px_rgba(15,23,42,0.22),0_2px_6px_-2px_rgba(15,23,42,0.05),0_0_0_1px_#E2E8F0]">
-            {/* 头部：课程标题 + 2 步切换 + 朗读/打印 */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2F6] px-6 py-4 sm:px-8">
-              <div className="flex min-w-0 items-center gap-3.5">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#0E3386] text-white shadow-[0_8px_18px_-8px_rgba(14,51,134,0.58)]">
-                  <Bot className="h-6 w-6" strokeWidth={2.2} />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="shrink-0 rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold text-[#0E3386]">
-                      {lesson ? lesson.module_name : '今日任务'}
-                    </span>
-                    {lesson && (
-                      <span className="shrink-0 rounded-md bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
-                        {lesson.tier_label}
-                      </span>
-                    )}
-                    <h1 className="truncate text-[21px] font-black leading-tight tracking-tight text-[#0F172A] sm:text-[23px]">
-                      {ctx.task.title}
-                    </h1>
-                  </div>
-                  <p className="mt-0.5 truncate text-[12.5px] font-medium text-[#64748B]">
-                    {ctx.scene.name} · 第 {ctx.level} 档 · 点击文字可朗读
-                  </p>
-                </div>
-              </div>
-
-              <div className="no-print flex shrink-0 items-center gap-2">
-                {lesson && (
-                  <div className="hidden sm:inline-flex">
-                    <RubberSegment
-                      aria-label="导学步骤切换"
-                      value={activeCardStep}
-                      onChange={(v) => switchCardStep(v as 'brief' | 'principles')}
-                      items={[
-                        { value: 'brief', label: '1 情境与目标' },
-                        { value: 'principles', label: '2 原理与预测' },
-                      ]}
-                      size="sm"
-                      radius={999}
-                      inset={3}
-                      equalSlots
-                      trackColor="#F1F5F9"
-                      thumbColor="#0E3386"
-                      textColor="#475569"
-                      activeTextColor="#FFFFFF"
-                    />
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  title="打印学习卡"
-                  aria-label="打印学习卡"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#64748B] transition hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
-                >
-                  <Printer className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleFullRead}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold transition cursor-pointer ${
-                    readingKey
-                      ? 'border-[#0E3386] bg-[#0E3386] text-white'
-                      : 'border-[#CBD5E1] bg-white text-[#0F172A] hover:border-[#0E3386] hover:text-[#0E3386]'
-                  }`}
-                >
-                  <Volume2 className={`h-3.5 w-3.5 ${readingKey ? 'animate-pulse' : ''}`} />
-                  {readingKey ? '停止' : '朗读'}
-                </button>
-              </div>
-            </div>
-
-            {/* 窄屏步骤条 */}
-            {lesson && (
-              <div className="no-print flex items-center justify-between gap-2 border-b border-[#EEF2F6] bg-[#F8FAFC] px-6 py-2 sm:hidden">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => switchCardStep('brief')}
-                    className={`rounded-full px-3 py-1 text-xs font-extrabold ${
-                      activeCardStep === 'brief' ? 'bg-[#0E3386] text-white' : 'bg-white text-[#475569] ring-1 ring-[#E2E8F0]'
-                    }`}
-                  >
-                    1 情境与目标
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => switchCardStep('principles')}
-                    className={`rounded-full px-3 py-1 text-xs font-extrabold ${
-                      activeCardStep === 'principles' ? 'bg-[#0E3386] text-white' : 'bg-white text-[#475569] ring-1 ring-[#E2E8F0]'
-                    }`}
-                  >
-                    2 原理与预测
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    cancelRead();
-                    setScreen('workspace');
-                  }}
-                  className="text-xs font-bold text-[#64748B]"
-                >
-                  直接实训 →
-                </button>
-              </div>
-            )}
-
-            {/* 步骤 1：情境导入 + 今日目标 + 安全红线（一屏看全，零冗余重复） */}
-            {activeCardStep === 'brief' && (
-              <>
-                <div className="grid items-stretch gap-5 px-6 py-5 sm:px-8 md:grid-cols-12">
-                  {/* 左 5 列：实景图 + 现实同款 */}
-                  <div className="flex flex-col gap-3 md:col-span-5">
-                    <div className="relative flex flex-1 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F1F5FA]">
-                      <div className="aspect-[340/216] h-full w-full">
-                        <SceneIllustration
-                          sceneId={ctx.task.scene.scene_id}
-                          modelId={ctx.task.robot.model_id}
-                          anchors={ctx.task.scene.anchors}
-                          goalAnchors={ctx.task.goal.anchors}
-                        />
-                      </div>
-                      <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[10.5px] font-semibold text-[#475569] shadow-2xs ring-1 ring-[#E2E8F0]">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
-                        推荐路径示意
-                      </span>
-                    </div>
-                    {lesson && (
-                      <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
-                        <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#64748B]">
-                          <Compass className="h-3.5 w-3.5 text-[#0E3386]" />
-                          现实生活中的同款应用
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {lesson.real_world.cases.map((c, i) => (
-                            <span
-                              key={i}
-                              className="rounded-lg bg-white px-2 py-0.5 text-[11.5px] font-bold text-[#334155] ring-1 ring-[#E2E8F0]"
-                            >
-                              {c}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 右 7 列：情境故事 + 任务目标 + 安全规则 */}
-                  <div className="flex flex-col justify-between gap-3 md:col-span-7">
-                    {lesson && (
-                      <button
-                        type="button"
-                        onClick={() => readOne('story-hook', `${lesson.story.title}。${lesson.story.scene_hook}`)}
-                        className={`group rounded-2xl border p-4 text-left transition duration-150 cursor-pointer ${
-                          readingKey === 'story-hook'
-                            ? 'border-[#0E3386]/50 bg-[#EEF3FD] shadow-xs ring-2 ring-[#0E3386]/20'
-                            : 'border-[#E2E8F0] bg-[#F8FAFC] hover:-translate-y-0.5 hover:border-[#C5D6F5] hover:bg-[#F2F6FC] hover:shadow-xs'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-extrabold text-[#0E3386]">
-                            <BookOpen className="h-3.5 w-3.5" />
-                            情境故事
-                          </span>
-                          <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'story-hook' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1] group-hover:text-[#0E3386]'}`} />
-                        </div>
-                        <h2 className="mt-1 text-[18px] font-black leading-snug text-[#0F172A]">
-                          {lesson.story.title}
-                        </h2>
-                        <p className="mt-1.5 text-[14px] leading-relaxed font-medium text-[#334155]">
-                          {lesson.story.scene_hook}
-                        </p>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => readOne('goal', `今日目标：${goalText}`)}
-                      className={`group rounded-2xl border p-4 text-left transition duration-150 cursor-pointer ${
-                        readingKey === 'goal'
-                          ? 'border-[#0E3386] bg-[#EEF3FD] shadow-xs ring-2 ring-[#0E3386]/20'
-                          : 'border-[#DCE6F7] bg-[#F5F8FF] hover:-translate-y-0.5 hover:border-[#0E3386]/55 hover:shadow-xs'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-extrabold text-[#0E3386]">
-                          <Target className="h-3.5 w-3.5" />
-                          今日实训目标
-                        </span>
-                        <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'goal' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1] group-hover:text-[#0E3386]'}`} />
-                      </div>
-                      <p className="mt-1 text-[18px] font-black leading-snug text-[#0F172A]">{goalText}</p>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                        {steps.map((st, idx) => {
-                          const StepIcon = stepIcons[idx % stepIcons.length];
-                          return (
-                            <span
-                              key={idx}
-                              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11.5px] font-bold text-[#334155] ring-1 ring-[#DCE6F7]"
-                            >
-                              <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[#0E3386] text-[10px] font-black text-white">
-                                {idx + 1}
-                              </span>
-                              <StepIcon className="h-3 w-3 text-[#64748B]" />
-                              {st}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    </button>
-
-                    <SafetyMascotBanner
-                      safetyText={ctx.task.meta.safety}
-                      isReading={readingKey === 'safety'}
-                      onSpeak={() => readOne('safety', `安全规则：${ctx.task.meta.safety}`)}
-                      className="mt-5"
-                    />
-                  </div>
-                </div>
-
-                {/* 页脚 */}
-                <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-6 py-3.5 sm:px-8">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cancelRead();
-                      setScreen('workspace');
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-extrabold text-[#334155] transition hover:border-[#0E3386] hover:bg-[#F5F8FF] hover:text-[#0E3386] cursor-pointer"
-                  >
-                    直接进入实训
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                  {lesson ? (
-                    <button
-                      type="button"
-                      onClick={() => switchCardStep('principles')}
-                      className="inline-flex items-center gap-2 rounded-2xl bg-[#0E3386] px-6 py-2.5 text-[15px] font-extrabold text-white shadow-sm transition hover:bg-[#0B286B] active:scale-[0.98] cursor-pointer"
-                    >
-                      下一步：探索「看·想·动」原理
-                      <ChevronRight className="h-4 w-4" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        cancelRead();
-                        setScreen('workspace');
-                      }}
-                      className="yq-start-btn"
-                    >
-                      <span className="yq-start-btn__text">开始实训</span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-
-            {/* 步骤 2：交互式「看·想·动」原理探索 + 聚焦知识卡 + 动手前先猜一猜 */}
-            {activeCardStep === 'principles' && lesson && activeLoop && (
-              <>
-                <div className="space-y-4 px-6 py-5 sm:px-8">
-                  {/* 上半区：左交互式 4 节点闭环 + 右聚焦原理知识卡（每次聚焦 1 张，不堆文字墙） */}
-                  <div className="grid gap-4 lg:grid-cols-12">
-                    {/* 交互式闭环探索器 */}
-                    <div className="flex flex-col justify-between rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 lg:col-span-6">
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-extrabold text-[#0E3386]">
-                            机器人工作闭环：看 → 想 → 动 → 反馈
-                          </span>
-                          <span className="text-[11px] font-semibold text-[#64748B]">点击节点切换</span>
-                        </div>
-                        <div className="mt-3 flex items-center justify-between gap-1">
-                          {loopNodes.map((node, idx) => {
-                            const NIcon = node.icon;
-                            const isSel = selectedLoopNode === node.id;
-                            return (
-                              <React.Fragment key={node.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    playTapSound();
-                                    setSelectedLoopNode(node.id);
-                                  }}
-                                  className={`flex flex-1 flex-col items-center gap-1 rounded-xl border-2 px-2 py-2.5 text-center transition cursor-pointer ${
-                                    isSel
-                                      ? node.pillActive
-                                      : 'border-[#E2E8F0] bg-white text-[#64748B] hover:border-[#CBD5E1] hover:text-[#0F172A]'
-                                  }`}
-                                >
-                                  <NIcon className="h-4 w-4" />
-                                  <span className="text-xs font-black">{node.badge.split(' · ')[0]}</span>
-                                  <span className="text-[10.5px] font-semibold opacity-80">{node.badge.split(' · ')[1]}</span>
-                                </button>
-                                {idx < loopNodes.length - 1 && (
-                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#CBD5E1]" />
-                                )}
-                              </React.Fragment>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => readOne(`loop-${activeLoop.id}`, `${activeLoop.badge}：${activeLoop.text}`)}
-                        className={`mt-3 flex items-start justify-between gap-2 rounded-xl border p-3.5 text-left transition cursor-pointer ${activeLoop.panelCls}`}
-                      >
-                        <div>
-                          <div className={`text-xs font-black ${activeLoop.accent}`}>{activeLoop.badge}</div>
-                          <p className="mt-1 text-[14px] leading-relaxed font-bold text-[#0F172A]">
-                            {activeLoop.text}
-                          </p>
-                        </div>
-                        <Volume2 className={`mt-0.5 h-4 w-4 shrink-0 ${readingKey === `loop-${activeLoop.id}` ? 'animate-pulse text-[#0E3386]' : 'text-[#94A3B8]'}`} />
-                      </button>
-                    </div>
-
-                    {/* 聚焦原理知识卡（胶囊切换，一次读懂 1 个概念） */}
-                    {activeConcept && (
-                      <div className="flex flex-col justify-between rounded-2xl border border-[#E2E8F0] bg-white p-4 lg:col-span-6">
-                        <div>
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#9A3412]">
-                              <Lightbulb className="h-3.5 w-3.5 text-[#EA5B18]" />
-                              本课核心原理（{safeConceptIdx + 1}/{lesson.concepts.length}）
-                            </span>
-                            <div className="flex flex-wrap gap-1">
-                              {lesson.concepts.map((c, idx) => (
-                                <button
-                                  key={idx}
-                                  type="button"
-                                  onClick={() => {
-                                    playTapSound();
-                                    setSelectedConceptIdx(idx);
-                                  }}
-                                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition cursor-pointer ${
-                                    safeConceptIdx === idx
-                                      ? 'bg-[#0E3386] text-white'
-                                      : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
-                                  }`}
-                                >
-                                  要点 {idx + 1}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => readOne('concept', `${activeConcept.title}。${activeConcept.explain}`)}
-                            className="mt-3 w-full text-left cursor-pointer"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <h3 className="text-[17px] font-black text-[#0F172A]">{activeConcept.title}</h3>
-                              <Volume2 className={`h-4 w-4 shrink-0 ${readingKey === 'concept' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1]'}`} />
-                            </div>
-                            <p className="mt-1.5 text-[13.5px] leading-relaxed font-medium text-[#334155]">
-                              {activeConcept.explain}
-                            </p>
-                          </button>
-                        </div>
-
-                        <div className="mt-3 space-y-1.5 border-t border-[#EEF2F6] pt-2.5">
-                          {activeConcept.analogy && (
-                            <div className="rounded-lg bg-[#FFF9F5] px-3 py-1.5 text-xs font-semibold text-[#9A3412]">
-                              生活类比：{activeConcept.analogy}
-                            </div>
-                          )}
-                          {activeConcept.subject_link && (
-                            <div className="text-[11px] font-bold text-[#0E3386]">
-                              课标衔接：{activeConcept.subject_link}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 下半区：动手前先猜一猜（先预测、再动手、再验证） */}
-                  <div className="rounded-2xl border border-[#DCE6F7] bg-[#F7FAFF] px-5 py-3.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="inline-flex items-center gap-1 rounded-md bg-[#0E3386] px-2 py-0.5 text-[11px] font-extrabold text-white">
-                          实验前预测
-                        </span>
-                        <p className="mt-1.5 text-[15px] font-black text-[#0F172A]">
-                          {lesson.predict_prompt.question}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => readOne('predict', lesson.predict_prompt.question)}
-                        className="shrink-0 rounded-full p-1.5 text-[#64748B] hover:bg-white hover:text-[#0E3386] cursor-pointer"
-                        aria-label="朗读预测题"
-                      >
-                        <Volume2 className={`h-4 w-4 ${readingKey === 'predict' ? 'animate-pulse text-[#0E3386]' : ''}`} />
-                      </button>
-                    </div>
-                    <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
-                      {lesson.predict_prompt.options.map((opt, idx) => {
-                        const chosen = predictChoice === idx;
-                        const isCorrect = idx === lesson.predict_prompt.answer_index;
-                        let style = 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#0E3386]/60';
-                        if (predictChoice !== null) {
-                          if (chosen && isCorrect) style = 'border-[#236B46] bg-[#E9F5EE] text-[#1D5C3B]';
-                          else if (chosen && !isCorrect) style = 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412]';
-                          else if (isCorrect) style = 'border-[#236B46]/50 bg-[#F0FDF4] text-[#1D5C3B]';
-                        }
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => {
-                              playTapSound();
-                              setPredictChoice(idx);
-                            }}
-                            className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-left text-[13px] font-bold transition duration-150 cursor-pointer ${style}`}
-                          >
-                            <span
-                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-black ${
-                                predictChoice !== null && chosen && isCorrect
-                                  ? 'bg-[#236B46] text-white'
-                                  : predictChoice !== null && chosen && !isCorrect
-                                    ? 'bg-[#EA5B18] text-white'
-                                    : 'bg-[#F1F5F9] text-[#475569]'
-                              }`}
-                            >
-                              {String.fromCharCode(65 + idx)}
-                            </span>
-                            <span className="min-w-0 leading-snug">{opt}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {predictChoice !== null && (
-                      <div
-                        className={`mt-2.5 rounded-xl px-3.5 py-2 text-xs font-semibold leading-relaxed ${
-                          predictChoice === lesson.predict_prompt.answer_index
-                            ? 'bg-[#E9F5EE] text-[#1D5C3B]'
-                            : 'bg-[#FFF3EC] text-[#9A3412]'
-                        }`}
-                      >
-                        {predictChoice === lesson.predict_prompt.answer_index ? '预测正确：' : '参考解析：'}
-                        {lesson.predict_prompt.hint}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* 页脚：返回情境 + 进入 3D 实训 */}
-                <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-6 py-3.5 sm:px-8">
-                  <button
-                    type="button"
-                    onClick={() => switchCardStep('brief')}
-                    className="inline-flex items-center gap-1.5 rounded-2xl border border-[#CBD5E1] bg-white px-4 py-2 text-sm font-bold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                    返回情境与目标
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cancelRead();
-                      setScreen(workStatus === 'submitted' ? 'submitted' : 'workspace');
-                    }}
-                    className="yq-start-btn"
-                  >
-                    <span className="yq-start-btn__text">{workStatus === 'submitted' ? '返回复盘页' : '进入实训'}</span>
-                    <span className="yq-start-btn__svg" aria-hidden="true">
-                      <svg xmlns="http://www.w3.org/2000/svg" width="50" height="20" viewBox="0 0 38 15" fill="none">
-                        <path
-                          fill="white"
-                          d="M10 7.519l-.939-.344h0l.939.344zm14.386-1.205l-.981-.192.981.192zm1.276 5.509l.537.843.148-.094.107-.139-.792-.611zm4.819-4.304l-.385-.923h0l.385.923zm7.227.707a1 1 0 0 0 0-1.414L31.343.448a1 1 0 0 0-1.414 0 1 1 0 0 0 0 1.414l5.657 5.657-5.657 5.657a1 1 0 0 0 1.414 1.414l6.364-6.364zM1 7.519l.554.833.029-.019.094-.061.361-.23 1.277-.77c1.054-.609 2.397-1.32 3.629-1.787.617-.234 1.17-.392 1.623-.455.477-.066.707-.008.788.034.025.013.031.021.039.034a.56.56 0 0 1 .058.235c.029.327-.047.906-.39 1.842l1.878.689c.383-1.044.571-1.949.505-2.705-.072-.815-.45-1.493-1.16-1.865-.627-.329-1.358-.332-1.993-.244-.659.092-1.367.305-2.056.566-1.381.523-2.833 1.297-3.921 1.925l-1.341.808-.385.245-.104.068-.028.018c-.011.007-.011.007.543.84zm8.061-.344c-.198.54-.328 1.038-.36 1.484-.032.441.024.94.325 1.364.319.45.786.64 1.21.697.403.054.824-.001 1.21-.09.775-.179 1.694-.566 2.633-1.014l3.023-1.554c2.115-1.122 4.107-2.168 5.476-2.524.329-.086.573-.117.742-.115s.195.038.161.014c-.15-.105.085-.139-.076.685l1.963.384c.192-.98.152-2.083-.74-2.707-.405-.283-.868-.37-1.28-.376s-.849.069-1.274.179c-1.65.43-3.888 1.621-5.909 2.693l-2.948 1.517c-.92.439-1.673.743-2.221.87-.276.064-.429.065-.492.057-.043-.006.066.003.155.127.07.099.024.131.038-.063.014-.187.078-.49.243-.94l-1.878-.689zm14.343-1.053c-.361 1.844-.474 3.185-.413 4.161.059.95.294 1.72.811 2.215.567.544 1.242.546 1.664.459a2.34 2.34 0 0 0 .502-.167l.15-.076.049-.028.018-.011c.013-.008.013-.008-.524-.852l-.536-.844.019-.012c-.038.018-.064.027-.084.032-.037.008.053-.013.125.056.021.02-.151-.135-.198-.895-.046-.734.034-1.887.38-3.652l-1.963-.384zm2.257 5.701l.791.611.024-.031.08-.101.311-.377 1.093-1.213c.922-.954 2.005-1.894 2.904-2.27l-.771-1.846c-1.31.547-2.637 1.758-3.572 2.725l-1.184 1.314-.341.414-.093.117-.025.032c-.01.013-.01.013.781.624zm5.204-3.381c.989-.413 1.791-.42 2.697-.307.871.108 2.083.385 3.437.385v-2c-1.197 0-2.041-.226-3.19-.369-1.114-.139-2.297-.146-3.715.447l.771 1.846z"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-
-        {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
-          <PauseOverlay
-            seatLocked={seatLocked && !classPaused}
-            blackScreen={blackScreen}
-            blackScreenMessage={blackScreenMsg}
-            inputLocked={inputLocked}
-            powerNotice={powerNotice}
-          />
-        )}
-      </div>
-    );
-  }
-
-  // ============================================================================
-  // 页面 5：作品已提交 · 一屏双栏复盘与徽章看板（左：成果+徽章+操作 | 右：快问快答+伦理思考）
-  // ============================================================================
-  if (screen === 'submitted') {
-    const doneRuns = recentRuns.filter((r) => r.outcome === 'completed');
-    const fastestDur = doneRuns.length > 0 ? Math.min(...doneRuns.map((r) => r.duration_s)) : null;
-    const totalPhotos = recentRuns.reduce((acc, r) => Math.max(acc, r.photos_count ?? 0), 0);
-    const lesson = ctx.task.meta.lesson;
-    const quizList = lesson?.quiz ?? [];
-    const safeQuizIdx = Math.min(activeQuizIdx, Math.max(0, quizList.length - 1));
-    const currentQuiz = quizList[safeQuizIdx];
-    const correctCount = quizList.filter((q, idx) => quizAnswers[idx] === q.answer_index).length;
-    const allCorrect = quizList.length > 0 && correctCount === quizList.length;
-
-    return (
-      <div className="flex min-h-screen flex-col yq-page-canvas">
-        <AppTopBar
-          roleLabel={`学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座（${ctx.display_names.join(' ')}）`}
-          subtitle={sessionEnded ? '已下课' : '作品已提交'}
-          connected={wsConnected && !simOffline}
-          onGoHome={antiEscapeActive ? undefined : () => setShowExitConfirm(true)}
-          rightSlot={
-            <div className="flex items-center gap-2">
-              {antiEscapeActive && (
-                <StatusPill tone="blue">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  专注课堂中
-                </StatusPill>
-              )}
-              <AudioSettingsPopover />
-            </div>
-          }
-        />
-
-        <div className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center p-4 sm:p-6">
-          <div className="w-full overflow-hidden rounded-[28px] border border-[#E2E8F0] bg-white shadow-[0_24px_60px_-28px_rgba(15,23,42,0.22)]">
-            {/* 紧凑顶部横幅 */}
-            <div className="flex flex-wrap items-center justify-between gap-4 bg-gradient-to-r from-[#0E3386] via-[#1746A2] to-[#EA5B18] px-6 py-4 text-white sm:px-8">
-              <div className="flex items-center gap-3.5">
-                <img
-                  src={allCorrect ? ipCheerImg : ipPassImg}
-                  alt=""
-                  className="-my-2.5 h-16 w-16 shrink-0 object-contain select-none drop-shadow-sm"
-                />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h1 className="text-[22px] font-black tracking-tight sm:text-[25px]">
-                      {sessionEnded ? '本节课已结束，作品已自动保存' : '作品已提交'}
-                    </h1>
-                    <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-extrabold">
-                      {sessionEnded ? '已下课' : '在线待命'}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-xs text-white/85">
-                    {ctx.plan_title} · {ctx.task.title}
-                  </p>
-                </div>
-              </div>
-              <span className="rounded-xl bg-black/15 px-3 py-1.5 font-mono text-xs font-bold text-white/95">
-                {String(ctx.seat_no).padStart(2, '0')} 号座 · {ctx.display_names.join(' / ')}
-              </span>
-            </div>
-
-            {/* 主体双栏网格 */}
-            <div className="grid gap-5 p-6 lg:grid-cols-12">
-              {/* 左栏（5列）：核心成绩 + 素养徽章 + 状态与快捷按钮 */}
-              <div className="flex flex-col justify-between gap-4 lg:col-span-5">
-                <div className="space-y-4">
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
-                      <div className="text-[11px] font-bold text-[#64748B]">仿真尝试</div>
-                      <div className="mt-1 text-[22px] font-black text-[#0F172A] tabular-nums">
-                        {recentRuns.length}<span className="ml-0.5 text-xs font-bold text-[#64748B]">次</span>
-                      </div>
-                    </div>
-                    <div className="rounded-2xl border border-[#B6DFC7] bg-[#E9F5EE]/75 p-3 text-center">
-                      <div className="text-[11px] font-bold text-[#1D5C3B]">最好用时</div>
-                      <div className="mt-1 text-[22px] font-black text-[#1D5C3B] tabular-nums">
-                        {fastestDur !== null ? `${fastestDur}s` : '已交'}
-                      </div>
-                    </div>
-                    <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
-                      <div className="text-[11px] font-bold text-[#64748B]">拍照记录</div>
-                      <div className="mt-1 text-[22px] font-black text-[#0E3386] tabular-nums">
-                        {totalPhotos}<span className="ml-0.5 text-xs font-bold text-[#64748B]">张</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {lesson && (
-                    <div
-                      className={`rounded-2xl border p-4 transition ${
-                        allCorrect
-                          ? 'border-[#B6DFC7] bg-gradient-to-br from-[#E9F5EE] to-[#F0FDF4]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <div
-                          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
-                            allCorrect ? 'bg-[#236B46] text-white shadow-sm' : 'bg-[#E2E8F0] text-[#64748B]'
-                          }`}
-                        >
-                          <Award className="h-6 w-6" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-base font-black text-[#0F172A]">{lesson.badge.name}</span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
-                                allCorrect
-                                  ? 'bg-[#236B46] text-white'
-                                  : 'bg-white text-[#64748B] ring-1 ring-[#CBD5E1]'
-                              }`}
-                            >
-                              {allCorrect ? '已点亮' : `进度 ${correctCount}/${quizList.length}`}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-xs font-semibold text-[#475569]">
-                            {allCorrect ? lesson.badge.tagline : '完成右侧原理测验即可获取本课徽章'}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex items-start gap-2.5 rounded-2xl border border-[#C5D6F5] bg-[#EAEFFA]/70 px-4 py-3 text-xs text-[#0E3386]">
-                    <span className="mt-1 h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#236B46]" />
-                    <div className="leading-relaxed">
-                      <div className="font-extrabold">
-                        {sessionEnded ? '作品与运行记录已保存' : '等待老师讲评或下发下一个任务'}
-                      </div>
-                      <div className="mt-0.5 text-[#334155]">
-                        {sessionEnded
-                          ? '可留在当前页查看作品或回放，换人上机请点「退出当前座位」。'
-                          : '老师下发新任务或退回修改时，画面会自动更新。'}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 操作按钮组 */}
-                <div className="space-y-2 border-t border-[#EEF2F6] pt-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setScreen('workspace')}
-                      className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-[#0E3386] px-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#0B286B] cursor-pointer"
-                    >
-                      <BookOpen className="h-4 w-4" />
-                      查看作品
-                    </button>
-                    {ctx.trained_replay && recentRuns.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReplayRunId(bestRun?.run_id ?? null);
-                          setReplayTime(0);
-                          setReplayPlaying(true);
-                          setScreen('replay');
-                        }}
-                        className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border-2 border-[#0E3386]/30 bg-[#EAEFFA] px-3 text-sm font-bold text-[#0E3386] transition hover:bg-[#dce7fa] cursor-pointer"
-                      >
-                        <Film className="h-4 w-4" />
-                        双屏回放
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setScreen('task_card')}
-                        className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 text-sm font-bold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
-                      >
-                        <Lightbulb className="h-4 w-4 text-[#EA5B18]" />
-                        回看原理
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    {!sessionEnded ? (
-                      <button
-                        type="button"
-                        onClick={() => void toggleHelp()}
-                        className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition cursor-pointer ${
-                          helpActive
-                            ? 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
-                            : 'border-[#E2E8F0] bg-white text-[#334155] hover:bg-[#F8FAFC]'
-                        }`}
-                      >
-                        <Hand className="h-3.5 w-3.5" />
-                        {helpActive ? '已举手（请求退回修改）' : '举手请老师退回'}
-                      </button>
-                    ) : (
-                      <span />
-                    )}
-                    {!antiEscapeActive && (
-                      <button
-                        type="button"
-                        onClick={() => setShowExitConfirm(true)}
-                        className="h-9 rounded-xl border border-[#E2E8F0] px-3 text-xs font-bold text-[#64748B] transition hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
-                      >
-                        退出座位
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* 右栏（7列）：聚焦原理快问快答 + 生活与安全思考 */}
-              <div className="flex flex-col justify-between gap-4 lg:col-span-7">
-                {lesson && currentQuiz ? (
-                  <>
-                    <div className="flex-1 rounded-2xl border border-[#E2E8F0] bg-[#FAFBFD] p-5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-sm font-black text-[#0F172A]">
-                          <Lightbulb className="h-4 w-4 text-[#EA5B18]" />
-                          原理巩固测验
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          {quizList.map((q, idx) => {
-                            const right = quizAnswers[idx] === q.answer_index;
-                            const active = safeQuizIdx === idx;
-                            return (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() => setActiveQuizIdx(idx)}
-                                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-extrabold transition cursor-pointer ${
-                                  active
-                                    ? 'bg-[#0E3386] text-white'
-                                    : right
-                                      ? 'bg-[#E9F5EE] text-[#1D5C3B] ring-1 ring-[#B6DFC7]'
-                                      : 'bg-white text-[#475569] ring-1 ring-[#E2E8F0]'
-                                }`}
-                              >
-                                {right && <span>✓</span>}
-                                第 {idx + 1} 题
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="mt-4 text-[16px] font-extrabold leading-snug text-[#0F172A]">
-                        {safeQuizIdx + 1}. {currentQuiz.question}
-                      </div>
-
-                      <div className="mt-3 space-y-2">
-                        {currentQuiz.options.map((opt, oIdx) => {
-                          const picked = quizAnswers[safeQuizIdx];
-                          const selected = picked === oIdx;
-                          let cls = 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#0E3386]/60';
-                          if (selected && oIdx === currentQuiz.answer_index) {
-                            cls = 'border-[#236B46] bg-[#E9F5EE] text-[#1D5C3B]';
-                          } else if (selected && oIdx !== currentQuiz.answer_index) {
-                            cls = 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412]';
-                          }
-                          return (
-                            <button
-                              key={oIdx}
-                              type="button"
-                              onClick={() => {
-                                const wasAllCorrect =
-                                  quizList.length > 0 && quizList.every((q, idx) => quizAnswers[idx] === q.answer_index);
-                                const nextAns = { ...quizAnswers, [safeQuizIdx]: oIdx };
-                                const nowAllCorrect =
-                                  quizList.length > 0 && quizList.every((q, idx) => nextAns[idx] === q.answer_index);
-                                if (oIdx === currentQuiz.answer_index) playSuccessChord();
-                                else playTapSound();
-                                setQuizAnswers(nextAns);
-                                if (nowAllCorrect && !wasAllCorrect && lesson?.badge.name) {
-                                  showToast(`已点亮本课徽章「${lesson.badge.name}」并同步至学习档案`, 'ok');
-                                }
-                                if (!isPreview && ctx) {
-                                  void apiRequest('/api/v1/student/quiz', {
-                                    method: 'POST',
-                                    body: {
-                                      session_id: ctx.session_id,
-                                      seat_no: ctx.seat_no,
-                                      unit_id: ctx.task.unit_id,
-                                      answers: nextAns,
-                                    },
-                                  }).catch(() => {});
-                                }
-                              }}
-                              className={`flex w-full items-center justify-between gap-2 rounded-xl border-2 px-4 py-2.5 text-left text-[13.5px] font-bold transition cursor-pointer ${cls}`}
-                            >
-                              <span>
-                                <span className="mr-2 font-mono text-xs opacity-70">{String.fromCharCode(65 + oIdx)}.</span>
-                                {opt}
-                              </span>
-                              {selected && (
-                                <span className="shrink-0 text-xs font-black">
-                                  {oIdx === currentQuiz.answer_index ? '✓ 正确' : '未答对'}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {quizAnswers[safeQuizIdx] !== undefined && (
-                        <div
-                          className={`mt-3 flex items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-xs font-semibold leading-relaxed ${
-                            quizAnswers[safeQuizIdx] === currentQuiz.answer_index
-                              ? 'bg-[#E9F5EE] text-[#1D5C3B]'
-                              : 'bg-[#FFF3EC] text-[#9A3412]'
-                          }`}
-                        >
-                          <span>
-                            {quizAnswers[safeQuizIdx] === currentQuiz.answer_index ? '答对了：' : '提示：'}
-                            {currentQuiz.explanation}
-                          </span>
-                          {quizAnswers[safeQuizIdx] === currentQuiz.answer_index && safeQuizIdx < quizList.length - 1 && (
-                            <button
-                              type="button"
-                              onClick={() => setActiveQuizIdx(safeQuizIdx + 1)}
-                              className="shrink-0 rounded-lg bg-[#236B46] px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-[#1D5C3B] cursor-pointer"
-                            >
-                              下一题 →
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="rounded-2xl border border-[#F4C4AC] bg-[#FFF9F5] px-5 py-3.5 text-xs leading-relaxed">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-[#9A3412]">生活与安全思考</span>
-                        <span className="rounded bg-white px-2 py-0.5 text-[10.5px] font-bold text-[#0E3386] ring-1 ring-[#F4C4AC]">
-                          {lesson.module_name}
-                        </span>
-                      </div>
-                      <p className="mt-1 font-bold text-[#0F172A]">{lesson.reflection}</p>
-                      <p className="mt-1 text-[#64748B]">安全边界：{lesson.real_world.safety_ethics}</p>
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-6 text-center text-sm text-[#475569]">
-                    <CheckCircle2 className="h-10 w-10 text-[#236B46]" />
-                    <div className="mt-2 font-extrabold text-[#0F172A]">本课实训任务已提交</div>
-                    <p className="mt-1 text-xs">可点击左侧按钮查看作品或观看双屏回放。</p>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
-          <PauseOverlay
-            seatLocked={seatLocked && !classPaused}
-            blackScreen={blackScreen}
-            blackScreenMessage={blackScreenMsg}
-            inputLocked={inputLocked}
-            powerNotice={powerNotice}
-          />
-        )}
-        {showExitConfirm && (
-          <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
-            <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
-              <h3 className="text-[22px] font-black text-[#0F172A]">要离开当前座位吗？</h3>
-              <p className="mt-2 text-sm text-[#475569]">
-                {workStatus === 'submitted'
-                  ? '作品已保存。退出后将回到选座页面。'
-                  : '退出后将离开当前座位并回到选座页面。'}
-              </p>
-              <div className="mt-6 flex gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowExitConfirm(false)}
-                  className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
-                >
-                  留在课堂
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowExitConfirm(false);
-                    returnToStart();
-                  }}
-                  className="yq-btn-danger student-btn flex-1 rounded-2xl font-bold cursor-pointer"
-                >
-                  确认退出座位
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-        {toast && <ToastBanner text={toast.text} tone={toast.tone} position="bottom-center" large onClose={() => setToast(null)} />}
-      </div>
-    );
-  }
-
-  // ============================================================================
-  // 页面 4：W05 结果回放（ST-10：双 3D 视窗同步对比训练好的结果与我的结果）
-  // ============================================================================
-  if (screen === 'replay') {
-    const trained = ctx.trained_replay;
-    const myIdx = selectedReplayRun ? recentRuns.findIndex((r) => r.run_id === selectedReplayRun.run_id) + 1 : 0;
-
-    return (
-      <div className="flex h-screen flex-col yq-page-canvas">
-        <AppTopBar
-          roleLabel={isPreview ? '教师预览 · 看回放' : '学生端 · 看回放'}
-          subtitle={ctx.task.title}
-          connected={wsConnected}
-          onGoHome={() => setScreen(workStatus === 'submitted' ? 'submitted' : 'workspace')}
-        />
-
-        <div className="flex flex-1 flex-col gap-4 overflow-hidden p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <img
-                src={ipInspectImg}
-                alt=""
-                className="h-16 w-16 shrink-0 object-contain select-none"
-              />
-              <h1 className="text-[26px] font-black text-[#0F172A]">
-                看回放　训练好的结果和我的结果
-              </h1>
-            </div>
-            <div className="flex items-center gap-3">
-              {recentRuns.length > 0 && (
-                <Select
-                  value={selectedReplayRun?.run_id ?? ''}
-                  onValueChange={(next) => {
-                    setReplayRunId(next);
-                    setReplayTime(0);
-                    setReplayPlaying(true);
-                  }}
-                >
-                  <SelectTrigger className="student-btn rounded-xl border-2 border-[#E2E8F0] bg-white px-4 font-bold text-[#0F172A]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {recentRuns.map((r, i) => (
-                      <SelectItem key={r.run_id} value={r.run_id}>
-                        第 {i + 1} 次（{tOutcome(r.outcome)} {r.duration_s} 秒）
-                        {bestRun?.run_id === r.run_id ? ' ★最好' : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              <button
-                type="button"
-                onClick={() => setScreen(workStatus === 'submitted' ? 'submitted' : 'workspace')}
-                className="yq-btn-primary student-btn rounded-xl bg-[#252C34] px-6 font-bold text-white hover:bg-[#EA5B18] cursor-pointer"
-              >
-                {workStatus === 'submitted' ? '返回复盘页' : '返回编辑区'}
-              </button>
-            </div>
-          </div>
-
-          {/* 左右双 3D 同步视窗 */}
-          <div className="grid flex-1 min-h-0 gap-4 md:grid-cols-2">
-            <div className="flex flex-col rounded-2xl border-2 border-[#E2E8F0] bg-white p-3">
-              <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-[19px] font-extrabold text-[#0E3386]">训练好的结果</span>
-                <span className="text-sm text-[#475569]">完整仿真参考轨迹</span>
-              </div>
-              <div className="flex-1 min-h-0">
-                <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入 3D 视口..." />}>
-                  <SimViewport3D
-                    scene={ctx.scene}
-                    taskAnchors={ctx.task.scene.anchors}
-                    modelId={ctx.task.robot.model_id}
-                    frames={trained?.frames ?? []}
-                    currentTime={replayTime}
-                    liveTimeRef={replayTimeRef}
-                    isPlaying={replayPlaying}
-                    cameraMode="top"
-                    showCameraControls={false}
-                    showFpsBadge={false}
-                    compact
-                  />
-                </React.Suspense>
-              </div>
-            </div>
-
-            <div className="flex flex-col rounded-2xl border-2 border-[#0E3386]/40 bg-white p-3">
-              <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-[19px] font-extrabold text-[#0F172A]">
-                  我的结果{myIdx > 0 ? `（第 ${myIdx} 次）` : ''}
-                </span>
-                <span className="text-sm text-[#475569]">
-                  {selectedReplayRun ? `${tOutcome(selectedReplayRun.outcome)} · ${selectedReplayRun.duration_s} 秒` : '还没有运行记录'}
-                </span>
-              </div>
-              <div className="flex-1 min-h-0">
-                <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入 3D 视口..." />}>
-                  <SimViewport3D
-                    scene={ctx.scene}
-                    taskAnchors={ctx.task.scene.anchors}
-                    modelId={ctx.task.robot.model_id}
-                    frames={studentReplaySim?.frames ?? []}
-                    currentTime={replayTime}
-                    liveTimeRef={replayTimeRef}
-                    isPlaying={replayPlaying}
-                    collisionPos={studentReplaySim?.collisionPos ?? null}
-                    cameraMode="top"
-                    showCameraControls={false}
-                    showFpsBadge={false}
-                    compact
-                  />
-                </React.Suspense>
-              </div>
-            </div>
-          </div>
-
-          {/* 统一同步播放进度条 */}
-          <div className="flex items-center gap-4 rounded-2xl border-2 border-[#E2E8F0] bg-white px-5 py-3">
-            <button
-              type="button"
-              onClick={() => {
-                if (replayTime >= maxReplayDuration - 0.05) setReplayTime(0);
-                setReplayPlaying((p) => !p);
-              }}
-              className="student-btn inline-flex items-center gap-2 rounded-xl bg-[#EA5B18] px-6 font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
-            >
-              {replayPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
-              {replayPlaying ? '暂停' : '播放'}
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={maxReplayDuration}
-              step={0.1}
-              value={replayTime}
-              onChange={(e) => {
-                setReplayPlaying(false);
-                setReplayTime(Number(e.target.value));
-              }}
-              className="yq-slider flex-1"
-            />
-            <span className="shrink-0 whitespace-nowrap text-right font-mono text-[18px] font-bold text-[#0F172A]">
-              {formatClock(replayTime)} / {formatClock(maxReplayDuration)}
-            </span>
-          </div>
-
-          {/* 底部 3 个指标对比卡（线框图 W05） */}
-          <div className="grid gap-4 md:grid-cols-3">
-            <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#475569]">用时</div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
-                <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.duration_s ?? '--'} 秒</span>
-                <span className="whitespace-nowrap">我的 {selectedReplayRun?.duration_s ?? '--'} 秒</span>
-              </div>
-            </div>
-            <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#475569]">碰撞</div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
-                <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.collisions ?? 0} 次</span>
-                <span className="whitespace-nowrap">我的 {selectedReplayRun?.outcome === 'collision' ? 1 : 0} 次</span>
-              </div>
-            </div>
-            <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#475569]">拍照</div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
-                <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.photos ?? 0} 张</span>
-                <span className="whitespace-nowrap">我的 {selectedReplayRun?.photos_count ?? 0} 张</span>
-              </div>
-            </div>
-          </div>
-        </div>
-        {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
-          <PauseOverlay
-            seatLocked={seatLocked && !classPaused}
-            blackScreen={blackScreen}
-            blackScreenMessage={blackScreenMsg}
-            inputLocked={inputLocked}
-            powerNotice={powerNotice}
-          />
-        )}
-      </div>
-    );
-  }
 
   // ============================================================================
   // 页面 3：W03 学生端主界面（Blockly + 3D 视窗 + 参数滑块 + P1 Python 对照）
@@ -4256,574 +2516,42 @@ export const StudentFlow: React.FC<{
         </div>
       </div>
 
-      {/* W04 运行结果与对比弹窗（固定底栏不裁切 + 原理小发现与目标并排呈现） */}
-      {showResultModal && (
-        <div className="yq-fade-in fixed inset-0 z-40 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="本次运行结果"
-            className="yq-scale-in flex max-h-[88vh] w-full max-w-[860px] flex-col overflow-hidden rounded-[24px] border border-[#E2E8F0] bg-white shadow-[0_28px_70px_-24px_rgba(15,23,42,0.3)]"
-          >
-            {(() => {
-              const latest = simResult;
-              const fallbackRun = recentRuns[recentRuns.length - 1];
-              const prevRun = recentRuns.length >= 2 ? recentRuns[recentRuns.length - 2] : null;
-              const outcome = latest?.outcome ?? fallbackRun?.outcome ?? 'incomplete';
-              const errCode = (latest?.errorCode ?? fallbackRun?.error_code ?? 'E206') as ErrorCode;
-              const dur = latest?.durationS ?? fallbackRun?.duration_s ?? 0;
-              const score = latest?.autoScore ?? fallbackRun?.auto_score ?? 0;
-              const headline = formatErrorMessage(errCode, 'student');
-              const isNewBest =
-                outcome === 'completed' &&
-                bestRun?.outcome === 'completed' &&
-                dur <= bestRun.duration_s + 0.01;
-              const fasterDelta =
-                outcome === 'completed' && prevRun && prevRun.outcome === 'completed'
-                  ? Math.round((prevRun.duration_s - dur) * 10) / 10
-                  : null;
-              const mascotSrc =
-                outcome === 'completed'
-                  ? isNewBest
-                    ? ipCheerImg
-                    : ipPassImg
-                  : outcome === 'collision' || outcome === 'timeout'
-                    ? ipOopsImg
-                    : ipConfusedImg;
-              const heroSoft =
-                outcome === 'completed'
-                  ? 'bg-[#E9F5EE] text-[#1D5C3B] border-[#B6DFC7]'
-                  : outcome === 'collision' || outcome === 'timeout'
-                    ? 'bg-[#FFF3EC] text-[#9A3412] border-[#F4C4AC]'
-                    : 'bg-[#EAEFFA] text-[#0E3386] border-[#C5D6F5]';
 
-              const paramKeys = ctx.task.params.map((p) => ({
-                name: p.name,
-                label:
-                  p.label ??
-                  (p.name === 'speed' ? '速度' : p.name === 'safety_distance' ? '安全距离' : p.name === 'grasp_height_cm' ? '抓取高度' : p.name),
-                unit: p.unit === 'm/s' ? '米/秒' : p.unit === 'm' ? '米' : p.unit === 'cm' ? '厘米' : p.unit,
-              }));
-
-              const insight = ctx.task.meta.lesson
-                ? (ctx.task.meta.lesson.failure_insights[errCode] ??
-                    (outcome === 'completed'
-                      ? ctx.task.meta.lesson.failure_insights['E200'] ?? ctx.task.meta.lesson.failure_insights['E000']
-                      : ctx.task.meta.lesson.failure_insights['E206'] ??
-                        Object.values(ctx.task.meta.lesson.failure_insights)[0]))
-                : null;
-
-              return (
-                <>
-                  {/* 固定顶部结果横幅（YuanQee IP 形象 + 清晰编辑排版） */}
-                  <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#EEF2F6] bg-white px-6 py-4 text-[#0F172A]">
-                    <div className="flex min-w-0 flex-1 items-center gap-3.5">
-                      <img
-                        src={mascotSrc}
-                        alt=""
-                        className="-my-2.5 h-[96px] w-[96px] shrink-0 object-contain select-none drop-shadow-xs"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-[21px] font-black leading-tight text-[#0F172A]">{headline}</h2>
-                          {isNewBest && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#F0FDF4] px-2.5 py-0.5 text-[11px] font-bold text-[#15803D]">
-                              <Trophy className="h-3 w-3" />
-                              最好成绩
-                            </span>
-                          )}
-                          {fasterDelta !== null && fasterDelta > 0.2 && (
-                            <span className="shrink-0 rounded-full bg-[#F1F5F9] px-2.5 py-0.5 text-[11px] font-bold text-[#0E3386]">
-                              快了 {fasterDelta}s
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 text-xs font-medium text-[#64748B]">
-                          {outcome === 'collision'
-                            ? '发生碰撞 · 调整安全距离或速度再试试'
-                            : outcome === 'timeout'
-                              ? '运行超时 · 检查路线或提升合理速度'
-                              : outcome === 'completed'
-                                ? '安全完成 · 无碰撞'
-                                : '暂未完成全部目标 · 检查积木顺序'}
-                          {bestRun?.outcome === 'completed' ? ` · 历史最快 ${bestRun.duration_s} 秒` : ''}
-                          {showScore ? ` · 参考得分 ${score} 分` : ''}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-4">
-                      <div className="text-right">
-                        <div className="text-[11px] font-bold text-[#94A3B8]">本次用时</div>
-                        <div className="flex items-baseline justify-end gap-1">
-                          <span className="text-[28px] font-black leading-none text-[#0F172A] tabular-nums">{dur}</span>
-                          <span className="text-xs font-bold text-[#64748B]">秒</span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 border-l border-[#EEF2F6] pl-4">
-                        <SpeakButton text={`${headline}，用时${dur}秒`} label="读" size="sm" />
-                        <button
-                          type="button"
-                          onClick={() => setShowResultModal(false)}
-                          className="flex h-8 w-8 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#64748B] transition hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
-                          aria-label="关闭"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 可滚动内容区 */}
-                  <div className="flex-1 space-y-3 overflow-y-auto p-5">
-                    {/* 并排卡片：左原理小发现 + 右目标完成情况 */}
-                    <div className={`grid gap-3 ${insight && latest ? 'md:grid-cols-2' : 'grid-cols-1'}`}>
-                      {insight && (
-                        <div className="flex flex-col justify-between rounded-2xl border border-[#C5D6F5] bg-[#F3F7FE] p-4">
-                          <div className="flex items-start gap-2.5">
-                            <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#0E3386] text-white">
-                              <Lightbulb className="h-3.5 w-3.5" />
-                            </span>
-                            <div className="min-w-0">
-                              <div className="text-[13.5px] font-extrabold text-[#0E3386]">
-                                原理解析 · {insight.title.replace(/^原理小发现[：:]\s*/, '')}
-                              </div>
-                              <p className="mt-1 text-xs leading-relaxed font-semibold text-[#334155]">
-                                {insight.body}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="mt-2.5 flex justify-end">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowResultModal(false);
-                                setGuideTab('principles');
-                                setShowLessonDrawer(true);
-                              }}
-                              className="text-[11.5px] font-extrabold text-[#0E3386] hover:underline cursor-pointer"
-                            >
-                              回看本课原理 →
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {latest && (
-                        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
-                          <div className="mb-2 flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-[14px] font-extrabold text-[#0F172A]">
-                              <Target className="h-4 w-4 text-[#0E3386]" />
-                              目标完成情况
-                            </span>
-                            <span className={`rounded-full px-2.5 py-0.5 text-xs font-extrabold ${heroSoft}`}>
-                              {latest.goalSummary.completedSteps}/{latest.goalSummary.totalSteps} 已完成
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
-                            {ctx.task.goal.anchors.map((aid, idx) => {
-                              const done = latest.visitedAnchors.includes(aid);
-                              const lbl = ctx.task.scene.anchors.find((a) => a.id === aid)?.label ?? aid;
-                              return (
-                                <span
-                                  key={`${aid}-${idx}`}
-                                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${
-                                    done ? 'bg-[#E9F5EE] text-[#1D5C3B]' : 'bg-[#EFF3F8] text-[#616E7C]'
-                                  }`}
-                                >
-                                  <span>{done ? '✓' : '○'}</span>
-                                  {lbl}
-                                </span>
-                              );
-                            })}
-                            {ctx.task.goal.photo_at.length > 0 && (
-                              <span
-                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 ${
-                                  latest.photosCount >= ctx.task.goal.photo_at.length
-                                    ? 'bg-[#E9F5EE] text-[#1D5C3B]'
-                                    : 'bg-[#FFF3EC] text-[#9A3412]'
-                                }`}
-                              >
-                                <Camera className="h-3 w-3" />
-                                拍照 {Math.min(latest.photosCount, ctx.task.goal.photo_at.length)}/{ctx.task.goal.photo_at.length}
-                              </span>
-                            )}
-                          </div>
-                          {latest.outcome !== 'completed' && latest.goalSummary.missingHints.length > 0 && (
-                            <div className="mt-2 rounded-xl bg-[#FFF3EC] px-3 py-1.5 text-xs font-semibold text-[#9A3412]">
-                              小提示：{latest.goalSummary.missingHints.slice(0, 2).join('；')}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 机器人前置相机真实拍照缩略图 */}
-                    {capturedPhotos.length > 0 && (
-                      <div className="rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3">
-                        <div className="mb-2 flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[14px] font-extrabold text-[#0F172A]">
-                            <Camera className="h-4 w-4 text-[#EA5B18]" />
-                            机器人拍到的照片
-                          </span>
-                          <span className="text-[11px] font-semibold text-[#475569]">{capturedPhotos.length} 张 · 点击放大</span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-2">
-                          {capturedPhotos.slice(0, 3).map((ph, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              disabled={!ph.url}
-                              onClick={() => ph.url && setLightboxPhoto({ label: ph.label, t: ph.t, url: ph.url })}
-                              className="group relative overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#EFF3F8] text-left transition hover:border-[#0E3386] cursor-pointer"
-                            >
-                              {ph.url ? (
-                                <>
-                                  <img src={ph.url} alt={ph.label} className="h-16 w-full object-cover transition group-hover:scale-105" />
-                                  <span className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/50 text-white opacity-0 transition group-hover:opacity-100">
-                                    <ZoomIn className="h-3.5 w-3.5" />
-                                  </span>
-                                </>
-                              ) : (
-                                <div className="flex h-16 items-center justify-center text-xs text-[#475569]">相机画面</div>
-                              )}
-                              <div className="truncate bg-white px-2 py-1 text-center text-xs font-semibold text-[#0F172A]">
-                                {ph.label} ({ph.t}s)
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* 尝试记录对比表 */}
-                    {compareRuns.length > 0 && (
-                      <div className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white">
-                        <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2">
-                          <span className="inline-flex items-center gap-1.5 text-[14px] font-extrabold text-[#0F172A]">
-                            <Sliders className="h-4 w-4 text-[#0E3386]" />
-                            {compareRuns.length} 次尝试对比
-                          </span>
-                          <span className="text-[11px] font-semibold text-[#9A3412]">
-                            一次只改一个参数再对比 · 橙色为本次改动
-                          </span>
-                        </div>
-                        <div className="max-h-[160px] overflow-y-auto">
-                          <table className="w-full text-left text-[13.5px]">
-                            <thead className="sticky top-0 z-10 bg-[#EFF3F8] text-[#334155]">
-                              <tr>
-                                <th className="px-3.5 py-1.5 font-bold">次数</th>
-                                <th className="px-3.5 py-1.5 font-bold">结果</th>
-                                <th className="px-3.5 py-1.5 font-bold">用时</th>
-                                {paramKeys.map((pk) => (
-                                  <th key={pk.name} className="px-3.5 py-1.5 font-bold">{pk.label}</th>
-                                ))}
-                                <th className="px-3 py-1.5 text-right font-bold">重放</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-[#EFF3F8]">
-                              {[...compareRuns].reverse().map((run, idx) => {
-                                const prev = idx > 0 ? [...compareRuns].reverse()[idx - 1] : null;
-                                const absIdx = compareRuns.length - idx;
-                                const isBest = bestRun?.run_id === run.run_id && run.outcome === 'completed';
-                                return (
-                                  <tr key={run.run_id} className="hover:bg-[#F8FAFC]">
-                                    <td className="whitespace-nowrap px-3.5 py-1.5 font-semibold text-[#0F172A]">第 {absIdx} 次</td>
-                                    <td className="px-3.5 py-1.5">
-                                      <StatusPill tone={run.outcome === 'completed' ? 'green' : run.outcome === 'collision' ? 'red' : 'orange'}>
-                                        {tOutcome(run.outcome)}
-                                      </StatusPill>
-                                    </td>
-                                    <td className={`whitespace-nowrap px-3.5 py-1.5 ${isBest ? 'font-black text-[#236B46]' : 'font-semibold'}`}>
-                                      {run.duration_s} 秒 {isBest ? '★' : ''}
-                                    </td>
-                                    {paramKeys.map((pk) => {
-                                      const v = run.params?.[pk.name];
-                                      const changed = prev !== null && prev.params?.[pk.name] !== v;
-                                      return (
-                                        <td
-                                          key={pk.name}
-                                          className={`whitespace-nowrap px-3.5 py-1.5 ${changed ? 'font-extrabold text-[#9A3412]' : 'text-[#0F172A]'}`}
-                                        >
-                                          {v !== undefined ? `${v} ${pk.unit}` : '—'}
-                                        </td>
-                                      );
-                                    })}
-                                    <td className="px-3 py-1.5 text-right">
-                                      <button
-                                        type="button"
-                                        onClick={() => replaySpecificRun(run)}
-                                        className="rounded-lg bg-[#EAEFFA] px-2 py-0.5 text-xs font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
-                                      >
-                                        重放
-                                      </button>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 固定底栏：操作按钮永远清晰可见，绝不裁切 */}
-                  <div className="yq-btn-group flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3.5">
-                    <span className="hidden text-xs font-semibold text-[#475569] sm:inline">
-                      建议每次仅调整一个参数，对比用时与安全性变化
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2.5 ml-auto">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const d = buildStudentReportData(latest);
-                          if (d) void downloadStudentReportPng(d);
-                        }}
-                        className="inline-flex h-11 items-center gap-1.5 rounded-xl border-2 border-[#159957] bg-[#EDF9F2] px-4 text-sm font-bold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"
-                      >
-                        <Download className="h-4 w-4" />
-                        下载成果海报
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const d = buildStudentReportData(latest);
-                          if (d) openPrintableStudentReport(d);
-                        }}
-                        className="inline-flex h-11 items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-white px-4 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
-                      >
-                        <Printer className="h-4 w-4" />
-                        打印报告
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowResultModal(false)}
-                        className="yq-btn-secondary h-11 min-w-[100px] rounded-xl px-4 text-sm font-bold cursor-pointer"
-                      >
-                        再试一次
-                      </button>
-                      {ctx.trained_replay && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowResultModal(false);
-                            setReplayRunId(bestRun?.run_id ?? null);
-                            setReplayTime(0);
-                            setReplayPlaying(true);
-                            setScreen('replay');
-                          }}
-                          className="h-11 min-w-[116px] rounded-xl border-2 border-[#0E3386] bg-[#EAEFFA] px-5 text-sm font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
-                        >
-                          看回放
-                        </button>
-                      )}
-                      {!isPreview && !lockedBySubmit && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowResultModal(false);
-                            setShowSubmitConfirm(true);
-                          }}
-                          className="h-11 min-w-[132px] rounded-xl bg-[#EA5B18] px-6 text-sm font-extrabold text-white shadow-xs hover:bg-[#D44D0F] cursor-pointer"
-                        >
-                          提交作品
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </>
-              );
-            })()}
-          </div>
-        </div>
+      {showResultModal && simResult && (
+        <StudentResultModal
+          ctx={ctx}
+          isPreview={isPreview}
+          showScore={showScore}
+          lockedBySubmit={lockedBySubmit}
+          simResult={simResult}
+          recentRuns={recentRuns}
+          bestRun={bestRun}
+          capturedPhotos={capturedPhotos}
+          compareRuns={compareRuns}
+          buildStudentReportData={buildStudentReportData}
+          replaySpecificRun={replaySpecificRun}
+          setShowResultModal={setShowResultModal}
+          setShowSubmitConfirm={setShowSubmitConfirm}
+          setShowLessonDrawer={setShowLessonDrawer}
+          setGuideTab={setGuideTab}
+          setLightboxPhoto={setLightboxPhoto}
+          setReplayRunId={setReplayRunId}
+          setReplayTime={setReplayTime}
+          setReplayPlaying={setReplayPlaying}
+          setScreen={setScreen}
+        />
       )}
 
-      {/* 统一「课程指南」三标签抽屉（不离开积木与 3D 视窗即可查目标、看原理、看安全） */}
-      {showLessonDrawer && (() => {
-        const lesson = ctx.task.meta.lesson;
-        const steps = ctx.task.meta.steps ?? ['拼积木', '点运行', '看结果，再改一改'];
-        const goalText = ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，');
-        return (
-          <div
-            className="yq-fade-in fixed inset-0 z-40 flex justify-end bg-[#0F172A]/35 backdrop-blur-[1px]"
-            onClick={() => setShowLessonDrawer(false)}
-          >
-            <div
-              className="flex h-full w-full max-w-md flex-col overflow-hidden border-l border-[#E2E8F0] bg-white shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-5 pt-4 pb-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    {lesson && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold text-[#0E3386]">
-                          {lesson.module_name}
-                        </span>
-                        <span className="rounded bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
-                          {lesson.tier_label}
-                        </span>
-                      </div>
-                    )}
-                    <h2 className="mt-1 truncate text-lg font-black text-[#0F172A]">课程指南 · {ctx.task.title}</h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowLessonDrawer(false)}
-                    aria-label="关闭课程指南"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#EFF3F8] cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+      {showLessonDrawer && (
+        <StudentLessonDrawer
+          ctx={ctx}
+          guideTab={guideTab}
+          setGuideTab={setGuideTab}
+          setShowLessonDrawer={setShowLessonDrawer}
+          setScreen={setScreen}
+        />
+      )}
 
-                {/* 3 个清晰标签 */}
-                <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-[#EEF2F6] p-1">
-                  {(
-                    [
-                      { id: 'mission', label: '任务目标' },
-                      { id: 'principles', label: '看·想·动原理' },
-                      { id: 'context', label: '情境与安全' },
-                    ] as const
-                  ).map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setGuideTab(t.id)}
-                      className={`rounded-lg py-1.5 text-xs font-extrabold transition cursor-pointer ${
-                        guideTab === t.id ? 'bg-white text-[#0E3386] shadow-2xs' : 'text-[#64748B] hover:text-[#0F172A]'
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex-1 space-y-3.5 overflow-y-auto p-5">
-                {guideTab === 'mission' && (
-                  <>
-                    <div className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F1F5FA]">
-                      <div className="aspect-[340/185] w-full">
-                        <SceneIllustration
-                          sceneId={ctx.task.scene.scene_id}
-                          modelId={ctx.task.robot.model_id}
-                          anchors={ctx.task.scene.anchors}
-                          goalAnchors={ctx.task.goal.anchors}
-                        />
-                      </div>
-                    </div>
-                    <div className="rounded-2xl border border-[#DCE6F7] bg-[#F5F8FF] p-4">
-                      <div className="text-xs font-extrabold text-[#0E3386]">今日实训目标</div>
-                      <p className="mt-1 text-base font-black text-[#0F172A]">{goalText}</p>
-                    </div>
-                    <div className="rounded-2xl border-l-4 border-l-[#EA5B18] bg-[#FFF9F5] px-4 py-3 text-xs">
-                      <span className="font-extrabold text-[#9A3412]">安全红线：</span>
-                      <span className="font-semibold text-[#334155]">{ctx.task.meta.safety}</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-extrabold text-[#475569]">实训步骤</div>
-                      {steps.map((st, idx) => (
-                        <div key={idx} className="flex items-center gap-2.5 rounded-xl bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-bold text-[#0F172A]">
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0E3386] text-[11px] font-black text-white">
-                            {idx + 1}
-                          </span>
-                          {st}
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-
-                {guideTab === 'principles' && lesson && (
-                  <>
-                    <div className="space-y-2">
-                      <div className="text-xs font-extrabold text-[#475569]">看 · 想 · 动 · 反馈 闭环</div>
-                      {[
-                        { label: '看 · 感知', text: lesson.loop_breakdown.see, cls: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]' },
-                        { label: '想 · 决策', text: lesson.loop_breakdown.think, cls: 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]' },
-                        { label: '动 · 执行', text: lesson.loop_breakdown.act, cls: 'border-[#FED7AA] bg-[#FFF7ED] text-[#C2410C]' },
-                        { label: '再看 · 反馈', text: lesson.loop_breakdown.feedback, cls: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]' },
-                      ].map((item) => (
-                        <div key={item.label} className={`rounded-xl border px-3.5 py-2.5 ${item.cls}`}>
-                          <div className="text-[11px] font-black">{item.label}</div>
-                          <div className="mt-0.5 text-xs font-semibold text-[#1E293B]">{item.text}</div>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="space-y-2.5">
-                      <div className="text-xs font-extrabold text-[#475569]">核心原理卡片</div>
-                      {lesson.concepts.map((c, idx) => (
-                        <div key={idx} className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
-                          <div className="text-sm font-black text-[#0F172A]">{c.title}</div>
-                          <p className="mt-1 text-xs leading-relaxed text-[#334155]">{c.explain}</p>
-                          {c.analogy && (
-                            <p className="mt-1.5 rounded bg-[#FFF9F5] px-2.5 py-1 text-[11px] font-semibold text-[#9A3412]">
-                              类比：{c.analogy}
-                            </p>
-                          )}
-                          {c.subject_link && (
-                            <div className="mt-1.5 text-[11px] font-bold text-[#0E3386]">课标衔接：{c.subject_link}</div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-
-                {guideTab === 'context' && lesson && (
-                  <>
-                    <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-                      <div className="text-xs font-extrabold text-[#0E3386]">本课情境 · {lesson.story.title}</div>
-                      <p className="mt-1.5 text-xs leading-relaxed font-medium text-[#334155]">{lesson.story.scene_hook}</p>
-                      <p className="mt-2 rounded-lg bg-[#FFF3EC] px-3 py-2 text-xs font-extrabold text-[#9A3412]">
-                        思考：{lesson.story.question}
-                      </p>
-                    </div>
-                    <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 text-xs">
-                      <div className="font-extrabold text-[#0F172A]">现实生活中的同款机器人</div>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {lesson.real_world.cases.map((cs, i) => (
-                          <span key={i} className="rounded-lg bg-[#F8FAFC] px-2.5 py-1 text-[11.5px] font-bold text-[#334155] ring-1 ring-[#E2E8F0]">
-                            {cs}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="rounded-2xl border border-[#F4C4AC] bg-[#FFF9F5] p-4 text-xs">
-                      <div className="font-extrabold text-[#9A3412]">伦理与安全边界</div>
-                      <p className="mt-1.5 leading-relaxed font-semibold text-[#334155]">{lesson.real_world.safety_ethics}</p>
-                      <p className="mt-2 text-[#64748B]">反思：{lesson.reflection}</p>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowLessonDrawer(false);
-                    setScreen('task_card');
-                  }}
-                  className="text-xs font-bold text-[#0E3386] hover:underline cursor-pointer"
-                >
-                  打开全屏导学卡（点读 / 打印）
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowLessonDrawer(false)}
-                  className="rounded-xl bg-[#0E3386] px-4 py-1.5 text-xs font-extrabold text-white hover:bg-[#0B286B] cursor-pointer"
-                >
-                  继续实训
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* 清空二次确认弹窗（ST-05） */}
       {showClearConfirm && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
@@ -4892,31 +2620,10 @@ export const StudentFlow: React.FC<{
         </div>
       )}
 
-      {/* 机器人相机照片放大预览（Lightbox） */}
       {lightboxPhoto && (
-        <div
-          className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-xs"
-          onClick={() => setLightboxPhoto(null)}
-        >
-          <div className="yq-scale-in max-w-2xl overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <img src={lightboxPhoto.url} alt={lightboxPhoto.label} className="max-h-[70vh] w-full object-contain bg-[#0F172A]" />
-            <div className="flex items-center justify-between px-5 py-3">
-              <span className="text-base font-extrabold text-[#0F172A]">
-                📷 机器人前置相机 · {lightboxPhoto.label}（第 {lightboxPhoto.t} 秒）
-              </span>
-              <button
-                type="button"
-                onClick={() => setLightboxPhoto(null)}
-                className="yq-btn-secondary yq-btn-sm rounded-xl px-4 py-1.5 text-sm font-bold cursor-pointer"
-              >
-                关闭
-              </button>
-            </div>
-          </div>
-        </div>
+        <PhotoLightbox photo={lightboxPhoto} onClose={() => setLightboxPhoto(null)} />
       )}
 
-      {/* ST-13 全班暂停 / 单座锁定 / 肃静黑屏 / 键鼠锁定 / 电源指令遮罩 */}
       {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
         <PauseOverlay
           seatLocked={seatLocked && !classPaused}
@@ -4927,38 +2634,16 @@ export const StudentFlow: React.FC<{
         />
       )}
 
-      {/* 温和的退出座位二次确认（防止学生在课中误点返回直接跳回首页登录页） */}
       {showExitConfirm && (
-        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
-          <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
-            <h3 className="text-[22px] font-black text-[#0F172A]">要离开当前座位吗？</h3>
-            <p className="mt-2 text-sm text-[#475569]">
-              积木草稿已自动保存，退出后将回到选座页面。
-            </p>
-            <div className="mt-6 flex gap-3">
-              <button
-                type="button"
-                onClick={() => setShowExitConfirm(false)}
-                className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
-              >
-                继续上课
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowExitConfirm(false);
-                  returnToStart();
-                }}
-                className="yq-btn-danger student-btn flex-1 rounded-2xl font-bold cursor-pointer"
-              >
-                退出座位
-              </button>
-            </div>
-          </div>
-        </div>
+        <ExitConfirmModal
+          onCancel={() => setShowExitConfirm(false)}
+          onConfirm={() => {
+            setShowExitConfirm(false);
+            returnToStart();
+          }}
+        />
       )}
 
-      {/* 轻提示 Toast */}
       {toast && (
         <ToastBanner
           text={toast.text}
@@ -4968,56 +2653,6 @@ export const StudentFlow: React.FC<{
           onClose={() => setToast(null)}
         />
       )}
-    </div>
-  );
-};
-
-const PauseOverlay: React.FC<{
-  seatLocked?: boolean;
-  blackScreen?: boolean;
-  blackScreenMessage?: string;
-  inputLocked?: boolean;
-  powerNotice?: { mode: 'reboot' | 'shutdown'; delayS: number } | null;
-}> = ({ seatLocked = false, blackScreen = false, blackScreenMessage = '', inputLocked = false, powerNotice = null }) => {
-  if (blackScreen) {
-    return (
-      <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[#06090F] p-6 text-center text-white select-none">
-        <h2 className="text-[40px] font-black tracking-wide sm:text-[48px]">
-          {blackScreenMessage || '请抬头看老师 · 课堂肃静模式'}
-        </h2>
-        <p className="mt-4 text-base text-slate-400">
-          {inputLocked ? '屏幕与键鼠均已锁定，教师解除后自动恢复' : '教师已开启肃静黑屏，解除后自动恢复当前画面'}
-        </p>
-        {powerNotice && (
-          <div className="mt-6 rounded-2xl border border-rose-500/40 bg-rose-950/60 px-5 py-2.5 text-sm font-bold text-rose-200">
-            系统提示：本机将在 {powerNotice.delayS} 秒后{powerNotice.mode === 'reboot' ? '重启' : '关机'}
-          </div>
-        )}
-      </div>
-    );
-  }
-  if (powerNotice && !seatLocked && !inputLocked) {
-    return (
-      <div className="fixed top-20 left-1/2 z-[65] -translate-x-1/2 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-6 py-3 text-center text-sm font-extrabold text-[#B91C1C] shadow-xl">
-        收到教师端指令：本终端将在 {powerNotice.delayS} 秒后{powerNotice.mode === 'reboot' ? '重启' : '关机'}，请保存并等待
-      </div>
-    );
-  }
-  return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0F172A]/92 p-6 text-center text-white backdrop-blur-sm select-none">
-      <div className={`flex h-24 w-24 items-center justify-center rounded-full shadow-lg ${inputLocked || seatLocked ? 'bg-[#0E3386]' : 'bg-[#EA5B18]'}`}>
-        {inputLocked || seatLocked ? <Lock className="h-12 w-12" /> : <Pause className="h-12 w-12" />}
-      </div>
-      <h2 className="mt-6 text-[44px] font-black tracking-wide">
-        {inputLocked ? '键鼠已锁定 · 请专心听讲' : seatLocked ? '老师已锁定你的座位' : '请看老师'}
-      </h2>
-      <p className="mt-3 text-[20px] text-slate-300">
-        {inputLocked
-          ? '教师已暂停本机键盘与鼠标操作，解锁后立即恢复'
-          : seatLocked
-            ? '请先停下操作并专心听讲，老师解锁后会自动恢复画面'
-            : '老师暂停了课堂，等老师恢复后会自动回到刚才的画面'}
-      </p>
     </div>
   );
 };

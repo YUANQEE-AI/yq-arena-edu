@@ -1,0 +1,320 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import {
+  formatErrorMessage,
+  type ClassroomPushEvent,
+  type ErrorCode,
+  type LessonPlanUnitConfig,
+} from '@yq-edu/shared';
+import { getSceneDefinition, getUnitBundle } from '@yq-edu/curriculum';
+import { verifyAuthToken, type AuthTokenPayload } from './crypto.js';
+import { ArenaDatabase, DEMO_SCHOOL_OPTIONS } from './db.js';
+import { getLanIpAddresses } from './discovery.js';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    authUser?: AuthTokenPayload;
+  }
+}
+
+export interface MinimalSocket {
+  readyState: number;
+  send(data: string): void;
+  close?(code?: number, reason?: string): void;
+  on(event: string, listener: (...args: unknown[]) => void): void;
+}
+
+export interface WsClient {
+  socket: MinimalSocket;
+  role: 'student' | 'teacher' | 'admin' | 'showcase' | 'agent';
+  seatNo?: number;
+  sessionId?: string;
+  clientVersion?: string | null;
+  macAddress?: string | null;
+  hostname?: string | null;
+  clientPlatform?: 'desktop' | 'web' | null;
+  osGuardActive?: boolean;
+}
+
+export function normalizeClientIp(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const first = raw.split(',')[0].trim();
+  if (first.startsWith('::ffff:')) return first.slice(7);
+  if (first === '::1') return '127.0.0.1';
+  return first;
+}
+
+export function apiError(
+  reply: FastifyReply,
+  status: number,
+  code: ErrorCode,
+  audience: 'student' | 'staff',
+  vars?: Record<string, string | number>,
+  extra?: Record<string, unknown>,
+) {
+  return reply.code(status).send({
+    ok: false,
+    code,
+    message: formatErrorMessage(code, audience, vars),
+    ...extra,
+  });
+}
+
+export function createServerContext(db: ArenaDatabase) {
+  // 实时在线连接与状态追踪
+  const wsClients = new Set<WsClient>();
+  /** seat_no -> { token, clientVersion, lastHeartbeat } */
+  const activeSeatClaims = new Map<
+    string,
+    Map<number, { claimToken: string; clientVersion: string | null; claimedAt: number }>
+  >();
+  const runningSeatsBySession = new Map<string, Set<number>>();
+  /** 学生端窗口专注/切屏防脱离状态追踪（sessionId -> seatNo -> { focused, awayCount }） */
+  const focusStateBySession = new Map<string, Map<number, { focused: boolean; awayCount: number }>>();
+  /** 学生端底层系统护航状态追踪（sessionId -> seatNo -> { osGuardActive, clientPlatform }） */
+  const guardStateBySession = new Map<string, Map<number, { osGuardActive: boolean; clientPlatform: 'desktop' | 'web' | null }>>();
+  /** 班级码防暴力破解锁定（ST-02 / E106：连续输错 5 次锁定 1 分钟） */
+  const classCodeFailures = new Map<string, { count: number; lockedUntil: number }>();
+
+  const getOnlineAgentSeats = (): Set<number> => {
+    const out = new Set<number>();
+    for (const c of wsClients) {
+      if (c.role === 'agent' && c.seatNo) out.add(c.seatNo);
+    }
+    return out;
+  };
+
+  const getOnlineSeatsMap = (sessionId: string): Map<number, { clientVersion: string | null }> => {
+    const out = new Map<number, { clientVersion: string | null }>();
+    const claims = activeSeatClaims.get(sessionId);
+    if (claims) {
+      for (const [sno, info] of claims.entries()) {
+        out.set(sno, { clientVersion: info.clientVersion });
+      }
+    }
+    for (const c of wsClients) {
+      if (c.role === 'student' && c.sessionId === sessionId && c.seatNo) {
+        out.set(c.seatNo, { clientVersion: c.clientVersion ?? null });
+      }
+    }
+    return out;
+  };
+
+  const safeWsSend = (client: WsClient, raw: string) => {
+    if (client.socket.readyState !== 1) return;
+    try {
+      client.socket.send(raw);
+    } catch {
+      wsClients.delete(client);
+    }
+  };
+
+  const broadcastToStudents = (sessionId: string, payload: ClassroomPushEvent, onlySeatNo?: number) => {
+    const raw = JSON.stringify(payload);
+    for (const c of Array.from(wsClients)) {
+      if (c.role !== 'student') continue;
+      if (c.sessionId && c.sessionId !== sessionId && payload.event !== 'session_started') continue;
+      if (onlySeatNo !== undefined && c.seatNo !== onlySeatNo) continue;
+      safeWsSend(c, raw);
+    }
+  };
+
+  const broadcastToAgents = (payload: ClassroomPushEvent, onlySeatNo?: number) => {
+    const raw = JSON.stringify(payload);
+    for (const c of Array.from(wsClients)) {
+      if (c.role !== 'agent') continue;
+      if (onlySeatNo !== undefined && c.seatNo !== onlySeatNo) continue;
+      safeWsSend(c, raw);
+    }
+  };
+
+  const broadcastDashboard = (sessionId: string) => {
+    let dash: ReturnType<ArenaDatabase['buildDashboard']>;
+    try {
+      const online = getOnlineSeatsMap(sessionId);
+      const running = runningSeatsBySession.get(sessionId) ?? new Set<number>();
+      const focusMap = focusStateBySession.get(sessionId);
+      const guardMap = guardStateBySession.get(sessionId);
+      const agentSeats = getOnlineAgentSeats();
+      dash = db.buildDashboard(sessionId, online, running, focusMap, guardMap, agentSeats);
+    } catch {
+      // 服务关闭或加密备份恢复期间数据库连接可能短暂关闭，忽略瞬态断开推送
+      return;
+    }
+    if (!dash) return;
+    const msg: ClassroomPushEvent = {
+      event: 'dashboard_refresh',
+      session_id: sessionId,
+      seats: dash.seats,
+      help_queue: dash.help_queue,
+      paused: Boolean(dash.session.paused),
+      focus_locked: Boolean(dash.session.focus_locked),
+      locked_seats: JSON.parse(String(dash.session.locked_seats_json || '[]')),
+      black_screen: Boolean(dash.session.black_screen),
+      black_screen_seats: JSON.parse(String(dash.session.black_screen_seats_json || '[]')),
+      input_locked: Boolean(dash.session.input_locked),
+      input_locked_seats: JSON.parse(String(dash.session.input_locked_seats_json || '[]')),
+      unit_index: Number(dash.session.active_unit_index),
+      active_unit_id: dash.active_unit_id,
+      status: String(dash.session.status),
+    };
+    const raw = JSON.stringify(msg);
+    for (const c of Array.from(wsClients)) {
+      if (c.role === 'teacher' || c.role === 'showcase') {
+        safeWsSend(c, raw);
+      }
+    }
+  };
+
+  const broadcastToShowcaseAndTeachers = (payload: ClassroomPushEvent) => {
+    const raw = JSON.stringify(payload);
+    for (const c of Array.from(wsClients)) {
+      if (c.role === 'teacher' || c.role === 'showcase') {
+        safeWsSend(c, raw);
+      }
+    }
+  };
+
+  const requireRole = (roles: Array<'teacher' | 'admin'>) => {
+    return async (request: FastifyRequest, reply: FastifyReply) => {
+      const header = request.headers.authorization;
+      const queryToken = (request.query as Record<string, string | undefined>)?.token;
+      const rawToken = header?.startsWith('Bearer ') ? header.slice(7) : queryToken;
+      if (!rawToken) {
+        return reply.code(401).send({ ok: false, code: 'E107', message: '请先登录' });
+      }
+      const user = verifyAuthToken(rawToken, db.getConfig().token_secret_hex);
+      if (!user || !roles.includes(user.role)) {
+        return reply.code(403).send({ ok: false, code: 'E107', message: '无权执行此操作' });
+      }
+      // 实时校验账号仍处于启用状态（停用教师账号后立即失效，不等 12 小时过期）
+      const dbUser = db.db
+        .prepare('SELECT active FROM users WHERE uid = ? AND role = ?')
+        .get(user.uid, user.role) as { active: number } | undefined;
+      if (!dbUser || !dbUser.active) {
+        return reply.code(403).send({ ok: false, code: 'E107', message: '账号已停用或不存在，请重新登录' });
+      }
+      request.authUser = user;
+    };
+  };
+
+  const getEffectiveSeatStudents = (sessionId: string, seatNo: number): { studentNos: string[]; displayNames: string[]; displayMode: string; isBatch: boolean } => {
+    const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown>;
+    const cls = db.db.prepare('SELECT display_mode, is_batch FROM classes WHERE class_id = ?').get(String(ses.class_id)) as Record<string, unknown>;
+    const isBatch = Boolean(cls.is_batch);
+    const displayMode = String(cls.display_mode ?? 'name');
+    if (isBatch) {
+      return {
+        studentNos: [`BATCH-${sessionId.slice(-4)}-${String(seatNo).padStart(2, '0')}`],
+        displayNames: [`研学 ${String(seatNo).padStart(2, '0')} 号`],
+        displayMode: 'name',
+        isBatch: true,
+      };
+    }
+    const temp = JSON.parse(String(ses.temp_seating_json || '{}')) as Record<string, string[]>;
+    const absent = new Set(JSON.parse(String(ses.absent_nos_json || '[]')) as string[]);
+    let nos = temp[String(seatNo)];
+    if (!nos) {
+      const row = db.db
+        .prepare('SELECT student_nos_json FROM seat_maps WHERE class_id = ? AND seat_no = ?')
+        .get(String(ses.class_id), seatNo) as { student_nos_json: string } | undefined;
+      nos = row ? JSON.parse(row.student_nos_json) : [];
+    }
+    const present = nos.filter((n) => !absent.has(n)).slice(0, 2);
+    const nameMap = db.getStudentNameMap();
+    const displayNames = present.map((n) => (displayMode === 'student_no' ? n : (nameMap.get(n) ?? n)));
+    return { studentNos: present, displayNames, displayMode, isBatch: false };
+  };
+
+  const buildUnitContextForSession = (sessionRow: Record<string, unknown>) => {
+    const plan = db.db
+      .prepare('SELECT * FROM lesson_plans WHERE plan_id = ?')
+      .get(String(sessionRow.plan_id)) as Record<string, unknown>;
+    const planUnits = JSON.parse(String(plan.units_json)) as LessonPlanUnitConfig[];
+    const idx = Math.min(Number(sessionRow.active_unit_index) || 0, Math.max(0, planUnits.length - 1));
+    const unitCfg = planUnits[idx];
+    const bundle = getUnitBundle(unitCfg.unit_id)!;
+    const effectiveSceneId = unitCfg.override_scene_id || bundle.task.scene.scene_id;
+    const scene = getSceneDefinition(effectiveSceneId);
+    const task = {
+      ...bundle.task,
+      scene: {
+        ...bundle.task.scene,
+        scene_id: effectiveSceneId,
+      },
+      blocks: {
+        ...bundle.task.blocks,
+        whitelist: unitCfg.allowed_blocks.length > 0 ? unitCfg.allowed_blocks : bundle.task.blocks.whitelist,
+      },
+      params: unitCfg.open_params,
+    };
+    return { plan, planUnits, unitIndex: idx, unitCfg, bundle, task, scene };
+  };
+
+  const buildDiscoveryPayload = () => {
+    const cfg = db.getConfig();
+    const lic = db.getCurrentLicense();
+    const evalLic = db.evaluateCurrentLicense();
+    const activeSes = db.db
+      .prepare("SELECT session_id, class_id, class_code, active_unit_index, paused, started_at, billing_mode FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
+      .get() as Record<string, unknown> | undefined;
+    const occupiedSeats = activeSes ? Array.from(getOnlineSeatsMap(String(activeSes.session_id)).keys()).sort((a, b) => a - b) : [];
+    const meterState = evalLic.meter_enabled ? db.getMeterState() : null;
+    return {
+      ok: true,
+      service: 'yq-arena-os-edu',
+      product_name: 'YQ Arena OS 具身智能教育实训平台',
+      runtime_mode: db.productionMode ? ('production' as const) : ('demo' as const),
+      server_serial: cfg.server_serial,
+      school_name: cfg.school_name,
+      ...(db.productionMode ? {} : { demo_schools: [...DEMO_SCHOOL_OPTIONS] }),
+      venue_name: cfg.venue_name,
+      network_address: cfg.network_address,
+      lan_ips: getLanIpAddresses(),
+      server_version: cfg.server_version,
+      runtime_version: cfg.runtime_version,
+      client_version: cfg.client_version,
+      curriculum_version_label: cfg.curriculum_version_label,
+      setup_completed: cfg.setup_completed,
+      has_valid_license: Boolean(lic),
+      seat_capacity: db.getSeatCapacity(),
+      lab_seat_claim_mode: cfg.lab_seat_claim_mode,
+      license_type: evalLic.license_type,
+      sku: evalLic.sku,
+      expire_at: evalLic.expire_at,
+      license_expired: evalLic.expired,
+      days_until_expiry: evalLic.days_until_expiry,
+      expiring_soon: evalLic.expiring_soon,
+      watermark_text: evalLic.watermark_text,
+      meter_enabled: evalLic.meter_enabled,
+      meter_balance: meterState?.balance ?? null,
+      meter_security_locked: meterState?.security_locked ?? false,
+      country_code: evalLic.country_code,
+      locale: evalLic.locale,
+      occupied_seats: occupiedSeats,
+      active_session: activeSes ?? null,
+    };
+  };
+
+  return {
+    db,
+    wsClients,
+    activeSeatClaims,
+    runningSeatsBySession,
+    focusStateBySession,
+    guardStateBySession,
+    classCodeFailures,
+    getOnlineAgentSeats,
+    getOnlineSeatsMap,
+    safeWsSend,
+    broadcastToStudents,
+    broadcastToAgents,
+    broadcastDashboard,
+    broadcastToShowcaseAndTeachers,
+    requireRole,
+    getEffectiveSeatStudents,
+    buildUnitContextForSession,
+    buildDiscoveryPayload,
+  };
+}
+
+export type ServerContext = ReturnType<typeof createServerContext>;
