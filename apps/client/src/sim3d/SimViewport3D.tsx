@@ -1,16 +1,25 @@
 import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { RobotModelId, SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
 import { Eye, Compass, Move3D, RotateCcw } from 'lucide-react';
 import { RubberSegment } from '../components/RubberSegment';
 import {
-  createGroundTexture,
+  createGroundPbrSet,
   createSkyGradientTexture,
   registerWorldLabel,
   type LabelAnchorEntry,
 } from './scene-textures';
-import { addAnchorDetailMesh, addRealisticProp, buildRealisticObstacle } from './scene-props';
+import {
+  addAnchorDetailMesh,
+  addRealisticProp,
+  addSceneEnvironmentDetails,
+  buildRealisticObstacle,
+} from './scene-props';
+import { buildRobotRig } from './robot-models';
+import { createSparkSceneLayer } from './spark-layer';
 
 export type CameraMode = 'follow' | 'top' | 'free';
 
@@ -40,6 +49,8 @@ export interface SimViewport3DProps {
   /** 拍照瞬间闪烁光环反馈 */
   photoFlashActive?: boolean;
   activeOverlayLabel?: string | null;
+  /** 可选外部真实 3DGS 实景扫描文件 URL（.spz / .ply / .splat / .sog），由 Spark.js 原生加载 */
+  splatUrl?: string;
   compact?: boolean;
   onTelemetry?: (info: { loadTimeMs: number; fps: number }) => void;
 }
@@ -127,323 +138,6 @@ function interpolateFrame(frames: TrajectoryFrame[], t: number): TrajectoryFrame
     objectPositions: u < 0.5 ? a.objectPositions : b.objectPositions,
     obstacleOffsets: u < 0.5 ? a.obstacleOffsets : b.obstacleOffsets,
   };
-}
-
-interface RobotRig {
-  root: THREE.Group;
-  bodyGroup?: THREE.Group;
-  legs?: THREE.Mesh[];
-  wheels?: THREE.Mesh[];
-  wings?: THREE.Mesh[];
-  head?: THREE.Group;
-  cargo?: THREE.Mesh;
-  beacon?: THREE.Mesh;
-  guardArc?: THREE.Mesh;
-  photoFlash?: THREE.Mesh;
-  armBase?: THREE.Group;
-  armShoulder?: THREE.Group;
-  armElbow?: THREE.Group;
-  armWrist?: THREE.Group;
-}
-
-function buildRobotRig(modelId: RobotModelId): RobotRig {
-  const root = new THREE.Group();
-
-  // 底部柔和接触阴影圆盘，强化机器人接地真实感
-  if (modelId !== 'ARM-SO101') {
-    const shadowDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(modelId === 'QUAD-GO2' ? 0.36 : 0.25, 24),
-      new THREE.MeshBasicMaterial({ color: '#0F172A', transparent: true, opacity: 0.16, depthWrite: false }),
-    );
-    shadowDisc.rotation.x = -Math.PI / 2;
-    shadowDisc.position.y = 0.009;
-    root.add(shadowDisc);
-  }
-
-  if (modelId === 'ARM-SO101') {
-    const matDark = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.45, metalness: 0.35 });
-    const matBlue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35, metalness: 0.25 });
-    const matSilver = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.3, metalness: 0.55 });
-    const matOrange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.4 });
-
-    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.08, 0.04, 24), matDark);
-    pedestal.position.y = 0.02;
-    pedestal.castShadow = true;
-    root.add(pedestal);
-
-    // 0.35m 工作半径光环（表 C-3）
-    const ringGeo = new THREE.RingGeometry(0.344, 0.354, 64);
-    const ringMat = new THREE.MeshBasicMaterial({ color: '#0E3386', side: THREE.DoubleSide, transparent: true, opacity: 0.42 });
-    const workRing = new THREE.Mesh(ringGeo, ringMat);
-    workRing.rotation.x = -Math.PI / 2;
-    workRing.position.y = 0.002;
-    root.add(workRing);
-
-    const armBase = new THREE.Group();
-    armBase.position.y = 0.04;
-    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.052, 0.04, 20), matBlue);
-    turret.position.y = 0.02;
-    turret.castShadow = true;
-    armBase.add(turret);
-    root.add(armBase);
-
-    const armShoulder = new THREE.Group();
-    armShoulder.position.y = 0.04;
-    const joint1 = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.055, 16), matOrange);
-    joint1.rotation.z = Math.PI / 2;
-    armShoulder.add(joint1);
-    const link1 = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.20, 0.032), matSilver);
-    link1.position.y = 0.10;
-    link1.castShadow = true;
-    armShoulder.add(link1);
-    armBase.add(armShoulder);
-
-    const armElbow = new THREE.Group();
-    armElbow.position.y = 0.20;
-    const joint2 = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.05, 16), matOrange);
-    joint2.rotation.z = Math.PI / 2;
-    armElbow.add(joint2);
-    const link2 = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.19, 0.026), matBlue);
-    link2.position.y = 0.095;
-    link2.castShadow = true;
-    armElbow.add(link2);
-    armShoulder.add(armElbow);
-
-    const armWrist = new THREE.Group();
-    armWrist.position.y = 0.19;
-    const joint3 = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 12), matDark);
-    armWrist.add(joint3);
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.025, 0.028), matDark);
-    palm.position.y = 0.025;
-    armWrist.add(palm);
-    const fingerL = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.034, 0.016), matOrange);
-    fingerL.position.set(-0.02, 0.048, 0);
-    const fingerR = fingerL.clone();
-    fingerR.position.x = 0.02;
-    armWrist.add(fingerL, fingerR);
-    armElbow.add(armWrist);
-
-    return { root, armBase, armShoulder, armElbow, armWrist };
-  }
-
-  // 底部朝向指示箭头（帮助低龄学生直观辨认机器人车头方向）
-  const arrowShape = new THREE.Shape();
-  arrowShape.moveTo(0, 0.56);
-  arrowShape.lineTo(-0.14, 0.36);
-  arrowShape.lineTo(0.14, 0.36);
-  arrowShape.closePath();
-  const arrowMesh = new THREE.Mesh(
-    new THREE.ShapeGeometry(arrowShape),
-    new THREE.MeshBasicMaterial({ color: '#EA5B18', side: THREE.DoubleSide, transparent: true, opacity: 0.78 }),
-  );
-  arrowMesh.rotation.x = Math.PI / 2;
-  arrowMesh.position.y = 0.022;
-  root.add(arrowMesh);
-
-  // 安全距离前方探测区
-  const guardGeo = new THREE.PlaneGeometry(0.56, 0.5);
-  const guardMat = new THREE.MeshBasicMaterial({
-    color: '#2E7D52',
-    transparent: true,
-    opacity: 0.2,
-    side: THREE.DoubleSide,
-  });
-  const guardArc = new THREE.Mesh(guardGeo, guardMat);
-  guardArc.rotation.x = -Math.PI / 2;
-  guardArc.position.set(0, 0.018, 0.6);
-  guardArc.visible = false;
-  root.add(guardArc);
-
-  // 拍照瞬间闪光球
-  const photoFlash = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 14, 14),
-    new THREE.MeshBasicMaterial({ color: '#E0F2FE', transparent: true, opacity: 0.72 }),
-  );
-  photoFlash.position.set(0, 0.36, 0.52);
-  photoFlash.visible = false;
-  root.add(photoFlash);
-
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
-
-  if (modelId === 'BIPED-MICRODUCK') {
-    const yellow = new THREE.MeshStandardMaterial({ color: '#FACC15', roughness: 0.35 });
-    const blue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35 });
-    const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.4 });
-    const dark = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.3 });
-
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.20, 0.26), yellow);
-    body.position.y = 0.22;
-    body.castShadow = true;
-    bodyGroup.add(body);
-
-    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.03), blue);
-    chest.position.set(0, 0.22, 0.13);
-    bodyGroup.add(chest);
-
-    const head = new THREE.Group();
-    head.position.set(0, 0.36, 0.04);
-    const skull = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.14, 0.20), yellow);
-    skull.castShadow = true;
-    const beak = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, 0.10), orange);
-    beak.position.set(0, -0.02, 0.13);
-    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 10), dark);
-    eyeL.position.set(-0.055, 0.02, 0.095);
-    const eyeR = eyeL.clone();
-    eyeR.position.x = 0.055;
-    head.add(skull, beak, eyeL, eyeR);
-    bodyGroup.add(head);
-
-    const wingGeo = new THREE.BoxGeometry(0.04, 0.14, 0.16);
-    const wingL = new THREE.Mesh(wingGeo, blue);
-    wingL.position.set(-0.14, 0.23, 0);
-    const wingR = new THREE.Mesh(wingGeo, blue);
-    wingR.position.set(0.14, 0.23, 0);
-    bodyGroup.add(wingL, wingR);
-
-    const legGeo = new THREE.BoxGeometry(0.07, 0.12, 0.11);
-    const legL = new THREE.Mesh(legGeo, orange);
-    legL.position.set(-0.07, 0.06, 0);
-    const legR = new THREE.Mesh(legGeo, orange);
-    legR.position.set(0.07, 0.06, 0);
-    root.add(legL, legR);
-
-    return { root, bodyGroup, head, wings: [wingL, wingR], legs: [legL, legR], guardArc, photoFlash };
-  }
-
-  if (modelId === 'WHEEL-FHL') {
-    const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.35, metalness: 0.2 });
-    const slate = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.4, metalness: 0.3 });
-    const blue = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35 });
-    const tire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.8 });
-
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.36), slate);
-    chassis.position.y = 0.22;
-    chassis.castShadow = true;
-    bodyGroup.add(chassis);
-
-    const shell = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.07, 0.30), orange);
-    shell.position.y = 0.33;
-    bodyGroup.add(shell);
-
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.03), blue);
-    visor.position.set(0, 0.24, 0.18);
-    bodyGroup.add(visor);
-
-    const beacon = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04, 0.04, 0.05, 16),
-      new THREE.MeshStandardMaterial({ color: '#F59E0B', emissive: '#F59E0B', emissiveIntensity: 0.25 }),
-    );
-    beacon.position.set(0, 0.39, 0.06);
-    bodyGroup.add(beacon);
-
-    const wheelGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.07, 20);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const hubGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.076, 16);
-    hubGeo.rotateZ(Math.PI / 2);
-    const hubMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', metalness: 0.65, roughness: 0.3 });
-    const wL = new THREE.Mesh(wheelGeo, tire);
-    wL.position.set(-0.20, 0.16, 0);
-    wL.castShadow = true;
-    wL.add(new THREE.Mesh(hubGeo, hubMat));
-    const wR = new THREE.Mesh(wheelGeo, tire);
-    wR.position.set(0.20, 0.16, 0);
-    wR.castShadow = true;
-    wR.add(new THREE.Mesh(hubGeo, hubMat));
-    root.add(wL, wR);
-
-    const cargo = new THREE.Mesh(
-      new THREE.BoxGeometry(0.26, 0.18, 0.24),
-      new THREE.MeshStandardMaterial({ color: '#C28A4B', roughness: 0.7 }),
-    );
-    cargo.position.set(0, 0.46, -0.02);
-    cargo.visible = false;
-    bodyGroup.add(cargo);
-
-    return { root, bodyGroup, wheels: [wL, wR], beacon, cargo, guardArc, photoFlash };
-  }
-
-  // QUAD-GO2 四足机器人（0.70 × 0.31 × 0.40 m，表 C-3）
-  const white = new THREE.MeshStandardMaterial({ color: '#F1F5F9', roughness: 0.3, metalness: 0.16 });
-  const navy = new THREE.MeshStandardMaterial({ color: '#0E3386', roughness: 0.35, metalness: 0.25 });
-  const dark = new THREE.MeshStandardMaterial({ color: '#16202A', roughness: 0.45, metalness: 0.3 });
-  const orange = new THREE.MeshStandardMaterial({ color: '#EA5B18', roughness: 0.35 });
-
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.56), white);
-  torso.position.y = 0.29;
-  torso.castShadow = true;
-  bodyGroup.add(torso);
-
-  const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.03, 0.38), navy);
-  saddle.position.set(0, 0.37, -0.02);
-  bodyGroup.add(saddle);
-
-  const lidar = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.045, 16), dark);
-  lidar.position.set(0, 0.39, 0.23);
-  bodyGroup.add(lidar);
-
-  const head = new THREE.Group();
-  const face = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.11, 0.15), dark);
-  face.position.set(0, 0.30, 0.31);
-  face.castShadow = true;
-  const eyeBar = new THREE.Mesh(
-    new THREE.BoxGeometry(0.16, 0.032, 0.02),
-    new THREE.MeshStandardMaterial({ color: '#38BDF8', emissive: '#0EA5E9', emissiveIntensity: 0.9 }),
-  );
-  eyeBar.position.set(0, 0.31, 0.385);
-  const headlightMat = new THREE.MeshStandardMaterial({ color: '#FFF7ED', emissive: '#FDE68A', emissiveIntensity: 0.85 });
-  const hlL = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), headlightMat);
-  hlL.position.set(-0.08, 0.27, 0.388);
-  const hlR = hlL.clone();
-  hlR.position.x = 0.08;
-  const lidarRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.044, 0.008, 6, 16),
-    new THREE.MeshBasicMaterial({ color: '#38BDF8' }),
-  );
-  lidarRing.rotation.x = Math.PI / 2;
-  lidarRing.position.set(0, 0.41, 0.23);
-  head.add(face, eyeBar, hlL, hlR, lidarRing);
-  bodyGroup.add(head);
-
-  const legGeo = new THREE.BoxGeometry(0.055, 0.27, 0.065);
-  legGeo.translate(0, -0.125, 0);
-  const legCoords: Array<[number, number, number]> = [
-    [-0.14, 0.26, 0.20],
-    [0.14, 0.26, 0.20],
-    [-0.14, 0.26, -0.20],
-    [0.14, 0.26, -0.20],
-  ];
-  const pawMat = new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.9 });
-  const legs = legCoords.map(([lx, ly, lz]) => {
-    const leg = new THREE.Mesh(legGeo, dark);
-    leg.position.set(lx, ly, lz);
-    leg.castShadow = true;
-    const knee = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.042, 0.078), orange);
-    knee.position.set(0, -0.12, 0);
-    const paw = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8), pawMat);
-    paw.scale.set(0.9, 0.72, 1.15);
-    paw.position.set(0, -0.25, 0.01);
-    leg.add(knee, paw);
-    root.add(leg);
-    return leg;
-  });
-
-  const cargo = new THREE.Mesh(
-    new THREE.BoxGeometry(0.28, 0.18, 0.30),
-    new THREE.MeshStandardMaterial({ color: '#C28A4B', roughness: 0.72 }),
-  );
-  cargo.position.set(0, 0.47, -0.04);
-  cargo.castShadow = true;
-  const tape = new THREE.Mesh(
-    new THREE.BoxGeometry(0.29, 0.03, 0.06),
-    new THREE.MeshStandardMaterial({ color: '#EA5B18' }),
-  );
-  tape.position.y = 0.08;
-  cargo.add(tape);
-  cargo.visible = false;
-  bodyGroup.add(cargo);
-
-  return { root, bodyGroup, head, legs, cargo, guardArc, photoFlash };
 }
 
 function FallbackCanvas2D({
@@ -585,6 +279,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       reachedAnchorIds,
       photoFlashActive = false,
       activeOverlayLabel = null,
+      splatUrl,
       compact = false,
       onTelemetry,
     },
@@ -685,8 +380,9 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
 
       let renderer: THREE.WebGLRenderer;
       try {
+        // antialias: false 为 Spark.js 3DGS 官方推荐配置，配合 pixelRatio<=2 与高清投影铭牌依旧锐利流畅
         renderer = new THREE.WebGLRenderer({
-          antialias: true,
+          antialias: false,
           powerPreference: 'default',
           preserveDrawingBuffer: true,
         });
@@ -700,7 +396,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.06;
+      renderer.toneMappingExposure = 1.05;
       container.innerHTML = '';
       container.appendChild(renderer.domElement);
 
@@ -717,6 +413,12 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       const isTable = scene.mode === 'tabletop';
       const labelEntries: LabelAnchorEntry[] = [];
 
+      // RoomEnvironment IBL 环境反射光照（让玻璃窗、阳极铝、清漆车壳与水面呈现真实环境高光）
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      threeScene.environment = envRT.texture;
+      threeScene.environmentIntensity = isTable ? 0.72 : 0.56;
+
       // 首帧直接定位于对应初始视角，预留充足四边边距防止门岗/巡检点铭牌裁切
       if (liveRef.current.cameraMode === 'top') {
         camera.position.set(0, scene.cameraPresets.topHeight * (isTable ? 1.28 : 1.38), isTable ? -0.02 : -0.2);
@@ -725,6 +427,9 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         const off = scene.cameraPresets.followOffset;
         camera.position.set(off[0] * 1.24, off[1] * 1.24, off[2] * 1.24);
         camera.lookAt(0, 0.06, 0.08);
+      } else if (scene.sceneId === 'SCN-XIAOQU-01') {
+        camera.position.set(-0.35, 12.2, -10.8);
+        camera.lookAt(0, 0.15, -0.35);
       } else {
         camera.position.set(
           scene.cameraPresets.freePos[0],
@@ -738,28 +443,29 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       orbitRef.current.theta = isTable ? 0.72 : 0.0;
       orbitRef.current.phi = isTable ? 0.84 : 0.86;
 
-      // 三点自然光：半球天光 + 2048 暖色主阳光 + 冷蓝柔和补光
-      const hemi = new THREE.HemisphereLight('#FFFFFF', '#CBD5E1', 0.88);
+      // 三点自然光：冷暖天光半球 + 2048 暖金主阳光 + 天蓝色轮廓补光
+      const hemi = new THREE.HemisphereLight('#D4E8FF', '#9B9286', 0.62);
       threeScene.add(hemi);
-      const dir = new THREE.DirectionalLight('#FFF9ED', 1.32);
+      const dir = new THREE.DirectionalLight('#FFF5E4', 1.5);
       dir.position.set(isTable ? 1.2 : 8.5, isTable ? 2.4 : 14.5, isTable ? -1.0 : -7.5);
       dir.castShadow = true;
       dir.shadow.mapSize.set(2048, 2048);
+      dir.shadow.radius = 2.5;
       dir.shadow.bias = -0.0004;
       dir.shadow.normalBias = 0.025;
-      const dBound = isTable ? 0.9 : 9.2;
+      const dBound = isTable ? 0.9 : 9.5;
       dir.shadow.camera.left = -dBound;
       dir.shadow.camera.right = dBound;
       dir.shadow.camera.top = dBound;
       dir.shadow.camera.bottom = -dBound;
       threeScene.add(dir);
-      const rim = new THREE.DirectionalLight('#DCEBFF', 0.42);
+      const rim = new THREE.DirectionalLight('#C2DCFA', 0.36);
       rim.position.set(isTable ? -1.1 : -7, isTable ? 1.4 : 6.5, isTable ? 1.1 : 8);
       threeScene.add(rim);
 
       // 室外场景远景延伸地面，与大气雾效无缝过渡
       if (!isTable && scene.sceneId !== 'SCN-LIVING-01' && scene.sceneId !== 'SCN-WAREHOUSE-01') {
-        const outerCol = scene.sceneId === 'SCN-PARK-01' ? '#88B379' : '#D5D4CC';
+        const outerCol = scene.sceneId === 'SCN-PARK-01' ? '#7EAD6E' : '#CFCBC2';
         const apron = new THREE.Mesh(
           new THREE.PlaneGeometry(72, 72),
           new THREE.MeshStandardMaterial({ color: outerCol, roughness: 0.98 }),
@@ -770,11 +476,18 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         threeScene.add(apron);
       }
 
-      // 1024×1024 程序化真实地面贴图（砖石、柏油路斑马线、草坪、环氧地坪、实木地板）
-      const groundTex = createGroundTexture(scene.sceneId, scene.mode, scene.floorColor);
+      // 1024×1024 同步 PBR 地面贴图组（map + bumpMap + roughnessMap）
+      const groundPbr = createGroundPbrSet(scene.sceneId, scene.mode, scene.floorColor);
       const floor = new THREE.Mesh(
         new THREE.PlaneGeometry(scene.floorSize[0], scene.floorSize[1]),
-        new THREE.MeshStandardMaterial({ map: groundTex, roughness: scene.sceneId === 'SCN-WAREHOUSE-01' ? 0.62 : 0.9 }),
+        new THREE.MeshStandardMaterial({
+          map: groundPbr.map,
+          bumpMap: groundPbr.bumpMap,
+          bumpScale: scene.sceneId === 'SCN-XIAOQU-01' || scene.sceneId === 'SCN-CAMPUS-01' ? 0.035 : 0.015,
+          roughnessMap: groundPbr.roughnessMap,
+          roughness: 1.0,
+          metalness: scene.sceneId === 'SCN-WAREHOUSE-01' ? 0.14 : 0.02,
+        }),
       );
       floor.rotation.x = -Math.PI / 2;
       floor.position.y = isTable ? -0.08 : 0;
@@ -789,13 +502,17 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
       );
       grid.position.y = isTable ? 0.001 : 0.004;
       (grid.material as THREE.Material).transparent = true;
-      (grid.material as THREE.Material).opacity = isTable ? 0.14 : 0.12;
+      (grid.material as THREE.Material).opacity = isTable ? 0.1 : 0.09;
       threeScene.add(grid);
 
-      // 拟真模块化低多边形 3D 场景道具（小区门岗岗亭与道闸、幕墙楼宇、非机动车棚等）
+      // 高逼真 PBR 3D 场景道具 + 外围院墙栅栏景深环境细节
       for (const p of scene.props) {
         addRealisticProp(threeScene, p, isTable, labelEntries);
       }
+      addSceneEnvironmentDetails(threeScene, scene);
+
+      // Spark.js 3D Gaussian Splatting 体积植被/光效增强层（支持外部真实 .spz/.ply 扫描模型叠加）
+      const sparkLayer = createSparkSceneLayer(renderer, threeScene, scene, { splatUrl, compact });
 
       const movingObstacleMeshes = new Map<string, THREE.Group>();
       const dynamicObjectMeshes = new Map<string, THREE.Mesh>();
@@ -827,8 +544,8 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         } else if (a.type === 'object' && isTable) {
           const col = a.color ? (COLOR_HEX[a.color] ?? '#2563EB') : '#2563EB';
           const cube = new THREE.Mesh(
-            new THREE.BoxGeometry(0.044, 0.042, 0.044),
-            new THREE.MeshStandardMaterial({ color: col, roughness: 0.3 }),
+            new RoundedBoxGeometry(0.044, 0.042, 0.044, 3, 0.006),
+            new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.25, clearcoat: 0.65 }),
           );
           cube.position.set(ax, ay, az);
           cube.castShadow = true;
@@ -845,20 +562,24 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           });
         } else if (a.type === 'target' && isTable) {
           const col = a.color ? (COLOR_HEX[a.color] ?? '#0E3386') : '#0E3386';
-          const pad = new THREE.Mesh(
-            new THREE.BoxGeometry(0.095, 0.008, 0.095),
-            new THREE.MeshStandardMaterial({ color: col, transparent: true, opacity: 0.32 }),
+          const trayBase = new THREE.Mesh(
+            new RoundedBoxGeometry(0.102, 0.008, 0.102, 2, 0.002),
+            new THREE.MeshPhysicalMaterial({ color: col, roughness: 0.35, clearcoat: 0.35, transparent: true, opacity: 0.38 }),
           );
-          pad.position.set(ax, 0.004, az);
-          threeScene.add(pad);
-          const frame = new THREE.Mesh(
-            new THREE.RingGeometry(0.046, 0.054, 4),
-            new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }),
-          );
-          frame.rotation.x = -Math.PI / 2;
-          frame.rotation.z = Math.PI / 4;
-          frame.position.set(ax, 0.009, az);
-          threeScene.add(frame);
+          trayBase.position.set(ax, 0.004, az);
+          trayBase.receiveShadow = true;
+          threeScene.add(trayBase);
+          const rimMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.4, metalness: 0.2 });
+          for (const [rx, rz, rw, rd] of [
+            [0, -0.049, 0.102, 0.005],
+            [0, 0.049, 0.102, 0.005],
+            [-0.049, 0, 0.005, 0.094],
+            [0.049, 0, 0.005, 0.094],
+          ] as const) {
+            const wall = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.015, rd), rimMat);
+            wall.position.set(ax + rx, 0.008, az + rz);
+            threeScene.add(wall);
+          }
 
           registerWorldLabel(threeScene, a.label, [ax, 0.055, az], labelEntries, {
             bg: '#FFFFFF',
@@ -1242,11 +963,20 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
           }
 
           if (rig.legs && rig.legs.length === 4) {
-            const swing = frame && !frame.waitingObstacle ? Math.sin(gp) * 0.36 : 0;
+            const walking = Boolean(frame && !frame.waitingObstacle);
+            const swing = walking ? Math.sin(gp) * 0.34 : 0;
             rig.legs[0].rotation.x = swing;
             rig.legs[3].rotation.x = swing;
             rig.legs[1].rotation.x = -swing;
             rig.legs[2].rotation.x = -swing;
+            if (rig.lowerLegs && rig.lowerLegs.length === 4) {
+              const bendA = walking ? Math.max(0, -Math.cos(gp)) * 0.28 : 0;
+              const bendB = walking ? Math.max(0, Math.cos(gp)) * 0.28 : 0;
+              rig.lowerLegs[0].rotation.x = bendA;
+              rig.lowerLegs[3].rotation.x = bendA;
+              rig.lowerLegs[1].rotation.x = bendB;
+              rig.lowerLegs[2].rotation.x = bendB;
+            }
           }
           if (rig.legs && rig.legs.length === 2) {
             const swing = frame ? Math.sin(gp) * 0.35 : 0;
@@ -1345,11 +1075,16 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
             camera.position.lerp(new THREE.Vector3(off[0] * 1.24, off[1] * 1.24, off[2] * 1.24), 0.12);
             camera.lookAt(0, 0.06, 0.08);
           } else if (!activelyMoving) {
-            // 全景英雄构图：充足四边边距，确保小区门岗、非机动车棚与巡检点铭牌完整无遮挡
-            const fp = cur.scene.cameraPresets.freePos;
-            const ft = cur.scene.cameraPresets.freeTarget;
-            camera.position.lerp(new THREE.Vector3(fp[0], fp[1] + 2.1, fp[2] - 2.9), 0.08);
-            camera.lookAt(ft[0], ft[1], ft[2] - 0.15);
+            if (cur.scene.sceneId === 'SCN-XIAOQU-01') {
+              camera.position.lerp(new THREE.Vector3(-0.35, 12.2, -10.8), 0.08);
+              camera.lookAt(0, 0.15, -0.35);
+            } else {
+              // 全景英雄构图：充足四边边距，确保小区门岗、非机动车棚与巡检点铭牌完整无遮挡
+              const fp = cur.scene.cameraPresets.freePos;
+              const ft = cur.scene.cameraPresets.freeTarget;
+              camera.position.lerp(new THREE.Vector3(fp[0], fp[1] + 2.1, fp[2] - 2.9), 0.08);
+              camera.lookAt(ft[0], ft[1], ft[2] - 0.15);
+            }
           } else {
             const targetCam = new THREE.Vector3(focusX * 0.42, 7.2, focusZ * 0.42 - 8.8);
             camera.position.lerp(targetCam, 0.08);
@@ -1491,7 +1226,11 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         dom.removeEventListener('lostpointercapture', onUp);
         dom.removeEventListener('wheel', onWheel);
         dom.removeEventListener('webglcontextlost', onContextLost);
-        // 完整释放 Three.js 几何体、材质与文字精灵纹理，防止反复切单元耗尽 WebGL 上下文
+        // 完整释放 Spark.js、IBL 环境光与全部 Three.js PBR 贴图资源，防止切单元耗尽 WebGL 上下文
+        sparkLayer.dispose();
+        threeScene.environment = null;
+        envRT.dispose();
+        pmrem.dispose();
         threeScene.traverse((obj) => {
           const disposable = obj as THREE.Object3D & {
             geometry?: THREE.BufferGeometry;
@@ -1504,8 +1243,18 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
               ? [disposable.material]
               : [];
           for (const m of mats) {
-            const withMap = m as THREE.Material & { map?: THREE.Texture | null };
-            withMap.map?.dispose();
+            const pbr = m as THREE.Material & {
+              map?: THREE.Texture | null;
+              bumpMap?: THREE.Texture | null;
+              roughnessMap?: THREE.Texture | null;
+              normalMap?: THREE.Texture | null;
+              alphaMap?: THREE.Texture | null;
+            };
+            pbr.map?.dispose();
+            pbr.bumpMap?.dispose();
+            pbr.roughnessMap?.dispose();
+            pbr.normalMap?.dispose();
+            pbr.alphaMap?.dispose();
             m.dispose();
           }
         });
@@ -1528,7 +1277,7 @@ export const SimViewport3D = React.forwardRef<SimViewportHandle, SimViewport3DPr
         }
         threeApiRef.current = null;
       };
-    }, [scene.sceneId, modelId, JSON.stringify(taskAnchors)]);
+    }, [scene.sceneId, modelId, JSON.stringify(taskAnchors), splatUrl, compact]);
 
     void plannedKey;
     const progressPct = totalDurationS > 0 ? Math.min(100, (currentTime / totalDurationS) * 100) : 0;

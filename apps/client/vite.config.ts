@@ -7,6 +7,7 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   resolve: {
+    dedupe: ['three'],
     alias: {
       '@': path.resolve(__dirname, 'src'),
       '@yq-edu/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
@@ -29,13 +30,15 @@ export default defineConfig({
     },
   },
   build: {
+    target: 'esnext',
     outDir: 'dist',
     sourcemap: false,
-    chunkSizeWarningLimit: 1200,
+    chunkSizeWarningLimit: 1800,
     rollupOptions: {
       output: {
         manualChunks: {
           three: ['three'],
+          spark: ['@sparkjsdev/spark'],
           blockly: ['blockly'],
           react: ['react', 'react-dom'],
         },
