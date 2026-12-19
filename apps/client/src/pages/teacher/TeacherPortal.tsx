@@ -2031,11 +2031,11 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               key={u.unit_id}
                               type="button"
                               onClick={() => setSelectedUnitId(u.unit_id)}
-                              className={`flex flex-col rounded-2xl border-2 p-3 text-left transition cursor-pointer ${
+                              className={`group flex flex-col rounded-2xl border p-3 text-left transition duration-150 cursor-pointer ${
                                 selected
-                                  ? 'border-[#0E3386] bg-[#EAEFFA]/35 shadow-sm'
+                                  ? 'border-[#0E3386] bg-[#EAEFFA]/40 shadow-[0_8px_20px_-10px_rgba(14,51,134,0.3)] ring-2 ring-[#0E3386]/20'
                                   : u.authorized
-                                    ? 'border-[#E2E8F0] bg-white hover:border-[#0E3386]/60'
+                                    ? 'border-[#E2E8F0] bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)] hover:-translate-y-0.5 hover:border-[#0E3386]/55 hover:shadow-[0_8px_20px_-12px_rgba(15,23,42,0.18)]'
                                     : 'border-[#E2E8F0] bg-[#F8FAFC] opacity-85'
                               }`}
                             >
@@ -2097,25 +2097,26 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                             </div>
                             <h2 className="mt-1 truncate text-lg font-black text-[#0F172A]">{selectedCatalogUnit.title}</h2>
                             {selectedCatalogUnit.lesson && (
-                              <div className="mt-2.5 grid grid-cols-3 gap-1 rounded-xl bg-[#F1F5F9] p-1">
-                                {(
-                                  [
-                                    { id: 'overview', label: '概览课标' },
-                                    { id: 'lesson', label: '情境原理' },
-                                    { id: 'pacing', label: '45分节拍' },
-                                  ] as const
-                                ).map((dt) => (
-                                  <button
-                                    key={dt.id}
-                                    type="button"
-                                    onClick={() => setDetailTab(dt.id)}
-                                    className={`rounded-lg py-1 text-xs font-extrabold transition cursor-pointer ${
-                                      detailTab === dt.id ? 'bg-white text-[#0E3386] shadow-2xs' : 'text-[#64748B] hover:text-[#0F172A]'
-                                    }`}
-                                  >
-                                    {dt.label}
-                                  </button>
-                                ))}
+                              <div className="mt-2.5">
+                                <RubberSegment
+                                  aria-label="单元详情切换"
+                                  value={detailTab}
+                                  onChange={(v) => setDetailTab(v as 'overview' | 'lesson' | 'pacing')}
+                                  items={[
+                                    { value: 'overview', label: '概览课标' },
+                                    { value: 'lesson', label: '情境原理' },
+                                    { value: 'pacing', label: '45分节拍' },
+                                  ]}
+                                  size="sm"
+                                  radius={10}
+                                  inset={3}
+                                  equalSlots
+                                  trackColor="#F1F5F9"
+                                  thumbColor="#0E3386"
+                                  textColor="#475569"
+                                  activeTextColor="#FFFFFF"
+                                  className="w-full"
+                                />
                               </div>
                             )}
                           </div>
@@ -3360,22 +3361,39 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                               : s.status === 'returned' || s.status === 'pending_sync'
                                 ? 'orange'
                                 : 'neutral';
+                      const topAccentCls = isAway
+                        ? 'bg-[#DC2626]'
+                        : s.help_active
+                          ? 'bg-[#EA5B18]'
+                          : s.status === 'submitted' || s.status === 'completed'
+                            ? 'bg-[#16A34A]'
+                            : s.status === 'running'
+                              ? 'bg-[#EA5B18]'
+                              : s.status === 'editing' || s.online
+                                ? 'bg-[#0E3386]'
+                                : 'bg-transparent';
                       return (
                         <div
                           key={s.seat_no}
                           onClick={() => setSelectedSeatNo(s.seat_no)}
-                          className={`relative flex min-h-[108px] flex-col justify-between rounded-2xl border p-3 transition duration-150 cursor-pointer ${
+                          className={`relative flex min-h-[114px] flex-col justify-between overflow-hidden rounded-2xl border p-3 pt-3.5 transition duration-150 cursor-pointer ${
                             isSel
-                              ? 'border-[#0E3386] bg-white shadow-[0_6px_16px_-8px_rgba(14,51,134,0.28)] ring-2 ring-[#0E3386]/18'
+                              ? 'border-[#0E3386] bg-white shadow-[0_8px_20px_-10px_rgba(14,51,134,0.32)] ring-2 ring-[#0E3386]/20'
                               : isAway
-                                ? 'border-[#DC2626] bg-[#FEF2F2] ring-2 ring-[#DC2626]/20 hover:shadow-sm'
+                                ? 'border-[#DC2626] bg-[#FEF2F2] ring-2 ring-[#DC2626]/20 hover:-translate-y-0.5 hover:shadow-sm'
                                 : s.help_active
-                                  ? 'border-[#EA5B18] bg-[#FFF7F2] ring-2 ring-[#EA5B18]/15 hover:shadow-sm'
+                                  ? 'border-[#EA5B18] bg-[#FFF7F2] ring-2 ring-[#EA5B18]/15 hover:-translate-y-0.5 hover:shadow-sm'
                                   : isEmpty
                                     ? 'border-dashed border-[#CBD5E1]/90 bg-[#F8FAFC]/70 hover:border-[#94A3B8]'
-                                    : 'border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-[#0E3386]/50 hover:shadow-[0_4px_12px_-6px_rgba(15,23,42,0.12)]'
+                                    : 'border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:-translate-y-0.5 hover:border-[#0E3386]/50 hover:shadow-[0_6px_14px_-8px_rgba(15,23,42,0.16)]'
                           }`}
                         >
+                          {!isEmpty && (
+                            <span
+                              aria-hidden="true"
+                              className={`pointer-events-none absolute inset-x-0 top-0 h-[3px] ${topAccentCls}`}
+                            />
+                          )}
                           {/* 求助灯（点击直接标记已处理 TE-13） */}
                           {s.help_active && (
                             <button
@@ -3437,9 +3455,16 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                           </div>
 
                           {!isEmpty && (
-                            <div className="mt-2 flex items-center justify-between gap-1">
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1">
                               <StatusPill tone={pillTone}>{tWorkStatus(s.status)}</StatusPill>
-                              <span className="text-xs font-semibold tabular-nums text-[#64748B]">{s.run_count} 次</span>
+                              <div className="flex shrink-0 items-center gap-1 text-[10.5px] font-semibold whitespace-nowrap tabular-nums text-[#64748B]">
+                                {s.best_duration_s !== null && (
+                                  <span className="rounded bg-[#E9F5EE] px-1 py-0.5 font-mono font-bold text-[#1D5C3B]">
+                                    {Math.round(s.best_duration_s)}s
+                                  </span>
+                                )}
+                                <span>{s.run_count}次</span>
+                              </div>
                             </div>
                           )}
                         </div>

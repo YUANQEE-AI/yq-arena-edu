@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
   Globe,
+  Presentation,
   RefreshCw,
   Server,
   Settings2,
+  ShieldCheck,
   Sparkles,
   Wifi,
   WifiOff,
@@ -379,16 +382,20 @@ export const LandingPage: React.FC<{
                   {
                     num: '01',
                     role: 'student' as const,
+                    Icon: Bot,
+                    iconCls: 'bg-[#FFF3EC] text-[#EA5B18] ring-[#F4C4AC]/70',
+                    accentBar: 'from-[#F57232] to-[#EA5B18]',
                     title: '学生端（引导模式）',
-                    desc: '面向三年级至高中。无需打字，按机位或 4 位班级码入座，用积木编排机器人任务并在 3D 仿真中运行与对比三次结果。',
+                    desc: '按机位或 4 位班级码免键入座，通过积木编排与 3D 仿真完成对比实验与原理测验。',
+                    tags: ['积木编排', '3D 实景仿真', '双屏回放'],
                     action: '进入学生端',
                     badge: info?.active_session ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-white/65 px-2.5 py-1 text-[11px] font-bold text-[#1D5C3B] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(29,92,59,0.14)] backdrop-blur-md tabular-nums">
-                        <CheckCircle2 className="size-3.5" />
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9F5EE]/90 px-2.5 py-1 text-[11px] font-bold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.18)] backdrop-blur-md tabular-nums">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#16A34A]" />
                         正在上课 · 码 {info.active_session.class_code}
                       </span>
                     ) : (
-                      <span className="rounded-full bg-white/55 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(255,255,255,0.5)] backdrop-blur-md">
+                      <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">
                         等待开课
                       </span>
                     ),
@@ -396,11 +403,15 @@ export const LandingPage: React.FC<{
                   {
                     num: '02',
                     role: 'teacher' as const,
+                    Icon: Presentation,
+                    iconCls: 'bg-[#EAEFFA] text-[#0E3386] ring-[#C5D6F5]/80',
+                    accentBar: 'from-[#1D4ED8] to-[#0E3386]',
                     title: '教师端（科创档）',
-                    desc: '班级花名册与拖拽排座、48 节配套课程与教案、10 分钟轻松备课、实时课堂看板与大屏 3D 投屏讲评、量规评价及档案导出。',
+                    desc: '花名册排座、48 节配套课程备课、45 席实时管控看板、大屏讲评与档案导出。',
+                    tags: ['45 席管控', '课程导学', '档案导出'],
                     action: '教师身份登录',
                     badge: (
-                      <span className="rounded-full bg-white/55 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(255,255,255,0.5)] backdrop-blur-md">
+                      <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">
                         {isDemo ? '测试：teacher / teacher123' : '教师控制台 · 账号登录'}
                       </span>
                     ),
@@ -408,48 +419,74 @@ export const LandingPage: React.FC<{
                   {
                     num: '03',
                     role: 'admin' as const,
+                    Icon: ShieldCheck,
+                    iconCls: 'bg-[#F1F5F9] text-[#334155] ring-[#CBD5E1]/80',
+                    accentBar: 'from-[#475569] to-[#1E293B]',
                     title: '实验室管理员',
-                    desc: '离线授权与课程包管理、系统升级与回滚、机房机位登记、全校数据加密备份与恢复、合规数据清理及一键排障导出。',
+                    desc: '授权与课程包管理、系统更新回滚、机位登记、加密备份与机房策略部署。',
+                    tags: ['授权管理', '加密备份', '机房策略'],
                     action: '管理员登录',
                     badge: (
-                      <span className="rounded-full bg-white/55 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(255,255,255,0.5)] backdrop-blur-md">
+                      <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">
                         {isDemo ? '测试：admin / admin123' : '授权与运维 · 管理员登录'}
                       </span>
                     ),
                   },
                 ] as const
-              ).map((card) => (
-                <button
-                  key={card.num}
-                  type="button"
-                  onPointerMove={updateSpotlight}
-                  onClick={() => onSelectRole(card.role, info)}
-                  className="yq-role-card yq-spotlight-surface group flex flex-col justify-between p-5 text-left lg:p-6 cursor-pointer"
-                >
-                  <div className="relative z-10">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="yq-font-archivo text-[26px] font-bold leading-none tracking-tight text-[#0F172A] tabular-nums transition-colors duration-300 group-hover:text-[#EA5B18] group-focus-visible:text-[#EA5B18]">
-                        {card.num}
-                      </span>
-                      {card.badge}
+              ).map((card) => {
+                const CardIcon = card.Icon;
+                return (
+                  <button
+                    key={card.num}
+                    type="button"
+                    onPointerMove={updateSpotlight}
+                    onClick={() => onSelectRole(card.role, info)}
+                    className="yq-role-card yq-spotlight-surface group relative flex flex-col justify-between overflow-hidden p-5 text-left lg:p-6 cursor-pointer"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r opacity-75 transition-opacity group-hover:opacity-100 ${card.accentBar}`}
+                    />
+                    <div className="relative z-10">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ring-1 transition-transform duration-300 group-hover:scale-105 ${card.iconCls}`}>
+                            <CardIcon className="size-4.5" strokeWidth={2.2} />
+                          </span>
+                          <span className="yq-font-archivo text-[22px] font-bold leading-none tracking-tight text-[#0F172A]/85 tabular-nums transition-colors duration-300 group-hover:text-[#EA5B18] group-focus-visible:text-[#EA5B18]">
+                            {card.num}
+                          </span>
+                        </div>
+                        {card.badge}
+                      </div>
+                      <h2 className="mt-3 text-[16.5px] font-extrabold text-[#0F172A] transition-colors duration-300 group-hover:text-[#EA5B18] group-focus-visible:text-[#EA5B18] lg:text-[17.5px]">
+                        {card.title}
+                      </h2>
+                      <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#334155] lg:text-[13px]">
+                        {card.desc}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-1.5">
+                        {card.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="rounded-md bg-white/70 px-2 py-0.5 text-[10.5px] font-bold text-[#475569] shadow-[inset_0_0_0_1px_rgba(15,23,42,0.08)]"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                    <h2 className="mt-2.5 text-[16px] font-extrabold text-[#0F172A] transition-colors duration-300 group-hover:text-[#EA5B18] group-focus-visible:text-[#EA5B18] lg:text-[17px]">
-                      {card.title}
-                    </h2>
-                    <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#334155] lg:text-[13px]">
-                      {card.desc}
-                    </p>
-                  </div>
-                  <div className="relative z-10 mt-3.5 flex items-center justify-between pt-1">
-                    <span className="text-xs font-bold text-[#1E293B] transition-colors duration-300 group-hover:text-[#EA5B18] group-focus-visible:text-[#EA5B18]">
-                      {card.action}
-                    </span>
-                    <span className="yq-go-btn-wrap mr-1.5 mb-0.5 shrink-0" aria-hidden="true">
-                      <span className="yq-go-btn">GO</span>
-                    </span>
-                  </div>
-                </button>
-              ))}
+                    <div className="relative z-10 mt-4 flex items-center justify-between border-t border-[#0F172A]/8 pt-3">
+                      <span className="text-xs font-extrabold text-[#1E293B] transition-colors duration-300 group-hover:text-[#EA5B18] group-focus-visible:text-[#EA5B18]">
+                        {card.action}
+                      </span>
+                      <span className="yq-go-btn-wrap mr-1 mb-0.5 shrink-0" aria-hidden="true">
+                        <span className="yq-go-btn">GO</span>
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </section>
           </div>
         </div>

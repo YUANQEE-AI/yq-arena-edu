@@ -1647,6 +1647,47 @@ export const StudentFlow: React.FC<{
     window.addEventListener('pointercancel', cleanup);
   };
 
+  // 快捷键盘操作：导学卡支持左右键翻页，实训页支持 Ctrl/Cmd+Enter 运行、空格暂停/继续
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase() ?? '';
+      const editable =
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(target?.isContentEditable) ||
+        Boolean(target?.closest('.blocklyHtmlInput'));
+      if (editable) return;
+
+      if (screen === 'task_card' && ctx?.task.meta.lesson) {
+        if (ev.key === 'ArrowRight') {
+          stopSpeaking();
+          setCardStep('principles');
+        } else if (ev.key === 'ArrowLeft') {
+          stopSpeaking();
+          setCardStep('brief');
+        }
+        return;
+      }
+
+      if (screen === 'workspace') {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+          ev.preventDefault();
+          if (!isPlaying || isPausedRun) void handleRun();
+          return;
+        }
+        if (ev.key === ' ' && !showResultModal && !showClearConfirm && !showSubmitConfirm && !showLessonDrawer) {
+          ev.preventDefault();
+          if (isPlaying && !isPausedRun) setIsPausedRun(true);
+          else void handleRun();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [screen, ctx?.task.meta.lesson, isPlaying, isPausedRun, showResultModal, showClearConfirm, showSubmitConfirm, showLessonDrawer]);
+
   // ============================================================================
   // 页面 1：W01 登录与开始（ST-01，大字号无键盘）
   // ============================================================================
@@ -2327,36 +2368,24 @@ export const StudentFlow: React.FC<{
 
               <div className="no-print flex shrink-0 items-center gap-2">
                 {lesson && (
-                  <div className="hidden items-center rounded-full border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 sm:inline-flex">
-                    {(
-                      [
-                        { id: 'brief', num: '1', label: '情境与目标' },
-                        { id: 'principles', num: '2', label: '原理与预测' },
-                      ] as const
-                    ).map((tab) => {
-                      const active = activeCardStep === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => switchCardStep(tab.id)}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold transition cursor-pointer ${
-                            active
-                              ? 'bg-[#0E3386] text-white shadow-xs'
-                              : 'text-[#475569] hover:text-[#0F172A]'
-                          }`}
-                        >
-                          <span
-                            className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-black ${
-                              active ? 'bg-white text-[#0E3386]' : 'bg-[#E2E8F0] text-[#475569]'
-                            }`}
-                          >
-                            {tab.num}
-                          </span>
-                          {tab.label}
-                        </button>
-                      );
-                    })}
+                  <div className="hidden sm:inline-flex">
+                    <RubberSegment
+                      aria-label="导学步骤切换"
+                      value={activeCardStep}
+                      onChange={(v) => switchCardStep(v as 'brief' | 'principles')}
+                      items={[
+                        { value: 'brief', label: '1 情境与目标' },
+                        { value: 'principles', label: '2 原理与预测' },
+                      ]}
+                      size="sm"
+                      radius={999}
+                      inset={3}
+                      equalSlots
+                      trackColor="#F1F5F9"
+                      thumbColor="#0E3386"
+                      textColor="#475569"
+                      activeTextColor="#FFFFFF"
+                    />
                   </div>
                 )}
                 <button
@@ -2465,10 +2494,10 @@ export const StudentFlow: React.FC<{
                       <button
                         type="button"
                         onClick={() => readOne('story-hook', `${lesson.story.title}。${lesson.story.scene_hook}`)}
-                        className={`group rounded-2xl p-4 text-left transition cursor-pointer ${
+                        className={`group rounded-2xl border p-4 text-left transition duration-150 cursor-pointer ${
                           readingKey === 'story-hook'
-                            ? 'bg-[#EEF3FD] ring-2 ring-[#0E3386]/40'
-                            : 'bg-[#F8FAFC] hover:bg-[#F2F6FC]'
+                            ? 'border-[#0E3386]/50 bg-[#EEF3FD] shadow-xs ring-2 ring-[#0E3386]/20'
+                            : 'border-[#E2E8F0] bg-[#F8FAFC] hover:-translate-y-0.5 hover:border-[#C5D6F5] hover:bg-[#F2F6FC] hover:shadow-xs'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -2490,10 +2519,10 @@ export const StudentFlow: React.FC<{
                     <button
                       type="button"
                       onClick={() => readOne('goal', `今日目标：${goalText}`)}
-                      className={`group rounded-2xl border p-4 text-left transition cursor-pointer ${
+                      className={`group rounded-2xl border p-4 text-left transition duration-150 cursor-pointer ${
                         readingKey === 'goal'
-                          ? 'border-[#0E3386] bg-[#EEF3FD]'
-                          : 'border-[#DCE6F7] bg-[#F5F8FF] hover:border-[#0E3386]/50'
+                          ? 'border-[#0E3386] bg-[#EEF3FD] shadow-xs ring-2 ring-[#0E3386]/20'
+                          : 'border-[#DCE6F7] bg-[#F5F8FF] hover:-translate-y-0.5 hover:border-[#0E3386]/55 hover:shadow-xs'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -2540,15 +2569,16 @@ export const StudentFlow: React.FC<{
                       cancelRead();
                       setScreen('workspace');
                     }}
-                    className="text-xs font-bold text-[#64748B] transition hover:text-[#0E3386] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-extrabold text-[#334155] transition hover:border-[#0E3386] hover:bg-[#F5F8FF] hover:text-[#0E3386] cursor-pointer"
                   >
-                    跳过导学，直接实训 →
+                    直接进入实训
+                    <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                   {lesson ? (
                     <button
                       type="button"
                       onClick={() => switchCardStep('principles')}
-                      className="inline-flex items-center gap-2 rounded-2xl bg-[#0E3386] px-6 py-2.5 text-[15px] font-extrabold text-white shadow-sm transition hover:bg-[#0B286B] cursor-pointer"
+                      className="inline-flex items-center gap-2 rounded-2xl bg-[#0E3386] px-6 py-2.5 text-[15px] font-extrabold text-white shadow-sm transition hover:bg-[#0B286B] active:scale-[0.98] cursor-pointer"
                     >
                       下一步：探索「看·想·动」原理
                       <ChevronRight className="h-4 w-4" />
@@ -2728,10 +2758,20 @@ export const StudentFlow: React.FC<{
                               playTapSound();
                               setPredictChoice(idx);
                             }}
-                            className={`rounded-xl border-2 px-3 py-2 text-left text-[13px] font-bold transition cursor-pointer ${style}`}
+                            className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-left text-[13px] font-bold transition duration-150 cursor-pointer ${style}`}
                           >
-                            <span className="mr-1.5 font-mono text-xs opacity-70">{String.fromCharCode(65 + idx)}.</span>
-                            {opt}
+                            <span
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-black ${
+                                predictChoice !== null && chosen && isCorrect
+                                  ? 'bg-[#236B46] text-white'
+                                  : predictChoice !== null && chosen && !isCorrect
+                                    ? 'bg-[#EA5B18] text-white'
+                                    : 'bg-[#F1F5F9] text-[#475569]'
+                              }`}
+                            >
+                              {String.fromCharCode(65 + idx)}
+                            </span>
+                            <span className="min-w-0 leading-snug">{opt}</span>
                           </button>
                         );
                       })}
@@ -3488,6 +3528,14 @@ export const StudentFlow: React.FC<{
           <StatusPill tone={lockedBySubmit ? 'green' : workStatus === 'returned' ? 'orange' : 'blue'}>
             {lockedBySubmit ? '已提交' : workStatus === 'returned' ? '老师已退回' : workStatus === 'pending_sync' ? '暂存本机' : '编辑中'}
           </StatusPill>
+          {recentRuns.length > 0 && (
+            <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-xs font-bold text-[#475569] tabular-nums sm:inline-flex">
+              已试 <strong className="text-[#0F172A]">{recentRuns.length}</strong> 次
+              {bestRun?.outcome === 'completed' && (
+                <span className="text-[#1D5C3B]">· 最快 {bestRun.duration_s}s</span>
+              )}
+            </span>
+          )}
           {isPreview && preview?.referenceProgram && (
             <button
               type="button"
@@ -3581,7 +3629,11 @@ export const StudentFlow: React.FC<{
               <button
                 type="button"
                 onClick={() => setShowSubmitConfirm(true)}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#252C34] px-5 text-sm font-extrabold text-white transition hover:bg-[#EA5B18] cursor-pointer"
+                className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-5 text-sm font-extrabold text-white shadow-xs transition cursor-pointer ${
+                  bestRun?.outcome === 'completed'
+                    ? 'bg-[#236B46] ring-2 ring-[#236B46]/25 hover:bg-[#1D5C3B]'
+                    : 'bg-[#252C34] hover:bg-[#EA5B18]'
+                }`}
               >
                 <Send className="h-4 w-4" />
                 提交作品
@@ -3732,14 +3784,14 @@ export const StudentFlow: React.FC<{
                       );
                     })}
                   </div>
-                  <span className="truncate text-[11.5px] font-semibold text-[#64748B]">
+                  <span className="hidden truncate text-[11px] font-semibold text-[#64748B] xl:inline">
                     {activeBrainStage === 'see'
                       ? '实时：感知环境与安全检测'
                       : activeBrainStage === 'think'
                         ? '实时：条件与循环决策中'
                         : activeBrainStage === 'act'
                           ? '实时：执行移动或作业动作'
-                          : '点击上方三格查看本课原理'}
+                          : '点击查看本课原理'}
                   </span>
                 </div>
                 {pinnedBrainStage && stageDetail && (
@@ -3837,25 +3889,26 @@ export const StudentFlow: React.FC<{
             )}
           </div>
 
-          {/* 紧凑单行运行控制栏（释放更多 3D 视窗纵向空间，保持按钮 ≥ 48px） */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 yq-panel px-3 py-2">
-            <div className="yq-btn-group flex items-center gap-2">
+          {/* 紧凑单行运行控制栏（释放更多 3D 视窗纵向空间） */}
+          <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto yq-panel px-2.5 py-2">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void handleRun()}
                 disabled={isPlaying && !isPausedRun}
-                className="yq-btn-primary student-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#EA5B18] px-5 font-extrabold text-white shadow-xs transition hover:bg-[#D44D0F] active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+                title="快捷键：Ctrl+Enter / 空格"
+                className="yq-btn-primary inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[#EA5B18] px-4 text-sm font-extrabold text-white shadow-xs transition hover:bg-[#D44D0F] active:scale-[0.98] disabled:opacity-50 cursor-pointer"
               >
-                <Play className="h-5 w-5 fill-current" />
-                {isPlaying && isPausedRun ? '继续' : '运行'}
+                <Play className="h-4 w-4 fill-current" />
+                {isPlaying ? (isPausedRun ? '继续' : '运行中…') : recentRuns.length > 0 ? '再次运行' : '运行'}
               </button>
               <button
                 type="button"
                 disabled={!isPlaying || isPausedRun}
                 onClick={() => setIsPausedRun(true)}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#E2E8F0] bg-white px-3.5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
+                className="yq-btn-secondary inline-flex h-10 items-center gap-1 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
               >
-                <Pause className="h-4.5 w-4.5" />
+                <Pause className="h-4 w-4" />
                 暂停
               </button>
               <button
@@ -3870,14 +3923,14 @@ export const StudentFlow: React.FC<{
                   wsRef.current?.send({ type: 'running_state', running: false });
                   if (wasRunning) showToast(formatErrorMessage('E207', 'student'), 'info');
                 }}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border-2 border-[#E2E8F0] bg-white px-3.5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
+                className="yq-btn-secondary inline-flex h-10 items-center gap-1 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
               >
-                <RotateCcw className="h-4.5 w-4.5" />
+                <RotateCcw className="h-4 w-4" />
                 重置
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <RubberSegment
                 aria-label="仿真倍速"
                 value={String(speedMult)}
@@ -3887,7 +3940,7 @@ export const StudentFlow: React.FC<{
                   { value: '2', label: '2×' },
                   { value: '4', label: '4×' },
                 ]}
-                size="md"
+                size="sm"
                 radius={999}
                 inset={3}
                 equalSlots
@@ -3900,7 +3953,7 @@ export const StudentFlow: React.FC<{
                 <button
                   type="button"
                   onClick={() => setShowResultModal(true)}
-                  className="yq-btn-secondary min-h-[48px] whitespace-nowrap rounded-xl border-2 border-[#0E3386]/30 bg-[#EAEFFA] px-3 text-sm font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
+                  className="yq-btn-secondary h-9 whitespace-nowrap rounded-xl border border-[#0E3386]/30 bg-[#EAEFFA] px-2.5 text-xs font-extrabold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
                 >
                   对比({recentRuns.length})
                 </button>
@@ -3947,7 +4000,24 @@ export const StudentFlow: React.FC<{
                 </div>
               </div>
             ) : ctx.task.params.length > 0 ? (
-              <div className={`grid gap-5 ${ctx.task.params.length >= 2 ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
+              <div>
+                {ctx.task.params.some((p) => Math.abs((params[p.name] ?? p.default) - p.default) > 1e-4) && !lockedBySubmit && (
+                  <div className="mb-1.5 flex items-center justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const defaults: Record<string, number> = {};
+                        for (const p of ctx.task.params) defaults[p.name] = p.default;
+                        setParams((prev) => ({ ...prev, ...defaults }));
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#CBD5E1] bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#475569] transition hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      恢复默认参数
+                    </button>
+                  </div>
+                )}
+                <div className={`grid gap-5 ${ctx.task.params.length >= 2 ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
                 {ctx.task.params.map((p) => {
                   const val = params[p.name] ?? p.default;
                   const unitCn = p.unit === 'm/s' ? '米/秒' : p.unit === 'm' ? '米' : p.unit === 'cm' ? '厘米' : p.unit;
@@ -3984,6 +4054,7 @@ export const StudentFlow: React.FC<{
                     </div>
                   );
                 })}
+                </div>
               </div>
             ) : (
               <div className="text-center text-base text-[#475569]">本节未开放额外参数滑块，直接拼积木运行即可。</div>

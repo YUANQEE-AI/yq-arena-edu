@@ -11,7 +11,7 @@ const READER_TOP = 214;
 const SLOT_DEPTH = 24;
 const SLOT_CENTER_Y = READER_TOP + SLOT_DEPTH - CARD_H / 2;
 const SWIPE_DISTANCE = 150;
-const MAX_SWIPE_SPEED = 0.8;
+const MAX_SWIPE_SPEED = 1.45;
 
 type ScanState = 'ready' | 'reading' | 'error' | 'success';
 
@@ -272,21 +272,8 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
     };
 
     const el = passRef.current;
-    const onPointerDown = (ev: PointerEvent) => {
-      if (ev.button !== 0 || p.mode === 'fly') return;
-      el?.setPointerCapture(ev.pointerId);
-      startGrab(toBoardCoords(ev));
-    };
-    const onPointerMove = (ev: PointerEvent) => {
-      if (el?.hasPointerCapture(ev.pointerId)) {
-        moveTo(toBoardCoords(ev));
-      }
-    };
-    const onPointerEnd = () => releasePointer();
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Enter' && ev.key !== ' ') return;
-      ev.preventDefault();
-      ev.stopPropagation();
+    let downPt: { x: number; y: number } | null = null;
+    const triggerAutoSwipe = () => {
       if (p.mode === 'fly' || p.auto) return;
       p.grab = { x: 0, y: 0 };
       p.mode = 'in';
@@ -303,7 +290,35 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
         p.autoX = p.tx;
         p.last = { x: p.autoX, t: performance.now() };
         p.auto = true;
-      }, 450);
+      }, 360);
+    };
+    const onPointerDown = (ev: PointerEvent) => {
+      if (ev.button !== 0 || p.mode === 'fly') return;
+      const pt = toBoardCoords(ev);
+      downPt = pt;
+      el?.setPointerCapture(ev.pointerId);
+      startGrab(pt);
+    };
+    const onPointerMove = (ev: PointerEvent) => {
+      if (el?.hasPointerCapture(ev.pointerId)) {
+        moveTo(toBoardCoords(ev));
+      }
+    };
+    const onPointerEnd = (ev: PointerEvent) => {
+      const pt = toBoardCoords(ev);
+      const isTap = Boolean(downPt && Math.hypot(pt.x - downPt.x, pt.y - downPt.y) < 6);
+      downPt = null;
+      releasePointer();
+      // 直接轻点通行卡即可自动顺滑刷卡入座，兼顾低龄学生与触控一体机体验
+      if (isTap && p.mode === 'free') {
+        triggerAutoSwipe();
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      triggerAutoSwipe();
     };
 
     el?.addEventListener('pointerdown', onPointerDown);
@@ -410,47 +425,47 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
                 <span className="yq-scan-main">
                   <span className="yq-scan-accent" />
                   <div className="flex items-center justify-between">
-                    <span className="text-[7px] font-bold tracking-[0.14em] text-[#0E3386]">
+                    <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#0E3386]">
                       YQ ARENA OS
                     </span>
-                    <span className="rounded bg-[#FFF3EC] px-1.5 py-0.5 text-[6px] font-bold text-[#EA5B18]">
+                    <span className="rounded bg-[#FFF3EC] px-1.5 py-0.5 text-[7px] font-bold text-[#EA5B18]">
                       科创通行卡
                     </span>
                   </div>
-                  <div className="mt-1.5 truncate text-[14px] font-black leading-tight text-[#0F172A]">
+                  <div className="mt-1.5 truncate text-[14.5px] font-black leading-tight text-[#0F172A]">
                     {namesText}
                   </div>
-                  <div className="mt-0.5 truncate text-[7px] font-medium text-[#64748B]">
+                  <div className="mt-0.5 truncate text-[8px] font-semibold text-[#475569]">
                     {planTitle} · {unitTitle}
                   </div>
-                  <div className="mt-2 flex items-center gap-3 rounded bg-[#F8FAFC] px-2 py-1 ring-1 ring-[#E2E8F0]">
+                  <div className="mt-2 flex items-center gap-3 rounded-md bg-[#F8FAFC] px-2 py-1 ring-1 ring-[#E2E8F0]">
                     <div>
-                      <div className="text-[5px] font-bold text-[#94A3B8]">座位</div>
-                      <div className="font-mono text-[9px] font-black text-[#0F172A] tabular-nums">
+                      <div className="text-[6.5px] font-bold text-[#64748B]">座位</div>
+                      <div className="font-mono text-[10px] font-black text-[#0F172A] tabular-nums">
                         {seatNo}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[5px] font-bold text-[#94A3B8]">模式</div>
-                      <div className="text-[7.5px] font-bold text-[#0E3386]">引导模式</div>
+                      <div className="text-[6.5px] font-bold text-[#64748B]">模式</div>
+                      <div className="text-[8px] font-extrabold text-[#0E3386]">引导模式</div>
                     </div>
                     <div>
-                      <div className="text-[5px] font-bold text-[#94A3B8]">方向</div>
-                      <div className="text-[7.5px] font-bold text-[#EA5B18]">向右刷 →</div>
+                      <div className="text-[6.5px] font-bold text-[#64748B]">方式</div>
+                      <div className="text-[8px] font-extrabold text-[#EA5B18]">轻点或右滑 →</div>
                     </div>
                   </div>
                   <span className="yq-scan-bars" aria-hidden="true" />
                 </span>
 
                 <span className="yq-scan-stub">
-                  <span className="text-[5.5px] font-bold tracking-[0.14em] text-[#0E3386]">
+                  <span className="text-[6.5px] font-extrabold tracking-[0.14em] text-[#0E3386]">
                     SEAT
                   </span>
-                  <span className="mt-0.5 font-mono text-[16px] font-black leading-none text-[#0F172A] tabular-nums">
+                  <span className="mt-0.5 font-mono text-[17px] font-black leading-none text-[#0F172A] tabular-nums">
                     {seatNo}
                   </span>
-                  <span className="mt-2 text-[5px] font-semibold text-[#64748B]">上机存根</span>
-                  <span className="mt-auto rounded border border-[#EA5B18]/40 px-1.5 py-0.5 text-[5px] font-bold tracking-[0.18em] text-[#EA5B18]">
+                  <span className="mt-2 text-[6.5px] font-bold text-[#64748B]">上机存根</span>
+                  <span className="mt-auto rounded border border-[#EA5B18]/45 px-1.5 py-0.5 text-[6px] font-extrabold tracking-[0.16em] text-[#EA5B18]">
                     PASS
                   </span>
                 </span>
@@ -495,9 +510,9 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
             new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
           );
         }}
-        className="mt-2 rounded-full border border-[#E2E8F0] bg-white/80 px-4 py-1.5 text-sm font-semibold text-[#475569] transition hover:border-[#EA5B18] hover:text-[#EA5B18] cursor-pointer"
+        className="mt-3 inline-flex h-11 items-center gap-2 rounded-full bg-[#0E3386] px-6 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#EA5B18] active:scale-[0.98] cursor-pointer"
       >
-        点此自动刷卡进入
+        一键刷卡入座
       </button>
     </div>
   );
