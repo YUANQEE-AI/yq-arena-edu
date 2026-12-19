@@ -79,7 +79,7 @@ button, input[type="range"] {
 
 /* Blockly 教育版视觉定制（Scratch-next / LEGO SPIKE 风格圆角积木、立体微阴影、胶囊参数槽、毛玻璃下拉菜单） */
 .blocklySvg {
-  background-color: #F8FAFC !important;
+  background-color: #FCFDFE !important;
   font-family: "PingFang SC", "Microsoft YaHei", sans-serif !important;
 }
 
@@ -254,23 +254,26 @@ button, input[type="range"] {
 }
 
 .blocklyScrollbarHandle {
-  fill: rgba(148, 163, 184, 0.42) !important;
+  fill: rgba(148, 163, 184, 0.24) !important;
+  rx: 4px;
+  ry: 4px;
+  transition: fill 0.15s ease;
 }
 
 .blocklyScrollbarVertical:hover .blocklyScrollbarHandle,
 .blocklyScrollbarHorizontal:hover .blocklyScrollbarHandle {
-  fill: rgba(100, 116, 139, 0.72) !important;
+  fill: rgba(100, 116, 139, 0.58) !important;
 }
 
 .blocklyZoom,
 .blocklyTrash {
-  opacity: 0.72;
-  transition: opacity 0.15s ease;
+  opacity: 0.42;
+  transition: opacity 0.18s ease, transform 0.18s ease;
 }
 
 .blocklyZoom:hover,
 .blocklyTrash:hover {
-  opacity: 1;
+  opacity: 0.95;
 }
 
 .blocklySelected > .blocklyPath {

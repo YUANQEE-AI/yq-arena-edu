@@ -11,9 +11,14 @@ import {
 } from '@yq-edu/shared';
 import {
   Volume2,
-  PanelLeftClose,
-  PanelLeftOpen,
+  ChevronUp,
+  ChevronDown,
   Crosshair,
+  ZoomIn,
+  ZoomOut,
+  Undo2,
+  Redo2,
+  Trash2,
   Flag,
   Navigation,
   Hand,
@@ -47,6 +52,10 @@ export interface BlocklyEditorProps {
   globalParams: Record<string, number>;
   activeBlockId?: string | null;
   readOnly?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  blockCount?: number;
+  onRequestClear?: () => void;
   onChange: (program: Program) => void;
   onUndoRedoState?: (canUndo: boolean, canRedo: boolean) => void;
   onSelectBlock?: (blockId: string | null) => void;
@@ -98,7 +107,7 @@ const YQ_THEME = Blockly.Theme.defineTheme('yq_edu_theme', {
     robot_action: { colour: '#C83E7D' },
   },
   componentStyles: {
-    workspaceBackgroundColour: '#F8FAFC',
+    workspaceBackgroundColour: '#FCFDFE',
     toolboxBackgroundColour: '#EFF3F8',
     toolboxForegroundColour: '#0F172A',
     flyoutBackgroundColour: '#F3F6FA',
@@ -315,24 +324,25 @@ function programToWorkspace(
   }
 }
 
-function fitWorkspaceView(ws: Blockly.WorkspaceSvg, host: HTMLElement | null) {
-  if (!ws || !host) return;
+function fitWorkspaceView(ws: Blockly.WorkspaceSvg, host: HTMLElement | null): number {
+  if (!ws || !host) return 0.94;
   const tops = ws.getTopBlocks(true);
-  const availW = host.clientWidth - 28;
-  if (tops.length > 0 && availW > 80) {
+  const availW = host.clientWidth - 40;
+  let nextScale = 0.94;
+  if (tops.length > 0 && availW > 120) {
     const bbox = ws.getBlocksBoundingBox();
     const blockW = bbox.right - bbox.left;
-    const nextScale =
-      blockW > 0 ? Math.max(0.72, Math.min(0.88, availW / Math.max(1, blockW))) : 0.85;
+    nextScale = blockW > 0 ? Math.max(0.82, Math.min(0.98, availW / Math.max(1, blockW))) : 0.94;
     ws.setScale(nextScale);
     const hasHat = tops.some((b) => unprefixType(b.type) === 'start_task');
-    const targetY = hasHat ? 24 : 18;
+    const targetY = hasHat ? 28 : 22;
     const xy = tops[0].getRelativeToSurfaceXY();
-    tops[0].moveBy(14 - xy.x, targetY - xy.y);
+    tops[0].moveBy(22 - xy.x, targetY - xy.y);
   } else {
-    ws.setScale(0.85);
+    ws.setScale(nextScale);
   }
   ws.scroll(0, 0);
+  return Math.round(nextScale * 100);
 }
 
 export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditorProps>(
@@ -345,6 +355,10 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       globalParams,
       activeBlockId = null,
       readOnly = false,
+      canUndo = false,
+      canRedo = false,
+      blockCount,
+      onRequestClear,
       onChange,
       onUndoRedoState,
       onSelectBlock,
@@ -356,6 +370,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
     const suppressChangeRef = useRef(false);
     const [selectedCat, setSelectedCat] = useState<BlockCategory | null>(null);
     const [drawerOpen, setDrawerOpen] = useState(true);
+    const [zoomPct, setZoomPct] = useState(94);
     const [justAddedType, setJustAddedType] = useState<string | null>(null);
     const [speakingBlockType, setSpeakingBlockType] = useState<string | null>(null);
     const speakingBlockRef = useRef<string | null>(null);
@@ -435,16 +450,16 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
           wheel: true,
         },
         zoom: {
-          controls: true,
+          controls: false,
           wheel: false,
-          startScale: 0.85,
+          startScale: 0.94,
           maxScale: 1.35,
-          minScale: 0.6,
+          minScale: 0.65,
         },
         grid: {
-          spacing: 22,
-          length: 1.5,
-          colour: '#CBD5E1',
+          spacing: 24,
+          length: 1.8,
+          colour: '#D4DCE7',
           snap: true,
         },
       });
@@ -459,7 +474,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
 
       const initialFitRaf = requestAnimationFrame(() => {
         if (wsRef.current && hostRef.current) {
-          fitWorkspaceView(wsRef.current, hostRef.current);
+          setZoomPct(fitWorkspaceView(wsRef.current, hostRef.current));
         }
       });
 
@@ -511,7 +526,7 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
       const id = requestAnimationFrame(() => {
         if (wsRef.current) {
           Blockly.svgResize(wsRef.current);
-          fitWorkspaceView(wsRef.current, hostRef.current);
+          setZoomPct(fitWorkspaceView(wsRef.current, hostRef.current));
         }
       });
       return () => cancelAnimationFrame(id);
@@ -611,7 +626,15 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
     const recenterWorkspace = () => {
       const ws = wsRef.current;
       if (!ws) return;
-      fitWorkspaceView(ws, hostRef.current);
+      setZoomPct(fitWorkspaceView(ws, hostRef.current));
+    };
+
+    const zoomStep = (delta: number) => {
+      const ws = wsRef.current;
+      if (!ws) return;
+      const next = Math.max(0.65, Math.min(1.35, Math.round((ws.scale + delta) * 100) / 100));
+      ws.setScale(next);
+      setZoomPct(Math.round(next * 100));
     };
 
     useImperativeHandle(ref, () => ({
@@ -691,14 +714,14 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
     }));
 
     const activeGroup = groupedBlocks.find((g) => g.meta.id === selectedCat) ?? groupedBlocks[0];
+    const displayCount = typeof blockCount === 'number' ? blockCount : program.blocks.length;
 
     return (
-      <div className="flex h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] shadow-[0_1px_2px_rgba(20,20,20,0.04)]">
-        {/* 左侧积木工具箱：图标化分类轨道 + 拟真拼插式积木卡片抽屉 */}
-        {!readOnly && (
-          <div className="flex h-full shrink-0 border-r border-[#E2E8F0] bg-[#EFF3F8]">
-            <div className="flex w-[64px] flex-col gap-1.5 border-r border-[#E2E8F0] p-1.5">
-              <div className="pt-0.5 pb-1 text-center text-[11px] font-extrabold tracking-wide text-[#475569]">积木</div>
+      <div className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[#DCE4EE] bg-white shadow-[0_2px_12px_-4px_rgba(15,23,42,0.08)]">
+        {/* Row 1：一体化 Studio 顶栏（横向分类胶囊 + 右侧撤销/重做/清空） */}
+        <div className="flex min-h-[46px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E6ECF4] bg-white px-3 py-1.5">
+          {!readOnly ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {groupedBlocks.map(({ meta }) => {
                 const active = drawerOpen && activeGroup?.meta.id === meta.id;
                 const Icon = CATEGORY_ICONS[meta.id];
@@ -714,194 +737,270 @@ export const BlocklyEditor = React.forwardRef<BlocklyEditorHandle, BlocklyEditor
                         setDrawerOpen(true);
                       }
                     }}
-                    className={`relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[12px] font-bold transition cursor-pointer ${
+                    className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 text-[13px] font-bold transition cursor-pointer ${
                       active
-                        ? 'bg-white text-[#0F172A] shadow-[0_2px_6px_rgba(15,23,42,0.08)] ring-1 ring-[#E2E8F0]'
-                        : 'text-[#475569] hover:bg-white/70 hover:text-[#0F172A]'
+                        ? 'text-white'
+                        : 'bg-[#F4F7FB] text-[#475569] hover:bg-[#EAF0F7] hover:text-[#0F172A]'
                     }`}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: meta.color,
+                            boxShadow: `0 2px 8px -2px ${meta.color}88`,
+                          }
+                        : undefined
+                    }
                   >
-                    {active && (
-                      <span
-                        className="absolute left-0.5 top-2.5 bottom-2.5 w-[3px] rounded-full"
-                        style={{ backgroundColor: meta.color }}
-                      />
-                    )}
-                    <span
-                      className="flex h-7 w-7 items-center justify-center rounded-lg transition"
-                      style={{
-                        backgroundColor: active ? meta.color : meta.bgTint,
-                        color: active ? '#FFFFFF' : meta.color,
-                        boxShadow: active ? `0 2px 6px -1px ${meta.color}66` : 'none',
-                      }}
-                    >
-                      <Icon className="h-3.5 w-3.5 stroke-[2.4]" />
-                    </span>
-                    <span className="leading-none">{meta.label}</span>
+                    <Icon className="h-3.5 w-3.5 stroke-[2.4]" />
+                    <span>{meta.label}</span>
                   </button>
                 );
               })}
-
               <button
                 type="button"
                 onClick={() => setDrawerOpen((v) => !v)}
-                className="mt-auto flex min-h-[40px] flex-col items-center justify-center rounded-xl text-[#475569] transition hover:bg-white/75 hover:text-[#0F172A] cursor-pointer"
-                title={drawerOpen ? '收起积木栏，扩大编辑区' : '展开积木栏'}
+                className="inline-flex h-8 items-center gap-0.5 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#64748B] transition hover:bg-[#F4F7FB] hover:text-[#0F172A] cursor-pointer"
+                title={drawerOpen ? '收起积木栏，释放全画布空间' : '展开积木栏'}
               >
-                {drawerOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
-                <span className="mt-0.5 text-[10px] font-semibold">{drawerOpen ? '收起' : '展开'}</span>
+                {drawerOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                <span>{drawerOpen ? '收起' : '积木'}</span>
               </button>
             </div>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#475569]">
+              <span className="h-2 w-2 rounded-full bg-[#0E3386]" />
+              积木程序（只读）
+            </span>
+          )}
 
-            {drawerOpen && (
-              <div className="flex w-[158px] xl:w-[172px] flex-col gap-2.5 overflow-y-auto bg-[#F8FAFC] p-2">
-                <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold text-[#475569]">
-                  <span>点击添加到末尾</span>
-                  <span className="rounded-md bg-[#E2E8F0]/80 px-1.5 py-0.5 text-[10px] font-bold text-[#0F172A] tabular-nums">
-                    {activeGroup?.items.length ?? 0}
-                  </span>
-                </div>
-                {activeGroup?.items.map((def) => {
-                  const pal = CATEGORY_PALETTE[def.category];
-                  const added = justAddedType === def.type;
-                  const isSpeaking = speakingBlockType === def.type;
-                  const visibleParams = def.params.slice(0, 2);
-                  return (
-                    <div
-                      key={def.type}
-                      className={`group relative flex items-center transition duration-150 ${
-                        def.isHat ? 'rounded-t-[18px] rounded-b-[11px]' : 'rounded-[11px]'
-                      } ${
-                        added
-                          ? 'scale-[0.97] ring-2 ring-[#FDE047] ring-offset-1'
-                          : 'hover:-translate-y-[1px] hover:brightness-[1.03] active:translate-y-[1px]'
-                      }`}
-                      style={{
-                        background: `linear-gradient(180deg, ${pal.highlight} 0%, ${pal.primary} 100%)`,
-                        borderTop: `1px solid ${pal.secondary}`,
-                        borderLeft: `1px solid ${pal.secondary}`,
-                        borderRight: `1px solid ${pal.secondary}`,
-                        borderBottom: `3px solid ${pal.tertiary}`,
-                        boxShadow:
-                          'inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 5px rgba(15, 23, 42, 0.1)',
-                      }}
+          {!readOnly && (
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              <span className="mr-1 hidden rounded-full bg-[#F1F5F9] px-2.5 py-0.5 text-[11px] font-bold text-[#475569] tabular-nums sm:inline-flex">
+                共 {displayCount} 块
+              </span>
+              <button
+                type="button"
+                disabled={!canUndo}
+                onClick={() => {
+                  const ws = wsRef.current;
+                  if (!ws) return;
+                  ws.undo(false);
+                  onChangeRef.current(workspaceToProgram(ws, unitId, new Set(allowedBlocks)));
+                  onUndoRef.current?.(ws.getUndoStack().length > 0, ws.getRedoStack().length > 0);
+                }}
+                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 text-xs font-bold text-[#334155] transition hover:bg-[#EFF3F8] hover:text-[#0F172A] disabled:opacity-35 cursor-pointer"
+                title="撤销 (Ctrl/Cmd+Z)"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">撤销</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canRedo}
+                onClick={() => {
+                  const ws = wsRef.current;
+                  if (!ws) return;
+                  ws.undo(true);
+                  onChangeRef.current(workspaceToProgram(ws, unitId, new Set(allowedBlocks)));
+                  onUndoRef.current?.(ws.getUndoStack().length > 0, ws.getRedoStack().length > 0);
+                }}
+                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 text-xs font-bold text-[#334155] transition hover:bg-[#EFF3F8] hover:text-[#0F172A] disabled:opacity-35 cursor-pointer"
+                title="重做 (Ctrl/Cmd+Shift+Z)"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">重做</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (onRequestClear) {
+                    onRequestClear();
+                  } else {
+                    const ws = wsRef.current;
+                    if (!ws) return;
+                    const resetProg: Program = {
+                      program_version: '1.0',
+                      unit_id: unitId,
+                      view: 'blocks',
+                      blocks: allowedBlocks.includes('start_task')
+                        ? [{ id: `start_${Date.now()}`, type: 'start_task' }]
+                        : [],
+                    };
+                    suppressChangeRef.current = true;
+                    programToWorkspace(ws, resetProg, new Set(allowedBlocks), globalParams);
+                    ws.clearUndo();
+                    suppressChangeRef.current = false;
+                    onChangeRef.current(resetProg);
+                    onUndoRef.current?.(false, false);
+                  }
+                }}
+                className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 text-xs font-bold text-[#475569] transition hover:border-[#F4C4AC] hover:bg-[#FFF3EC] hover:text-[#9A3412] cursor-pointer"
+                title="清空积木"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="hidden xl:inline">清空</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Row 2：横向立体拼插积木托盘（零空白竖列，零单字换行） */}
+        {!readOnly && drawerOpen && activeGroup && (
+          <div className="shrink-0 border-b border-[#E6ECF4] bg-[#F5F8FC] px-3 py-2 shadow-[inset_0_2px_6px_rgba(15,23,42,0.03)]">
+            <div className="flex flex-wrap items-center gap-2">
+              {activeGroup.items.map((def) => {
+                const pal = CATEGORY_PALETTE[def.category];
+                const added = justAddedType === def.type;
+                const isSpeaking = speakingBlockType === def.type;
+                const visibleParams = def.params.slice(0, 2);
+                return (
+                  <div
+                    key={def.type}
+                    className={`group relative flex items-center transition duration-150 ${
+                      def.isHat ? 'rounded-t-[16px] rounded-b-[10px]' : 'rounded-[10px]'
+                    } ${
+                      added
+                        ? 'scale-[0.96] ring-2 ring-[#FDE047] ring-offset-1'
+                        : 'hover:-translate-y-[1px] hover:brightness-[1.03] active:translate-y-[1px]'
+                    }`}
+                    style={{
+                      background: `linear-gradient(180deg, ${pal.highlight} 0%, ${pal.primary} 100%)`,
+                      borderTop: `1px solid ${pal.secondary}`,
+                      borderLeft: `1px solid ${pal.secondary}`,
+                      borderRight: `1px solid ${pal.secondary}`,
+                      borderBottom: `3px solid ${pal.tertiary}`,
+                      boxShadow:
+                        'inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 5px rgba(15, 23, 42, 0.1)',
+                    }}
+                  >
+                    {!def.isHat && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-3 top-0 h-[3.5px] w-6 rounded-b-md bg-black/15"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => appendBlockToChain(def.type)}
+                      className="flex min-h-[38px] items-center gap-1.5 whitespace-nowrap py-1.5 pl-2.5 pr-1 text-left cursor-pointer"
+                      title={`点击添加到末尾：${def.ttsText}`}
                     >
-                      {!def.isHat && (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute left-3.5 top-0 h-[4px] w-7 rounded-b-md bg-black/15"
-                        />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => appendBlockToChain(def.type)}
-                        className="flex min-h-[48px] min-w-0 flex-1 flex-col justify-center gap-1 py-2 pl-2.5 pr-1 text-left cursor-pointer"
-                        title={`点击添加：${def.ttsText}`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[13px] font-bold leading-snug text-white drop-shadow-[0_1px_1px_rgba(15,23,42,0.2)]">
-                            {def.label}
-                          </span>
+                      <span className="text-[13px] font-bold leading-none text-white drop-shadow-[0_1px_1px_rgba(15,23,42,0.2)]">
+                        {def.label}
+                      </span>
+                      {visibleParams.map((p) => {
+                        if (p.kind === 'number') {
+                          const val =
+                            typeof globalParams[p.name] === 'number'
+                              ? globalParams[p.name]
+                              : p.defaultValue;
+                          return (
+                            <span
+                              key={p.name}
+                              className="inline-flex items-center rounded-full bg-white/95 px-1.5 py-[2px] text-[10px] font-bold leading-none text-[#0F172A] tabular-nums shadow-[0_1px_1px_rgba(15,23,42,0.12)]"
+                            >
+                              {val}
+                              {p.unit ?? ''}
+                            </span>
+                          );
+                        }
+                        const optLabel =
+                          p.options?.find((o) => o.value === String(p.defaultValue))?.label ??
+                          p.label;
+                        return (
                           <span
-                            className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white/22 text-white transition ${
-                              added ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                            }`}
+                            key={p.name}
+                            className="inline-flex items-center rounded-full border border-white/30 bg-black/18 px-1.5 py-[2px] text-[10px] font-semibold leading-none text-white/95"
                           >
-                            {added ? <Check className="h-2.5 w-2.5 stroke-[3]" /> : <Plus className="h-2.5 w-2.5 stroke-[3]" />}
+                            {optLabel}
                           </span>
-                        </div>
-                        {visibleParams.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1">
-                            {visibleParams.map((p) => {
-                              if (p.kind === 'number') {
-                                const val =
-                                  typeof globalParams[p.name] === 'number'
-                                    ? globalParams[p.name]
-                                    : p.defaultValue;
-                                return (
-                                  <span
-                                    key={p.name}
-                                    className="inline-flex items-center rounded-full bg-white/95 px-1.5 py-[1px] text-[10px] font-bold leading-tight text-[#0F172A] tabular-nums shadow-[0_1px_1px_rgba(15,23,42,0.12)]"
-                                  >
-                                    {val}
-                                    {p.unit ?? ''}
-                                  </span>
-                                );
-                              }
-                              const optLabel =
-                                p.options?.find((o) => o.value === String(p.defaultValue))?.label ??
-                                p.label;
-                              return (
-                                <span
-                                  key={p.name}
-                                  className="inline-flex items-center rounded-full border border-white/30 bg-black/18 px-1.5 py-[1px] text-[10px] font-semibold leading-tight text-white/95"
-                                >
-                                  {optLabel}
-                                </span>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isSpeaking) {
-                            stopSpeaking();
-                            setSpeakingBlockType(null);
-                            return;
-                          }
-                          speakOffline(`${def.label}。${def.ttsText}`, {
-                            onStart: () => setSpeakingBlockType(def.type),
-                            onEnd: () =>
-                              setSpeakingBlockType((cur) => (cur === def.type ? null : cur)),
-                          });
-                        }}
-                        aria-label={isSpeaking ? '停止点读' : `点读${def.label}`}
-                        title={isSpeaking ? '点击停止朗读' : '点读积木说明'}
-                        className={`mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition cursor-pointer ${
-                          isSpeaking
-                            ? 'bg-[#FEF3C7] text-[#B45309] shadow-sm'
-                            : 'bg-white/18 text-white hover:bg-white/30'
+                        );
+                      })}
+                      <span
+                        className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-white/24 text-white transition ${
+                          added ? 'opacity-100' : 'opacity-60 group-hover:opacity-100'
                         }`}
                       >
-                        <Volume2 className={`h-3.5 w-3.5 ${isSpeaking ? 'animate-pulse' : ''}`} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                        {added ? <Check className="h-2.5 w-2.5 stroke-[3]" /> : <Plus className="h-2.5 w-2.5 stroke-[3]" />}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isSpeaking) {
+                          stopSpeaking();
+                          setSpeakingBlockType(null);
+                          return;
+                        }
+                        speakOffline(`${def.label}。${def.ttsText}`, {
+                          onStart: () => setSpeakingBlockType(def.type),
+                          onEnd: () =>
+                            setSpeakingBlockType((cur) => (cur === def.type ? null : cur)),
+                        });
+                      }}
+                      aria-label={isSpeaking ? '停止点读' : `点读${def.label}`}
+                      title={isSpeaking ? '点击停止朗读' : '点读积木说明'}
+                      className={`mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition cursor-pointer ${
+                        isSpeaking
+                          ? 'bg-[#FEF3C7] text-[#B45309] shadow-sm'
+                          : 'bg-white/16 text-white hover:bg-white/30'
+                      }`}
+                    >
+                      <Volume2 className={`h-3 w-3 ${isSpeaking ? 'animate-pulse' : ''}`} />
+                    </button>
+                  </div>
+                );
+              })}
+              <span className="ml-auto hidden text-[11px] font-medium text-[#94A3B8] xl:inline">
+                点击积木追加到程序末尾
+              </span>
+            </div>
           </div>
         )}
 
-        {/* 积木拖拽画布：顶部独立非遮挡标题栏 + 画布区 */}
-        <div className="flex h-full min-w-0 flex-1 flex-col">
-          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white/95 px-2.5">
-            <span
-              className="inline-flex min-w-0 items-center gap-1.5 truncate whitespace-nowrap text-xs font-semibold text-[#475569]"
-              title={readOnly ? '积木程序（只读）' : '编辑区 · 拖拽拼接或改选项'}
+        {/* Row 3：全宽 Studio Blockly 画布 + 悬浮毛玻璃缩放复位胶囊（左下避让右下垃圾桶） */}
+        <div className="relative min-h-0 w-full flex-1 bg-[#FCFDFE]">
+          <div ref={hostRef} className="h-full w-full" />
+
+          {/* 悬浮毛玻璃缩放与复位胶囊（位于左下角，彻底避开 Blockly 右下垃圾桶） */}
+          <div className="absolute bottom-3 left-3 z-10 inline-flex items-center gap-0.5 rounded-full border border-[#DCE4EE] bg-white/92 p-1 shadow-[0_6px_20px_-6px_rgba(15,23,42,0.16)] backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => zoomStep(-0.1)}
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#475569] transition hover:bg-[#EFF3F8] hover:text-[#0F172A] cursor-pointer"
+              title="缩小画布"
+              aria-label="缩小画布"
             >
-              <span
-                className="h-2 w-2 shrink-0 rounded-full"
-                style={{ backgroundColor: activeGroup?.meta.color ?? '#0E3386' }}
-              />
-              <span className="truncate">
-                {readOnly ? '积木程序（只读）' : '编辑区 · 拖拽拼接或改选项'}
-              </span>
-            </span>
-            {!readOnly && (
-              <button
-                type="button"
-                onClick={recenterWorkspace}
-                className="yq-btn-secondary yq-btn-sm shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-white cursor-pointer"
-                title="整理并复位积木视图"
-              >
-                <Crosshair className="h-3 w-3 shrink-0" />
-                <span>复位视图</span>
-              </button>
-            )}
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={recenterWorkspace}
+              className="min-w-[44px] rounded-full px-1.5 py-1 text-center text-[11px] font-bold text-[#334155] tabular-nums transition hover:bg-[#EFF3F8] hover:text-[#0E3386] cursor-pointer"
+              title="自动适配缩放"
+            >
+              {zoomPct}%
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomStep(0.1)}
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#475569] transition hover:bg-[#EFF3F8] hover:text-[#0F172A] cursor-pointer"
+              title="放大画布"
+              aria-label="放大画布"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <span className="mx-0.5 h-4 w-px bg-[#E2E8F0]" />
+            <button
+              type="button"
+              onClick={recenterWorkspace}
+              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11px] font-bold text-[#0E3386] transition hover:bg-[#EAEFFA] cursor-pointer"
+              title="整理并复位积木视图"
+            >
+              <Crosshair className="h-3 w-3" />
+              复位
+            </button>
           </div>
-          <div ref={hostRef} className="min-h-0 w-full flex-1" />
         </div>
       </div>
     );

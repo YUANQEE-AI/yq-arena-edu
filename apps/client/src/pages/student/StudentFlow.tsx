@@ -25,9 +25,6 @@ import {
   Play,
   Pause,
   RotateCcw,
-  Undo2,
-  Redo2,
-  Trash2,
   BookOpen,
   Hand,
   Send,
@@ -3820,6 +3817,10 @@ export const StudentFlow: React.FC<{
                 globalParams={params}
                 activeBlockId={activeBlockId}
                 readOnly={lockedBySubmit}
+                canUndo={canUndo}
+                canRedo={canRedo}
+                blockCount={totalBlockCount}
+                onRequestClear={() => setShowClearConfirm(true)}
                 onChange={(next) => setProgram(next)}
                 onSelectBlock={(bid) => setSelectedBlockId(bid)}
                 onUndoRedoState={(u, r) => {
@@ -3828,42 +3829,6 @@ export const StudentFlow: React.FC<{
                 }}
               />
             </React.Suspense>
-          </div>
-          <div className="flex shrink-0 items-center justify-between gap-2 yq-panel px-3 py-2">
-            <div className="yq-btn-group flex items-center gap-2.5">
-              <button
-                type="button"
-                disabled={!canUndo || lockedBySubmit}
-                onClick={() => editorRef.current?.undo()}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-[#F8FAFC] px-3.5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
-                title="撤销 (Ctrl/Cmd+Z)"
-              >
-                <Undo2 className="h-5 w-5" />
-                撤销
-              </button>
-              <button
-                type="button"
-                disabled={!canRedo || lockedBySubmit}
-                onClick={() => editorRef.current?.redo()}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-[#F8FAFC] px-3.5 font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
-                title="重做 (Ctrl/Cmd+Shift+Z)"
-              >
-                <Redo2 className="h-5 w-5" />
-                重做
-              </button>
-              <button
-                type="button"
-                disabled={lockedBySubmit}
-                onClick={() => setShowClearConfirm(true)}
-                className="yq-btn-secondary student-btn inline-flex items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-[#F8FAFC] px-3.5 font-bold text-[#334155] hover:border-[#EA5B18] hover:text-[#9A3412] disabled:opacity-40 cursor-pointer"
-              >
-                <Trash2 className="h-5 w-5" />
-                清空
-              </button>
-            </div>
-            <span className="hidden sm:inline whitespace-nowrap text-sm font-semibold text-[#475569]">
-              共 {totalBlockCount} 块积木
-            </span>
           </div>
         </div>
 
