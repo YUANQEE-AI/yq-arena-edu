@@ -635,7 +635,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
   const pythonLines = useMemo(() => {
     if (!activeSubject?.program) return [];
     return programToPythonLines(activeSubject.program, activeSubject.params).filter(
-      (row) => !row.line.startsWith('# YQ Arena OS') && !row.line.startsWith('# 根据左侧积木'),
+      (row) => !row.line.startsWith('# YQ Arena') && !row.line.startsWith('# 根据左侧积木'),
     );
   }, [activeSubject?.key]);
 
@@ -734,7 +734,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
             </div>
             <div>
               <div className="yq-font-archivo text-[11px] font-bold tracking-[0.18em] text-[#FF8C55] uppercase">
-                YQ ARENA OS · v{APP_VERSION}
+                YQ ARENA · v{APP_VERSION}
               </div>
               <h1 className="text-xl font-black text-white">教室大屏展演</h1>
             </div>
@@ -823,14 +823,14 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
           <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#EA5B18] to-[#C2410C] shadow-[0_6px_20px_-4px_rgba(234,91,24,0.55)]">
             <img
               src={`${import.meta.env.BASE_URL}logo-icon.png`}
-              alt="YQ Arena OS"
+              alt="YQ Arena"
               className="h-7 w-7 object-contain brightness-0 invert"
             />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <h1 className="truncate text-lg font-black tracking-tight text-white xl:text-xl">
-                {data?.school_name || 'YQ Arena OS 具身智能教育实训平台'}
+                {data?.school_name || 'YQ Arena 具身智能教育实训平台'}
               </h1>
               {data?.venue_name && (
                 <span className="shrink-0 rounded-md border border-[#EA5B18]/40 bg-[#EA5B18]/15 px-2 py-0.5 text-[11px] font-bold text-[#FF9B6A]">

@@ -11,8 +11,8 @@ export const MAX_STUDENT_SEATS = 120;
 
 export const MESSAGES_ZH_CN = {
   brand: {
-    name: 'YQ Arena OS 具身智能教育实训平台',
-    shortName: 'YQ Arena OS',
+    name: 'YQ Arena 具身智能教育实训平台',
+    shortName: 'YQ Arena',
     subtitle: '具身智能教育实训平台',
     company: '珠海元企科技有限公司',
     tagline: '45 席实训教室 · 校内局域网部署',
@@ -103,9 +103,9 @@ export const MESSAGES_ZH_CN = {
 
 export const MESSAGES_EN_US = {
   brand: {
-    name: 'YQ Arena OS Embodied AI Education Platform',
-    shortName: 'YQ Arena OS',
-    subtitle: 'Embodied AI Education Platform',
+    name: 'YQ Arena Embodied Robotics Platform (Education Edition)',
+    shortName: 'YQ Arena',
+    subtitle: 'Embodied Robotics Platform (Edu)',
     company: 'Zhuhai YuanQee Technology Co., Ltd.',
     tagline: '45-Seat Classroom · Local Campus LAN',
     tierMaker: 'Maker Classroom',

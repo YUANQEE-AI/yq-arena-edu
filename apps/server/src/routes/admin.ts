@@ -337,7 +337,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     }
     if (Object.keys(kitFiles).length === 0) {
       kitFiles['README.md'] =
-        `# YQ Arena OS Windows 机房系统级策略包\n\n校内服务器地址：${defaultUrl}\n\n请将仓库 deploy/windows/ 目录下的策略脚本随客户端安装包一同下发至学生机房母盘。\n`;
+        `# YQ Arena Windows 机房系统级策略包\n\n校内服务器地址：${defaultUrl}\n\n请将仓库 deploy/windows/ 目录下的策略脚本随客户端安装包一同下发至学生机房母盘。\n`;
     }
 
     const zipBuf = await buildLabPolicyKitZip({

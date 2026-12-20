@@ -439,7 +439,7 @@ function createWindow() {
     height: 820,
     minWidth: 1024,
     minHeight: 680,
-    title: 'YQ Arena OS 教育版',
+    title: 'YQ Arena 具身智能教育实训平台',
     icon: resolveWindowIcon(),
     backgroundColor: '#F3F6FA',
     autoHideMenuBar: true,
@@ -516,7 +516,7 @@ function createWindow() {
         width: 1040,
         height: 780,
         autoHideMenuBar: true,
-        title: 'YQ Arena OS 教育版 · 预览与打印',
+        title: 'YQ Arena 具身智能教育实训平台 · 预览与打印',
         webPreferences: {
           contextIsolation: true,
           nodeIntegration: false,

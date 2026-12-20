@@ -55,7 +55,7 @@ async function main() {
 
   console.log('══════════════════════════════════════════════════════════════');
   console.log(
-    `  YQ Arena OS 具身智能教育实训平台 · 校内预装服务器 v${cfg.server_version} [${productionMode ? '正式商业版' : '开发演示模式'}]`,
+    `  YQ Arena 具身智能教育实训平台 · 校内预装服务器 v${cfg.server_version} [${productionMode ? '正式商业版' : '测试模式'}]`,
   );
   console.log(`  设备序列号：${cfg.server_serial}（${cfg.school_name} · ${cfg.venue_name}）`);
   console.log(`  本机地址：  http://127.0.0.1:${port}`);

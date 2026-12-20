@@ -2,7 +2,7 @@
   "name": "@yq-edu/desktop",
   "version": "2.0.0",
   "author": "珠海元企科技有限公司",
-  "description": "YQ Arena OS 具身智能教育实训平台 Windows/macOS 可选桌面客户端与内置服务端封装",
+  "description": "YQ Arena 具身智能教育实训平台 Windows/macOS 桌面客户端与内置服务端封装",
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",

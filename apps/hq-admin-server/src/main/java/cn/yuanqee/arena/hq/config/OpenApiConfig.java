@@ -18,7 +18,7 @@ public class OpenApiConfig {
         final String schemeName = "bearerAuth";
         return new OpenAPI()
                 .info(new Info()
-                        .title("YQ Arena OS 教育版 · 总部多单位云端授权与远程控制 API")
+                        .title("YQ Arena 具身智能教育实训平台 · 总管理端 API")
                         .version(version)
                         .description("企业级多单位正版授权签发、计次点卡池、课程包分发、云端远程控制、四级 RBAC 权限及非明文加密存储接口文档")
                         .contact(new Contact().name("YuanQee.AI 珠海元企科技有限公司")))

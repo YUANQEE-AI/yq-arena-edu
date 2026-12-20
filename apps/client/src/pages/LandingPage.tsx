@@ -330,7 +330,7 @@ export const LandingPage: React.FC<{
           <section className="yq-reveal-2 relative z-10 flex flex-1 flex-col items-center justify-center pt-3 text-center sm:pt-4 lg:pt-5">
             <div className="relative z-20 mx-auto max-w-4xl px-5 md:px-10">
               <h1 className="yq-display-headline text-[clamp(28px,3.5vw,52px)] font-extrabold leading-[1.08] text-[#0F172A]">
-                <span>YQ Arena OS</span>{' '}
+                <span>YQ Arena</span>{' '}
                 <span className="text-[#EA5B18]">{messages.brand.subtitle}</span>
               </h1>
               <p className="mx-auto mt-2 max-w-2xl text-balance text-[13px] font-medium leading-relaxed text-[#475569] sm:text-sm">

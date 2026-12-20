@@ -1,4 +1,4 @@
-// YQ Arena OS 具身智能教育实训平台 - Windows 系统级课堂守护辅助进程
+// YQ Arena 具身智能教育实训平台 - Windows 系统级课堂守护辅助进程
 // 编译方式：csc.exe /nologo /optimize+ /target:winexe /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:yq-system-guard.exe win-system-guard.cs
 // 协议：通过标准输入/输出逐行 JSON 通信；父进程异常退出或按下 Ctrl+Shift+Alt+U 时自动立即释放全部底层钩子与黑屏遮罩。
 
@@ -44,7 +44,7 @@ namespace YqSystemGuard
 
             _subLabel = new Label
             {
-                Text = "YQ Arena OS 具身智能教育实训平台 · 教师解锁后自动恢复（现场应急解锁：Ctrl + Shift + Alt + U）",
+                Text = "YQ Arena 具身智能教育实训平台 · 教师解锁后自动恢复（现场应急解锁：Ctrl + Shift + Alt + U）",
                 ForeColor = Color.FromArgb(148, 163, 184),
                 BackColor = Color.Transparent,
                 AutoSize = false,
@@ -375,11 +375,11 @@ namespace YqSystemGuard
             string args = null;
             if (mode == "reboot")
             {
-                args = string.Format("/r /t {0} /c \"YQ Arena OS 教师端远程指令：教室终端将在 {0} 秒后重启\"", clamped);
+                args = string.Format("/r /t {0} /c \"YQ Arena 教师端远程指令：教室终端将在 {0} 秒后重启\"", clamped);
             }
             else if (mode == "shutdown")
             {
-                args = string.Format("/s /t {0} /c \"YQ Arena OS 教师端远程指令：教室终端将在 {0} 秒后关机\"", clamped);
+                args = string.Format("/s /t {0} /c \"YQ Arena 教师端远程指令：教室终端将在 {0} 秒后关机\"", clamped);
             }
             else if (mode == "cancel")
             {

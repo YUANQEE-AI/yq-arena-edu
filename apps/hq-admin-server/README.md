@@ -1,4 +1,4 @@
-# YQ Arena OS 教育版 · 总部多单位云端授权与控制服务 (`yq-hq-admin-server` v3.0)
+# YQ Arena 具身智能教育实训平台 · 总管理端服务 (`yq-hq-admin-server` v3.0)
 
 基于 **Spring Boot 3.4 + Spring Security 6 + Java 21 + Gradle 8.11 + Flyway + Docker PostgreSQL 16 + Docker Redis 7** 构建的企业级多单位授权与云端控制总管理端，统一部署于 **`https://edu.arena.yuanqee.cn/master/`**（小学学生端 `/pupil`、老师端 `/teacher`、学校管理端 `/admin`）。
 

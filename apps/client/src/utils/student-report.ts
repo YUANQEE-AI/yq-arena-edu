@@ -248,7 +248,7 @@ export async function downloadStudentReportPng(data: StudentReportData): Promise
   ctx.textBaseline = 'top';
   ctx.fillStyle = 'rgba(255,255,255,0.82)';
   ctx.font = `700 18px ${font}`;
-  ctx.fillText(data.schoolName || '元企科技 · YQ Arena OS 具身智能教育实训平台', 56, 40);
+  ctx.fillText(data.schoolName || '元企科技 · YQ Arena 具身智能教育实训平台', 56, 40);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `900 44px ${font}`;
@@ -409,7 +409,7 @@ export async function downloadStudentReportPng(data: StudentReportData): Promise
   ctx.fillStyle = '#64748B';
   ctx.font = `600 16px ${font}`;
   ctx.textAlign = 'center';
-  ctx.fillText('YQ Arena OS 具身智能教育实训平台 · 本地离线生成（未上传任何个人隐私数据）', W / 2, 1582);
+  ctx.fillText('YQ Arena 具身智能教育实训平台', W / 2, 1582);
 
   const link = document.createElement('a');
   const safeName = `${data.unitId}_${String(data.seatNo).padStart(2, '0')}号座_实训成果报告.png`;
@@ -501,7 +501,7 @@ export function openPrintableStudentReport(data: StudentReportData): boolean {
 </style></head><body>
   <div class="hero">
     <div>
-      <div style="font-size:12px;opacity:.85;">${escapeHtml(data.schoolName || '元企科技 · YQ Arena OS 具身智能教育实训平台')}</div>
+      <div style="font-size:12px;opacity:.85;">${escapeHtml(data.schoolName || '元企科技 · YQ Arena 具身智能教育实训平台')}</div>
       <h1 style="margin:6px 0 4px;font-size:26px;">具身智能实训成果报告</h1>
       <div style="font-size:13px;opacity:.92;">${escapeHtml(data.className ? `${data.className} · ` : '')}${String(data.seatNo).padStart(2, '0')} 号座（${escapeHtml(names)}） · ${escapeHtml(dateStr)}</div>
     </div>
@@ -523,7 +523,7 @@ export function openPrintableStudentReport(data: StudentReportData): boolean {
   </div>
   <div class="card"><h3>同步 Python 控制代码</h3><pre>${escapeHtml((data.pythonCode || '# 积木程序已校验通过').split('\n').slice(0, 14).join('\n'))}</pre></div>
   <div class="card" style="margin-top:14px;"><h3>实训评语</h3><p style="margin:0;font-size:13px;line-height:1.6;color:#334155;">${escapeHtml(comment)}</p></div>
-  <div class="foot">YQ Arena OS 具身智能教育实训平台 · 本地离线生成</div>
+  <div class="foot">YQ Arena 具身智能教育实训平台</div>
   <script>window.onload=function(){setTimeout(function(){window.print();},180);};</script>
 </body></html>`);
   win.document.close();

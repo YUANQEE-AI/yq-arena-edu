@@ -440,7 +440,7 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
                 <h1 className={`text-xl font-black tracking-tight ${dark ? 'text-white' : 'text-[#0F172A]'}`}>
-                  {dark ? 'YQ Arena OS · 系统与服务监控' : '系统与服务监控'}
+                  {dark ? 'YQ Arena 具身智能教育实训平台 · 系统与服务监控' : '系统与服务监控'}
                 </h1>
                 <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-xs font-bold ring-1 ${healthMeta.ring}`}>
                   <span className={`h-2 w-2 animate-pulse rounded-full ${healthMeta.dot}`} />

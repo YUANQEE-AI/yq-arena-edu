@@ -477,7 +477,7 @@ export const HqAdminApp: React.FC = () => {
 
           <div className="mt-auto pt-2">
             <div className="rounded-xl border border-[#E2E8F0] bg-white/80 px-3 py-2.5 text-[11px] text-[#64748B]">
-              <div className="font-bold text-[#334155]">YQ Arena OS v3.0</div>
+              <div className="font-bold text-[#334155]">YQ Arena v3.0</div>
               <div className="mt-0.5">珠海元企科技有限公司</div>
             </div>
           </div>

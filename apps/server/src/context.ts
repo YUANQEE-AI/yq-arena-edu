@@ -272,7 +272,7 @@ export function createServerContext(db: ArenaDatabase) {
     return {
       ok: true,
       service: 'yq-arena-os-edu',
-      product_name: 'YQ Arena OS 具身智能教育实训平台',
+      product_name: 'YQ Arena 具身智能教育实训平台',
       runtime_mode: db.productionMode ? ('production' as const) : ('demo' as const),
       server_serial: cfg.server_serial,
       school_name: cfg.school_name,

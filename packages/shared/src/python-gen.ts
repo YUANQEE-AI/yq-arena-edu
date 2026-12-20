@@ -253,7 +253,7 @@ export function programToPythonLines(
   globalParams: Record<string, number> = {},
 ): PythonCodeLine[] {
   const lines: PythonCodeLine[] = [
-    { line: `# YQ Arena OS 具身智能教育实训平台 · 单元 ${program.unit_id}` },
+    { line: `# YQ Arena 具身智能教育实训平台 · 单元 ${program.unit_id}` },
     { line: '# 根据左侧积木实时同步生成的 Python 只读对照代码' },
     { line: '' },
   ];

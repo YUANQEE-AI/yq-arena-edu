@@ -409,7 +409,7 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             const gradeScore = (g: RubricGrade) => (g === 'excellent' ? 96 : g === 'good' ? 84 : 70);
                             for (const rs of rubricScores) rubricMap[rs.item] = gradeScore(rs.grade);
                             void downloadStudentReportPng({
-                              schoolName: portfolio.school_name || 'YQ Arena OS 具身智能教育实训平台',
+                              schoolName: portfolio.school_name || 'YQ Arena 具身智能教育实训平台',
                               className: curClass?.name ?? portfolio.class_name ?? '',
                               seatNo: lastRun?.seat_no ?? 1,
                               studentNames: [portfolio.name],

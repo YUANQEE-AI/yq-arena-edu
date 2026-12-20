@@ -19,7 +19,7 @@ export interface RosterParseResult {
  */
 export async function buildRosterTemplateXlsx(className: string): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'YQ Arena OS 具身智能教育实训平台';
+  wb.creator = 'YQ Arena 具身智能教育实训平台';
   const ws = wb.addWorksheet('花名册模板');
   ws.columns = [
     { header: '学号（必填且本校唯一）', key: 'student_no', width: 24 },
@@ -102,7 +102,7 @@ export interface GradeExportRow {
  */
 export async function buildGradesXlsx(className: string, rows: GradeExportRow[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'YQ Arena OS 具身智能教育实训平台';
+  wb.creator = 'YQ Arena 具身智能教育实训平台';
   const ws = wb.addWorksheet('成绩汇总');
   ws.columns = [
     { header: '学号', key: 'student_no', width: 16 },
@@ -273,7 +273,7 @@ export async function buildDiagnosticZip(params: {
     'seat_registry.json': toSafeJson(params.seatStatuses),
     'audit_logs_redacted.json': toSafeJson(params.auditLogs),
     'PRIVACY_STATEMENT.txt':
-      'YQ Arena OS 具身智能教育实训平台排障诊断包\n本诊断包已自动隐去所有学生姓名、学号、花名册与作品程序内容，可安心用于售后排障。\n',
+      'YQ Arena 具身智能教育实训平台排障诊断包\n本诊断包已自动隐去所有学生姓名、学号、花名册与作品程序内容。\n',
   };
 
   for (const [name, content] of Object.entries(files)) {
@@ -363,7 +363,7 @@ export function buildPortfolioPrintableHtml(portfolio: {
   <button class="print-btn no-print" onclick="window.print()">打印 / 另存为 PDF</button>
   <div class="header">
     <div>
-      <div class="brand">YQ ARENA OS 具身智能教育实训平台 · 学习档案</div>
+      <div class="brand">YQ Arena 具身智能教育实训平台 · 学习档案</div>
       <h1>${escapeHtml(portfolio.name)} · 学号 ${escapeHtml(portfolio.student_no)}</h1>
     </div>
     <div class="meta">
@@ -509,7 +509,7 @@ export function buildMeterStatementPrintableHtml(params: {
   <button class="print-btn no-print" onclick="window.print()">打印 / 另存为 PDF 对账单</button>
   <div class="head">
     <div>
-      <div class="brand">YQ Arena OS 具身智能教育实训平台 · 商业计次对账凭证</div>
+      <div class="brand">YQ Arena 具身智能教育实训平台 · 商业计次对账凭证</div>
       <h1>研学 / 430 课后点数核销明细与对账单</h1>
     </div>
     <div style="text-align:right;font-size:12px;color:#475569;">
@@ -549,7 +549,7 @@ export function buildCertificatesPrintableHtml(params: {
       (r, idx) => `
     <section class="cert">
       <div class="inner">
-        <div class="top-tag">YQ ARENA OS 具身智能教育实训平台 · 实践结业凭证</div>
+        <div class="top-tag">YQ Arena 具身智能教育实训平台 · 实践结业凭证</div>
         <h1>具身智能实践结业证书</h1>
         <p class="lead">兹证明 <span class="name">${escapeHtml(r.display_name)}</span>（编号：${escapeHtml(r.student_no)}）</p>
         <p class="body">
@@ -659,7 +659,7 @@ export function buildSemesterSyllabusHtml(params: {
 <body>
   <button class="print-btn no-print" onclick="window.print()">打印 / 另存为 PDF 教学大纲（可用于教育局备案）</button>
   <div class="head">
-    <div class="brand">YQ Arena OS 具身智能教育实训平台 · 校本人工智能课程备案大纲</div>
+    <div class="brand">YQ Arena 具身智能教育实训平台 · 校本人工智能课程备案大纲</div>
     <h1>${escapeHtml(params.school_name)} · ${escapeHtml(params.template_title)}</h1>
     <div class="meta">
       <div>适用班级与学段：${escapeHtml(params.class_name)}（${escapeHtml(params.grade_band)}）</div>
@@ -704,7 +704,7 @@ export async function buildLabPolicyKitZip(params: {
     '@echo off',
     'chcp 65001 >nul',
     'echo ============================================================',
-    `echo  YQ Arena OS 机房系统级策略一键部署（${params.schoolName} · ${params.venueName}）`,
+    `echo  YQ Arena 机房系统级策略部署（${params.schoolName} · ${params.venueName}）`,
     `echo  校内服务器地址：${safeUrl}`,
     'echo ============================================================',
     `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0apply-lab-policy.ps1" -ServerUrl "${safeUrl}" -LockTaskManager -DisableWinKeys -InstallWatchdogService`,

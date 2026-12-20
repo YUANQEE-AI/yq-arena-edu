@@ -426,7 +426,7 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
                   <span className="yq-scan-accent" />
                   <div className="flex items-center justify-between">
                     <span className="text-[8px] font-extrabold tracking-[0.14em] text-[#0E3386]">
-                      YQ ARENA OS
+                      YQ ARENA
                     </span>
                     <span className="rounded bg-[#FFF3EC] px-1.5 py-0.5 text-[7px] font-bold text-[#EA5B18]">
                       科创通行卡

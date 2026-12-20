@@ -65,7 +65,7 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     expect(disc.statusCode).toBe(200);
     expect(disc.headers['x-app-version']).toBe(APP_VERSION);
     expect(disc.json().seat_capacity).toBe(45);
-    expect(disc.json().product_name).toBe('YQ Arena OS 具身智能教育实训平台');
+    expect(disc.json().product_name).toBe('YQ Arena 具身智能教育实训平台');
 
     const clsRes = await srv.app.inject({
       method: 'POST',
@@ -548,7 +548,7 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
         headers: { authorization: `Bearer ${mAdminTok}` },
       });
       expect(stmtHtml.statusCode).toBe(200);
-      expect(stmtHtml.body).toContain('YQ Arena OS 具身智能教育实训平台');
+      expect(stmtHtml.body).toContain('YQ Arena 具身智能教育实训平台');
 
       const certsHtml = await meterSrv.app.inject({
         method: 'GET',
@@ -617,7 +617,7 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     });
     expect(sylDoc.statusCode).toBe(200);
     expect(sylDoc.headers['content-type']).toContain('application/msword');
-    expect(sylDoc.body).toContain('YQ Arena OS 具身智能教育实训平台');
+    expect(sylDoc.body).toContain('YQ Arena 具身智能教育实训平台');
     expect(sylDoc.body).toContain('第 10 课');
 
     // ST-15 Python line-to-blockId sync

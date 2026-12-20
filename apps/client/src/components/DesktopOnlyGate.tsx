@@ -29,7 +29,7 @@ export const DesktopOnlyGate: React.FC<DesktopOnlyGateProps> = ({ reason }) => {
         <div className="mb-6 flex justify-center">
           <img
             src={`${import.meta.env.BASE_URL}logo.png`}
-            alt="YQ Arena OS 具身智能教育实训平台"
+            alt="YQ Arena 具身智能教育实训平台"
             className="h-9 w-auto object-contain"
           />
         </div>
@@ -55,7 +55,7 @@ export const DesktopOnlyGate: React.FC<DesktopOnlyGateProps> = ({ reason }) => {
 
         <p className="mt-3 text-[14px] leading-relaxed text-[#475569]">
           {isMobile
-            ? 'YQ Arena OS 具身智能教育实训平台包含三维机器人仿真与图形化积木编程，暂不支持在手机端打开。请使用电脑桌面浏览器访问本页面。'
+            ? 'YQ Arena 具身智能教育实训平台包含三维机器人仿真与图形化积木编程，暂不支持在手机端打开。请使用电脑桌面浏览器访问本页面。'
             : '为了完整呈现三维机器人仿真与图形化积木工作区，请将桌面浏览器窗口拉宽至 768px 以上，或在电脑端全屏打开。'}
         </p>
 

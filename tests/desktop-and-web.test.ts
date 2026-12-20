@@ -206,20 +206,20 @@ describe('Windows multi-NIC ranking & Electron desktop helpers', () => {
     expect(
       netUtils.buildAutoLaunchSettings({
         enabled: true,
-        execPath: 'C:\\Program Files\\YQ\\YQ Arena OS 教育版.exe',
+        execPath: 'C:\\Program Files\\YQ\\YQ Arena 具身智能教育实训平台.exe',
         isPackaged: true,
       }),
     ).toEqual({
       name: 'YQArenaOSEdu',
       openAtLogin: true,
-      path: 'C:\\Program Files\\YQ\\YQ Arena OS 教育版.exe',
+      path: 'C:\\Program Files\\YQ\\YQ Arena 具身智能教育实训平台.exe',
       args: ['--autostart'],
     });
 
     expect(
       netUtils.buildAutoLaunchSettings({
         enabled: true,
-        execPath: 'C:\\Program Files\\YQ\\YQ Arena OS 教育版.exe',
+        execPath: 'C:\\Program Files\\YQ\\YQ Arena 具身智能教育实训平台.exe',
         isPackaged: true,
         cacheDir: 'D:\\YQArenaCache',
         serverUrl: 'http://192.168.1.100:8780',
@@ -227,7 +227,7 @@ describe('Windows multi-NIC ranking & Electron desktop helpers', () => {
     ).toEqual({
       name: 'YQArenaOSEdu',
       openAtLogin: true,
-      path: 'C:\\Program Files\\YQ\\YQ Arena OS 教育版.exe',
+      path: 'C:\\Program Files\\YQ\\YQ Arena 具身智能教育实训平台.exe',
       args: ['--autostart', '--cache-dir=D:\\YQArenaCache', '--server-url=http://192.168.1.100:8780'],
     });
 
@@ -256,17 +256,17 @@ describe('Windows multi-NIC ranking & Electron desktop helpers', () => {
     };
     expect(
       autoLaunch.formatWindowsAutoLaunchCommand({
-        execPath: 'C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe',
+        execPath: 'C:\\Program Files\\YQ Arena\\YQ Arena 具身智能教育实训平台.exe',
         isPackaged: true,
       }),
-    ).toBe('"C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe" --autostart');
+    ).toBe('"C:\\Program Files\\YQ Arena\\YQ Arena 具身智能教育实训平台.exe" --autostart');
     expect(
       autoLaunch.formatWindowsAutoLaunchCommand({
-        execPath: 'C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe',
+        execPath: 'C:\\Program Files\\YQ Arena\\YQ Arena 具身智能教育实训平台.exe',
         isPackaged: true,
         cacheDir: 'D:\\YQ Cache',
       }),
-    ).toBe('"C:\\Program Files\\YQ Arena\\YQ Arena OS 教育版.exe" --autostart "--cache-dir=D:\\YQ Cache"');
+    ).toBe('"C:\\Program Files\\YQ Arena\\YQ Arena 具身智能教育实训平台.exe" --autostart "--cache-dir=D:\\YQ Cache"');
   });
 
   it('blocks escape shortcuts while classroom focus lock is active and preserves teacher emergency unlock', () => {
