@@ -121,9 +121,7 @@ export const App: React.FC = () => {
           </p>
           <div className="mt-6 flex flex-wrap gap-3">
             <a
-              href="https://edu.arena.yuanqee.cn/"
-              target="_blank"
-              rel="noreferrer"
+              href="/admin/"
               className="inline-flex items-center justify-center rounded-xl bg-[#0E3386] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#1742A4]"
             >
               前往总部管理后台

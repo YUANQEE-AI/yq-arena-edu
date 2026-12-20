@@ -2,7 +2,7 @@ const TOKEN_KEY = 'yq_hq_admin_token';
 const REFRESH_KEY = 'yq_hq_admin_refresh_token';
 const USER_KEY = 'yq_hq_admin_user';
 
-export const HQ_API_BASE = '/api/v1';
+export const HQ_API_BASE = '/admin/api/v1';
 
 export interface HqStoredUser {
   uid?: string;

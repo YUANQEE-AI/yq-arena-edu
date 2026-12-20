@@ -437,7 +437,7 @@ export const HqCloudControlVaultTab: React.FC<{
           </div>
           <div className="flex flex-wrap gap-2">
             <a
-              href="/swagger-ui/index.html"
+              href="/admin/swagger-ui/index.html"
               target="_blank"
               rel="noreferrer"
               className="yq-btn-secondary"
