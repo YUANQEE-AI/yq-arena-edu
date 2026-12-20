@@ -76,10 +76,7 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black text-[#0F172A]">计次点卡池与多单位充值（EDU-Y1）</h1>
-            <p className="mt-1 text-sm text-[#475569]">
-              面向研学中心与 430 课后服务单位统一签发数字签名点卡充值凭证，实时统计各校余额与核销流水
-            </p>
+            <h1 className="text-2xl font-black text-[#0F172A]">点卡与计次</h1>
           </div>
           <button type="button" onClick={() => onOpenIssueVoucher()} className="yq-btn-primary">
             <Coins className="h-4 w-4" />
@@ -187,10 +184,7 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black text-[#0F172A]">各校教师账号统一管理</h1>
-            <p className="mt-1 text-sm text-[#475569]">
-              按合作单位统一分配、启停与重置教师端登录账号，严格受对应学校授权的教师账号配额管控
-            </p>
+            <h1 className="text-2xl font-black text-[#0F172A]">教师账号管理</h1>
           </div>
           <div className="yq-btn-group">
             <select
@@ -285,10 +279,7 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black text-[#0F172A]">课程包发布与批量授权下发</h1>
-            <p className="mt-1 text-sm text-[#475569]">
-              维护总部标准课程库与中学无真机虚拟实验专题包，一键向多所联网学校追加授权并自动重签各校授权凭证
-            </p>
+            <h1 className="text-2xl font-black text-[#0F172A]">课程包管理</h1>
           </div>
           <button type="button" onClick={onOpenNewPack} className="yq-btn-primary">
             <Plus className="h-4 w-4" />
@@ -387,10 +378,7 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black text-[#0F172A]">全局安全审计与校端同步日志</h1>
-            <p className="mt-1 text-sm text-[#475569]">
-              全程留痕所有合作单位建档、授权签发/吊销、点卡充值、教师开户及联网校端在线校验记录
-            </p>
+            <h1 className="text-2xl font-black text-[#0F172A]">审计日志</h1>
           </div>
           <div className="yq-btn-group">
             <button type="button" onClick={onRefresh} className="yq-btn-secondary">

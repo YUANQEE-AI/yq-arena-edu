@@ -141,10 +141,7 @@ export const TeacherLabOpsTab: React.FC<{
     <div className="max-w-6xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-4">
         <div>
-          <h1 className="text-2xl font-black tracking-tight text-[#0F172A]">本校机房运维</h1>
-          <p className="mt-1 text-sm text-[#475569]">
-            原实验室管理员中的本校机房运维功能已整合至教师端，便于任课老师直接维护机位、数据清理、本校备份与排障诊断
-          </p>
+          <h1 className="text-2xl font-black tracking-tight text-[#0F172A]">机房运维</h1>
         </div>
         <button type="button" onClick={() => void loadAll()} className="yq-btn-secondary">
           <RefreshCw className="h-4 w-4" />
@@ -180,8 +177,7 @@ export const TeacherLabOpsTab: React.FC<{
                   </StatusPill>
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-[#475569]">
-                  开启后，学生首次打开电脑只需点选桌面编号即可自动持久化绑定机位，重启后免打字直入座位；当前已在线守护终端{' '}
-                  <strong className="text-[#0F172A]">{onlineAgentsCount}</strong> 台。
+                  在线守护终端 <strong className="text-[#0F172A]">{onlineAgentsCount}</strong> 台 · 开启后学生首次点选座位号即可绑定机位
                 </p>
               </div>
               <div className="yq-btn-group mt-4">
@@ -373,9 +369,9 @@ export const TeacherLabOpsTab: React.FC<{
       {subTab === 'data' && (
         <div className="yq-panel space-y-4 p-5">
           <div>
-            <h2 className="text-base font-black text-[#0F172A]">按学生彻底删除数据（转出 / 毕业合规清理）</h2>
+            <h2 className="text-base font-black text-[#0F172A]">按学生清理数据</h2>
             <p className="mt-1 text-xs text-[#475569]">
-              根据学生隐私保护规范，学生转学或毕业时可按学号一键彻底清除其在本校服务器中的姓名、作品、运行记录与学习档案。
+              按学号检索并彻底删除学生作品、运行记录与学习档案（不可恢复）
             </p>
           </div>
 
@@ -562,9 +558,9 @@ export const TeacherLabOpsTab: React.FC<{
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="yq-panel flex flex-col justify-between p-5">
               <div>
-                <h2 className="text-base font-black text-[#0F172A]">脱敏排障诊断包导出</h2>
+                <h2 className="text-base font-black text-[#0F172A]">排障诊断包导出</h2>
                 <p className="mt-1.5 text-xs leading-relaxed text-[#475569]">
-                  自动打包本校运行状态、机位状态与审计日志，并严格剔除全部学生姓名、学号及作品内容，可放心发送售后工程师排障。
+                  导出系统运行状态与脱敏诊断日志（不含学生个人信息）
                 </p>
                 {metrics && (
                   <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
@@ -601,7 +597,7 @@ export const TeacherLabOpsTab: React.FC<{
                   </StatusPill>
                 </div>
                 <p className="text-xs text-[#475569]">
-                  默认关闭；仅在需要远程协助排障时由学校教师临时开启，到期自动关闭并记录操作审计。
+                  默认关闭，开启后到期自动关闭并记录审计。
                   {remoteEnabled && remoteExpiresAt && (
                     <span className="ml-1 font-bold text-[#EA5B18]">
                       到期时间：{remoteExpiresAt.slice(0, 19).replace('T', ' ')}

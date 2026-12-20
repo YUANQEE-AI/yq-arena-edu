@@ -387,18 +387,18 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
   const healthMeta =
     snapshot?.health_status === 'critical'
       ? {
-          label: '存在严重告警',
+          label: '服务异常',
           ring: dark ? 'bg-rose-500/20 text-rose-300 ring-rose-500/40' : 'bg-rose-50 text-rose-700 ring-rose-200',
           dot: 'bg-rose-500',
         }
       : snapshot?.health_status === 'degraded'
       ? {
-          label: '运行正常 · 存在待关注项',
+          label: '存在告警',
           ring: dark ? 'bg-amber-500/20 text-amber-300 ring-amber-500/40' : 'bg-amber-50 text-amber-700 ring-amber-200',
           dot: 'bg-amber-500',
         }
       : {
-          label: '全链路健康运行中',
+          label: '运行正常',
           ring: dark ? 'bg-emerald-500/20 text-emerald-300 ring-emerald-500/40' : 'bg-emerald-50 text-emerald-700 ring-emerald-200',
           dot: 'bg-emerald-500',
         };
@@ -440,12 +440,11 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
                 <h1 className={`text-xl font-black tracking-tight ${dark ? 'text-white' : 'text-[#0F172A]'}`}>
-                  YQ Arena OS 教育版 · 系统与服务实时监控大屏
+                  {dark ? 'YQ Arena OS · 系统与服务监控' : '系统与服务监控'}
                 </h1>
                 <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-xs font-bold ring-1 ${healthMeta.ring}`}>
                   <span className={`h-2 w-2 animate-pulse rounded-full ${healthMeta.dot}`} />
                   {healthMeta.label}
-                  {snapshot ? ` · ${snapshot.health_score}分` : ''}
                 </span>
               </div>
               <div className={`mt-1 flex flex-wrap items-center gap-3 text-xs ${dark ? 'text-slate-400' : 'text-[#64748B]'}`}>
@@ -453,9 +452,8 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
                   <Clock className="h-3.5 w-3.5" />
                   {clockText}
                 </span>
-                <span>域名：{typeof window !== 'undefined' ? window.location.host : 'edu.arena.yuanqee.cn'}</span>
-                {snapshot ? <span>版本：v{snapshot.version}</span> : null}
-                {rt ? <span>持续运行时长：{formatDuration(rt.uptime_seconds)}</span> : null}
+                {snapshot ? <span>v{snapshot.version}</span> : null}
+                {rt ? <span>运行时长 {formatDuration(rt.uptime_seconds)}</span> : null}
               </div>
             </div>
           </div>
@@ -610,8 +608,8 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
         {/* 第二层：三组实时时序趋势曲线 */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <DualSeriesChart
-            title="JVM 堆内存与 CPU 趋势"
-            subtitle="每 10 秒采样（近 6 分钟窗口）"
+            title="JVM 堆内存与 CPU"
+            subtitle="10 秒实时采样"
             unit="%"
             dark={dark}
             data={snapshot?.history ?? []}
@@ -630,27 +628,27 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
             }}
           />
           <DualSeriesChart
-            title="PostgreSQL / Redis 延迟"
-            subtitle="数据库探针与 Redis PING 耗时"
+            title="数据库与缓存延迟"
+            subtitle="探针响应耗时"
             unit="ms"
             dark={dark}
             data={snapshot?.history ?? []}
             seriesA={{
-              label: 'PostgreSQL',
+              label: '数据库',
               color: '#10B981',
               fill: dark ? 'rgba(16,185,129,0.18)' : 'rgba(16,185,129,0.14)',
               accessor: (p) => p.db_ms,
             }}
             seriesB={{
-              label: 'Redis 7',
+              label: '缓存',
               color: '#EA5B18',
               fill: dark ? 'rgba(234,91,24,0.14)' : 'rgba(234,91,24,0.10)',
               accessor: (p) => p.redis_ms,
             }}
           />
           <DualSeriesChart
-            title="API 吞吐与校端在线席位"
-            subtitle="近 1 分钟请求频次与实时上机数"
+            title="请求吞吐与在线席位"
+            subtitle="近 1 分钟趋势"
             unit=""
             dark={dark}
             data={snapshot?.history ?? []}
@@ -680,7 +678,7 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
               <div className="flex items-center gap-2">
                 <Cpu className={`h-4.5 w-4.5 ${dark ? 'text-sky-400' : 'text-[#0E3386]'}`} />
                 <h2 className={`text-[15px] font-black ${dark ? 'text-white' : 'text-[#0F172A]'}`}>
-                  主机与中间件实时资源水位
+                  主机与连接池水位
                 </h2>
               </div>
               <div className={`font-mono text-[11px] ${dark ? 'text-slate-400' : 'text-[#64748B]'}`}>
@@ -730,14 +728,14 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
                   sub: tr ? `2xx:${tr.status_2xx} · 4xx:${tr.status_4xx} · 5xx:${tr.status_5xx}` : '',
                 },
                 {
-                  label: '主密钥与密文库',
+                  label: '数据加密与归档',
                   val: db ? `AES-256-GCM (${db.key_version})` : '—',
-                  sub: db ? `磁盘明文 ${db.disk_plaintext_files} 个 · 密文 ${db.vault_files} 份` : '',
+                  sub: db ? `归档 ${db.vault_files} 份 · 明文 ${db.disk_plaintext_files}` : '',
                 },
                 {
-                  label: 'PostgreSQL 每日备份',
-                  val: db?.backup.available ? `${db.backup.latest_size_kb} KB (共${db.backup.backup_count}份)` : '待首次归档',
-                  sub: db?.backup.latest_at ? `最新：${formatTimeShort(db.backup.latest_at)}` : 'systemd 每日 03:15',
+                  label: '数据库定时备份',
+                  val: db?.backup.available ? `${db.backup.latest_size_kb} KB (共${db.backup.backup_count}份)` : '待归档',
+                  sub: db?.backup.latest_at ? `最新 ${formatTimeShort(db.backup.latest_at)}` : '每日 03:15 自动执行',
                 },
               ].map((item) => (
                 <div
@@ -766,7 +764,7 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
               <div className="flex items-center gap-2">
                 <Sparkles className={`h-4.5 w-4.5 ${dark ? 'text-amber-400' : 'text-[#EA5B18]'}`} />
                 <h2 className={`text-[15px] font-black ${dark ? 'text-white' : 'text-[#0F172A]'}`}>
-                  智能巡检与实时告警中心
+                  系统告警
                 </h2>
               </div>
               <span
@@ -774,7 +772,7 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
                   dark ? 'bg-[#172542] text-slate-300' : 'bg-[#F1F5F9] text-[#475569]'
                 }`}
               >
-                {(snapshot?.alerts ?? []).length} 项提示
+                {(snapshot?.alerts ?? []).length} 项
               </span>
             </div>
 
@@ -786,8 +784,7 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
                   }`}
                 >
                   <CheckCircle2 className="h-7 w-7" />
-                  <div className="mt-2 text-sm font-black">全链路指标健康，无异常告警</div>
-                  <div className="mt-0.5 text-xs opacity-80">PostgreSQL、Redis 7、JVM 与校端心跳均运行正常</div>
+                  <div className="mt-2 text-sm font-black">系统运行正常，暂无告警</div>
                 </div>
               ) : (
                 (snapshot?.alerts ?? []).map((a) => {
@@ -859,17 +856,17 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
               <div className="flex items-center gap-2">
                 <Radio className={`h-4.5 w-4.5 ${dark ? 'text-emerald-400' : 'text-[#0E3386]'}`} />
                 <h2 className={`text-[15px] font-black ${dark ? 'text-white' : 'text-[#0F172A]'}`}>
-                  全国纳管校端实时心跳监控矩阵
+                  校端节点状态
                 </h2>
               </div>
               <div className={`flex flex-wrap items-center gap-2 text-xs font-bold ${dark ? 'text-slate-300' : 'text-[#475569]'}`}>
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-500">
                   <Wifi className="h-3.5 w-3.5" />
-                  90s 实时心跳：{fl?.live_redis_online_nodes ?? 0}
+                  90s 活跃：{fl?.live_redis_online_nodes ?? 0}
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-sky-500">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  强 HMAC 验签：{fl?.strict_hmac_nodes ?? 0}/{fl?.total_nodes ?? 0}
+                  强签名校验：{fl?.strict_hmac_nodes ?? 0}/{fl?.total_nodes ?? 0}
                 </span>
               </div>
             </div>
@@ -998,7 +995,7 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
               <div className="flex items-center gap-2">
                 <HardDrive className={`h-4.5 w-4.5 ${dark ? 'text-indigo-400' : 'text-[#0E3386]'}`} />
                 <h2 className={`text-[15px] font-black ${dark ? 'text-white' : 'text-[#0F172A]'}`}>
-                  实时 API 链路追踪流
+                  近期请求记录
                 </h2>
               </div>
               <span className={`font-mono text-[11px] font-bold ${dark ? 'text-slate-400' : 'text-[#64748B]'}`}>

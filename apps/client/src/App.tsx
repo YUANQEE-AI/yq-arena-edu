@@ -115,12 +115,9 @@ export const App: React.FC = () => {
     page = (
       <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-[#F3F6FA] via-[#EDF2F9] to-[#E7EEF7] p-6">
         <div className="w-full max-w-lg rounded-3xl border border-white/80 bg-white/90 p-8 shadow-xl backdrop-blur-md">
-          <div className="inline-flex items-center gap-2 rounded-full bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386]">
-            多单位集中授权架构升级
-          </div>
-          <h1 className="mt-4 text-2xl font-black text-[#0F172A]">管理员入口已独立迁移</h1>
+          <h1 className="text-2xl font-black text-[#0F172A]">管理入口已变更</h1>
           <p className="mt-2.5 text-sm leading-relaxed text-[#475569]">
-            本校机位登记、学生数据合规清理、本校加密备份与远程协助已整合至「教师端 → 机房运维」；全区多校系统授权、点卡与课程包统一签发已独立部署至总部多单位管理后台（edu.arena.yuanqee.cn）。
+            校内机房运维请在教师端进入，多单位授权与运维请前往总部管理后台。
           </p>
           <div className="mt-6 flex flex-wrap gap-3">
             <a
@@ -129,14 +126,14 @@ export const App: React.FC = () => {
               rel="noreferrer"
               className="inline-flex items-center justify-center rounded-xl bg-[#0E3386] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#1742A4]"
             >
-              前往总部多单位管理后台
+              前往总部管理后台
             </a>
             <button
               type="button"
               onClick={() => navigate('teacher')}
               className="rounded-xl border border-[#CBD5E1] bg-white px-4 py-2.5 text-sm font-bold text-[#0F172A] transition hover:bg-[#F8FAFC] cursor-pointer"
             >
-              进入教师端机房运维
+              进入教师端
             </button>
             <button
               type="button"

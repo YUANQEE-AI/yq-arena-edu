@@ -192,13 +192,13 @@ public class SystemMonitoringService {
         String appStatus = (err5xx > 10 || heapPct > 92) ? "DEGRADED" : "UP";
         Map<String, Object> appSvc = new LinkedHashMap<>();
         appSvc.put("id", "spring_boot");
-        appSvc.put("name", "Spring Boot 总部核心服务");
+        appSvc.put("name", "总部核心服务");
         appSvc.put("status", appStatus);
         appSvc.put("version", "v" + appVersion + " · Java " + System.getProperty("java.version"));
         appSvc.put("endpoint", "127.0.0.1:18790");
         appSvc.put("latency_ms", toDouble(traffic.get("avg_latency_ms")));
         appSvc.put("summary", "运行 " + formatUptime(toLong(runtime.get("uptime_seconds")))
-                + " · 堆内存 " + runtime.get("jvm_heap_usage_pct") + "% · 5xx " + err5xx);
+                + " · 堆内存 " + runtime.get("jvm_heap_usage_pct") + "% · 异常 " + err5xx);
         appSvc.put("metrics", Map.of(
                 "uptime_sec", runtime.get("uptime_seconds"),
                 "req_per_min", traffic.get("req_per_min"),
@@ -213,13 +213,13 @@ public class SystemMonitoringService {
         String dbStatus = !dbUp ? "DOWN" : (dbPing > 100 ? "DEGRADED" : "UP");
         Map<String, Object> dbSvc = new LinkedHashMap<>();
         dbSvc.put("id", "postgres");
-        dbSvc.put("name", "PostgreSQL 16 密文库");
+        dbSvc.put("name", "数据库服务");
         dbSvc.put("status", dbStatus);
         dbSvc.put("version", String.valueOf(db.get("short_version")) + " · Flyway " + db.get("flyway_schema_version"));
-        dbSvc.put("endpoint", "127.0.0.1:15432 (Docker)");
+        dbSvc.put("endpoint", "127.0.0.1:15432");
         dbSvc.put("latency_ms", dbPing);
         dbSvc.put("summary", "连接 " + db.get("active_pg_connections") + "/" + db.get("max_pg_connections")
-                + " · 密文文件 " + db.get("vault_files") + " 份 · 体积 " + db.get("db_size_mb") + " MB");
+                + " · 归档 " + db.get("vault_files") + " 份 · 体积 " + db.get("db_size_mb") + " MB");
         dbSvc.put("metrics", Map.of(
                 "ping_ms", dbPing,
                 "db_size_mb", db.get("db_size_mb"),
@@ -235,14 +235,14 @@ public class SystemMonitoringService {
         String redisStatus = !redisEnabled ? "DEGRADED" : (!redisUp ? "DOWN" : (redisPing > 50 ? "DEGRADED" : "UP"));
         Map<String, Object> redisSvc = new LinkedHashMap<>();
         redisSvc.put("id", "redis");
-        redisSvc.put("name", "Redis 7 分布式中间件");
+        redisSvc.put("name", "缓存服务");
         redisSvc.put("status", redisStatus);
-        redisSvc.put("version", String.valueOf(redis.get("redis_version")) + " · 非阻塞 SCAN + AOF");
-        redisSvc.put("endpoint", "127.0.0.1:16380 (Docker)");
+        redisSvc.put("version", String.valueOf(redis.get("redis_version")));
+        redisSvc.put("endpoint", "127.0.0.1:16380");
         redisSvc.put("latency_ms", redisPing);
         redisSvc.put("summary", "内存 " + redis.get("used_memory_human")
                 + " · 键数 " + redis.get("cached_keys")
-                + " · 在线加密会话 " + redis.get("active_sessions"));
+                + " · 会话 " + redis.get("active_sessions"));
         redisSvc.put("metrics", Map.of(
                 "ping_ms", redisPing,
                 "active_sessions", redis.get("active_sessions"),
@@ -260,13 +260,12 @@ public class SystemMonitoringService {
                 : (lockedNodes > 0 || expiredLic > 0 ? "DEGRADED" : "UP");
         Map<String, Object> fleetSvc = new LinkedHashMap<>();
         fleetSvc.put("id", "school_fleet");
-        fleetSvc.put("name", "校端预装节点联动集群");
+        fleetSvc.put("name", "校端节点集群");
         fleetSvc.put("status", fleetStatus);
-        fleetSvc.put("version", "防重放 HMAC-SHA256 · 90s 心跳");
-        fleetSvc.put("endpoint", fleet.get("strict_hmac_nodes") + " 强验签 / " + fleet.get("hybrid_nodes") + " 兼容");
+        fleetSvc.put("version", "强签名 " + fleet.get("strict_hmac_nodes") + " / 兼容 " + fleet.get("hybrid_nodes"));
+        fleetSvc.put("endpoint", "在线 " + onlineNodes + "/" + totalNodes + " 节点");
         fleetSvc.put("latency_ms", 0.0);
-        fleetSvc.put("summary", "在线校 " + onlineNodes + "/" + totalNodes
-                + " · 实时上机 " + fleet.get("total_online_seats") + "/" + fleet.get("total_authorized_seats") + " 席"
+        fleetSvc.put("summary", "在线席位 " + fleet.get("total_online_seats") + "/" + fleet.get("total_authorized_seats")
                 + " · 待执行指令 " + fleet.get("pending_commands"));
         fleetSvc.put("metrics", Map.of(
                 "online_nodes", onlineNodes,
@@ -612,39 +611,39 @@ public class SystemMonitoringService {
     ) {
         List<Map<String, Object>> alerts = new ArrayList<>();
         if (!Boolean.TRUE.equals(db.get("connected"))) {
-            alerts.add(alert("db_down", "critical", "PostgreSQL", "加密数据库连接异常", "数据库健康探针未响应，请立即检查容器 yq-hq-postgres", "vault"));
+            alerts.add(alert("db_down", "critical", "数据库", "数据库连接异常", "数据库探针未响应，请检查数据库实例状态", "vault"));
         }
         if (Boolean.TRUE.equals(redis.get("enabled")) && !Boolean.TRUE.equals(redis.get("connected"))) {
-            alerts.add(alert("redis_down", "critical", "Redis 7", "Redis 中间件断连", "会话吊销、防重放与心跳在线态已降级，请检查容器 yq-hq-redis", "vault"));
+            alerts.add(alert("redis_down", "critical", "缓存服务", "缓存连接中断", "会话与心跳状态已降级，请检查缓存服务实例", "vault"));
         }
         if (toDouble(runtime.get("jvm_heap_usage_pct")) >= 85.0) {
-            alerts.add(alert("jvm_heap", "warn", "JVM 运行时", "JVM 堆内存水位偏高", "当前堆内存使用率 " + runtime.get("jvm_heap_usage_pct") + "%，建议关注 GC 与内存分配", "monitor"));
+            alerts.add(alert("jvm_heap", "warn", "运行时", "JVM 堆内存偏高", "当前堆内存使用率 " + runtime.get("jvm_heap_usage_pct") + "%", "monitor"));
         }
         if (toDouble(runtime.get("disk_usage_pct")) >= 85.0) {
-            alerts.add(alert("disk_high", "warn", "宿主机磁盘", "磁盘可用空间不足", "根分区使用率已达 " + runtime.get("disk_usage_pct") + "%，请清理日志或扩容", "monitor"));
+            alerts.add(alert("disk_high", "warn", "存储空间", "磁盘剩余空间偏低", "根分区使用率 " + runtime.get("disk_usage_pct") + "%", "monitor"));
         }
         if (toLong(traffic.get("status_5xx")) > 0) {
-            alerts.add(alert("http_5xx", "warn", "API 网关", "检测到服务端 5xx 异常", "累计出现 " + traffic.get("status_5xx") + " 次 5xx 响应，请结合 X-Trace-Id 排查日志", "logs"));
+            alerts.add(alert("http_5xx", "warn", "接口服务", "存在 5xx 响应", "累计 " + traffic.get("status_5xx") + " 次服务端异常响应", "logs"));
         }
         int expiring = toInt(fleet.get("expiring_licenses"));
         if (expiring > 0) {
-            alerts.add(alert("lic_expiring", "warn", "多单位授权", expiring + " 所合作校授权即将到期", "30 天内存在临期商业授权，请及时联系续期避免影响授课", "licenses"));
+            alerts.add(alert("lic_expiring", "warn", "授权管理", expiring + " 所单位授权即将到期", "30 天内存在临期授权，请及时安排续期", "licenses"));
         }
         int expired = toInt(fleet.get("expired_licenses"));
         if (expired > 0) {
-            alerts.add(alert("lic_expired", "critical", "多单位授权", expired + " 所单位授权已过期或吊销", "存在失效授权节点，校端联网核验将被阻断", "licenses"));
+            alerts.add(alert("lic_expired", "critical", "授权管理", expired + " 所单位授权已失效", "存在过期或吊销授权，请尽快处理", "licenses"));
         }
         int offline = toInt(fleet.get("offline_nodes"));
         if (offline > 0) {
-            alerts.add(alert("node_offline", "info", "校端集群", offline + " 个纳管节点当前离线", "离线节点可能处于非上课时段或未接入公网心跳", "control"));
+            alerts.add(alert("node_offline", "info", "校端节点", offline + " 个节点当前离线", "暂未收到近期心跳上报", "control"));
         }
         long pending = toLong(fleet.get("pending_commands"));
         if (pending > 0) {
-            alerts.add(alert("cmd_pending", "info", "云端远程控制", pending + " 条云控指令等待校端拉取回执", "校端将在下一次心跳周期自动拉取并执行", "control"));
+            alerts.add(alert("cmd_pending", "info", "远程控制", pending + " 条指令待回执", "等待校端拉取执行", "control"));
         }
         int hybrid = toInt(fleet.get("hybrid_nodes"));
         if (hybrid > 0) {
-            alerts.add(alert("hmac_hybrid", "info", "设备安全基线", hybrid + " 台校端处于 hybrid 兼容鉴权模式", "建议在校端部署专属 device_secret 后切换为 strict_hmac 防重放模式", "orgs"));
+            alerts.add(alert("hmac_hybrid", "info", "安全基线", hybrid + " 台节点处于兼容鉴权模式", "建议完成设备密钥配置后升级为强签名校验", "orgs"));
         }
         return alerts;
     }

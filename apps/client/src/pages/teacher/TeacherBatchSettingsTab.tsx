@@ -446,10 +446,7 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
               <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <h2 className="text-lg font-black text-[#0F172A]">本校授权状态与总部联网校验</h2>
-                    <p className="mt-0.5 text-xs text-[#64748B]">
-                      全校授权与点卡额度由总部多单位管理平台统一签发，校内联网状态下可随时向总部刷新状态。
-                    </p>
+                    <h2 className="text-lg font-black text-[#0F172A]">授权状态</h2>
                   </div>
                   <button
                     type="button"

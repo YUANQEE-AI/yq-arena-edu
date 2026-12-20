@@ -143,7 +143,7 @@ public class DataSeeder implements CommandLineRunner {
 
         Organization org1 = createOrg("org_zh_jida", "ORG-ZH-001", "香洲区暨大未来小学", "primary_school",
                 "广东省珠海市香洲区", "信息科技教室 1", "YQSRV-24A7-0091", "陈老师", "138-0756-0101",
-                "online", "2.0.0", 18, now, "首批重点标杆校，与当前线上校端节点实时互联");
+                "online", "2.0.0", 18, now, "香洲区合作小学（信息科技教室）");
         platformService.issueLicense(org1, "perpetual", 45, 5,
                 List.of("base_v2", "arm_expansion", "park_expansion", "campus_custom"),
                 today.minusMonths(2).toString(), today.plusMonths(10).toString(), null,
@@ -162,7 +162,7 @@ public class DataSeeder implements CommandLineRunner {
 
         Organization org3 = createOrg("org_zh_yzhong", "ORG-ZH-003", "珠海市第一中学附属实验学校", "secondary_school",
                 "广东省珠海市香洲区", "中学具身智能虚拟实验室", "YQSRV-25C9-0215", "周主任", "139-0756-0315",
-                "online", "2.0.0", 45, now, "初高中无真机 3D 虚拟实验示范校，90 席双机房并发");
+                "online", "2.0.0", 45, now, "中学双机房合作校，90 席并发");
         platformService.issueLicense(org3, "perpetual", 90, 10,
                 List.of("base_v2", "arm_expansion", "secondary_virtual_lab", "park_expansion"),
                 today.minusMonths(1).toString(), today.plusYears(2).toString(), null,
@@ -172,7 +172,7 @@ public class DataSeeder implements CommandLineRunner {
 
         Organization org4 = createOrg("org_hq_study", "ORG-HQ-004", "横琴粤澳深度合作区科创研学中心", "study_center",
                 "广东省珠海市横琴粤澳深度合作区", "研学实践大厅 A 区", "YQSRV-25D4-0392", "梁主管", "137-0756-0492",
-                "online", "2.0.0", 26, now, "研学与 430 课后服务按次计费中心（EDU-Y1 点卡池模式）");
+                "online", "2.0.0", 26, now, "研学与课后服务计次合作单位");
         platformService.issueLicense(org4, "metered", 60, 6,
                 List.of("base_v2", "park_expansion", "arm_expansion"),
                 today.minusMonths(3).toString(), today.plusMonths(9).toString(), today.plusMonths(9).toString(),
@@ -182,7 +182,7 @@ public class DataSeeder implements CommandLineRunner {
 
         Organization org5 = createOrg("org_sz_nanshan", "ORG-SZ-005", "深圳南山外国语学校（试点评估）", "secondary_school",
                 "广东省深圳市南山区", "未来科技体验室", "YQSRV-26E1-0510", "郑老师", "136-0755-0510",
-                "offline", "2.0.0", 0, now, "14 天试点评估账号（带防去水印标识）");
+                "offline", "2.0.0", 0, now, "14 天试点评估");
         platformService.issueLicense(org5, "demo", 45, 2,
                 List.of("base_v2", "secondary_virtual_lab"),
                 today.toString(), today.plusDays(14).toString(), today.plusDays(14).toString(),

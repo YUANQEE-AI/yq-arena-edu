@@ -62,8 +62,8 @@ export const HqAdminApp: React.FC = () => {
   const [adminUser, setAdminUser] = useState<HqStoredUser>(
     () => getHqStoredUser() ?? { username: 'admin', display_name: '总部超级管理员', role: 'super_admin', role_label: '超级管理员' },
   );
-  const [loginUser, setLoginUser] = useState('admin');
-  const [loginPass, setLoginPass] = useState('admin123');
+  const [loginUser, setLoginUser] = useState('');
+  const [loginPass, setLoginPass] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
@@ -250,9 +250,9 @@ export const HqAdminApp: React.FC = () => {
     return (
       <div className="relative flex min-h-screen flex-col overflow-hidden yq-page-canvas">
         <AppTopBar
-          roleLabel="总部多单位授权管理后台 · 登录"
-          connectedLabel="总部授权中心在线"
-          disconnectedLabel="总部连接中"
+          roleLabel="总部管理后台"
+          connectedLabel="服务在线"
+          disconnectedLabel="连接中"
         />
         <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
           <div className="absolute -left-24 bottom-[-80px] h-[440px] w-[440px] rounded-full bg-[radial-gradient(circle,rgba(96,165,250,0.14)_0%,transparent_72%)] blur-3xl" />
@@ -267,28 +267,25 @@ export const HqAdminApp: React.FC = () => {
                 <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-8 w-auto object-contain" />
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9F5EE] px-3 py-1 text-xs font-bold text-[#1D5C3B] ring-1 ring-[#B6DFC7]">
                   <Globe className="h-3.5 w-3.5" />
-                  多单位联网授权中心
+                  授权与运维中心
                 </span>
               </div>
 
               <div className="relative z-10 my-auto space-y-5 py-6">
                 <div>
                   <h2 className="text-[30px] font-black leading-tight tracking-tight text-[#0F172A]">
-                    全国学校系统授权
+                    多单位授权与运维
                     <br />
-                    <span className="text-[#EA5B18]">统一签发与监管平台</span>
+                    <span className="text-[#EA5B18]">统一管理平台</span>
                   </h2>
-                  <p className="mt-3 text-sm leading-relaxed text-[#475569]">
-                    统一统筹多所联网学校与研学中心的商业授权、席位并发、计次点卡池、课程包分发与全局安全审计。
-                  </p>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   {[
-                    { title: '四大商业模式', desc: 'EDU-H1 买断 / S1 年租 / Y1 计次 / 试点' },
-                    { title: '一机一码数字签名', desc: '硬件序列号绑定签发与一键吊销恢复' },
-                    { title: '联网实时核验', desc: '校端心跳同步，授权到期自动预警' },
-                    { title: '多校集中运维', desc: '统一管理各校教师配额与课程包授权' },
+                    { title: '多模式商业授权', desc: '买断 / 年租 / 计次点卡 / 评估' },
+                    { title: '设备绑定签发', desc: '一机一码签发、续期与吊销' },
+                    { title: '在线状态核验', desc: '校端心跳同步与到期提醒' },
+                    { title: '集中运维管理', desc: '多校教师配额与课程包分发' },
                   ].map((f) => (
                     <div
                       key={f.title}
@@ -305,7 +302,7 @@ export const HqAdminApp: React.FC = () => {
               </div>
 
               <div className="relative z-10 flex items-center justify-between text-xs text-[#64748B]">
-                <span>独立管理域名：{typeof window !== 'undefined' ? window.location.host : 'edu.arena.yuanqee.cn'}</span>
+                <span>© 2026 珠海元企科技有限公司</span>
                 <div className="h-1 w-10 rounded-full bg-[#EA5B18]" />
               </div>
             </div>
@@ -313,18 +310,18 @@ export const HqAdminApp: React.FC = () => {
             {/* 右：登录表单 */}
             <form onSubmit={(e) => void handleLogin(e)} className="flex flex-col justify-center px-7 py-10 sm:px-10">
               <div className="mx-auto w-full max-w-[332px]">
-                <h1 className="text-[26px] font-black tracking-tight text-[#0F172A]">总部管理员登录</h1>
-                <p className="mt-1.5 text-[13px] text-[#64748B]">多单位授权统筹后台 · 连续输错 5 次锁定 5 分钟</p>
+                <h1 className="text-[26px] font-black tracking-tight text-[#0F172A]">管理员登录</h1>
+                <p className="mt-1.5 text-[13px] text-[#64748B]">请输入总部管理员账号与密码</p>
 
                 <div className="mt-7 space-y-4">
                   <div>
-                    <label className="mb-1.5 block text-xs font-bold text-[#334155]">管理员账号</label>
+                    <label className="mb-1.5 block text-xs font-bold text-[#334155]">账号</label>
                     <div className="relative">
                       <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
                       <input
                         value={loginUser}
                         onChange={(e) => setLoginUser(e.target.value)}
-                        placeholder="请输入总部管理员账号"
+                        placeholder="请输入管理员账号"
                         autoComplete="username"
                         className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-3.5 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
                         required
@@ -340,6 +337,7 @@ export const HqAdminApp: React.FC = () => {
                         type={showPass ? 'text' : 'password'}
                         value={loginPass}
                         onChange={(e) => setLoginPass(e.target.value)}
+                        placeholder="请输入登录密码"
                         autoComplete="current-password"
                         className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-10 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
                         required
@@ -366,24 +364,7 @@ export const HqAdminApp: React.FC = () => {
                     disabled={loggingIn}
                     className="yq-btn-primary !mt-6 h-11 w-full text-[15px] font-bold"
                   >
-                    {loggingIn ? '验证登录中…' : '登录总部管理后台'}
-                  </button>
-                </div>
-
-                <div className="mt-6 flex items-center justify-between gap-2 border-t border-[#F1F5F9] pt-4 text-xs text-[#64748B]">
-                  <span className="truncate">
-                    测试：<code className="font-mono font-semibold text-[#334155]">admin / admin123</code>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLoginUser('admin');
-                      setLoginPass('admin123');
-                      setLoginErr(null);
-                    }}
-                    className="shrink-0 font-bold text-[#0E3386] hover:text-[#EA5B18] cursor-pointer"
-                  >
-                    一键填入
+                    {loggingIn ? '登录中…' : '登录'}
                   </button>
                 </div>
               </div>
@@ -395,16 +376,16 @@ export const HqAdminApp: React.FC = () => {
   }
 
   const navItems: Array<{ id: HqTab; label: string; Icon: React.ElementType; badge?: number }> = [
-    { id: 'overview', label: '总览大盘', Icon: LayoutDashboard },
+    { id: 'overview', label: '授权总览', Icon: LayoutDashboard },
     { id: 'monitor', label: '监控大屏', Icon: Monitor },
     { id: 'orgs', label: '单位管理', Icon: Building2, badge: orgs.length || undefined },
-    { id: 'licenses', label: '多单位授权', Icon: KeyRound },
-    { id: 'control', label: '云端远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
-    { id: 'vouchers', label: '点卡与计次', Icon: Coins },
-    { id: 'teachers', label: '各校教师账号', Icon: Users },
-    { id: 'packs', label: '课程包发布', Icon: Package },
-    { id: 'vault', label: '密文库与缓存', Icon: Database },
-    { id: 'logs', label: '全局审计日志', Icon: Activity },
+    { id: 'licenses', label: '授权管理', Icon: KeyRound },
+    { id: 'control', label: '远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
+    { id: 'vouchers', label: '点卡计次', Icon: Coins },
+    { id: 'teachers', label: '教师账号', Icon: Users },
+    { id: 'packs', label: '课程包管理', Icon: Package },
+    { id: 'vault', label: '存储与缓存', Icon: Database },
+    { id: 'logs', label: '审计日志', Icon: Activity },
   ];
 
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -413,11 +394,15 @@ export const HqAdminApp: React.FC = () => {
   return (
     <div className="flex h-screen flex-col overflow-hidden yq-page-canvas">
       <AppTopBar
-        roleLabel="总部多单位管理后台"
-        subtitle={`${adminUser.display_name} · ${adminUser.role_label || '超级管理员'}`}
+        roleLabel="总部管理后台"
+        subtitle={
+          adminUser.role_label && !adminUser.display_name.includes(adminUser.role_label)
+            ? `${adminUser.display_name} · ${adminUser.role_label}`
+            : adminUser.display_name
+        }
         connected={Boolean(overview)}
-        connectedLabel="总部授权中心在线"
-        disconnectedLabel="总部连接中"
+        connectedLabel="服务在线"
+        disconnectedLabel="连接中"
         rightSlot={
           <div className="flex items-center gap-2">
             <button
@@ -490,12 +475,10 @@ export const HqAdminApp: React.FC = () => {
             );
           })}
 
-          <div className="mt-auto space-y-2">
-            <div className="rounded-xl border border-[#E2E8F0] bg-white/80 p-3 text-[11px] text-[#475569]">
-              <div className="font-bold text-[#0F172A]">数据隔离边界</div>
-              <div className="mt-0.5 leading-snug">
-                总部后台仅统筹单位授权、点卡与课程包，不采集学生姓名与作品数据。
-              </div>
+          <div className="mt-auto pt-2">
+            <div className="rounded-xl border border-[#E2E8F0] bg-white/80 px-3 py-2.5 text-[11px] text-[#64748B]">
+              <div className="font-bold text-[#334155]">YQ Arena OS v3.0</div>
+              <div className="mt-0.5">珠海元企科技有限公司</div>
             </div>
           </div>
         </aside>
@@ -861,7 +844,7 @@ export const HqAdminApp: React.FC = () => {
           <div className="yq-scale-in w-full max-w-xl rounded-3xl bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-black text-[#0F172A]">
-                {licModal.mode === 'issue' ? '签发新授权（硬件序列号绑定）' : `续期 / 扩容授权 ${licModal.license_id}`}
+                {licModal.mode === 'issue' ? '签发授权' : `续期 / 扩容授权 ${licModal.license_id}`}
               </h3>
               <button type="button" onClick={() => setLicModal(null)} className="rounded-lg p-1 text-[#64748B] hover:bg-[#EFF3F8] cursor-pointer">
                 <X className="h-4 w-4" />
@@ -1362,14 +1345,11 @@ export const HqAdminApp: React.FC = () => {
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-black text-[#0F172A]">总部授权安全验签公钥</h3>
+              <h3 className="text-lg font-black text-[#0F172A]">验签公钥</h3>
               <button type="button" onClick={() => setShowKeyModal(false)} className="rounded-lg p-1 text-[#64748B] hover:bg-[#EFF3F8] cursor-pointer">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <p className="mt-1 text-xs text-[#475569]">
-              签名私钥由总部授权中心安全保管；此公钥供各校节点校验离线授权凭证与计次点卡凭证的签名真伪。
-            </p>
             <pre className="mt-3 overflow-x-auto rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 font-mono text-xs text-[#0F172A] select-all">
               {pubKeyPem}
             </pre>

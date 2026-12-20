@@ -1871,9 +1871,9 @@ export const StudentFlow: React.FC<{
           <div className="flex items-center gap-2">
             {ctx.license_type === 'demo' && demoKitUnits.length > 0 && (
               <div className="flex items-center gap-1.5 rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] px-2 py-1">
-                <span className="hidden text-[11px] font-extrabold text-[#9A3412] sm:inline">演示快切:</span>
+                <span className="hidden text-[11px] font-extrabold text-[#9A3412] sm:inline">切换单元:</span>
                 <select
-                  aria-label="演示快切单元"
+                  aria-label="切换实训单元"
                   disabled={switchingDemoUnit}
                   value={ctx.task.unit_id}
                   onChange={(e) => void handleSwitchDemoUnit(e.target.value)}
@@ -1917,21 +1917,6 @@ export const StudentFlow: React.FC<{
               </StatusPill>
             )}
             <AudioSettingsPopover />
-            {!isPreview && demoMode && (
-              <button
-                type="button"
-                onClick={toggleSimulatedOffline}
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold ring-1 transition cursor-pointer ${
-                  simOffline
-                    ? 'bg-[#FFF3EC] text-[#9A3412] ring-[#F4C4AC]'
-                    : 'bg-[#EFF3F8] text-[#475569] ring-[#E2E8F0] hover:bg-[#E2E8F0]'
-                }`}
-                title="体验断网暂存与恢复后自动补传"
-              >
-                {simOffline ? <CloudOff className="h-3.5 w-3.5 shrink-0" /> : <CloudUpload className="h-3.5 w-3.5 shrink-0" />}
-                {simOffline ? `断网测试中${pendingCount ? ` (${pendingCount}待传)` : ''}` : '模拟断网'}
-              </button>
-            )}
           </div>
         }
       />

@@ -228,7 +228,7 @@ export const LandingPage: React.FC<{
       });
       setInfo(res);
     } catch {
-      setErrorMsg('切换测试学校失败，请检查网络连接后重试');
+      setErrorMsg('切换学校失败，请检查网络连接后重试');
     } finally {
       setSwitchingSchool(false);
     }
@@ -329,7 +329,7 @@ export const LandingPage: React.FC<{
               <p className="mx-auto mt-2 max-w-2xl text-balance text-[13px] font-medium leading-relaxed text-[#475569] sm:text-sm">
                 {locale === 'en-US'
                   ? 'Browser-based 3D robotics training platform for school classrooms, running on the local campus network.'
-                  : '面向中小学教室的具身智能实训平台，浏览器打开即可使用，教学数据保存在校内服务器。'}
+                  : '面向中小学教室的机器人三维仿真与编程实训平台'}
               </p>
 
               {/* < xl 视口下在副标题下方展示能力摘要 */}
@@ -433,7 +433,7 @@ export const LandingPage: React.FC<{
                     action: '教师身份登录',
                     badge: (
                       <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">
-                        {isDemo ? '测试：teacher / teacher123' : '教师控制台 · 账号登录'}
+                        教师控制台 · 账号登录
                       </span>
                     ),
                   },
@@ -541,7 +541,7 @@ export const LandingPage: React.FC<{
                           onValueChange={(val) => void handleSwitchSchool(val)}
                         >
                           <SelectTrigger
-                            aria-label="选择测试学校"
+                            aria-label="切换学校"
                             size="sm"
                             className="rounded-full border border-[#CFE6D8] bg-[#E9F5EE]/90 px-2.5 py-0.5 text-xs font-bold text-[#1D5C3B] shadow-[inset_0_1px_0_rgba(255,255,255,0.85)]"
                           >
@@ -555,9 +555,11 @@ export const LandingPage: React.FC<{
                             ))}
                           </SelectContent>
                         </Select>
-                        <span className="rounded-full bg-[#EAEFFA] px-2 py-0.5 text-[10px] font-semibold text-[#0E3386]">
-                          {switchingSchool ? '切换中…' : '测试可切换'}
-                        </span>
+                        {switchingSchool && (
+                          <span className="rounded-full bg-[#EAEFFA] px-2 py-0.5 text-[10px] font-semibold text-[#0E3386]">
+                            切换中…
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="rounded-full border border-[#CFE6D8] bg-[#E9F5EE]/90 px-2.5 py-0.5 text-xs font-bold text-[#1D5C3B]">
@@ -643,13 +645,13 @@ export const LandingPage: React.FC<{
       {showAddrModal && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl ring-1 ring-black/5">
-            <h3 className="text-lg font-black text-[#0F172A]">手工设置校内服务器地址</h3>
+            <h3 className="text-lg font-black text-[#0F172A]">服务器地址设置</h3>
             <p className="mt-1 text-sm text-[#475569]">
-              未能自动连接到校内服务器时，可手动填写服务器局域网地址（留空则{desktopMode ? '自动发现或连接本机 127.0.0.1:8780' : '自动连接当前网页地址'}）。
+              可指定校内服务器局域网地址，留空则使用默认地址。
             </p>
             <div className="mt-3 space-y-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
               <div>
-                当前运行模式：<span className="font-bold text-[#0F172A]">{desktopMode ? 'Windows/macOS 桌面客户端 (Electron)' : '桌面浏览器网页端'}</span>
+                客户端形态：<span className="font-bold text-[#0F172A]">{desktopMode ? '桌面客户端' : '桌面浏览器'}</span>
               </div>
               <div className="truncate">
                 当前连接目标：<span className="font-mono font-semibold text-[#0F172A]">{getServerBaseUrl() || window.location.origin}</span>

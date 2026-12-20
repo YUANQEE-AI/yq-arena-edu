@@ -138,8 +138,8 @@ function useTeacherPortalState(onGoHome: () => void) {
   const [authed, setAuthed] = useState(Boolean(getAuthToken('teacher')));
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
   const [teacherName, setTeacherName] = useState(sessionStorage.getItem('yq_teacher_name') || '教师');
-  const [loginUser, setLoginUser] = useState(() => (isDemoMode() ? 'teacher' : ''));
-  const [loginPass, setLoginPass] = useState(() => (isDemoMode() ? 'teacher123' : ''));
+  const [loginUser, setLoginUser] = useState('');
+  const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -150,10 +150,6 @@ function useTeacherPortalState(onGoHome: () => void) {
         const isD = d.runtime_mode === 'demo';
         setRuntimeMode(isD ? 'demo' : 'production');
         setDemoMode(isD);
-        if (isD) {
-          setLoginUser((cur) => cur || 'teacher');
-          setLoginPass((cur) => cur || 'teacher123');
-        }
       })
       .catch(() => {});
   }, []);
@@ -1088,7 +1084,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         roleTitle="科创教室 · 教师端"
         roleMeta="备课 · 课堂 · 3D 投屏重放"
         formTitle="教师登录"
-        formHint="输错 5 次将锁定 5 分钟"
+        formHint="请输入教师账号与密码"
         usernameLabel="账号"
         usernamePlaceholder="请输入教师账号"
         username={loginUser}
@@ -1098,17 +1094,6 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         submitLabel="登录教师端"
         errorMsg={loginErr}
         onSubmit={(e) => void handleLogin(e)}
-        {...(demoMode
-          ? {
-              demoUser: 'teacher',
-              demoPass: 'teacher123',
-              onFillDemo: () => {
-                setLoginUser('teacher');
-                setLoginPass('teacher123');
-                setLoginErr(null);
-              },
-            }
-          : {})}
       />
     );
   }

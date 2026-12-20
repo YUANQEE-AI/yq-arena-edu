@@ -114,10 +114,7 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black tracking-tight text-[#0F172A]">全平台多单位授权总览</h1>
-            <p className="mt-1 text-sm text-[#475569]">
-              统一监管全国联网合作学校与研学中心的正版授权、席位并发、点卡余额与在线心跳状态
-            </p>
+            <h1 className="text-2xl font-black tracking-tight text-[#0F172A]">授权总览</h1>
           </div>
           <div className="yq-btn-group">
             <button type="button" onClick={onRefresh} className="yq-btn-secondary">
@@ -364,10 +361,7 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black text-[#0F172A]">合作单位 / 学校档案管理</h1>
-            <p className="mt-1 text-sm text-[#475569]">
-              管理所有联网学校与研学中心的设备序列号绑定、服务启停、联系人及下属教师概览
-            </p>
+            <h1 className="text-2xl font-black text-[#0F172A]">单位管理</h1>
           </div>
           <button type="button" onClick={onOpenNewOrg} className="yq-btn-primary">
             <Plus className="h-4 w-4" />
@@ -556,10 +550,7 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black text-[#0F172A]">多单位系统授权管理</h1>
-            <p className="mt-1 text-sm text-[#475569]">
-              面向所有联网学校集中签发、续期、扩容、吊销授权并导出数字签名授权凭证，支持校端实时联网核验
-            </p>
+            <h1 className="text-2xl font-black text-[#0F172A]">授权管理</h1>
           </div>
           <button type="button" onClick={() => onOpenIssueLicense()} className="yq-btn-primary">
             <Plus className="h-4 w-4" />
