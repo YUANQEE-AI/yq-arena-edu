@@ -1,9 +1,9 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
@@ -11,19 +11,26 @@ import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.*;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
 import java.util.*;
 
+/**
+ * Cryptographic signing, password hashing, blind indexing, and stateless token service.
+ * All Ed25519 keypairs are persisted solely as AES-256-GCM encrypted BYTEA blobs inside PostgreSQL
+ * (via EncryptedFileVaultService) with zero plaintext key files written to disk.
+ */
 @Service
 public class CryptoService {
 
+    public static final String PRIV_KEY_FILE_ID = "FILE-KEY-SIGNING-PRIV";
+    public static final String PUB_KEY_FILE_ID = "FILE-KEY-SIGNING-PUB";
+
     private final ObjectMapper objectMapper;
-    private final Path keyDir;
+    private final DbEncryptionEngine encryptionEngine;
+    private final EncryptedFileVaultService fileVault;
     private final SecureRandom secureRandom = new SecureRandom();
 
     private PrivateKey edPrivateKey;
@@ -33,22 +40,25 @@ public class CryptoService {
 
     public CryptoService(
             ObjectMapper objectMapper,
-            @Value("${yq.hq.key-dir:./data/keys}") String keyDirPath
+            DbEncryptionEngine encryptionEngine,
+            EncryptedFileVaultService fileVault
     ) {
         this.objectMapper = objectMapper;
-        this.keyDir = Path.of(keyDirPath).toAbsolutePath();
+        this.encryptionEngine = encryptionEngine;
+        this.fileVault = fileVault;
     }
 
     @PostConstruct
     public void init() throws Exception {
-        Files.createDirectories(keyDir);
-        Path privFile = keyDir.resolve("hq_ed25519_private.pem");
-        Path pubFile = keyDir.resolve("hq_ed25519_public.pem");
-        Path secretFile = keyDir.resolve("hq_token_secret.hex");
+        this.tokenSecret = encryptionEngine.getTokenHmacKeyBytes();
 
-        if (Files.exists(privFile) && Files.exists(pubFile)) {
-            this.edPrivateKey = loadPrivateKeyPem(Files.readString(privFile, StandardCharsets.UTF_8));
-            String pubPem = Files.readString(pubFile, StandardCharsets.UTF_8);
+        Optional<byte[]> storedPriv = fileVault.loadDecryptedBytes(PRIV_KEY_FILE_ID);
+        Optional<byte[]> storedPub = fileVault.loadDecryptedBytes(PUB_KEY_FILE_ID);
+
+        if (storedPriv.isPresent() && storedPub.isPresent()) {
+            String privPem = new String(storedPriv.get(), StandardCharsets.UTF_8);
+            String pubPem = new String(storedPub.get(), StandardCharsets.UTF_8);
+            this.edPrivateKey = loadPrivateKeyPem(privPem);
             this.edPublicKey = loadPublicKeyPem(pubPem);
             this.publicKeyPem = pubPem;
         } else {
@@ -58,23 +68,26 @@ public class CryptoService {
             this.edPublicKey = kp.getPublic();
             String privPem = toPem("PRIVATE KEY", edPrivateKey.getEncoded());
             String pubPem = toPem("PUBLIC KEY", edPublicKey.getEncoded());
-            Files.writeString(privFile, privPem, StandardCharsets.UTF_8);
-            Files.writeString(pubFile, pubPem, StandardCharsets.UTF_8);
+            fileVault.storeEncryptedFile(
+                    PRIV_KEY_FILE_ID, "signing_key", null, "hq_signing_private",
+                    "hq_signing_private.pem", "application/x-pem-file",
+                    privPem.getBytes(StandardCharsets.UTF_8)
+            );
+            fileVault.storeEncryptedFile(
+                    PUB_KEY_FILE_ID, "signing_key", null, "hq_signing_public",
+                    "hq_signing_public.pem", "application/x-pem-file",
+                    pubPem.getBytes(StandardCharsets.UTF_8)
+            );
             this.publicKeyPem = pubPem;
-        }
-
-        if (Files.exists(secretFile)) {
-            this.tokenSecret = HexFormat.of().parseHex(Files.readString(secretFile, StandardCharsets.UTF_8).trim());
-        } else {
-            byte[] buf = new byte[32];
-            secureRandom.nextBytes(buf);
-            Files.writeString(secretFile, HexFormat.of().formatHex(buf), StandardCharsets.UTF_8);
-            this.tokenSecret = buf;
         }
     }
 
     public String getPublicKeyPem() {
         return publicKeyPem;
+    }
+
+    public String blindIndex(String domain, String value) {
+        return encryptionEngine.blindIndex(domain, value);
     }
 
     public String hashPassword(String rawPassword) {

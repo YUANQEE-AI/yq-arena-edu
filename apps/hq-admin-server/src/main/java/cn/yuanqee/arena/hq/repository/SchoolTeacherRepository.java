@@ -10,5 +10,5 @@ public interface SchoolTeacherRepository extends JpaRepository<SchoolTeacher, St
     List<SchoolTeacher> findAllByOrderByCreatedAtDesc();
     List<SchoolTeacher> findByOrgIdOrderByCreatedAtAsc(String orgId);
     long countByOrgIdAndActiveTrue(String orgId);
-    Optional<SchoolTeacher> findByOrgIdAndUsername(String orgId, String username);
+    Optional<SchoolTeacher> findByOrgIdAndUsernameHash(String orgId, String usernameHash);
 }

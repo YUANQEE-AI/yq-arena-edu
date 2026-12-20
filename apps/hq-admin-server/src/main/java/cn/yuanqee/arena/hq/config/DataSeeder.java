@@ -51,7 +51,7 @@ public class DataSeeder implements CommandLineRunner {
 
     private void seedAdmins() {
         String now = platformService.nowIso();
-        if (adminRepo.findByUsername("admin").isEmpty()) {
+        if (adminRepo.findByUsernameHash(cryptoService.blindIndex("admin_user", "admin")).isEmpty()) {
             HqAdminUser u = new HqAdminUser();
             u.setUid("hq_super_01");
             u.setUsername("admin");
@@ -63,7 +63,7 @@ public class DataSeeder implements CommandLineRunner {
             u.setUpdatedAt(now);
             adminRepo.save(u);
         }
-        if (adminRepo.findByUsername("hqadmin").isEmpty()) {
+        if (adminRepo.findByUsernameHash(cryptoService.blindIndex("admin_user", "hqadmin")).isEmpty()) {
             HqAdminUser u = new HqAdminUser();
             u.setUid("hq_ops_02");
             u.setUsername("hqadmin");

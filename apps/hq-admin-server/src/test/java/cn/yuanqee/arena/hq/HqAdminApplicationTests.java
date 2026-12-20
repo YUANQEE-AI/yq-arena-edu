@@ -1,40 +1,30 @@
 package cn.yuanqee.arena.hq;
 
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@ActiveProfiles("test")
 class HqAdminApplicationTests {
-
-    @TempDir
-    static Path tempDir;
-
-    @DynamicPropertySource
-    static void registerProps(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url",
-                () -> "jdbc:sqlite:" + tempDir.resolve("test-hq.db").toAbsolutePath() + "?journal_mode=WAL&busy_timeout=5000");
-        registry.add("yq.hq.key-dir", () -> tempDir.resolve("keys").toAbsolutePath().toString());
-        registry.add("yq.hq.seed-demo", () -> "true");
-    }
 
     @Autowired
     private MockMvc mockMvc;
@@ -42,111 +32,173 @@ class HqAdminApplicationTests {
     @Autowired
     private ObjectMapper objectMapper;
 
-    @Test
-    void fullMultiOrgLicenseAndOnlineSyncLifecycle() throws Exception {
-        // 1. Health check
-        MvcResult healthRes = mockMvc.perform(get("/api/v1/health"))
-                .andExpect(status().isOk())
-                .andReturn();
-        assertThat(healthRes.getResponse().getContentAsString()).contains("yq-hq-admin-server");
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
-        // 2. Login as HQ admin
+    @Test
+    void fullEncryptedDatabaseAndCloudControlLifecycle() throws Exception {
+        // 1. Health endpoint
+        mockMvc.perform(get("/api/v1/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.service").value("yq-hq-admin-server"));
+
+        // 2. Verify raw database columns are strictly AES-256-GCM ciphertext (ZERO plaintext!)
+        List<Map<String, Object>> rawOrgs = jdbcTemplate.queryForList(
+                "SELECT org_code, school_name, server_serial, contact_phone FROM hq_organizations"
+        );
+        assertThat(rawOrgs).isNotEmpty();
+        for (Map<String, Object> row : rawOrgs) {
+            String rawSchool = String.valueOf(row.get("school_name"));
+            String rawSerial = String.valueOf(row.get("server_serial"));
+            assertThat(rawSchool).startsWith(DbEncryptionEngine.CIPHER_PREFIX);
+            assertThat(rawSchool).doesNotContain("小学").doesNotContain("中学");
+            assertThat(rawSerial).startsWith(DbEncryptionEngine.CIPHER_PREFIX);
+            assertThat(rawSerial).doesNotContain("YQSRV");
+        }
+
+        List<Map<String, Object>> rawAdmins = jdbcTemplate.queryForList("SELECT username, display_name FROM hq_admin_users");
+        assertThat(rawAdmins).isNotEmpty();
+        for (Map<String, Object> row : rawAdmins) {
+            assertThat(String.valueOf(row.get("username"))).startsWith(DbEncryptionEngine.CIPHER_PREFIX).doesNotContain("admin");
+        }
+
+        // Verify signing private key is stored encrypted as BYTEA in hq_encrypted_files (no plaintext PEM bytes!)
+        byte[] rawPrivBlob = jdbcTemplate.queryForObject(
+                "SELECT encrypted_blob FROM hq_encrypted_files WHERE file_id = 'FILE-KEY-SIGNING-PRIV'",
+                byte[].class
+        );
+        assertThat(rawPrivBlob).isNotNull();
+        String blobStr = new String(rawPrivBlob, StandardCharsets.ISO_8859_1);
+        assertThat(blobStr).startsWith("YQEF01").doesNotContain("BEGIN PRIVATE KEY");
+
+        // 3. Login HQ Admin via blind-indexed encrypted username
         MvcResult loginRes = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("username", "admin", "password", "admin123"))))
+                        .content("{\"username\":\"admin\",\"password\":\"admin123\"}"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.token").isNotEmpty())
                 .andReturn();
-        JsonNode loginJson = objectMapper.readTree(loginRes.getResponse().getContentAsString());
-        String token = loginJson.path("token").asText();
-        assertThat(token).isNotBlank();
+        String token = objectMapper.readTree(loginRes.getResponse().getContentAsString()).path("token").asText();
 
-        // 3. Create new school organization
-        MvcResult orgRes = mockMvc.perform(post("/api/v1/orgs")
+        // 4. Create new organization & verify raw PG row is encrypted
+        MvcResult createOrgRes = mockMvc.perform(post("/api/v1/orgs")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "school_name", "珠海拱北实验中学",
-                                "region", "广东省珠海市香洲区",
-                                "venue_name", "具身智能实训室 2",
-                                "server_serial", "YQSRV-TEST-9901",
-                                "contact_name", "李主任"
-                        ))))
+                        .content("""
+                                {
+                                  "school_name": "珠海香洲云控测试实验校",
+                                  "region": "广东省珠海市香洲区",
+                                  "venue_name": "具身智能 1 号机房",
+                                  "server_serial": "YQSRV-CTRL-9901",
+                                  "contact_name": "王主任",
+                                  "contact_phone": "13800138000"
+                                }
+                                """))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.organization.server_serial").value("YQSRV-CTRL-9901"))
                 .andReturn();
-        String orgId = objectMapper.readTree(orgRes.getResponse().getContentAsString())
+        String orgId = objectMapper.readTree(createOrgRes.getResponse().getContentAsString())
                 .path("organization").path("org_id").asText();
-        assertThat(orgId).startsWith("org_");
 
-        // 4. Issue Ed25519-signed EDU-Y1 metered license
+        String rawCreatedSchool = jdbcTemplate.queryForObject(
+                "SELECT school_name FROM hq_organizations WHERE org_id = ?", String.class, orgId
+        );
+        assertThat(rawCreatedSchool).startsWith(DbEncryptionEngine.CIPHER_PREFIX).doesNotContain("云控测试实验校");
+
+        // 5. Issue license & confirm encrypted vault file created
         MvcResult licRes = mockMvc.perform(post("/api/v1/licenses")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "org_id", orgId,
-                                "license_type", "metered",
-                                "student_seats", 60,
-                                "teacher_accounts", 4,
-                                "pack_ids", List.of("base_v2", "secondary_virtual_lab"),
-                                "service_start_date", "2026-09-01",
-                                "service_end_date", "2027-08-31"
-                        ))))
+                        .content("""
+                                {
+                                  "org_id": "%s",
+                                  "license_type": "subscription",
+                                  "student_seats": 45,
+                                  "teacher_accounts": 6,
+                                  "pack_ids": ["base_v2", "secondary_virtual_lab"],
+                                  "service_start_date": "2026-12-01",
+                                  "service_end_date": "2027-12-01",
+                                  "expire_at": "2027-12-01"
+                                }
+                                """.formatted(orgId)))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.license.sku").value("EDU-S1"))
                 .andReturn();
-        String licId = objectMapper.readTree(licRes.getResponse().getContentAsString())
+        String licenseId = objectMapper.readTree(licRes.getResponse().getContentAsString())
                 .path("license").path("license_id").asText();
-        assertThat(licId).startsWith("YQEDU-");
 
-        // 5. Download signed .yqlic.json
-        MvcResult dlRes = mockMvc.perform(get("/api/v1/licenses/" + licId + "/download")
-                        .header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk())
-                .andReturn();
-        JsonNode signedFile = objectMapper.readTree(dlRes.getResponse().getContentAsString());
-        assertThat(signedFile.path("format").asText()).isEqualTo("yq-license-v2");
-        assertThat(signedFile.path("signature").asText()).isNotBlank();
-
-        // 6. Issue point voucher
-        MvcResult vchRes = mockMvc.perform(post("/api/v1/vouchers/issue")
+        // 6. Dispatch cloud remote control commands: PUSH_ANNOUNCEMENT, SET_LOCKDOWN, PUSH_LICENSE
+        mockMvc.perform(post("/api/v1/control/commands")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "org_id", orgId,
-                                "points", 300,
-                                "note", "自动化测试首充"
-                        ))))
+                        .content("""
+                                {
+                                  "org_id": "%s",
+                                  "command_type": "PUSH_ANNOUNCEMENT",
+                                  "payload": { "message": "本周五 18:00 进行例行课程库升级" }
+                                }
+                                """.formatted(orgId)))
                 .andExpect(status().isOk())
-                .andReturn();
-        assertThat(objectMapper.readTree(vchRes.getResponse().getContentAsString()).path("point_balance").asInt())
-                .isEqualTo(300);
+                .andExpect(jsonPath("$.dispatched_count").value(1));
 
-        // 7. School node online heartbeat verify
-        MvcResult hbRes = mockMvc.perform(post("/api/v1/online/heartbeat")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "server_serial", "YQSRV-TEST-9901",
-                                "client_version", "2.0.0",
-                                "online_seats", 24
-                        ))))
-                .andExpect(status().isOk())
-                .andReturn();
-        JsonNode hbJson = objectMapper.readTree(hbRes.getResponse().getContentAsString());
-        assertThat(hbJson.path("ok").asBoolean()).isTrue();
-        assertThat(hbJson.path("point_balance").asInt()).isEqualTo(300);
-        assertThat(hbJson.path("license").path("student_seats").asInt()).isEqualTo(60);
-
-        // 8. Revoke & verify heartbeat reflects revoked status
-        mockMvc.perform(post("/api/v1/licenses/" + licId + "/revoke")
+        MvcResult lockCmdRes = mockMvc.perform(post("/api/v1/control/commands")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("reason", "测试吊销"))))
+                        .content("""
+                                {
+                                  "org_id": "%s",
+                                  "command_type": "SET_LOCKDOWN",
+                                  "payload": { "reason": "测试远程锁定校端服务" }
+                                }
+                                """.formatted(orgId)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String lockCmdId = objectMapper.readTree(lockCmdRes.getResponse().getContentAsString())
+                .path("commands").get(0).path("command_id").asText();
+
+        mockMvc.perform(post("/api/v1/control/commands")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "org_id": "%s",
+                                  "command_type": "PUSH_LICENSE"
+                                }
+                                """.formatted(orgId)))
                 .andExpect(status().isOk());
 
-        MvcResult hbRevoked = mockMvc.perform(post("/api/v1/online/verify")
+        // 7. School node polls heartbeat -> receives cloud_policy + pending_commands with signed_license_json
+        MvcResult hbRes = mockMvc.perform(post("/api/v1/online/heartbeat")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("server_serial", "YQSRV-TEST-9901"))))
+                        .content("{\"server_serial\":\"YQSRV-CTRL-9901\",\"client_version\":\"2.1.0\",\"online_seats\":12}"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.registered").value(true))
+                .andExpect(jsonPath("$.cloud_policy.locked").value(true))
+                .andExpect(jsonPath("$.cloud_policy.announcement").value("本周五 18:00 进行例行课程库升级"))
+                .andExpect(jsonPath("$.pending_commands.length()").value(3))
                 .andReturn();
-        assertThat(objectMapper.readTree(hbRevoked.getResponse().getContentAsString())
-                .path("license_eval").path("effective_status").asText()).isEqualTo("revoked");
+        JsonNode hbJson = objectMapper.readTree(hbRes.getResponse().getContentAsString());
+        assertThat(hbJson.path("pending_commands").get(2).path("payload").path("signed_license_json").asText())
+                .contains(licenseId);
+
+        // 8. School node acknowledges lockdown command -> status becomes acked
+        mockMvc.perform(post("/api/v1/online/commands/" + lockCmdId + "/ack")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-CTRL-9901\",\"status\":\"acked\",\"message\":\"已锁定校端新开课入口\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("acked"));
+
+        // 9. Vault status check + verify private signing key download is strictly forbidden (403)
+        mockMvc.perform(get("/api/v1/vault/status")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.disk_plaintext_files").value(0))
+                .andExpect(jsonPath("$.signing_key_files").value(2));
+
+        mockMvc.perform(get("/api/v1/vault/files/FILE-KEY-SIGNING-PRIV/download")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
     }
 }

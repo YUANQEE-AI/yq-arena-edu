@@ -165,4 +165,84 @@ export interface HqOverviewResp {
   recent_logs: HqAuditLog[];
 }
 
-export type HqTab = 'overview' | 'orgs' | 'licenses' | 'vouchers' | 'teachers' | 'packs' | 'logs';
+export interface HqControlNode {
+  org_id: string;
+  org_code: string;
+  school_name: string;
+  venue_name: string;
+  server_serial: string;
+  network_status: 'online' | 'offline';
+  client_version: string;
+  online_seats: number;
+  status: string;
+  cloud_locked: boolean;
+  cloud_lock_reason: string | null;
+  cloud_announcement: string | null;
+  last_heartbeat_at: string | null;
+  last_control_sync_at: string | null;
+  sku: string;
+  student_seats: number;
+  license_status: string;
+}
+
+export interface HqControlCommand {
+  command_id: string;
+  org_id: string;
+  school_name: string;
+  server_serial: string;
+  command_type: string;
+  payload: Record<string, unknown>;
+  status: 'pending' | 'delivered' | 'acked' | 'failed' | 'cancelled';
+  issued_by: string;
+  issued_at: string;
+  delivered_at: string | null;
+  acked_at: string | null;
+  ack_message: string | null;
+}
+
+export interface HqControlOverviewResp {
+  ok: boolean;
+  stats: {
+    total_nodes: number;
+    online_nodes: number;
+    locked_nodes: number;
+    pending_commands: number;
+    acked_commands: number;
+  };
+  nodes: HqControlNode[];
+  commands: HqControlCommand[];
+}
+
+export interface HqVaultFile {
+  file_id: string;
+  file_category: string;
+  org_id: string | null;
+  ref_id: string | null;
+  file_name: string;
+  mime_type: string;
+  plaintext_bytes: number;
+  encrypted_bytes: number;
+  sha256_hex: string;
+  cipher_algo: string;
+  downloadable: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HqVaultStatusResp {
+  ok: boolean;
+  database_engine: string;
+  pgcrypto_enabled: boolean;
+  cipher_suite: string;
+  key_fingerprint: string;
+  disk_plaintext_files: number;
+  encrypted_tables: number;
+  total_vault_files: number;
+  total_encrypted_bytes: number;
+  signing_key_files: number;
+  license_files: number;
+  voucher_files: number;
+  files: HqVaultFile[];
+}
+
+export type HqTab = 'overview' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';

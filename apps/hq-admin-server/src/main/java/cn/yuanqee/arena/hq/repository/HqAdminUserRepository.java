@@ -6,5 +6,5 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.Optional;
 
 public interface HqAdminUserRepository extends JpaRepository<HqAdminUser, String> {
-    Optional<HqAdminUser> findByUsername(String username);
+    Optional<HqAdminUser> findByUsernameHash(String usernameHash);
 }

@@ -1,9 +1,7 @@
 package cn.yuanqee.arena.hq.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_licenses")
@@ -16,25 +14,29 @@ public class LicenseRecord {
     @Column(name = "org_id", nullable = false, length = 64)
     private String orgId;
 
-    @Column(name = "school_name", nullable = false, length = 160)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "school_name", nullable = false, columnDefinition = "TEXT")
     private String schoolName;
 
-    @Column(name = "venue_name", nullable = false, length = 128)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "venue_name", nullable = false, columnDefinition = "TEXT")
     private String venueName;
 
-    @Column(name = "server_serial", nullable = false, length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "server_serial", nullable = false, columnDefinition = "TEXT")
     private String serverSerial;
 
     @Column(name = "license_type", nullable = false, length = 24)
-    private String licenseType; // perpetual | subscription | metered | demo
+    private String licenseType;
 
     @Column(name = "sku", nullable = false, length = 32)
-    private String sku; // EDU-H1 | EDU-S1 | EDU-Y1 | DEMO-KIT
+    private String sku;
 
     @Column(name = "tier", nullable = false, length = 32)
     private String tier = "maker_room";
 
-    @Column(name = "tier_label", nullable = false, length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "tier_label", nullable = false, columnDefinition = "TEXT")
     private String tierLabel = "科创教室 · 引导模式";
 
     @Column(name = "student_seats", nullable = false)
@@ -43,6 +45,7 @@ public class LicenseRecord {
     @Column(name = "teacher_accounts", nullable = false)
     private int teacherAccounts = 5;
 
+    @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "authorized_packs_json", nullable = false, columnDefinition = "TEXT")
     private String authorizedPacksJson = "[]";
 
@@ -55,7 +58,8 @@ public class LicenseRecord {
     @Column(name = "expire_at", length = 20)
     private String expireAt;
 
-    @Column(name = "watermark_text", length = 128)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "watermark_text", columnDefinition = "TEXT")
     private String watermarkText;
 
     @Column(name = "meter_enabled", nullable = false)
@@ -68,18 +72,21 @@ public class LicenseRecord {
     private String locale = "zh-CN";
 
     @Column(name = "status", nullable = false, length = 24)
-    private String status = "active"; // active | revoked
+    private String status = "active";
 
     @Column(name = "is_current", nullable = false)
     private boolean current = true;
 
-    @Column(name = "revoked_reason", length = 256)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "revoked_reason", columnDefinition = "TEXT")
     private String revokedReason;
 
+    @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "signed_json", nullable = false, columnDefinition = "TEXT")
     private String signedJson;
 
-    @Column(name = "issued_by", nullable = false, length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "issued_by", nullable = false, columnDefinition = "TEXT")
     private String issuedBy;
 
     @Column(name = "issued_at", nullable = false, length = 40)

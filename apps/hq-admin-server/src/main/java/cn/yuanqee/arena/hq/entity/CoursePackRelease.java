@@ -1,9 +1,7 @@
 package cn.yuanqee.arena.hq.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_course_packs")
@@ -13,11 +11,12 @@ public class CoursePackRelease {
     @Column(name = "pack_id", length = 64)
     private String packId;
 
-    @Column(name = "name", nullable = false, length = 128)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "name", nullable = false, columnDefinition = "TEXT")
     private String name;
 
     @Column(name = "pack_type", nullable = false, length = 32)
-    private String packType; // base | expansion | virtual_lab | custom
+    private String packType;
 
     @Column(name = "version", nullable = false, length = 32)
     private String version;
@@ -28,14 +27,16 @@ public class CoursePackRelease {
     @Column(name = "unit_count", nullable = false)
     private int unitCount;
 
-    @Column(name = "grade_band", length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "grade_band", columnDefinition = "TEXT")
     private String gradeBand;
 
-    @Column(name = "description", length = 500)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "description", columnDefinition = "TEXT")
     private String description;
 
     @Column(name = "status", nullable = false, length = 24)
-    private String status = "published"; // published | beta | deprecated
+    private String status = "published";
 
     @Column(name = "published_at", nullable = false, length = 40)
     private String publishedAt;

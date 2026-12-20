@@ -139,6 +139,14 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     if (evalLic.expired) {
       return apiError(reply, 403, 'E405', 'staff');
     }
+    const cloudPolicy = ctx.cloudControl.getState();
+    if (cloudPolicy.locked) {
+      return reply.code(403).send({
+        ok: false,
+        code: 'E410',
+        message: cloudPolicy.lock_reason || '总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实',
+      });
+    }
 
     const body = (req.body ?? {}) as { class_id: string; plan_id: string; billing_mode?: MeterBillingMode };
     const cls = db.db.prepare('SELECT * FROM classes WHERE class_id = ?').get(body.class_id) as Record<string, unknown> | undefined;

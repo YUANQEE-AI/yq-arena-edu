@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Coins,
   Copy,
+  Database,
   Eye,
   EyeOff,
   Globe,
@@ -13,6 +14,7 @@ import {
   Lock,
   LogOut,
   Package,
+  Radio,
   ShieldCheck,
   User,
   Users,
@@ -25,8 +27,10 @@ import { checkCurrentDesktopAccess, type DesktopGuardReason } from '../utils/dev
 import { getHqStoredUser, getHqToken, HqApiError, hqRequest, setHqSession } from './hq-api';
 import { HqTabsPrimary } from './HqTabsPrimary';
 import { HqTabsSecondary } from './HqTabsSecondary';
+import { HqCloudControlVaultTab } from './HqCloudControlVaultTab';
 import type {
   HqAuditLog,
+  HqControlOverviewResp,
   HqCoursePack,
   HqLedgerEntry,
   HqLicense,
@@ -34,6 +38,7 @@ import type {
   HqOverviewResp,
   HqSchoolTeacher,
   HqTab,
+  HqVaultStatusResp,
   HqVoucher,
 } from './hq-types';
 
@@ -74,6 +79,8 @@ export const HqAdminApp: React.FC = () => {
   const [teachers, setTeachers] = useState<HqSchoolTeacher[]>([]);
   const [packs, setPacks] = useState<HqCoursePack[]>([]);
   const [auditLogs, setAuditLogs] = useState<HqAuditLog[]>([]);
+  const [controlData, setControlData] = useState<HqControlOverviewResp | null>(null);
+  const [vaultData, setVaultData] = useState<HqVaultStatusResp | null>(null);
   const [pubKeyPem, setPubKeyPem] = useState<string>('');
   const [showKeyModal, setShowKeyModal] = useState(false);
 
@@ -163,7 +170,7 @@ export const HqAdminApp: React.FC = () => {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [ov, oRes, lRes, vRes, tRes, pRes, aRes, kRes] = await Promise.all([
+      const [ov, oRes, lRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
         hqRequest<HqOverviewResp>('/dashboard/overview'),
         hqRequest<{ organizations: HqOrganization[] }>('/orgs'),
         hqRequest<{ licenses: HqLicense[] }>('/licenses?includeHistory=true'),
@@ -171,6 +178,8 @@ export const HqAdminApp: React.FC = () => {
         hqRequest<{ teachers: HqSchoolTeacher[] }>('/teachers'),
         hqRequest<{ packs: HqCoursePack[] }>('/packs'),
         hqRequest<{ logs: HqAuditLog[] }>('/audit-logs'),
+        hqRequest<HqControlOverviewResp>('/control/overview'),
+        hqRequest<HqVaultStatusResp>('/vault/status'),
         hqRequest<{ public_key_pem: string }>('/public-key', { auth: false }),
       ]);
       setOverview(ov);
@@ -181,6 +190,8 @@ export const HqAdminApp: React.FC = () => {
       setTeachers(tRes.teachers);
       setPacks(pRes.packs);
       setAuditLogs(aRes.logs);
+      setControlData(cRes);
+      setVaultData(vaultRes);
       setPubKeyPem(kRes.public_key_pem);
     } catch (err) {
       if (!handleAuthErr(err)) {
@@ -374,9 +385,11 @@ export const HqAdminApp: React.FC = () => {
     { id: 'overview', label: '总览大盘', Icon: LayoutDashboard },
     { id: 'orgs', label: '单位管理', Icon: Building2, badge: orgs.length || undefined },
     { id: 'licenses', label: '多单位授权', Icon: KeyRound },
+    { id: 'control', label: '云端远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
     { id: 'vouchers', label: '点卡与计次', Icon: Coins },
     { id: 'teachers', label: '各校教师账号', Icon: Users },
     { id: 'packs', label: '课程包发布', Icon: Package },
+    { id: 'vault', label: '密文数据库', Icon: Database },
     { id: 'logs', label: '全局审计日志', Icon: Activity },
   ];
 
@@ -675,6 +688,14 @@ export const HqAdminApp: React.FC = () => {
                 })
               }
               onRefresh={() => void refreshAll()}
+            />
+
+            <HqCloudControlVaultTab
+              tab={tab}
+              controlData={controlData}
+              vaultData={vaultData}
+              onRefresh={refreshAll}
+              onNotify={notify}
             />
           </div>
         </main>

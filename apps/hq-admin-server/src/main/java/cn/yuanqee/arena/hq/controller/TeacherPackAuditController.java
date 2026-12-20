@@ -100,7 +100,7 @@ public class TeacherPackAuditController {
         if (username.isEmpty() || displayName.isEmpty() || password.length() < 6) {
             return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "请填写登录账号、姓名与至少 6 位密码"));
         }
-        if (teacherRepo.findByOrgIdAndUsername(orgId, username).isPresent()) {
+        if (teacherRepo.findByOrgIdAndUsernameHash(orgId, cryptoService.blindIndex("school_teacher", username)).isPresent()) {
             return ResponseEntity.status(409).body(Map.of("ok", false, "message", "该学校下已存在相同登录账号"));
         }
 

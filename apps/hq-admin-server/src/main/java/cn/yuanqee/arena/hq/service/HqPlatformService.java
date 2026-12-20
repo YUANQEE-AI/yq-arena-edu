@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -15,6 +16,16 @@ import java.util.*;
 @Service
 public class HqPlatformService {
 
+    private static final Set<String> ALLOWED_COMMANDS = Set.of(
+            "PUSH_LICENSE",
+            "PUSH_PACK_SYNC",
+            "SET_LOCKDOWN",
+            "RELEASE_LOCKDOWN",
+            "PUSH_ANNOUNCEMENT",
+            "CLEAR_ANNOUNCEMENT",
+            "FORCE_HEARTBEAT"
+    );
+
     private final OrganizationRepository orgRepo;
     private final LicenseRecordRepository licenseRepo;
     private final PointVoucherRepository voucherRepo;
@@ -22,7 +33,9 @@ public class HqPlatformService {
     private final SchoolTeacherRepository teacherRepo;
     private final CoursePackRepository packRepo;
     private final AuditLogRepository auditRepo;
+    private final CloudControlCommandRepository commandRepo;
     private final CryptoService cryptoService;
+    private final EncryptedFileVaultService fileVault;
     private final ObjectMapper objectMapper;
 
     public HqPlatformService(
@@ -33,7 +46,9 @@ public class HqPlatformService {
             SchoolTeacherRepository teacherRepo,
             CoursePackRepository packRepo,
             AuditLogRepository auditRepo,
+            CloudControlCommandRepository commandRepo,
             CryptoService cryptoService,
+            EncryptedFileVaultService fileVault,
             ObjectMapper objectMapper
     ) {
         this.orgRepo = orgRepo;
@@ -43,7 +58,9 @@ public class HqPlatformService {
         this.teacherRepo = teacherRepo;
         this.packRepo = packRepo;
         this.auditRepo = auditRepo;
+        this.commandRepo = commandRepo;
         this.cryptoService = cryptoService;
+        this.fileVault = fileVault;
         this.objectMapper = objectMapper;
     }
 
@@ -70,6 +87,15 @@ public class HqPlatformService {
             return objectMapper.readValue(json, new TypeReference<>() {});
         } catch (Exception e) {
             return List.of();
+        }
+    }
+
+    public Map<String, Object> parseJsonMap(String json) {
+        try {
+            if (json == null || json.isBlank()) return Map.of();
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return Map.of();
         }
     }
 
@@ -156,7 +182,7 @@ public class HqPlatformService {
         String sku = skuForLicenseType(normType);
         boolean meterEnabled = "metered".equals(normType);
         String resolvedWatermark = "demo".equals(normType)
-                ? (watermarkText != null && !watermarkText.isBlank() ? watermarkText.trim() : "元启具身 · 演示专用")
+                ? (watermarkText != null && !watermarkText.isBlank() ? watermarkText.trim() : "元启具身 · 测试专用")
                 : (watermarkText != null && !watermarkText.isBlank() ? watermarkText.trim() : null);
 
         List<CoursePackRelease> allPacks = packRepo.findAll();
@@ -174,7 +200,6 @@ public class HqPlatformService {
             packObjs.add(item);
         }
 
-        // Deactivate previous current licenses for this org
         List<LicenseRecord> prevList = licenseRepo.findByOrgIdOrderByIssuedAtDesc(org.getOrgId());
         for (LicenseRecord prev : prevList) {
             if (prev.isCurrent()) {
@@ -220,9 +245,18 @@ public class HqPlatformService {
         }
 
         LicenseRecord saved = licenseRepo.save(rec);
+        fileVault.storeEncryptedFile(
+                "FILE-LIC-" + saved.getLicenseId(),
+                "license_bundle",
+                org.getOrgId(),
+                saved.getLicenseId(),
+                saved.getLicenseId() + "_" + saved.getServerSerial() + ".yqlic.json",
+                "application/json",
+                saved.getSignedJson().getBytes(StandardCharsets.UTF_8)
+        );
         logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "issue_license",
                 "签发授权 " + licId + "（" + sku + " / " + rec.getStudentSeats() + " 席 / "
-                        + rec.getTeacherAccounts() + " 教师 / " + packObjs.size() + " 课程包）");
+                        + rec.getTeacherAccounts() + " 教师 / " + packObjs.size() + " 课程包，密文入库）");
         return saved;
     }
 
@@ -236,6 +270,15 @@ public class HqPlatformService {
         }
         rec.setUpdatedAt(nowIso());
         LicenseRecord saved = licenseRepo.save(rec);
+        fileVault.storeEncryptedFile(
+                "FILE-LIC-" + saved.getLicenseId(),
+                "license_bundle",
+                saved.getOrgId(),
+                saved.getLicenseId(),
+                saved.getLicenseId() + "_" + saved.getServerSerial() + ".yqlic.json",
+                "application/json",
+                saved.getSignedJson().getBytes(StandardCharsets.UTF_8)
+        );
         logAudit(rec.getOrgId(), rec.getSchoolName(), actor, "hq_admin", action, detail);
         return saved;
     }
@@ -278,6 +321,15 @@ public class HqPlatformService {
             throw new IllegalStateException("Failed to serialize voucher", e);
         }
         voucherRepo.save(v);
+        fileVault.storeEncryptedFile(
+                "FILE-VCH-" + v.getVoucherId(),
+                "voucher_bundle",
+                org.getOrgId(),
+                v.getVoucherId(),
+                v.getVoucherId() + "_" + v.getServerSerial() + ".yqvoucher.json",
+                "application/json",
+                v.getSignedJson().getBytes(StandardCharsets.UTF_8)
+        );
 
         org.setPointBalance(org.getPointBalance() + safePoints);
         org.setTotalRechargedPoints(org.getTotalRechargedPoints() + safePoints);
@@ -302,15 +354,119 @@ public class HqPlatformService {
         return v;
     }
 
+    // ==================== 云端远程控制指令派发与回执 ====================
+
+    @Transactional
+    public CloudControlCommand dispatchControlCommand(
+            Organization org,
+            String commandType,
+            Map<String, Object> payload,
+            String actor
+    ) {
+        String normType = commandType != null ? commandType.trim().toUpperCase() : "";
+        if (!ALLOWED_COMMANDS.contains(normType)) {
+            throw new IllegalArgumentException("不支持的云端控制指令类型：" + commandType);
+        }
+
+        String now = nowIso();
+        Map<String, Object> safePayload = new LinkedHashMap<>(payload != null ? payload : Map.of());
+
+        if ("SET_LOCKDOWN".equals(normType)) {
+            String reason = String.valueOf(safePayload.getOrDefault("reason", "总部已远程暂停本校服务，请联系元企科技客服核实")).trim();
+            if (reason.isEmpty()) reason = "总部已远程暂停本校服务";
+            safePayload.put("reason", reason);
+            org.setCloudLocked(true);
+            org.setCloudLockReason(reason);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        } else if ("RELEASE_LOCKDOWN".equals(normType)) {
+            org.setCloudLocked(false);
+            org.setCloudLockReason(null);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        } else if ("PUSH_ANNOUNCEMENT".equals(normType)) {
+            String msg = String.valueOf(safePayload.getOrDefault("message", "")).trim();
+            if (msg.isEmpty()) {
+                throw new IllegalArgumentException("下发公告内容不能为空");
+            }
+            org.setCloudAnnouncement(msg);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        } else if ("CLEAR_ANNOUNCEMENT".equals(normType)) {
+            org.setCloudAnnouncement(null);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        } else if ("PUSH_LICENSE".equals(normType)) {
+            LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId()).orElse(null);
+            if (lic == null) {
+                throw new IllegalArgumentException("该单位尚未签发有效授权，无法远程推送");
+            }
+            safePayload.put("license_id", lic.getLicenseId());
+            safePayload.put("sku", lic.getSku());
+            safePayload.put("student_seats", lic.getStudentSeats());
+        }
+
+        CloudControlCommand cmd = new CloudControlCommand();
+        cmd.setCommandId("CMD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10).toUpperCase());
+        cmd.setOrgId(org.getOrgId());
+        cmd.setSchoolName(org.getSchoolName());
+        cmd.setServerSerial(org.getServerSerial());
+        cmd.setCommandType(normType);
+        try {
+            cmd.setPayloadJson(objectMapper.writeValueAsString(safePayload));
+        } catch (Exception e) {
+            cmd.setPayloadJson("{}");
+        }
+        cmd.setStatus("pending");
+        cmd.setIssuedBy(actor);
+        cmd.setIssuedAt(now);
+        CloudControlCommand saved = commandRepo.save(cmd);
+
+        logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "cloud_control_" + normType.toLowerCase(),
+                "向「" + org.getSchoolName() + "」（" + org.getServerSerial() + "）派发云端控制指令 "
+                        + normType + "（" + saved.getCommandId() + "）");
+        return saved;
+    }
+
+    @Transactional
+    public Map<String, Object> acknowledgeCommand(String commandId, String serverSerial, String status, String message) {
+        CloudControlCommand cmd = commandRepo.findById(commandId).orElse(null);
+        if (cmd == null) {
+            return Map.of("ok", false, "message", "控制指令不存在");
+        }
+        String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
+        if (!serialHash.equals(cmd.getServerSerialHash())) {
+            return Map.of("ok", false, "message", "设备序列号不匹配，拒绝回执");
+        }
+        String now = nowIso();
+        String normStatus = "failed".equalsIgnoreCase(status) ? "failed" : "acked";
+        cmd.setStatus(normStatus);
+        cmd.setAckedAt(now);
+        cmd.setAckMessage(message != null && !message.isBlank() ? message.trim() : "校端已执行完成");
+        commandRepo.save(cmd);
+
+        orgRepo.findById(cmd.getOrgId()).ifPresent(o -> {
+            o.setLastControlSyncAt(now);
+            o.setUpdatedAt(now);
+            orgRepo.save(o);
+        });
+
+        logAudit(cmd.getOrgId(), cmd.getSchoolName(), "school_node", "system", "cloud_control_ack",
+                "校端回执指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + " → " + normStatus + "）：" + cmd.getAckMessage());
+        return Map.of("ok", true, "command_id", cmd.getCommandId(), "status", cmd.getStatus());
+    }
+
     @Transactional
     public Map<String, Object> handleSchoolHeartbeat(
             String serverSerial,
             String clientVersion,
             Integer onlineSeats,
-            String schoolNameHint
+            String schoolNameHint,
+            boolean silentPoll
     ) {
         String now = nowIso();
-        Optional<Organization> optOrg = orgRepo.findByServerSerial(serverSerial);
+        String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
+        Optional<Organization> optOrg = orgRepo.findByServerSerialHash(serialHash);
         if (optOrg.isEmpty()) {
             Map<String, Object> notFound = new LinkedHashMap<>();
             notFound.put("ok", false);
@@ -329,13 +485,46 @@ public class HqPlatformService {
             org.setOnlineSeats(onlineSeats);
         }
         org.setLastHeartbeatAt(now);
+        org.setLastControlSyncAt(now);
         org.setUpdatedAt(now);
         orgRepo.save(org);
 
         Optional<LicenseRecord> optLic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId());
         LicenseRecord lic = optLic.orElse(null);
         Map<String, Object> eval = evaluateLicense(lic);
-        boolean orgSuspended = !"active".equalsIgnoreCase(org.getStatus());
+        boolean orgSuspended = !"active".equalsIgnoreCase(org.getStatus()) || org.isCloudLocked();
+
+        // Collect pending/delivered cloud control commands for this school node
+        List<CloudControlCommand> waiting = commandRepo.findByServerSerialHashAndStatusInOrderByIssuedAtAsc(
+                serialHash, List.of("pending", "delivered")
+        );
+        List<Map<String, Object>> pendingCmds = new ArrayList<>();
+        for (CloudControlCommand cmd : waiting) {
+            if ("pending".equals(cmd.getStatus())) {
+                cmd.setStatus("delivered");
+                cmd.setDeliveredAt(now);
+                commandRepo.save(cmd);
+            }
+            Map<String, Object> cMap = new LinkedHashMap<>();
+            cMap.put("command_id", cmd.getCommandId());
+            cMap.put("command_type", cmd.getCommandType());
+            Map<String, Object> cmdPayload = new LinkedHashMap<>(parseJsonMap(cmd.getPayloadJson()));
+            if ("PUSH_LICENSE".equals(cmd.getCommandType()) && lic != null) {
+                cmdPayload.put("signed_license_json", lic.getSignedJson());
+            }
+            cMap.put("payload", cmdPayload);
+            cMap.put("issued_at", cmd.getIssuedAt());
+            cMap.put("issued_by", cmd.getIssuedBy());
+            pendingCmds.add(cMap);
+        }
+
+        Map<String, Object> cloudPolicy = new LinkedHashMap<>();
+        cloudPolicy.put("locked", orgSuspended);
+        cloudPolicy.put("lock_reason", org.isCloudLocked()
+                ? org.getCloudLockReason()
+                : (!"active".equalsIgnoreCase(org.getStatus()) ? "单位服务已被总部暂停" : null));
+        cloudPolicy.put("announcement", org.getCloudAnnouncement());
+        cloudPolicy.put("synced_at", now);
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
@@ -347,6 +536,8 @@ public class HqPlatformService {
         resp.put("venue_name", org.getVenueName());
         resp.put("org_status", org.getStatus());
         resp.put("org_suspended", orgSuspended);
+        resp.put("cloud_policy", cloudPolicy);
+        resp.put("pending_commands", pendingCmds);
         resp.put("server_serial", org.getServerSerial());
         resp.put("point_balance", org.getPointBalance());
         resp.put("total_recharged_points", org.getTotalRechargedPoints());
@@ -378,9 +569,12 @@ public class HqPlatformService {
             resp.put("license", null);
         }
 
-        logAudit(org.getOrgId(), org.getSchoolName(), "school_node", "system", "online_heartbeat",
-                "校端节点在线同步授权（序列号 " + serverSerial + "，在线席位 " + org.getOnlineSeats()
-                        + "，状态 " + eval.get("effective_status") + "）");
+        if (!silentPoll || !pendingCmds.isEmpty()) {
+            logAudit(org.getOrgId(), org.getSchoolName(), "school_node", "system", "online_heartbeat",
+                    "校端节点在线同步授权（序列号 " + serverSerial + "，在线席位 " + org.getOnlineSeats()
+                            + "，状态 " + eval.get("effective_status")
+                            + (pendingCmds.isEmpty() ? "" : "，下发 " + pendingCmds.size() + " 条云控指令") + "）");
+        }
         return resp;
     }
 
@@ -441,6 +635,23 @@ public class HqPlatformService {
         m.put("issued_at", lic.getIssuedAt());
         m.put("updated_at", lic.getUpdatedAt());
         m.put("eval", evaluateLicense(lic));
+        return m;
+    }
+
+    public Map<String, Object> serializeCommand(CloudControlCommand cmd) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("command_id", cmd.getCommandId());
+        m.put("org_id", cmd.getOrgId());
+        m.put("school_name", cmd.getSchoolName());
+        m.put("server_serial", cmd.getServerSerial());
+        m.put("command_type", cmd.getCommandType());
+        m.put("payload", parseJsonMap(cmd.getPayloadJson()));
+        m.put("status", cmd.getStatus());
+        m.put("issued_by", cmd.getIssuedBy());
+        m.put("issued_at", cmd.getIssuedAt());
+        m.put("delivered_at", cmd.getDeliveredAt());
+        m.put("acked_at", cmd.getAckedAt());
+        m.put("ack_message", cmd.getAckMessage());
         return m;
     }
 }

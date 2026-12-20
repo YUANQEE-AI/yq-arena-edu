@@ -1,0 +1,78 @@
+package cn.yuanqee.arena.hq.entity;
+
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
+
+@Entity
+@Table(name = "hq_encrypted_files")
+public class EncryptedDataFile {
+
+    @Id
+    @Column(name = "file_id", length = 96)
+    private String fileId;
+
+    @Column(name = "file_category", nullable = false, length = 32)
+    private String fileCategory; // signing_key | license_bundle | voucher_bundle | policy_snapshot
+
+    @Column(name = "org_id", length = 64)
+    private String orgId;
+
+    @Column(name = "ref_id", length = 96)
+    private String refId;
+
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "file_name", nullable = false, columnDefinition = "TEXT")
+    private String fileName;
+
+    @Column(name = "mime_type", nullable = false, length = 64)
+    private String mimeType = "application/octet-stream";
+
+    @Column(name = "plaintext_bytes", nullable = false)
+    private long plaintextBytes;
+
+    @Column(name = "encrypted_bytes", nullable = false)
+    private long encryptedBytes;
+
+    @Column(name = "sha256_hex", nullable = false, length = 64)
+    private String sha256Hex;
+
+    @Column(name = "cipher_algo", nullable = false, length = 32)
+    private String cipherAlgo = "AES-256-GCM";
+
+    @Basic(fetch = FetchType.LAZY)
+    @Column(name = "encrypted_blob", nullable = false, columnDefinition = "BYTEA")
+    private byte[] encryptedBlob;
+
+    @Column(name = "created_at", nullable = false, length = 40)
+    private String createdAt;
+
+    @Column(name = "updated_at", nullable = false, length = 40)
+    private String updatedAt;
+
+    public String getFileId() { return fileId; }
+    public void setFileId(String fileId) { this.fileId = fileId; }
+    public String getFileCategory() { return fileCategory; }
+    public void setFileCategory(String fileCategory) { this.fileCategory = fileCategory; }
+    public String getOrgId() { return orgId; }
+    public void setOrgId(String orgId) { this.orgId = orgId; }
+    public String getRefId() { return refId; }
+    public void setRefId(String refId) { this.refId = refId; }
+    public String getFileName() { return fileName; }
+    public void setFileName(String fileName) { this.fileName = fileName; }
+    public String getMimeType() { return mimeType; }
+    public void setMimeType(String mimeType) { this.mimeType = mimeType; }
+    public long getPlaintextBytes() { return plaintextBytes; }
+    public void setPlaintextBytes(long plaintextBytes) { this.plaintextBytes = plaintextBytes; }
+    public long getEncryptedBytes() { return encryptedBytes; }
+    public void setEncryptedBytes(long encryptedBytes) { this.encryptedBytes = encryptedBytes; }
+    public String getSha256Hex() { return sha256Hex; }
+    public void setSha256Hex(String sha256Hex) { this.sha256Hex = sha256Hex; }
+    public String getCipherAlgo() { return cipherAlgo; }
+    public void setCipherAlgo(String cipherAlgo) { this.cipherAlgo = cipherAlgo; }
+    public byte[] getEncryptedBlob() { return encryptedBlob; }
+    public void setEncryptedBlob(byte[] encryptedBlob) { this.encryptedBlob = encryptedBlob; }
+    public String getCreatedAt() { return createdAt; }
+    public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
+    public String getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(String updatedAt) { this.updatedAt = updatedAt; }
+}

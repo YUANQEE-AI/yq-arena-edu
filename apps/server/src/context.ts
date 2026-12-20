@@ -8,6 +8,7 @@ import {
 import { getSceneDefinition, getUnitBundle } from '@yq-edu/curriculum';
 import { verifyAuthToken, type AuthTokenPayload } from './crypto.js';
 import { ArenaDatabase, DEMO_SCHOOL_OPTIONS } from './db.js';
+import { createCloudControlClient } from './cloud-control.js';
 import { getLanIpAddresses } from './discovery.js';
 
 declare module 'fastify' {
@@ -250,6 +251,15 @@ export function createServerContext(db: ArenaDatabase) {
     return { plan, planUnits, unitIndex: idx, unitCfg, bundle, task, scene };
   };
 
+  const getTotalOnlineSeatsCount = (): number => {
+    const activeSes = db.db
+      .prepare("SELECT session_id FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
+      .get() as { session_id: string } | undefined;
+    return activeSes ? getOnlineSeatsMap(activeSes.session_id).size : 0;
+  };
+
+  const cloudControl = createCloudControlClient(db, getTotalOnlineSeatsCount);
+
   const buildDiscoveryPayload = () => {
     const cfg = db.getConfig();
     const lic = db.getCurrentLicense();
@@ -292,11 +302,13 @@ export function createServerContext(db: ArenaDatabase) {
       locale: evalLic.locale,
       occupied_seats: occupiedSeats,
       active_session: activeSes ?? null,
+      cloud_policy: cloudControl.getState(),
     };
   };
 
   return {
     db,
+    cloudControl,
     wsClients,
     activeSeatClaims,
     runningSeatsBySession,

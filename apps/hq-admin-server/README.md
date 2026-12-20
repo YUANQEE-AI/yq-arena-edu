@@ -1,50 +1,43 @@
-# YQ Arena OS 教育版 · 总部多单位授权管理后台 (`yq-hq-admin-server`)
+# YQ Arena OS 教育版 · 总部多单位云端授权与控制服务 (`yq-hq-admin-server`)
 
-基于 **Spring Boot 3.4 + Java 21 + Gradle 8.11 + Spring Data JPA + SQLite** 构建的多单位集中授权管理服务端，部署在独立路径 `/hq-admin/` 下，统一管理所有联网学校与研学中心的单位建档、系统授权签发、计次点卡池、各校教师账号配额、课程包发布与全局安全审计。
+基于 **Spring Boot 3.4 + Java 21 + Gradle 8.11 + Docker PostgreSQL 16** 构建的云端多单位授权与远程控制后台，独立部署于 `/hq-admin/`，采用**全密文入库**架构确保数据库与数据文件非明文落盘。
 
-## 核心架构与职责边界
+## 核心能力与安全加密架构
 
-- **总部多单位授权中心（本服务，独立路径 `/hq-admin/`）**
-  - 合作单位 / 学校档案管理与设备硬件序列号绑定、在线心跳监控
-  - 多单位正版授权集中签发、续期、扩容、吊销与数字签名离线授权凭证导出（支持 `EDU-H1` 买断、`EDU-S1` 年租、`EDU-Y1` 计次、`DEMO-KIT` 试点评估）
-  - 计次点卡签发、全平台流水账本与余额查询
-  - 各校教师账号管理（受各校授权教师名额约束）
-  - 总部课程包发布与跨校批量追加授权（自动重签各校授权）
-  - 全局操作审计日志检索与 CSV 导出
-  - 校端在线心跳接口 `POST /hq-admin/api/v1/online/heartbeat`（供各校 `apps/server` 的 `POST /api/v1/license/sync-online` 实时核验）
-- **隐私隔离边界**：总部后端仅保存单位、授权、点卡与课程包元数据，**不采集任何学生姓名、花名册、作品或课堂记录**。
-- **校内端（`apps/server` + `apps/client`）**：原单校管理员中的本校机房运维（机位固定 IP / 浏览器认座、按学生合规删除、本校加密备份与恢复、诊断包与远程协助）已迁移至教师端「机房运维」页签。
+1. **Docker 独立 PostgreSQL 16 非明文加密存储**
+   - 容器配置见 [docker-compose.yml](./docker-compose.yml)（默认绑定 `127.0.0.1:15432`，自动启用 `pgcrypto` 扩展）。
+   - **字段级透明加密**：通过 `DbEncryptionEngine` + JPA `EncryptedStringConverter`，从环境变量 `YQ_DB_ENCRYPTION_KEY`（PBKDF2-HMAC-SHA256 120,000 次迭代）派生 4 组独立 256 位子密钥，所有业务敏感字段（学校名、序列号、联系人、电话、授权与点卡 JSON、公告、审计详情等）均以 **AES-256-GCM**（随机 96 位 IV + 128 位认证标签，`ENC:v1:...`）密文写入 PostgreSQL。
+   - **盲索引查询**：登录账号、单位编码、设备序列号同时生成 **HMAC-SHA256** 盲索引列，保证数据库无明文的同时支持 O(1) 精确索引查询。
+   - **密文数据文件库 (`hq_encrypted_files`)**：数字签名私钥、公钥、签发授权凭证及点卡凭证均经 AES-256-GCM 加密为 `BYTEA` 存入 PostgreSQL，**宿主机磁盘零明文密钥或数据文件**；私钥禁止经接口下载。
+2. **云端远程控制中心（`/api/v1/control/**` & `/api/v1/online/**`）**
+   - 支持单校或全网批量派发云控指令：远程推送最新授权、同步课程包、远程锁定/解除锁定服务、下发/清除全校公告、强制心跳巡检。
+   - 校内节点通过 `YQ_HQ_API_URL` 自动定时心跳（或由教师端手动触发）拉取待执行指令、本地生效并上报执行回执。
 
-## 构建与运行（Gradle）
+## 构建与部署（Gradle + Docker）
 
-### 1. 先构建总部管理前端静态产物
-
-在仓库根目录执行：
+### 1. 启动加密 PostgreSQL 容器
 
 ```bash
-pnpm --filter @yq-edu/client build:hq
+cd apps/hq-admin-server
+cp .env.example .env && chmod 600 .env
+# 编辑 .env 填入高强度 YQ_PG_PASSWORD 与 YQ_DB_ENCRYPTION_KEY（切勿提交到 Git）
+docker compose --env-file .env up -d
 ```
 
-该命令会将总部前端 SPA 打包至 `apps/hq-admin-server/src/main/resources/static/`（基础路径 `/hq-admin/`）。
-
-### 2. 使用 Gradle 编译、测试并打包
+### 2. 构建总部前端与 Spring Boot JAR
 
 ```bash
+# 仓库根目录构建总部 SPA 至 src/main/resources/static/
+pnpm --filter @yq-edu/client build:hq
+
+# 使用 Gradle 执行 JUnit 5 密文与云控集成测试并打包可执行 JAR
 cd apps/hq-admin-server
 ./gradlew clean test bootJar
 ```
 
-- 集成测试：`HqAdminApplicationTests` 覆盖健康检查、总部登录、新建学校、签发授权、下载签名凭证、签发点卡、校端在线心跳与吊销复验全链路。
-- 产出可执行 JAR：`build/libs/yq-hq-admin-server.jar`。
-
-### 3. 本地或服务器运行
+### 3. 启动 Spring Boot 服务
 
 ```bash
-YQ_HQ_HOST=127.0.0.1 \
-YQ_HQ_PORT=18790 \
-YQ_HQ_DB_PATH=./data/hq-admin.db \
-YQ_HQ_KEY_DIR=./data/keys \
+set -a && source .env && set +a
 java -Xms128m -Xmx512m -jar build/libs/yq-hq-admin-server.jar
 ```
-
-默认测试管理员账号：`admin` / `admin123`（可通过环境变量 `YQ_HQ_DEMO_MODE=false` 关闭演示提示）。

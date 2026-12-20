@@ -1,0 +1,14 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:hqtest;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+yq:
+  hq:
+    db-encryption-key: unit-test-ephemeral-encryption-key-2026
+    seed-demo: true

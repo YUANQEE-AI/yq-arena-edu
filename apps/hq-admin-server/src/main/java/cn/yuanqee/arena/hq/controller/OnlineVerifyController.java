@@ -30,7 +30,26 @@ public class OnlineVerifyController {
             } catch (Exception ignored) {}
         }
         String schoolHint = body.get("school_name") != null ? String.valueOf(body.get("school_name")).trim() : null;
-        Map<String, Object> result = platformService.handleSchoolHeartbeat(serial, clientVer, onlineSeats, schoolHint);
+        boolean silentPoll = Boolean.TRUE.equals(body.get("silent"));
+        Map<String, Object> result = platformService.handleSchoolHeartbeat(serial, clientVer, onlineSeats, schoolHint, silentPoll);
+        return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/commands/{commandId}/ack")
+    public ResponseEntity<Map<String, Object>> ackCommand(
+            @PathVariable String commandId,
+            @RequestBody Map<String, Object> body
+    ) {
+        String serial = body.get("server_serial") != null ? String.valueOf(body.get("server_serial")).trim().toUpperCase() : "";
+        if (serial.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "缺少 server_serial 参数"));
+        }
+        String status = body.get("status") != null ? String.valueOf(body.get("status")).trim() : "acked";
+        String message = body.get("message") != null ? String.valueOf(body.get("message")).trim() : "校端已执行完成";
+        Map<String, Object> result = platformService.acknowledgeCommand(commandId, serial, status, message);
+        if (Boolean.FALSE.equals(result.get("ok"))) {
+            return ResponseEntity.badRequest().body(result);
+        }
         return ResponseEntity.ok(result);
     }
 }

@@ -60,6 +60,16 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
 
   const ctx = createServerContext(db);
 
+  // 校端联网时定期向 Spring Boot 总部云控中心拉取策略与待执行指令（仅生产/部署显式配置 YQ_HQ_API_URL 时开启）
+  let cloudSyncTimer: ReturnType<typeof setInterval> | null = null;
+  if (process.env.YQ_HQ_API_URL && process.env.NODE_ENV !== 'test') {
+    void ctx.cloudControl.syncWithHq({ silent: true });
+    cloudSyncTimer = setInterval(() => {
+      void ctx.cloudControl.syncWithHq({ silent: true });
+    }, 20_000);
+    cloudSyncTimer.unref?.();
+  }
+
   registerWsRoutes(app, ctx);
   registerDiscoverySeatRoutes(app, ctx);
   registerAuthRoutes(app, ctx);
@@ -97,6 +107,10 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   }
 
   app.addHook('onClose', async () => {
+    if (cloudSyncTimer) {
+      clearInterval(cloudSyncTimer);
+      cloudSyncTimer = null;
+    }
     for (const c of Array.from(ctx.wsClients)) {
       try {
         c.socket.close?.(1001, 'Server shutting down');

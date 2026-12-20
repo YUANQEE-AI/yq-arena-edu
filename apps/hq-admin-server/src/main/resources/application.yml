@@ -12,11 +12,13 @@ spring:
   application:
     name: yq-hq-admin-server
   datasource:
-    url: jdbc:sqlite:${YQ_HQ_DB_PATH:./data/hq-admin.db}?journal_mode=WAL&busy_timeout=5000&foreign_keys=ON
-    driver-class-name: org.sqlite.JDBC
+    url: jdbc:postgresql://${YQ_PG_HOST:127.0.0.1}:${YQ_PG_PORT:15432}/${YQ_PG_DB:yq_hq_admin}
+    username: ${YQ_PG_USER:yq_hq_user}
+    password: ${YQ_PG_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 1
-      minimum-idle: 1
+      maximum-pool-size: 10
+      minimum-idle: 2
       connection-timeout: 15000
   jpa:
     open-in-view: false
@@ -24,7 +26,6 @@ spring:
       ddl-auto: update
     properties:
       hibernate:
-        dialect: org.hibernate.community.dialect.SQLiteDialect
         format_sql: false
   jackson:
     default-property-inclusion: non_null
@@ -33,7 +34,6 @@ spring:
 
 yq:
   hq:
-    version: 2.0.0
-    key-dir: ${YQ_HQ_KEY_DIR:./data/keys}
-    db-path: ${YQ_HQ_DB_PATH:./data/hq-admin.db}
+    version: 2.1.0
+    db-encryption-key: ${YQ_DB_ENCRYPTION_KEY:}
     seed-demo: ${YQ_HQ_SEED_DEMO:true}

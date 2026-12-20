@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Optional;
 
 public interface OrganizationRepository extends JpaRepository<Organization, String> {
-    Optional<Organization> findByServerSerial(String serverSerial);
-    Optional<Organization> findByOrgCode(String orgCode);
+    Optional<Organization> findByServerSerialHash(String serverSerialHash);
+    Optional<Organization> findByOrgCodeHash(String orgCodeHash);
     List<Organization> findAllByOrderByCreatedAtDesc();
 }

@@ -1,9 +1,8 @@
 package cn.yuanqee.arena.hq.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_admin_users")
@@ -13,10 +12,15 @@ public class HqAdminUser {
     @Column(name = "uid", length = 64)
     private String uid;
 
-    @Column(name = "username", unique = true, nullable = false, length = 64)
+    @Column(name = "username_hash", unique = true, nullable = false, length = 64)
+    private String usernameHash;
+
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "username", nullable = false, columnDefinition = "TEXT")
     private String username;
 
-    @Column(name = "display_name", nullable = false, length = 128)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "display_name", nullable = false, columnDefinition = "TEXT")
     private String displayName;
 
     @Column(name = "role", nullable = false, length = 32)
@@ -40,8 +44,18 @@ public class HqAdminUser {
     @Column(name = "updated_at", nullable = false, length = 40)
     private String updatedAt;
 
+    @PrePersist
+    @PreUpdate
+    public void syncBlindIndexes() {
+        if (this.username != null) {
+            this.usernameHash = DbEncryptionEngine.current().blindIndex("admin_user", this.username);
+        }
+    }
+
     public String getUid() { return uid; }
     public void setUid(String uid) { this.uid = uid; }
+    public String getUsernameHash() { return usernameHash; }
+    public void setUsernameHash(String usernameHash) { this.usernameHash = usernameHash; }
     public String getUsername() { return username; }
     public void setUsername(String username) { this.username = username; }
     public String getDisplayName() { return displayName; }

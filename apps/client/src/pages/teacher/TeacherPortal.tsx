@@ -1183,6 +1183,28 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         {/* 主内容区 */}
         <main className="flex-1 min-w-0 overflow-y-auto px-5 py-5 lg:px-8 lg:py-7 [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[1680px]">
           {(() => {
+            const cp = licStatus?.cloud_policy as
+              | { locked?: boolean; lock_reason?: string | null; announcement?: string | null }
+              | undefined;
+            if (!cp) return null;
+            return (
+              <>
+                {cp.locked && (
+                  <div className="mb-3 flex items-center gap-2 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-2.5 text-xs font-bold text-[#B91C1C]">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>总部云控锁定提示：{cp.lock_reason || '本校新开课服务已由总部暂时锁定，请联系客服解冻'}</span>
+                  </div>
+                )}
+                {cp.announcement && (
+                  <div className="mb-3 flex items-center gap-2 rounded-2xl border border-[#C5D6F5] bg-[#EAEFFA] px-4 py-2.5 text-xs font-bold text-[#0E3386]">
+                    <BellRing className="h-4 w-4 shrink-0" />
+                    <span>总部通知：{cp.announcement}</span>
+                  </div>
+                )}
+              </>
+            );
+          })()}
+          {(() => {
             const ev = licStatus?.license_eval as
               | { expired?: boolean; expiring_soon?: boolean; days_until_expiry?: number | null; expire_at?: string | null; license_type?: string }
               | undefined;

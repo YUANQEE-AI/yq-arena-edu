@@ -1,9 +1,8 @@
 package cn.yuanqee.arena.hq.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_organizations")
@@ -13,31 +12,44 @@ public class Organization {
     @Column(name = "org_id", length = 64)
     private String orgId;
 
-    @Column(name = "org_code", unique = true, nullable = false, length = 64)
+    @Column(name = "org_code_hash", unique = true, nullable = false, length = 64)
+    private String orgCodeHash;
+
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "org_code", nullable = false, columnDefinition = "TEXT")
     private String orgCode;
 
-    @Column(name = "school_name", nullable = false, length = 160)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "school_name", nullable = false, columnDefinition = "TEXT")
     private String schoolName;
 
     @Column(name = "org_type", nullable = false, length = 32)
     private String orgType = "primary_school";
 
-    @Column(name = "region", nullable = false, length = 128)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "region", nullable = false, columnDefinition = "TEXT")
     private String region;
 
     @Column(name = "country_code", nullable = false, length = 16)
     private String countryCode = "CN";
 
-    @Column(name = "venue_name", nullable = false, length = 128)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "venue_name", nullable = false, columnDefinition = "TEXT")
     private String venueName;
 
-    @Column(name = "server_serial", unique = true, nullable = false, length = 64)
+    @Column(name = "server_serial_hash", unique = true, nullable = false, length = 64)
+    private String serverSerialHash;
+
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "server_serial", nullable = false, columnDefinition = "TEXT")
     private String serverSerial;
 
-    @Column(name = "contact_name", length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "contact_name", columnDefinition = "TEXT")
     private String contactName;
 
-    @Column(name = "contact_phone", length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "contact_phone", columnDefinition = "TEXT")
     private String contactPhone;
 
     @Column(name = "network_status", nullable = false, length = 24)
@@ -55,6 +67,20 @@ public class Organization {
     @Column(name = "status", nullable = false, length = 24)
     private String status = "active";
 
+    @Column(name = "cloud_locked", nullable = false)
+    private boolean cloudLocked = false;
+
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "cloud_lock_reason", columnDefinition = "TEXT")
+    private String cloudLockReason;
+
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "cloud_announcement", columnDefinition = "TEXT")
+    private String cloudAnnouncement;
+
+    @Column(name = "last_control_sync_at", length = 40)
+    private String lastControlSyncAt;
+
     @Column(name = "point_balance", nullable = false)
     private int pointBalance = 0;
 
@@ -64,7 +90,8 @@ public class Organization {
     @Column(name = "total_consumed_points", nullable = false)
     private int totalConsumedPoints = 0;
 
-    @Column(name = "notes", length = 500)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "notes", columnDefinition = "TEXT")
     private String notes;
 
     @Column(name = "created_at", nullable = false, length = 40)
@@ -73,8 +100,22 @@ public class Organization {
     @Column(name = "updated_at", nullable = false, length = 40)
     private String updatedAt;
 
+    @PrePersist
+    @PreUpdate
+    public void syncBlindIndexes() {
+        DbEncryptionEngine enc = DbEncryptionEngine.current();
+        if (this.orgCode != null) {
+            this.orgCodeHash = enc.blindIndex("org_code", this.orgCode);
+        }
+        if (this.serverSerial != null) {
+            this.serverSerialHash = enc.blindIndex("server_serial", this.serverSerial);
+        }
+    }
+
     public String getOrgId() { return orgId; }
     public void setOrgId(String orgId) { this.orgId = orgId; }
+    public String getOrgCodeHash() { return orgCodeHash; }
+    public void setOrgCodeHash(String orgCodeHash) { this.orgCodeHash = orgCodeHash; }
     public String getOrgCode() { return orgCode; }
     public void setOrgCode(String orgCode) { this.orgCode = orgCode; }
     public String getSchoolName() { return schoolName; }
@@ -87,6 +128,8 @@ public class Organization {
     public void setCountryCode(String countryCode) { this.countryCode = countryCode; }
     public String getVenueName() { return venueName; }
     public void setVenueName(String venueName) { this.venueName = venueName; }
+    public String getServerSerialHash() { return serverSerialHash; }
+    public void setServerSerialHash(String serverSerialHash) { this.serverSerialHash = serverSerialHash; }
     public String getServerSerial() { return serverSerial; }
     public void setServerSerial(String serverSerial) { this.serverSerial = serverSerial; }
     public String getContactName() { return contactName; }
@@ -103,6 +146,14 @@ public class Organization {
     public void setLastHeartbeatAt(String lastHeartbeatAt) { this.lastHeartbeatAt = lastHeartbeatAt; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public boolean isCloudLocked() { return cloudLocked; }
+    public void setCloudLocked(boolean cloudLocked) { this.cloudLocked = cloudLocked; }
+    public String getCloudLockReason() { return cloudLockReason; }
+    public void setCloudLockReason(String cloudLockReason) { this.cloudLockReason = cloudLockReason; }
+    public String getCloudAnnouncement() { return cloudAnnouncement; }
+    public void setCloudAnnouncement(String cloudAnnouncement) { this.cloudAnnouncement = cloudAnnouncement; }
+    public String getLastControlSyncAt() { return lastControlSyncAt; }
+    public void setLastControlSyncAt(String lastControlSyncAt) { this.lastControlSyncAt = lastControlSyncAt; }
     public int getPointBalance() { return pointBalance; }
     public void setPointBalance(int pointBalance) { this.pointBalance = pointBalance; }
     public int getTotalRechargedPoints() { return totalRechargedPoints; }

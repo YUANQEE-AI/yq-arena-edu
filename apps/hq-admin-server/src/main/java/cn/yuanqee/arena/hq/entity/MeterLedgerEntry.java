@@ -1,9 +1,7 @@
 package cn.yuanqee.arena.hq.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_meter_ledger")
@@ -16,11 +14,12 @@ public class MeterLedgerEntry {
     @Column(name = "org_id", nullable = false, length = 64)
     private String orgId;
 
-    @Column(name = "school_name", nullable = false, length = 160)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "school_name", nullable = false, columnDefinition = "TEXT")
     private String schoolName;
 
     @Column(name = "entry_type", nullable = false, length = 32)
-    private String entryType; // recharge | consume | adjust
+    private String entryType;
 
     @Column(name = "delta_points", nullable = false)
     private int deltaPoints;
@@ -31,10 +30,12 @@ public class MeterLedgerEntry {
     @Column(name = "billing_mode", length = 32)
     private String billingMode;
 
-    @Column(name = "detail", length = 500)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "detail", columnDefinition = "TEXT")
     private String detail;
 
-    @Column(name = "actor", nullable = false, length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "actor", nullable = false, columnDefinition = "TEXT")
     private String actor;
 
     @Column(name = "created_at", nullable = false, length = 40)

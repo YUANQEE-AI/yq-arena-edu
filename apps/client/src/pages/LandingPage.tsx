@@ -61,6 +61,13 @@ export interface DiscoveryInfo {
     class_id: string;
     class_code: string;
   } | null;
+  cloud_policy?: {
+    hq_connected?: boolean;
+    locked?: boolean;
+    lock_reason?: string | null;
+    announcement?: string | null;
+    synced_at?: string | null;
+  };
 }
 
 function updateSpotlight(ev: React.PointerEvent<HTMLElement>) {
@@ -352,6 +359,20 @@ export const LandingPage: React.FC<{
 
           {/* ================= 2. 紧随双臂下方的三张液态磨砂玻璃卡片（z-20 位于最顶层） ================= */}
           <div className="relative z-20 mx-auto -mt-4 w-full max-w-6xl shrink-0 px-5 pb-4 sm:-mt-8 lg:-mt-10 xl:-mt-12 2xl:-mt-16 md:px-10">
+            {/* 总部云端公告 / 远程锁定横幅 */}
+            {info?.cloud_policy?.locked && (
+              <div className="mb-3 flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB]/95 px-4 py-2.5 text-xs font-bold text-[#B91C1C] backdrop-blur-xs">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>总部远程服务通知：{info.cloud_policy.lock_reason || '本校新开课服务已暂时暂停，请联系管理员核实'}</span>
+              </div>
+            )}
+            {info?.cloud_policy?.announcement && (
+              <div className="mb-3 flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#C5D6F5] bg-[#EAEFFA]/92 px-4 py-2.5 text-xs font-bold text-[#0E3386] backdrop-blur-xs">
+                <Sparkles className="size-4 shrink-0 text-[#0E3386]" />
+                <span>总部通知：{info.cloud_policy.announcement}</span>
+              </div>
+            )}
+
             {/* 首次设置向导提示（SV-02 / E109） */}
             {needsSetup && (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC]/92 px-5 py-3 backdrop-blur-xs">

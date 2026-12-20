@@ -1,9 +1,7 @@
 package cn.yuanqee.arena.hq.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_audit_logs")
@@ -16,10 +14,12 @@ public class AuditLog {
     @Column(name = "org_id", length = 64)
     private String orgId;
 
-    @Column(name = "school_name", length = 160)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "school_name", columnDefinition = "TEXT")
     private String schoolName;
 
-    @Column(name = "actor", nullable = false, length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "actor", nullable = false, columnDefinition = "TEXT")
     private String actor;
 
     @Column(name = "role", nullable = false, length = 32)
@@ -28,7 +28,8 @@ public class AuditLog {
     @Column(name = "action", nullable = false, length = 64)
     private String action;
 
-    @Column(name = "detail", nullable = false, length = 1000)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "detail", nullable = false, columnDefinition = "TEXT")
     private String detail;
 
     @Column(name = "created_at", nullable = false, length = 40)

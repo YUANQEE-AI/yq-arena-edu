@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: yq-hq-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${YQ_PG_DB:-yq_hq_admin}
+      POSTGRES_USER: ${YQ_PG_USER:-yq_hq_user}
+      POSTGRES_PASSWORD: ${YQ_PG_PASSWORD:?Set YQ_PG_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:${YQ_PG_PORT:-15432}:5432"
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+      - ./pg-init:/docker-entrypoint-initdb.d:ro
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${YQ_PG_USER:-yq_hq_user} -d ${YQ_PG_DB:-yq_hq_admin}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

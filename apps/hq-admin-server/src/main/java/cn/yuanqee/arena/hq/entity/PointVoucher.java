@@ -1,9 +1,7 @@
 package cn.yuanqee.arena.hq.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_vouchers")
@@ -16,25 +14,31 @@ public class PointVoucher {
     @Column(name = "org_id", nullable = false, length = 64)
     private String orgId;
 
-    @Column(name = "school_name", nullable = false, length = 160)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "school_name", nullable = false, columnDefinition = "TEXT")
     private String schoolName;
 
-    @Column(name = "server_serial", nullable = false, length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "server_serial", nullable = false, columnDefinition = "TEXT")
     private String serverSerial;
 
     @Column(name = "points", nullable = false)
     private int points;
 
-    @Column(name = "tier_label", length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "tier_label", columnDefinition = "TEXT")
     private String tierLabel;
 
-    @Column(name = "note", length = 256)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "note", columnDefinition = "TEXT")
     private String note;
 
+    @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "signed_json", nullable = false, columnDefinition = "TEXT")
     private String signedJson;
 
-    @Column(name = "issued_by", nullable = false, length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "issued_by", nullable = false, columnDefinition = "TEXT")
     private String issuedBy;
 
     @Column(name = "issued_at", nullable = false, length = 40)

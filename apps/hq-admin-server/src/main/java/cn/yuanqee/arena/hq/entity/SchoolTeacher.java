@@ -1,9 +1,8 @@
 package cn.yuanqee.arena.hq.entity;
 
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_school_teachers")
@@ -16,19 +15,27 @@ public class SchoolTeacher {
     @Column(name = "org_id", nullable = false, length = 64)
     private String orgId;
 
-    @Column(name = "school_name", nullable = false, length = 160)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "school_name", nullable = false, columnDefinition = "TEXT")
     private String schoolName;
 
-    @Column(name = "username", nullable = false, length = 64)
+    @Column(name = "username_hash", nullable = false, length = 64)
+    private String usernameHash;
+
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "username", nullable = false, columnDefinition = "TEXT")
     private String username;
 
-    @Column(name = "display_name", nullable = false, length = 128)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "display_name", nullable = false, columnDefinition = "TEXT")
     private String displayName;
 
-    @Column(name = "subject", length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "subject", columnDefinition = "TEXT")
     private String subject = "信息科技 / 科创";
 
-    @Column(name = "phone", length = 64)
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "phone", columnDefinition = "TEXT")
     private String phone;
 
     @Column(name = "password_hash", nullable = false, length = 256)
@@ -43,12 +50,22 @@ public class SchoolTeacher {
     @Column(name = "updated_at", nullable = false, length = 40)
     private String updatedAt;
 
+    @PrePersist
+    @PreUpdate
+    public void syncBlindIndexes() {
+        if (this.username != null) {
+            this.usernameHash = DbEncryptionEngine.current().blindIndex("school_teacher", this.username);
+        }
+    }
+
     public String getUid() { return uid; }
     public void setUid(String uid) { this.uid = uid; }
     public String getOrgId() { return orgId; }
     public void setOrgId(String orgId) { this.orgId = orgId; }
     public String getSchoolName() { return schoolName; }
     public void setSchoolName(String schoolName) { this.schoolName = schoolName; }
+    public String getUsernameHash() { return usernameHash; }
+    public void setUsernameHash(String usernameHash) { this.usernameHash = usernameHash; }
     public String getUsername() { return username; }
     public void setUsername(String username) { this.username = username; }
     public String getDisplayName() { return displayName; }

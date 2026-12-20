@@ -21,6 +21,7 @@ public class DashboardOrgController {
     private final SchoolTeacherRepository teacherRepo;
     private final CoursePackRepository packRepo;
     private final AuditLogRepository auditRepo;
+    private final CryptoService cryptoService;
     private final HqPlatformService platformService;
 
     public DashboardOrgController(
@@ -29,6 +30,7 @@ public class DashboardOrgController {
             SchoolTeacherRepository teacherRepo,
             CoursePackRepository packRepo,
             AuditLogRepository auditRepo,
+            CryptoService cryptoService,
             HqPlatformService platformService
     ) {
         this.orgRepo = orgRepo;
@@ -36,6 +38,7 @@ public class DashboardOrgController {
         this.teacherRepo = teacherRepo;
         this.packRepo = packRepo;
         this.auditRepo = auditRepo;
+        this.cryptoService = cryptoService;
         this.platformService = platformService;
     }
 
@@ -191,10 +194,10 @@ public class DashboardOrgController {
         if (orgCode.isEmpty()) {
             orgCode = "ORG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase();
         }
-        if (orgRepo.findByServerSerial(serverSerial).isPresent()) {
+        if (orgRepo.findByServerSerialHash(cryptoService.blindIndex("server_serial", serverSerial)).isPresent()) {
             return ResponseEntity.status(409).body(Map.of("ok", false, "message", "该服务器序列号已被其他单位绑定：" + serverSerial));
         }
-        if (orgRepo.findByOrgCode(orgCode).isPresent()) {
+        if (orgRepo.findByOrgCodeHash(cryptoService.blindIndex("org_code", orgCode)).isPresent()) {
             return ResponseEntity.status(409).body(Map.of("ok", false, "message", "单位编码已存在：" + orgCode));
         }
 
@@ -245,7 +248,7 @@ public class DashboardOrgController {
         if (!venue.isEmpty()) org.setVenueName(venue);
         String serial = str(body.get("server_serial")).toUpperCase();
         if (!serial.isEmpty() && !serial.equals(org.getServerSerial())) {
-            if (orgRepo.findByServerSerial(serial).isPresent()) {
+            if (orgRepo.findByServerSerialHash(cryptoService.blindIndex("server_serial", serial)).isPresent()) {
                 return ResponseEntity.status(409).body(Map.of("ok", false, "message", "该设备序列号已被其他单位绑定"));
             }
             org.setServerSerial(serial);
@@ -303,6 +306,10 @@ public class DashboardOrgController {
         m.put("online_seats", org.getOnlineSeats());
         m.put("last_heartbeat_at", org.getLastHeartbeatAt());
         m.put("status", org.getStatus());
+        m.put("cloud_locked", org.isCloudLocked());
+        m.put("cloud_lock_reason", org.getCloudLockReason());
+        m.put("cloud_announcement", org.getCloudAnnouncement());
+        m.put("last_control_sync_at", org.getLastControlSyncAt());
         m.put("point_balance", org.getPointBalance());
         m.put("total_recharged_points", org.getTotalRechargedPoints());
         m.put("total_consumed_points", org.getTotalConsumedPoints());

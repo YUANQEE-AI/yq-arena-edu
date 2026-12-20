@@ -44,7 +44,7 @@ public class AuthController {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("ok", true);
         m.put("service", "yq-hq-admin-server");
-        m.put("framework", "Spring Boot 3.4 / Java 21 / Gradle / SQLite");
+        m.put("framework", "Spring Boot 3.4 / Java 21 / Gradle / Encrypted PostgreSQL");
         m.put("version", version);
         m.put("demo_mode", seedDemo);
         m.put("timestamp", Instant.now().toString());
@@ -64,7 +64,7 @@ public class AuthController {
             return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "请输入管理员账号与密码"));
         }
 
-        Optional<HqAdminUser> opt = adminRepo.findByUsername(username);
+        Optional<HqAdminUser> opt = adminRepo.findByUsernameHash(cryptoService.blindIndex("admin_user", username));
         if (opt.isEmpty() || !opt.get().isActive()) {
             return ResponseEntity.status(401).body(Map.of("ok", false, "message", "账号不存在或已停用"));
         }
@@ -136,7 +136,7 @@ public class AuthController {
         if (newPwd.length() < 6) {
             return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "新密码至少需要 6 位"));
         }
-        HqAdminUser user = adminRepo.findByUsername(c.username()).orElse(null);
+        HqAdminUser user = adminRepo.findByUsernameHash(cryptoService.blindIndex("admin_user", c.username())).orElse(null);
         if (user == null || !cryptoService.verifyPassword(oldPwd, user.getPasswordHash())) {
             return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "当前密码不正确"));
         }
