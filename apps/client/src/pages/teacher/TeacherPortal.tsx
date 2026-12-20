@@ -127,6 +127,7 @@ import { TeacherPrepTab } from './TeacherPrepTab';
 import { TeacherClassroomTab } from './TeacherClassroomTab';
 import { TeacherPortfolioTab } from './TeacherPortfolioTab';
 import { TeacherBatchSettingsTab } from './TeacherBatchSettingsTab';
+import { TeacherLabOpsTab } from './TeacherLabOpsTab';
 import { TeacherLectureModal } from './TeacherLectureModal';
 import { TeacherModals } from './TeacherModals';
 
@@ -827,6 +828,7 @@ function useTeacherPortalState(onGoHome: () => void) {
     { id: 'classroom', label: '课堂总控', Icon: MonitorPlay, badge: helpQueue.length || undefined },
     { id: 'portfolio', label: '学习档案', Icon: FileText },
     { id: 'batch', label: '研学/430计次', Icon: Compass },
+    { id: 'lab_ops', label: '机房运维', Icon: Cpu },
     { id: 'settings', label: '设置', Icon: Settings },
   ];
 
@@ -955,6 +957,7 @@ function useTeacherPortalState(onGoHome: () => void) {
     setLabClaimMode,
     setLectureModal,
     setLibraryView,
+    setLicStatus,
     setMeterStatus,
     setModalPlans,
     setModuleFilter,
@@ -1117,6 +1120,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
     { id: 'classroom', label: '课堂总控', Icon: MonitorPlay, badge: helpQueue.length || undefined },
     { id: 'portfolio', label: '学习档案', Icon: FileText },
     { id: 'batch', label: '研学/430计次', Icon: Compass },
+    { id: 'lab_ops', label: '机房运维', Icon: Cpu },
     { id: 'settings', label: '设置', Icon: Settings },
   ];
 
@@ -1188,7 +1192,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-3 text-xs font-bold text-[#B91C1C]">
                   <span className="flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
-                    当前{ev.license_type === 'demo' ? '演示' : '年租'}授权已于 {ev.expire_at} 到期，暂不能新开课或下发任务，历史作品与学习档案仍可查看和导出。请联系管理员导入新的离线授权文件。
+                    当前{ev.license_type === 'demo' ? '测试' : '年租'}授权已于 {ev.expire_at} 到期，暂不能新开课或下发任务，历史作品与学习档案仍可查看和导出。请联系总部授权中心续期后在「设置」中点击联网刷新。
                   </span>
                 </div>
               );
@@ -1210,6 +1214,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
           {tab === 'prep' && <TeacherPrepTab ctx={portalCtx} />}
           {tab === 'classroom' && <TeacherClassroomTab ctx={portalCtx} />}
           {tab === 'portfolio' && <TeacherPortfolioTab ctx={portalCtx} />}
+          {tab === 'lab_ops' && <TeacherLabOpsTab onNotify={portalCtx.notify} />}
           {(tab === 'batch' || tab === 'settings') && <TeacherBatchSettingsTab ctx={portalCtx} />}
         </main>
       </div>

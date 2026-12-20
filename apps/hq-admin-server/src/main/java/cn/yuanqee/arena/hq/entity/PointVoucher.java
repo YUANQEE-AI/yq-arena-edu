@@ -1,0 +1,63 @@
+package cn.yuanqee.arena.hq.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+@Entity
+@Table(name = "hq_vouchers")
+public class PointVoucher {
+
+    @Id
+    @Column(name = "voucher_id", length = 64)
+    private String voucherId;
+
+    @Column(name = "org_id", nullable = false, length = 64)
+    private String orgId;
+
+    @Column(name = "school_name", nullable = false, length = 160)
+    private String schoolName;
+
+    @Column(name = "server_serial", nullable = false, length = 64)
+    private String serverSerial;
+
+    @Column(name = "points", nullable = false)
+    private int points;
+
+    @Column(name = "tier_label", length = 64)
+    private String tierLabel;
+
+    @Column(name = "note", length = 256)
+    private String note;
+
+    @Column(name = "signed_json", nullable = false, columnDefinition = "TEXT")
+    private String signedJson;
+
+    @Column(name = "issued_by", nullable = false, length = 64)
+    private String issuedBy;
+
+    @Column(name = "issued_at", nullable = false, length = 40)
+    private String issuedAt;
+
+    public String getVoucherId() { return voucherId; }
+    public void setVoucherId(String voucherId) { this.voucherId = voucherId; }
+    public String getOrgId() { return orgId; }
+    public void setOrgId(String orgId) { this.orgId = orgId; }
+    public String getSchoolName() { return schoolName; }
+    public void setSchoolName(String schoolName) { this.schoolName = schoolName; }
+    public String getServerSerial() { return serverSerial; }
+    public void setServerSerial(String serverSerial) { this.serverSerial = serverSerial; }
+    public int getPoints() { return points; }
+    public void setPoints(int points) { this.points = points; }
+    public String getTierLabel() { return tierLabel; }
+    public void setTierLabel(String tierLabel) { this.tierLabel = tierLabel; }
+    public String getNote() { return note; }
+    public void setNote(String note) { this.note = note; }
+    public String getSignedJson() { return signedJson; }
+    public void setSignedJson(String signedJson) { this.signedJson = signedJson; }
+    public String getIssuedBy() { return issuedBy; }
+    public void setIssuedBy(String issuedBy) { this.issuedBy = issuedBy; }
+    public String getIssuedAt() { return issuedAt; }
+    public void setIssuedAt(String issuedAt) { this.issuedAt = issuedAt; }
+}

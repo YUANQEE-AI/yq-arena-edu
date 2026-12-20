@@ -19,6 +19,8 @@ build/
 coverage/
 .vite/
 *.tsbuildinfo
+.gradle/
+apps/hq-admin-server/src/main/resources/static/
 
 # Runtime server data, databases, encrypted backups & vendor signing keys (auto-bootstrapped on first start)
 data/
@@ -27,6 +29,8 @@ vendor-secrets/
 *.sqlite-wal
 *.sqlite-shm
 *.db
+*.db-wal
+*.db-shm
 *.yqbak
 *.pem
 *.key

@@ -330,6 +330,66 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
   });
 
   // ============================================================================
+  // 联网同步总部多单位 Spring Boot 授权中心心跳与状态校验
+  // ============================================================================
+  app.post('/api/v1/license/sync-online', { preHandler: requireRole(['teacher', 'admin']) }, async (req) => {
+    const cfg = db.getConfig();
+    const activeSes = db.db
+      .prepare("SELECT session_id FROM sessions WHERE status = 'active' LIMIT 1")
+      .get() as { session_id: string } | undefined;
+    const onlineSeats = activeSes ? getOnlineSeatsMap(activeSes.session_id).size : 0;
+    const hqBase = (process.env.YQ_HQ_API_URL || 'http://127.0.0.1:18790/hq-admin/api/v1').replace(/\/+$/, '');
+
+    try {
+      const resp = await fetch(`${hqBase}/online/heartbeat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          server_serial: cfg.server_serial,
+          client_version: cfg.client_version,
+          online_seats: onlineSeats,
+          school_name: cfg.school_name,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      const data = (await resp.json()) as Record<string, unknown>;
+      if (!resp.ok || data.ok === false) {
+        return {
+          ok: true,
+          hq_connected: true,
+          registered: Boolean(data.registered),
+          synced_at: new Date().toISOString(),
+          message: String(data.message ?? '总部授权中心未找到本机序列号档案'),
+          hq_data: data,
+        };
+      }
+      db.logAudit(
+        req.authUser!.username,
+        req.authUser!.role,
+        'sync_online_license',
+        `联网同步总部授权成功（序列号 ${cfg.server_serial}，状态 ${String((data.license_eval as Record<string, unknown> | undefined)?.effective_status ?? 'active')}）`,
+      );
+      return {
+        ok: true,
+        hq_connected: true,
+        registered: true,
+        synced_at: String(data.synced_at ?? new Date().toISOString()),
+        message: '已成功联网同步总部授权状态',
+        hq_data: data,
+      };
+    } catch {
+      return {
+        ok: true,
+        hq_connected: false,
+        registered: false,
+        synced_at: new Date().toISOString(),
+        message: '暂未连接到总部授权中心，当前继续沿用本机缓存授权',
+        hq_data: null,
+      };
+    }
+  });
+
+  // ============================================================================
   // PRD V2.0 3.2：研学与公办 430 课后双口径离线计次、防重放点卡导入、对账单与结业证书导出
   // ============================================================================
   app.get('/api/v1/metering/status', { preHandler: requireRole(['teacher', 'admin']) }, async () => {

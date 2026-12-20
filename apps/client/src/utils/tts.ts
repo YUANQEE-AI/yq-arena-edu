@@ -617,8 +617,8 @@ export function speakAuto(text: string, options?: SpeakOptions): void {
   speakOffline(text, options);
 }
 
-// 浏览器空闲时静默预热离线语音清单，让首次点击点读零等待
-if (typeof window !== 'undefined') {
+// 浏览器空闲时静默预热离线语音清单（仅校端教室使用，跳过总部多单位管理后台）
+if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/hq-admin')) {
   window.setTimeout(() => {
     void loadVoiceManifest();
     if ('speechSynthesis' in window) {

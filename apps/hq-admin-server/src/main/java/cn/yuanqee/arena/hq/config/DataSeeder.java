@@ -1,0 +1,213 @@
+package cn.yuanqee.arena.hq.config;
+
+import cn.yuanqee.arena.hq.entity.*;
+import cn.yuanqee.arena.hq.repository.*;
+import cn.yuanqee.arena.hq.service.CryptoService;
+import cn.yuanqee.arena.hq.service.HqPlatformService;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.stereotype.Component;
+
+import java.time.LocalDate;
+import java.util.List;
+
+@Component
+public class DataSeeder implements CommandLineRunner {
+
+    private final HqAdminUserRepository adminRepo;
+    private final OrganizationRepository orgRepo;
+    private final SchoolTeacherRepository teacherRepo;
+    private final CoursePackRepository packRepo;
+    private final CryptoService cryptoService;
+    private final HqPlatformService platformService;
+    private final boolean seedDemo;
+
+    public DataSeeder(
+            HqAdminUserRepository adminRepo,
+            OrganizationRepository orgRepo,
+            SchoolTeacherRepository teacherRepo,
+            CoursePackRepository packRepo,
+            CryptoService cryptoService,
+            HqPlatformService platformService,
+            @Value("${yq.hq.seed-demo:true}") boolean seedDemo
+    ) {
+        this.adminRepo = adminRepo;
+        this.orgRepo = orgRepo;
+        this.teacherRepo = teacherRepo;
+        this.packRepo = packRepo;
+        this.cryptoService = cryptoService;
+        this.platformService = platformService;
+        this.seedDemo = seedDemo;
+    }
+
+    @Override
+    public void run(String... args) {
+        seedAdmins();
+        seedCoursePacks();
+        if (seedDemo && orgRepo.count() == 0) {
+            seedSampleOrganizations();
+        }
+    }
+
+    private void seedAdmins() {
+        String now = platformService.nowIso();
+        if (adminRepo.findByUsername("admin").isEmpty()) {
+            HqAdminUser u = new HqAdminUser();
+            u.setUid("hq_super_01");
+            u.setUsername("admin");
+            u.setDisplayName("总部超级管理员");
+            u.setRole("hq_admin");
+            u.setPasswordHash(cryptoService.hashPassword("admin123"));
+            u.setActive(true);
+            u.setCreatedAt(now);
+            u.setUpdatedAt(now);
+            adminRepo.save(u);
+        }
+        if (adminRepo.findByUsername("hqadmin").isEmpty()) {
+            HqAdminUser u = new HqAdminUser();
+            u.setUid("hq_ops_02");
+            u.setUsername("hqadmin");
+            u.setDisplayName("多单位授权专员");
+            u.setRole("hq_admin");
+            u.setPasswordHash(cryptoService.hashPassword("hqadmin123"));
+            u.setActive(true);
+            u.setCreatedAt(now);
+            u.setUpdatedAt(now);
+            adminRepo.save(u);
+        }
+    }
+
+    private void seedCoursePacks() {
+        if (packRepo.count() > 0) return;
+        String now = platformService.nowIso();
+        List<CoursePackRelease> packs = List.of(
+                makePack("base_v2", "具身智能基础课程库 V2.0", "base", "2.0.0", 24, "小学3-6年级 / 初中",
+                        "涵盖小区巡检、校园巡检、家庭客厅与仓储基础四足/机械臂 24 个核心实训单元。", now),
+                makePack("arm_expansion", "SO-101 机械臂工业分拣进阶包", "expansion", "2.0.0", 8, "小学高段 / 初高中",
+                        "涵盖桌面颜色视觉分类、逆运动学区间判定与多工位协同搬运 8 个进阶单元。", now),
+                makePack("secondary_virtual_lab", "初高中无真机 3D 虚拟实验专题包", "virtual_lab", "2.0.0", 12, "初中7-9年级 / 高中",
+                        "面向中学无真机机房，含 LiDAR 测距、双向 Python 对照、单步调试与多目标权重博弈专题。", now),
+                makePack("park_expansion", "城市公园巡检与风火轮导航包", "expansion", "2.0.0", 8, "小学4-6年级 / 研学",
+                        "户外公园水域避障、MicroDuck 仿生交互与风火轮差速巡航实训单元。", now),
+                makePack("campus_custom", "校本专属 3D 校园数字孪生包", "custom", "1.2.0", 4, "全学段定制",
+                        "按合作学校真实校园中庭与科创教室建模定制的校本实训场景包。", now)
+        );
+        packRepo.saveAll(packs);
+    }
+
+    private CoursePackRelease makePack(
+            String id, String name, String type, String ver, int units, String band, String desc, String now
+    ) {
+        CoursePackRelease p = new CoursePackRelease();
+        p.setPackId(id);
+        p.setName(name);
+        p.setPackType(type);
+        p.setVersion(ver);
+        p.setMinRuntimeVersion("1.0.0");
+        p.setUnitCount(units);
+        p.setGradeBand(band);
+        p.setDescription(desc);
+        p.setStatus("published");
+        p.setPublishedAt(now);
+        return p;
+    }
+
+    private void seedSampleOrganizations() {
+        String now = platformService.nowIso();
+        LocalDate today = LocalDate.now();
+
+        Organization org1 = createOrg("org_zh_jida", "ORG-ZH-001", "香洲区暨大未来小学", "primary_school",
+                "广东省珠海市香洲区", "信息科技教室 1", "YQSRV-24A7-0091", "陈老师", "138-0756-0101",
+                "online", "2.0.0", 18, now, "首批重点标杆校，与当前线上校端节点实时互联");
+        platformService.issueLicense(org1, "perpetual", 45, 5,
+                List.of("base_v2", "arm_expansion", "park_expansion", "campus_custom"),
+                today.minusMonths(2).toString(), today.plusMonths(10).toString(), null,
+                null, "CN", "zh-CN", "科创教室 · 买断版 (EDU-H1)", "admin");
+        addTeacher(org1, "teacher", "陈老师", "信息科技 / 科创主责", "138-0756-0101", "teacher123", now);
+        addTeacher(org1, "lin_teacher", "林老师", "人工智能社团", "138-0756-0102", "teacher123", now);
+
+        Organization org2 = createOrg("org_zh_jinzhong", "ORG-ZH-002", "金钟小学", "primary_school",
+                "广东省珠海市香洲区", "人工智能创新实验室", "YQSRV-24B3-0108", "黄老师", "138-0756-0208",
+                "online", "2.0.0", 32, now, "年度订阅合作校，覆盖三至六年级科创普及课");
+        platformService.issueLicense(org2, "subscription", 45, 4,
+                List.of("base_v2", "arm_expansion"),
+                today.minusMonths(11).toString(), today.plusDays(18).toString(), today.plusDays(18).toString(),
+                null, "CN", "zh-CN", "科创教室 · 年租订阅版 (EDU-S1)", "admin");
+        addTeacher(org2, "huang_t", "黄老师", "信息科技", "138-0756-0208", "teacher123", now);
+
+        Organization org3 = createOrg("org_zh_yzhong", "ORG-ZH-003", "珠海市第一中学附属实验学校", "secondary_school",
+                "广东省珠海市香洲区", "中学具身智能虚拟实验室", "YQSRV-25C9-0215", "周主任", "139-0756-0315",
+                "online", "2.0.0", 45, now, "初高中无真机 3D 虚拟实验示范校，90 席双机房并发");
+        platformService.issueLicense(org3, "perpetual", 90, 10,
+                List.of("base_v2", "arm_expansion", "secondary_virtual_lab", "park_expansion"),
+                today.minusMonths(1).toString(), today.plusYears(2).toString(), null,
+                null, "CN", "zh-CN", "中学双机房 · 买断版 (EDU-H1)", "admin");
+        addTeacher(org3, "zhou_t", "周主任", "高中通用技术", "139-0756-0315", "teacher123", now);
+        addTeacher(org3, "wu_t", "吴老师", "初中信息科技", "139-0756-0316", "teacher123", now);
+
+        Organization org4 = createOrg("org_hq_study", "ORG-HQ-004", "横琴粤澳深度合作区科创研学中心", "study_center",
+                "广东省珠海市横琴粤澳深度合作区", "研学实践大厅 A 区", "YQSRV-25D4-0392", "梁主管", "137-0756-0492",
+                "online", "2.0.0", 26, now, "研学与 430 课后服务按次计费中心（EDU-Y1 点卡池模式）");
+        platformService.issueLicense(org4, "metered", 60, 6,
+                List.of("base_v2", "park_expansion", "arm_expansion"),
+                today.minusMonths(3).toString(), today.plusMonths(9).toString(), today.plusMonths(9).toString(),
+                null, "CN", "zh-CN", "研学中心 · 计次点卡版 (EDU-Y1)", "admin");
+        platformService.issueVoucher(org4, 500, "EDU-Y1 春季研学首充包", "春季研学营初始核销额度", "admin");
+        addTeacher(org4, "liang_t", "梁主管", "研学导师", "137-0756-0492", "teacher123", now);
+
+        Organization org5 = createOrg("org_sz_nanshan", "ORG-SZ-005", "深圳南山外国语学校（试点评估）", "secondary_school",
+                "广东省深圳市南山区", "未来科技体验室", "YQSRV-26E1-0510", "郑老师", "136-0755-0510",
+                "offline", "2.0.0", 0, now, "14 天试点评估账号（带防去水印标识）");
+        platformService.issueLicense(org5, "demo", 45, 2,
+                List.of("base_v2", "secondary_virtual_lab"),
+                today.toString(), today.plusDays(14).toString(), today.plusDays(14).toString(),
+                "元企具身 · 南山试点专用", "CN", "zh-CN", "试点评估版 (DEMO-KIT)", "admin");
+        addTeacher(org5, "zheng_t", "郑老师", "科创教研员", "136-0755-0510", "teacher123", now);
+    }
+
+    private Organization createOrg(
+            String id, String code, String name, String type, String region, String venue,
+            String serial, String contact, String phone, String netStatus, String ver,
+            int onlineSeats, String now, String notes
+    ) {
+        Organization o = new Organization();
+        o.setOrgId(id);
+        o.setOrgCode(code);
+        o.setSchoolName(name);
+        o.setOrgType(type);
+        o.setRegion(region);
+        o.setCountryCode("CN");
+        o.setVenueName(venue);
+        o.setServerSerial(serial);
+        o.setContactName(contact);
+        o.setContactPhone(phone);
+        o.setNetworkStatus(netStatus);
+        o.setClientVersion(ver);
+        o.setOnlineSeats(onlineSeats);
+        o.setLastHeartbeatAt("online".equals(netStatus) ? now : null);
+        o.setStatus("active");
+        o.setNotes(notes);
+        o.setCreatedAt(now);
+        o.setUpdatedAt(now);
+        return orgRepo.save(o);
+    }
+
+    private void addTeacher(
+            Organization org, String username, String displayName, String subject,
+            String phone, String rawPwd, String now
+    ) {
+        SchoolTeacher t = new SchoolTeacher();
+        t.setUid("t_" + org.getOrgId() + "_" + username);
+        t.setOrgId(org.getOrgId());
+        t.setSchoolName(org.getSchoolName());
+        t.setUsername(username);
+        t.setDisplayName(displayName);
+        t.setSubject(subject);
+        t.setPhone(phone);
+        t.setPasswordHash(cryptoService.hashPassword(rawPwd));
+        t.setActive(true);
+        t.setCreatedAt(now);
+        t.setUpdatedAt(now);
+        teacherRepo.save(t);
+    }
+}

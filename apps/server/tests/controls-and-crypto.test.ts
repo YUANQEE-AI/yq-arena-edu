@@ -442,13 +442,20 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
     expect(await expectWsRejected(`${wsBaseUrl}/ws?role=teacher&token=${encodeURIComponent(adminToken)}`)).toBe(1008);
     expect(await expectWsRejected(`${wsBaseUrl}/ws?role=admin&token=invalid.token`)).toBe(1008);
 
-    // 跨角色接口隔离
-    const tToAdmin = await srv.app.inject({
+    // 跨角色接口隔离：校本机房运维（如备份）已授权给教师端，但全局账号/授权签发接口仍严格隔离
+    const tToAdminOnly = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/teachers',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(tToAdminOnly.statusCode).toBe(403);
+
+    const tToLabOps = await srv.app.inject({
       method: 'GET',
       url: '/api/v1/admin/backups',
       headers: { authorization: `Bearer ${teacherToken}` },
     });
-    expect(tToAdmin.statusCode).toBe(403);
+    expect(tToLabOps.statusCode).toBe(200);
 
     const aToControl = await srv.app.inject({
       method: 'POST',

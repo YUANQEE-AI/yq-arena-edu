@@ -55,7 +55,7 @@ export const App: React.FC = () => {
         license_type?: string;
         watermark_text?: string | null;
       }>('/api/v1/discovery', { allowWhenSimOffline: true });
-      const wm = info.license_type === 'demo' ? (info.watermark_text || '元启具身 · 演示专用') : (info.watermark_text || null);
+      const wm = info.license_type === 'demo' ? (info.watermark_text || '元启具身 · 测试专用') : (info.watermark_text || null);
       setWatermarkText(wm);
     } catch {
       // Keep previous watermark state when briefly offline
@@ -112,7 +112,41 @@ export const App: React.FC = () => {
   } else if (route === 'teacher') {
     page = <TeacherPortal onGoHome={() => navigate('landing')} />;
   } else if (route === 'admin') {
-    page = <AdminPortal onGoHome={() => navigate('landing')} />;
+    page = (
+      <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-[#F3F6FA] via-[#EDF2F9] to-[#E7EEF7] p-6">
+        <div className="w-full max-w-lg rounded-3xl border border-white/80 bg-white/90 p-8 shadow-xl backdrop-blur-md">
+          <div className="inline-flex items-center gap-2 rounded-full bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386]">
+            多单位集中授权架构升级
+          </div>
+          <h1 className="mt-4 text-2xl font-black text-[#0F172A]">管理员入口已独立迁移</h1>
+          <p className="mt-2.5 text-sm leading-relaxed text-[#475569]">
+            本校机位登记、学生数据合规清理、本校加密备份与远程协助已整合至「教师端 → 机房运维」；全区多校系统授权、点卡与课程包统一签发已迁移至独立的总部多单位管理后台路径。
+          </p>
+          <div className="mt-6 flex flex-wrap gap-3">
+            <a
+              href="/hq-admin/"
+              className="inline-flex items-center justify-center rounded-xl bg-[#0E3386] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#1742A4]"
+            >
+              前往总部多单位管理后台
+            </a>
+            <button
+              type="button"
+              onClick={() => navigate('teacher')}
+              className="rounded-xl border border-[#CBD5E1] bg-white px-4 py-2.5 text-sm font-bold text-[#0F172A] transition hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              进入教师端机房运维
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('landing')}
+              className="rounded-xl px-4 py-2.5 text-sm font-semibold text-[#64748B] transition hover:text-[#0F172A] cursor-pointer"
+            >
+              返回首页
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   } else if (route === 'wizard') {
     page = <AdminPortal startInWizard onGoHome={() => navigate('landing')} />;
   } else if (route === 'showcase') {

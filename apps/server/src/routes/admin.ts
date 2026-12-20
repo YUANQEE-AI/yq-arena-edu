@@ -361,7 +361,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return { ok: true, lab_seat_claim_mode: enabled };
   });
 
-  app.post('/api/v1/admin/seats/batch-ip', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.post('/api/v1/admin/seats/batch-ip', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     const body = (req.body ?? {}) as { ip_prefix?: string; start_host?: number; count?: number };
     const prefix = (body.ip_prefix ?? '192.168.10.').trim();
     const startHost = Number(body.start_host ?? 101);
@@ -392,11 +392,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       db.db.exec('ROLLBACK');
       throw err;
     }
-    db.logAudit(req.authUser!.username, 'admin', 'batch_ip_seats', `一键按固定 IP 段生成 1–${count} 号机位（${prefix}${startHost}~${startHost + count - 1}）`);
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'batch_ip_seats', `一键按固定 IP 段生成 1–${count} 号机位（${prefix}${startHost}~${startHost + count - 1}）`);
     return { ok: true, count, range: `${prefix}${startHost} ~ ${prefix}${startHost + count - 1}` };
   });
 
-  app.put('/api/v1/admin/seats', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.put('/api/v1/admin/seats', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     const body = (req.body ?? {}) as {
       seat_no?: number;
       ip_address?: string | null;
@@ -448,11 +448,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       db.db.exec('ROLLBACK');
       return reply.code(409).send({ ok: false, message: '网卡地址或 IP 已被其他机位登记' });
     }
-    db.logAudit(req.authUser!.username, 'admin', 'update_seat_registry', `更新 ${items.length} 条机位 IP/MAC 登记`);
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'update_seat_registry', `更新 ${items.length} 条机位 IP/MAC 登记`);
     return { ok: true };
   });
 
-  app.get('/api/v1/admin/seats/export', { preHandler: requireRole(['admin']) }, async (_req, reply) => {
+  app.get('/api/v1/admin/seats/export', { preHandler: requireRole(['admin', 'teacher']) }, async (_req, reply) => {
     const rows = db.db.prepare('SELECT seat_no, ip_address, mac_address, binding_source, label, client_version FROM seat_registry ORDER BY seat_no ASC').all() as Array<Record<string, unknown>>;
     const csv =
       '\uFEFF' +
@@ -468,18 +468,18 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   // ============================================================================
   // IF-17 备份、密钥导出与恢复（AES-256-GCM，30 天滚动保留 SV-10）
   // ============================================================================
-  app.get('/api/v1/admin/backups', { preHandler: requireRole(['admin']) }, async () => {
+  app.get('/api/v1/admin/backups', { preHandler: requireRole(['admin', 'teacher']) }, async () => {
     const rows = db.db.prepare('SELECT * FROM backups ORDER BY created_at DESC').all();
     return { ok: true, backups: rows, retention_days: 30 };
   });
 
-  app.post('/api/v1/admin/backups', { preHandler: requireRole(['admin']) }, async (req) => {
+  app.post('/api/v1/admin/backups', { preHandler: requireRole(['admin', 'teacher']) }, async (req) => {
     const b = db.createEncryptedBackup('manual');
-    db.logAudit(req.authUser!.username, 'admin', 'create_backup', `手动创建加密备份 ${b.filename}`);
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'create_backup', `手动创建加密备份 ${b.filename}`);
     return { ok: true, backup: b };
   });
 
-  app.get('/api/v1/admin/backups/:filename/download', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.get('/api/v1/admin/backups/:filename/download', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     const { filename } = req.params as { filename: string };
     const safe = path.basename(filename);
     if (!safe.endsWith('.yqbak') || safe.startsWith('.')) {
@@ -489,15 +489,15 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
       return reply.code(404).send({ ok: false, message: '备份文件不存在' });
     }
-    db.logAudit(req.authUser!.username, 'admin', 'export_backup', `导出加密备份至 U 盘：${safe}`);
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'export_backup', `导出加密备份至 U 盘：${safe}`);
     reply.header('Content-Type', 'application/octet-stream');
     reply.header('Content-Disposition', `attachment; filename="${safe}"`);
     return reply.send(fs.readFileSync(full));
   });
 
-  app.get('/api/v1/admin/master-key/export', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.get('/api/v1/admin/master-key/export', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     const cfg = db.getConfig();
-    db.logAudit(req.authUser!.username, 'admin', 'export_master_key', '管理员导出数据库加密主密钥备份');
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'export_master_key', '导出数据库加密主密钥备份');
     const payload = JSON.stringify(
       {
         format: 'yq-master-key-v1',
@@ -514,7 +514,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return reply.send(Buffer.from(payload, 'utf8'));
   });
 
-  app.post('/api/v1/admin/backups/restore', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.post('/api/v1/admin/backups/restore', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     try {
       let blob: Buffer | null = null;
       let keyHex: string | undefined;
@@ -537,7 +537,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       db.restoreFromEncryptedBackup(blob, keyHex);
       activeSeatClaims.clear();
       runningSeatsBySession.clear();
-      db.logAudit(req.authUser!.username, 'admin', 'restore_backup', '从加密备份成功恢复数据库');
+      db.logAudit(req.authUser!.username, req.authUser!.role, 'restore_backup', '从加密备份成功恢复数据库');
       return { ok: true, message: '数据库已成功恢复' };
     } catch (err) {
       return reply.code(400).send({ ok: false, message: `恢复失败：${err instanceof Error ? err.message : '密钥或文件无效'}` });
@@ -547,7 +547,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   // ============================================================================
   // IF-18 诊断包（严格脱敏，不含学生姓名、学号与作品 SV-12）
   // ============================================================================
-  app.get('/api/v1/admin/diagnostics', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.get('/api/v1/admin/diagnostics', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     const cfg = db.getConfig();
     const lic = db.getCurrentLicense()?.payload ?? null;
     const logs = db.db.prepare('SELECT id, actor, role, action, detail, created_at FROM audit_logs ORDER BY id DESC LIMIT 500').all() as Array<Record<string, unknown>>;
@@ -585,7 +585,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       seatStatuses: seats,
       forbiddenStrings: forbidden,
     });
-    db.logAudit(req.authUser!.username, 'admin', 'export_diagnostics', '导出脱敏诊断包 (.zip)');
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'export_diagnostics', '导出脱敏诊断包 (.zip)');
     reply.header('Content-Type', 'application/zip');
     reply.header('Content-Disposition', `attachment; filename="yq_diagnostics_${cfg.server_serial}.zip"`);
     return reply.send(zipBuf);
@@ -594,7 +594,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   // ============================================================================
   // IF-24 远程支持开关（临时开启，留记录 SV-13）
   // ============================================================================
-  app.post('/api/v1/admin/remote-support', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.post('/api/v1/admin/remote-support', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     const body = (req.body ?? {}) as { enabled: boolean; duration_hours?: number; purpose?: string };
     const now = new Date().toISOString();
     if (body.enabled) {
@@ -614,11 +614,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     db.db
       .prepare('INSERT INTO remote_support_logs (action, actor, purpose, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(body.enabled ? 'enable' : 'disable', req.authUser!.username, purpose, expiresAt, now);
-    db.logAudit(req.authUser!.username, 'admin', 'remote_support', body.enabled ? `临时开启远程支持 ${hours} 小时（${purpose}）` : '关闭远程支持通道');
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'remote_support', body.enabled ? `临时开启远程支持 ${hours} 小时（${purpose}）` : '关闭远程支持通道');
     return { ok: true, enabled: body.enabled, expires_at: expiresAt, purpose };
   });
 
-  app.get('/api/v1/admin/logs', { preHandler: requireRole(['admin']) }, async () => {
+  app.get('/api/v1/admin/logs', { preHandler: requireRole(['admin', 'teacher']) }, async () => {
     const auditLogs = db.db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200').all();
     const remoteLogs = db.db.prepare('SELECT * FROM remote_support_logs ORDER BY id DESC LIMIT 50').all();
     return { ok: true, retention_months: 6, audit_logs: auditLogs, remote_support_logs: remoteLogs };
@@ -627,11 +627,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   // ============================================================================
   // IF-29 脱敏指标统计与导出（SV-17）
   // ============================================================================
-  app.get('/api/v1/admin/metrics', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.get('/api/v1/admin/metrics', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     const download = (req.query as { download?: string }).download === '1';
     const data = db.computeAnonymizedMetrics();
     if (download) {
-      db.logAudit(req.authUser!.username, 'admin', 'export_metrics', '导出脱敏运行与教学指标 JSON');
+      db.logAudit(req.authUser!.username, req.authUser!.role, 'export_metrics', '导出脱敏运行与教学指标 JSON');
       reply.header('Content-Type', 'application/json; charset=utf-8');
       reply.header('Content-Disposition', 'attachment; filename="yq_metrics_anonymized.json"');
       return reply.send(Buffer.from(JSON.stringify(data, null, 2), 'utf8'));
@@ -642,7 +642,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   // ============================================================================
   // IF-30 按学生彻底删除数据（SV-18：转出或毕业删除）
   // ============================================================================
-  app.delete('/api/v1/admin/students/:studentNo', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.delete('/api/v1/admin/students/:studentNo', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
     const { studentNo } = req.params as { studentNo: string };
     const result = db.deleteStudentCompletely(studentNo.trim());
     if (!result.deleted) {
@@ -655,8 +655,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     };
   });
 
-  // 管理员可检索学号与班级以执行删除，但不展示任何学生作品内容（SV-11）
-  app.get('/api/v1/admin/students/search', { preHandler: requireRole(['admin']) }, async (req) => {
+  // 检索学号与班级以执行删除
+  app.get('/api/v1/admin/students/search', { preHandler: requireRole(['admin', 'teacher']) }, async (req) => {
     const kw = ((req.query as { q?: string }).q ?? '').trim();
     const rows = db.db
       .prepare('SELECT s.student_no, s.name_enc, s.class_id, c.name as class_name, c.semester FROM students s JOIN classes c ON s.class_id = c.class_id ORDER BY s.student_no ASC')

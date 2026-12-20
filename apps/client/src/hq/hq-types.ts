@@ -1,0 +1,168 @@
+export interface HqUser {
+  uid: string;
+  username: string;
+  display_name: string;
+  role: string;
+}
+
+export interface HqLicenseEval {
+  effective_status: 'active' | 'expiring' | 'expired' | 'revoked' | 'unlicensed';
+  license_type?: string;
+  sku?: string;
+  expire_at?: string | null;
+  expired?: boolean;
+  service_expired?: boolean;
+  days_until_expiry?: number | null;
+  expiring_soon?: boolean;
+  watermark_text?: string | null;
+  meter_enabled?: boolean;
+  country_code?: string;
+  locale?: string;
+}
+
+export interface HqLicense {
+  license_id: string;
+  org_id: string;
+  school_name: string;
+  venue_name: string;
+  server_serial: string;
+  license_type: 'perpetual' | 'subscription' | 'metered' | 'demo';
+  sku: 'EDU-H1' | 'EDU-S1' | 'EDU-Y1' | 'DEMO-KIT';
+  tier_label: string;
+  student_seats: number;
+  teacher_accounts: number;
+  packs: Array<{ pack_id: string; version: string; name?: string }>;
+  service_start_date: string;
+  service_end_date: string;
+  expire_at: string | null;
+  watermark_text: string | null;
+  meter_enabled: boolean;
+  country_code: string;
+  locale: string;
+  status: 'active' | 'revoked';
+  is_current: boolean;
+  revoked_reason: string | null;
+  issued_by: string;
+  issued_at: string;
+  updated_at: string;
+  eval: HqLicenseEval;
+}
+
+export interface HqOrganization {
+  org_id: string;
+  org_code: string;
+  school_name: string;
+  org_type: string;
+  region: string;
+  country_code: string;
+  venue_name: string;
+  server_serial: string;
+  contact_name: string;
+  contact_phone: string;
+  network_status: 'online' | 'offline';
+  client_version: string;
+  online_seats: number;
+  last_heartbeat_at: string | null;
+  status: 'active' | 'suspended' | 'archived';
+  point_balance: number;
+  total_recharged_points: number;
+  total_consumed_points: number;
+  notes: string;
+  active_teachers: number;
+  current_license: HqLicense | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HqVoucher {
+  voucherId: string;
+  orgId: string;
+  schoolName: string;
+  serverSerial: string;
+  points: number;
+  tierLabel: string;
+  note: string;
+  issuedBy: string;
+  issuedAt: string;
+}
+
+export interface HqLedgerEntry {
+  entryId: string;
+  orgId: string;
+  schoolName: string;
+  entryType: string;
+  deltaPoints: number;
+  balanceAfter: number;
+  billingMode: string;
+  detail: string;
+  actor: string;
+  createdAt: string;
+}
+
+export interface HqSchoolTeacher {
+  uid: string;
+  org_id: string;
+  school_name: string;
+  username: string;
+  display_name: string;
+  subject: string;
+  phone: string;
+  active: boolean;
+  org_quota: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HqCoursePack {
+  pack_id: string;
+  name: string;
+  pack_type: string;
+  version: string;
+  min_runtime_version: string;
+  unit_count: number;
+  grade_band: string;
+  description: string;
+  status: string;
+  published_at: string;
+  granted_org_ids: string[];
+  granted_schools: string[];
+}
+
+export interface HqAuditLog {
+  logId: string;
+  orgId: string | null;
+  schoolName: string | null;
+  actor: string;
+  role: string;
+  action: string;
+  detail: string;
+  createdAt: string;
+}
+
+export interface HqOverviewResp {
+  ok: boolean;
+  kpis: {
+    total_orgs: number;
+    active_orgs: number;
+    online_orgs: number;
+    total_authorized_seats: number;
+    total_online_seats: number;
+    total_teachers: number;
+    total_packs: number;
+    total_point_balance: number;
+    expiring_licenses: number;
+    expired_or_revoked_licenses: number;
+  };
+  sku_breakdown: Record<string, number>;
+  alerts: Array<{
+    level: 'warn' | 'danger';
+    org_id: string;
+    school_name: string;
+    sku: string;
+    message: string;
+  }>;
+  organizations: HqOrganization[];
+  recent_logs: HqAuditLog[];
+}
+
+export type HqTab = 'overview' | 'orgs' | 'licenses' | 'vouchers' | 'teachers' | 'packs' | 'logs';

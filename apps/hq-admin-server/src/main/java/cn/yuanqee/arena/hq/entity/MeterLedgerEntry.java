@@ -1,0 +1,63 @@
+package cn.yuanqee.arena.hq.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+@Entity
+@Table(name = "hq_meter_ledger")
+public class MeterLedgerEntry {
+
+    @Id
+    @Column(name = "entry_id", length = 64)
+    private String entryId;
+
+    @Column(name = "org_id", nullable = false, length = 64)
+    private String orgId;
+
+    @Column(name = "school_name", nullable = false, length = 160)
+    private String schoolName;
+
+    @Column(name = "entry_type", nullable = false, length = 32)
+    private String entryType; // recharge | consume | adjust
+
+    @Column(name = "delta_points", nullable = false)
+    private int deltaPoints;
+
+    @Column(name = "balance_after", nullable = false)
+    private int balanceAfter;
+
+    @Column(name = "billing_mode", length = 32)
+    private String billingMode;
+
+    @Column(name = "detail", length = 500)
+    private String detail;
+
+    @Column(name = "actor", nullable = false, length = 64)
+    private String actor;
+
+    @Column(name = "created_at", nullable = false, length = 40)
+    private String createdAt;
+
+    public String getEntryId() { return entryId; }
+    public void setEntryId(String entryId) { this.entryId = entryId; }
+    public String getOrgId() { return orgId; }
+    public void setOrgId(String orgId) { this.orgId = orgId; }
+    public String getSchoolName() { return schoolName; }
+    public void setSchoolName(String schoolName) { this.schoolName = schoolName; }
+    public String getEntryType() { return entryType; }
+    public void setEntryType(String entryType) { this.entryType = entryType; }
+    public int getDeltaPoints() { return deltaPoints; }
+    public void setDeltaPoints(int deltaPoints) { this.deltaPoints = deltaPoints; }
+    public int getBalanceAfter() { return balanceAfter; }
+    public void setBalanceAfter(int balanceAfter) { this.balanceAfter = balanceAfter; }
+    public String getBillingMode() { return billingMode; }
+    public void setBillingMode(String billingMode) { this.billingMode = billingMode; }
+    public String getDetail() { return detail; }
+    public void setDetail(String detail) { this.detail = detail; }
+    public String getActor() { return actor; }
+    public void setActor(String actor) { this.actor = actor; }
+    public String getCreatedAt() { return createdAt; }
+    public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
+}

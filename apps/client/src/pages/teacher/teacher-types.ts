@@ -10,7 +10,7 @@ import type {
 } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
 
-export type TeacherTab = 'classes' | 'library' | 'prep' | 'classroom' | 'portfolio' | 'batch' | 'settings';
+export type TeacherTab = 'classes' | 'library' | 'prep' | 'classroom' | 'portfolio' | 'batch' | 'lab_ops' | 'settings';
 
 export interface ClassItem {
   class_id: string;

@@ -4,11 +4,11 @@ import {
   Bot,
   CheckCircle2,
   Globe,
+  MonitorPlay,
   Presentation,
   RefreshCw,
   Server,
   Settings2,
-  ShieldCheck,
   Sparkles,
   Wifi,
   WifiOff,
@@ -72,7 +72,7 @@ function updateSpotlight(ev: React.PointerEvent<HTMLElement>) {
 }
 
 export const LandingPage: React.FC<{
-  onSelectRole: (role: 'student' | 'teacher' | 'admin' | 'wizard', discovery: DiscoveryInfo | null) => void;
+  onSelectRole: (role: 'student' | 'teacher' | 'admin' | 'wizard' | 'showcase', discovery: DiscoveryInfo | null) => void;
 }> = ({ onSelectRole }) => {
   const [info, setInfo] = useState<DiscoveryInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -332,7 +332,7 @@ export const LandingPage: React.FC<{
                 <span>Go2 四足 · SO-101 机械臂 · MicroDuck · 风火轮</span>
                 <span className="text-[#94A3B8]" aria-hidden="true">|</span>
                 <span className="rounded-full bg-white/85 px-2 py-0.5 font-semibold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.14)] tabular-nums">
-                  100% 离线局域网可用
+                  校内局域网运行
                 </span>
               </div>
             </div>
@@ -362,7 +362,7 @@ export const LandingPage: React.FC<{
                       服务器尚未完成出厂初始化与正版授权激活（序列号：{info.server_serial}）
                     </div>
                     <div className="text-xs text-[#7C2D12]">
-                      请实验室管理员使用初始密码完成配置，并导入对应本机序列号的离线授权文件。
+                      请点击右侧按钮启动首次设置向导完成校内初始化，或联系总部授权中心为本机序列号签发授权。
                     </div>
                   </div>
                 </div>
@@ -407,8 +407,8 @@ export const LandingPage: React.FC<{
                     iconCls: 'bg-[#EAEFFA] text-[#0E3386] ring-[#C5D6F5]/80',
                     accentBar: 'from-[#1D4ED8] to-[#0E3386]',
                     title: '教师端（科创档）',
-                    desc: '花名册排座、48 节配套课程备课、45 席实时管控看板、大屏讲评与档案导出。',
-                    tags: ['45 席管控', '课程导学', '档案导出'],
+                    desc: '花名册排座、48 节配套课程备课、45 席实时管控看板、大屏讲评与机房运维管理。',
+                    tags: ['45 席管控', '课程导学', '机房运维'],
                     action: '教师身份登录',
                     badge: (
                       <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">
@@ -418,17 +418,17 @@ export const LandingPage: React.FC<{
                   },
                   {
                     num: '03',
-                    role: 'admin' as const,
-                    Icon: ShieldCheck,
-                    iconCls: 'bg-[#F1F5F9] text-[#334155] ring-[#CBD5E1]/80',
-                    accentBar: 'from-[#475569] to-[#1E293B]',
-                    title: '实验室管理员',
-                    desc: '授权与课程包管理、系统更新回滚、机位登记、加密备份与机房策略部署。',
-                    tags: ['授权管理', '加密备份', '机房策略'],
-                    action: '管理员登录',
+                    role: 'showcase' as const,
+                    Icon: MonitorPlay,
+                    iconCls: 'bg-[#ECFDF5] text-[#0F766E] ring-[#A7F3D0]/80',
+                    accentBar: 'from-[#0D9488] to-[#0E3386]',
+                    title: '大屏展演看板',
+                    desc: '面向教室大屏与科技节视察的 45 席实时展演看板，自动轮播学生 3D 成果与进度数据。',
+                    tags: ['45 席大屏', '成果轮播', '课堂展演'],
+                    action: '打开大屏看板',
                     badge: (
-                      <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">
-                        {isDemo ? '测试：admin / admin123' : '授权与运维 · 管理员登录'}
+                      <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#0F766E] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,118,110,0.14)] backdrop-blur-md">
+                        免登录直达 · 大屏模式
                       </span>
                     ),
                   },

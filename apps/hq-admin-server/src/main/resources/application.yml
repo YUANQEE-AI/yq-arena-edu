@@ -1,0 +1,39 @@
+server:
+  address: ${YQ_HQ_HOST:127.0.0.1}
+  port: ${YQ_HQ_PORT:18790}
+  servlet:
+    context-path: /hq-admin
+  compression:
+    enabled: true
+    mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json,image/svg+xml
+    min-response-size: 1024
+
+spring:
+  application:
+    name: yq-hq-admin-server
+  datasource:
+    url: jdbc:sqlite:${YQ_HQ_DB_PATH:./data/hq-admin.db}?journal_mode=WAL&busy_timeout=5000&foreign_keys=ON
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 1
+      minimum-idle: 1
+      connection-timeout: 15000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        dialect: org.hibernate.community.dialect.SQLiteDialect
+        format_sql: false
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+
+yq:
+  hq:
+    version: 2.0.0
+    key-dir: ${YQ_HQ_KEY_DIR:./data/keys}
+    db-path: ${YQ_HQ_DB_PATH:./data/hq-admin.db}
+    seed-demo: ${YQ_HQ_SEED_DEMO:true}

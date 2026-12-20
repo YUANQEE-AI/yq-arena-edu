@@ -8,9 +8,19 @@ export const AppTopBar: React.FC<{
   roleLabel: string;
   subtitle?: string;
   connected?: boolean;
+  connectedLabel?: string;
+  disconnectedLabel?: string;
   onGoHome?: () => void;
   rightSlot?: React.ReactNode;
-}> = ({ roleLabel, subtitle, connected = true, onGoHome, rightSlot }) => {
+}> = ({
+  roleLabel,
+  subtitle,
+  connected = true,
+  connectedLabel = '校内局域网已连',
+  disconnectedLabel = '离线暂存模式',
+  onGoHome,
+  rightSlot,
+}) => {
   return (
     <header className="no-print relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-white/82 px-4 text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:px-5">
       <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
@@ -53,8 +63,8 @@ export const AppTopBar: React.FC<{
           }`}
         >
           {connected ? <Wifi className="h-3.5 w-3.5 shrink-0" /> : <WifiOff className="h-3.5 w-3.5 shrink-0" />}
-          <span className="hidden lg:inline">{connected ? '校内局域网已连' : '离线暂存模式'}</span>
-          <span className="lg:hidden">{connected ? '局域网已连' : '离线暂存'}</span>
+          <span className="hidden lg:inline">{connected ? connectedLabel : disconnectedLabel}</span>
+          <span className="lg:hidden">{connected ? connectedLabel.slice(0, 5) : disconnectedLabel.slice(0, 4)}</span>
         </span>
       </div>
     </header>

@@ -108,6 +108,30 @@ import type { TeacherPortalCtx } from './TeacherPortal';
 
 
 export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
+  const [syncingHq, setSyncingHq] = React.useState(false);
+  const [hqSync, setHqSync] = React.useState<{
+    hq_connected: boolean;
+    registered: boolean;
+    synced_at: string;
+    message: string;
+    hq_data: {
+      org_code?: string;
+      school_name?: string;
+      venue_name?: string;
+      org_status?: string;
+      point_balance?: number;
+      license_eval?: { effective_status?: string; days_until_expiry?: number | null; expire_at?: string | null };
+      license?: {
+        license_id?: string;
+        sku?: string;
+        tier_label?: string;
+        student_seats?: number;
+        teacher_accounts?: number;
+        packs?: Array<{ pack_id?: string; name?: string }>;
+      } | null;
+    } | null;
+  } | null>(null);
+
   const {
     batchBillingMode,
     batchClasses,
@@ -128,12 +152,35 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
     setBatchName,
     setClub430StudentInput,
     setConfirmState,
+    setLicStatus,
     setMeterStatus,
     setNewPwd,
     setOldPwd,
     setTab,
     tab,
   } = ctx;
+
+  const handleSyncOnlineLicense = async () => {
+    setSyncingHq(true);
+    try {
+      const res = await apiRequest<NonNullable<typeof hqSync>>('/api/v1/license/sync-online', {
+        method: 'POST',
+        role: 'teacher',
+      });
+      setHqSync(res);
+      const st = await apiRequest<Record<string, unknown>>('/api/v1/license/status', { role: 'teacher' }).catch(() => null);
+      if (st) setLicStatus(st);
+      if (res.hq_connected && res.registered) {
+        notify('已联网刷新总部授权状态');
+      } else {
+        notify(res.message, 'info');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '联网刷新失败', 'warn');
+    } finally {
+      setSyncingHq(false);
+    }
+  };
   return (
     <>
           {tab === 'batch' && (
@@ -395,22 +442,106 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
           )}
 
           {tab === 'settings' && (
-            <div className="max-w-xl space-y-6">
-              <div className="rounded-2xl border border-[#E2E8F0] p-5">
-                <h2 className="text-lg font-black text-[#0F172A]">当前授权状态（只读）</h2>
-                <div className="mt-3 space-y-1.5 text-sm text-[#334155]">
-                  <div>学校与场地：{String(licStatus?.school_name ?? '')} · {String(licStatus?.venue_name ?? '')}</div>
-                  <div>服务器版本：v{String(licStatus?.server_version ?? '')} · {String(licStatus?.curriculum_version_label ?? '')}</div>
+            <div className="max-w-2xl space-y-6">
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    学生席位：{(licStatus?.license as Record<string, unknown> | undefined)?.student_seats ? `${(licStatus?.license as Record<string, unknown>).student_seats} 个` : '未导入授权'}（当前在线 {String(licStatus?.online_seats ?? 0)} 个）
+                    <h2 className="text-lg font-black text-[#0F172A]">本校授权状态与总部联网校验</h2>
+                    <p className="mt-0.5 text-xs text-[#64748B]">
+                      全校授权与点卡额度由总部多单位管理平台统一签发，校内联网状态下可随时向总部刷新状态。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={syncingHq}
+                    onClick={() => void handleSyncOnlineLicense()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E3386] px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1742A4] disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingHq ? 'animate-spin' : ''}`} />
+                    {syncingHq ? '正在连接总部…' : '联网刷新总部授权'}
+                  </button>
+                </div>
+
+                <div className="mt-4 grid gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-sm text-[#334155] sm:grid-cols-2">
+                  <div>
+                    <span className="text-xs text-[#64748B]">学校与场地：</span>
+                    <div className="font-bold text-[#0F172A]">
+                      {String(licStatus?.school_name ?? '—')} · {String(licStatus?.venue_name ?? '—')}
+                    </div>
                   </div>
                   <div>
-                    年度服务期限：{(licStatus?.license as Record<string, unknown> | undefined)?.service_start_date ? `${(licStatus?.license as Record<string, unknown>).service_start_date} 至 ${(licStatus?.license as Record<string, unknown>).service_end_date}` : '—'}
+                    <span className="text-xs text-[#64748B]">本机设备序列号：</span>
+                    <div className="font-mono font-bold text-[#0E3386]">{String(licStatus?.server_serial ?? '—')}</div>
+                  </div>
+                  <div>
+                    <span className="text-xs text-[#64748B]">系统版本与课纲：</span>
+                    <div className="font-semibold">
+                      v{String(licStatus?.server_version ?? '')} · {String(licStatus?.curriculum_version_label ?? '')}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-xs text-[#64748B]">学生席位与服务期：</span>
+                    <div className="font-semibold tabular-nums">
+                      {(licStatus?.license as Record<string, unknown> | undefined)?.student_seats
+                        ? `${(licStatus?.license as Record<string, unknown>).student_seats} 席`
+                        : '未导入授权'}
+                      （在线 {String(licStatus?.online_seats ?? 0)}）
+                      {(licStatus?.license as Record<string, unknown> | undefined)?.service_end_date
+                        ? ` · 至 ${(licStatus?.license as Record<string, unknown>).service_end_date}`
+                        : ''}
+                    </div>
                   </div>
                 </div>
+
+                {hqSync && (
+                  <div
+                    className={`mt-4 rounded-xl border p-3.5 text-xs ${
+                      hqSync.hq_connected && hqSync.registered
+                        ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#14532D]'
+                        : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-extrabold">
+                        <ShieldCheck className="h-4 w-4" />
+                        {hqSync.hq_connected && hqSync.registered
+                          ? '总部多单位授权中心已核验在线'
+                          : hqSync.hq_connected
+                            ? '总部已连通，但该设备序列号尚未在总部建档'
+                            : '暂未连通总部授权中心（沿用本地缓存）'}
+                      </span>
+                      <span className="font-mono text-[11px] opacity-80">
+                        {hqSync.synced_at.replace('T', ' ').slice(0, 19)}
+                      </span>
+                    </div>
+                    <div className="mt-1.5">{hqSync.message}</div>
+                    {hqSync.hq_data?.license && (
+                      <div className="mt-2.5 grid gap-2 rounded-lg bg-white/80 p-2.5 text-[#0F172A] sm:grid-cols-3">
+                        <div>
+                          <div className="text-[11px] text-[#64748B]">总部档案 / SKU</div>
+                          <div className="font-bold">
+                            {hqSync.hq_data.org_code} · {hqSync.hq_data.license.sku}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-[#64748B]">授权席位 / 教师名额</div>
+                          <div className="font-bold tabular-nums">
+                            {hqSync.hq_data.license.student_seats} 席 / {hqSync.hq_data.license.teacher_accounts} 师
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-[#64748B]">总部点卡余额 / 课程包</div>
+                          <div className="font-bold tabular-nums">
+                            {hqSync.hq_data.point_balance ?? 0} 点 · {hqSync.hq_data.license.packs?.length ?? 0} 个包
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
-              <div className="rounded-2xl border border-[#E2E8F0] p-5">
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
                 <h2 className="text-lg font-black text-[#0F172A]">修改登录密码</h2>
                 <div className="mt-3 space-y-3">
                   <input
