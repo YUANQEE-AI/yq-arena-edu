@@ -258,6 +258,17 @@ class HqAdminApplicationTests {
         mockMvc.perform(get("/api/v1/vault/files/FILE-KEY-SIGNING-PRIV/download").header("Authorization", "Bearer " + superToken))
                 .andExpect(status().isForbidden());
 
+        // 7b. Enterprise monitoring dashboard snapshot (accessible by all authenticated RBAC roles)
+        mockMvc.perform(get("/api/v1/monitor/snapshot").header("Authorization", "Bearer " + auditorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.health_status").isNotEmpty())
+                .andExpect(jsonPath("$.services.length()").value(4))
+                .andExpect(jsonPath("$.runtime.jvm_heap_max_mb").isNumber())
+                .andExpect(jsonPath("$.database.connected").value(true))
+                .andExpect(jsonPath("$.fleet.total_nodes").isNumber())
+                .andExpect(jsonPath("$.history.length()").isNumber());
+
         // 8. Instant logout revocation
         mockMvc.perform(post("/api/v1/auth/logout").header("Authorization", "Bearer " + superToken))
                 .andExpect(status().isOk());

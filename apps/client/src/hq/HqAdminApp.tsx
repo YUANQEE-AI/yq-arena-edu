@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Monitor,
   Package,
   Radio,
   ShieldCheck,
@@ -28,6 +29,7 @@ import { getHqRefreshToken, getHqStoredUser, getHqToken, HqApiError, hqRequest, 
 import { HqTabsPrimary } from './HqTabsPrimary';
 import { HqTabsSecondary } from './HqTabsSecondary';
 import { HqCloudControlVaultTab } from './HqCloudControlVaultTab';
+import { HqMonitorDashboardTab } from './HqMonitorDashboardTab';
 import type {
   HqAuditLog,
   HqControlOverviewResp,
@@ -66,7 +68,17 @@ export const HqAdminApp: React.FC = () => {
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
 
-  const [tab, setTab] = useState<HqTab>('overview');
+  const [initialMonitorFullscreen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('fullscreen') === '1';
+  });
+  const [tab, setTab] = useState<HqTab>(() => {
+    if (typeof window !== 'undefined') {
+      const qTab = new URLSearchParams(window.location.search).get('tab');
+      if (qTab === 'monitor') return 'monitor';
+    }
+    return 'overview';
+  });
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'warn' | 'info' } | null>(null);
   const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null>(null);
 
@@ -384,6 +396,7 @@ export const HqAdminApp: React.FC = () => {
 
   const navItems: Array<{ id: HqTab; label: string; Icon: React.ElementType; badge?: number }> = [
     { id: 'overview', label: '总览大盘', Icon: LayoutDashboard },
+    { id: 'monitor', label: '监控大屏', Icon: Monitor },
     { id: 'orgs', label: '单位管理', Icon: Building2, badge: orgs.length || undefined },
     { id: 'licenses', label: '多单位授权', Icon: KeyRound },
     { id: 'control', label: '云端远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
@@ -407,6 +420,18 @@ export const HqAdminApp: React.FC = () => {
         disconnectedLabel="总部连接中"
         rightSlot={
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTab('monitor')}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ring-1 transition cursor-pointer ${
+                tab === 'monitor'
+                  ? 'bg-[#0E3386] text-white ring-[#0E3386]'
+                  : 'bg-[#E9F5EE] text-[#1D5C3B] ring-[#B6DFC7] hover:bg-[#d8efe1]'
+              }`}
+            >
+              <Monitor className="h-3.5 w-3.5" />
+              监控大屏
+            </button>
             <button
               type="button"
               onClick={() => setShowKeyModal(true)}
@@ -705,6 +730,12 @@ export const HqAdminApp: React.FC = () => {
               vaultData={vaultData}
               onRefresh={refreshAll}
               onNotify={notify}
+            />
+
+            <HqMonitorDashboardTab
+              active={tab === 'monitor'}
+              initialFullscreen={initialMonitorFullscreen}
+              onSwitchTab={setTab}
             />
           </div>
         </main>

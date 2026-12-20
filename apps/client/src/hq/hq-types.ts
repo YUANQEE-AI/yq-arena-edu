@@ -274,4 +274,167 @@ export interface HqVaultStatusResp {
   redis?: HqRedisTelemetry;
 }
 
-export type HqTab = 'overview' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';
+export interface HqMonitorServiceCard {
+  id: string;
+  name: string;
+  status: 'UP' | 'DEGRADED' | 'DOWN';
+  version: string;
+  endpoint: string;
+  latency_ms: number;
+  summary: string;
+  metrics: Record<string, unknown>;
+}
+
+export interface HqMonitorHistoryPoint {
+  ts: string;
+  label: string;
+  cpu_pct: number;
+  process_cpu_pct: number;
+  heap_pct: number;
+  db_ms: number;
+  redis_ms: number;
+  req_per_min: number;
+  online_nodes: number;
+  online_seats: number;
+}
+
+export interface HqMonitorFleetNode {
+  org_id: string;
+  org_code: string;
+  school_name: string;
+  venue_name: string;
+  region: string;
+  server_serial: string;
+  device_auth_mode: 'strict_hmac' | 'hybrid' | string;
+  network_status: 'online' | 'offline';
+  live_redis_online: boolean;
+  online_seats: number;
+  authorized_seats: number;
+  seat_usage_pct: number;
+  sku: string;
+  license_status: string;
+  days_until_expiry: number | null;
+  cloud_locked: boolean;
+  cloud_lock_reason: string | null;
+  status: string;
+  client_version: string;
+  last_heartbeat_at: string | null;
+  heartbeat_age_sec: number | null;
+}
+
+export interface HqMonitorAlert {
+  id: string;
+  severity: 'critical' | 'warn' | 'info';
+  source: string;
+  title: string;
+  detail: string;
+  target_tab: HqTab;
+}
+
+export interface HqMonitorSnapshotResp {
+  ok: boolean;
+  service: string;
+  version: string;
+  server_time: string;
+  health_status: 'healthy' | 'degraded' | 'critical';
+  health_score: number;
+  services: HqMonitorServiceCard[];
+  runtime: {
+    java_version: string;
+    os_name: string;
+    available_processors: number;
+    system_load_avg_1m: number;
+    process_cpu_pct: number;
+    system_cpu_pct: number;
+    jvm_heap_used_mb: number;
+    jvm_heap_max_mb: number;
+    jvm_heap_usage_pct: number;
+    jvm_nonheap_used_mb: number;
+    jvm_threads_live: number;
+    jvm_threads_peak: number;
+    jvm_threads_daemon: number;
+    jvm_gc_count: number;
+    jvm_gc_time_ms: number;
+    host_ram_total_gb: number;
+    host_ram_used_gb: number;
+    host_ram_usage_pct: number;
+    disk_total_gb: number;
+    disk_free_gb: number;
+    disk_usage_pct: number;
+    uptime_seconds: number;
+    started_at: string;
+  };
+  database: {
+    connected: boolean;
+    ping_ms: number;
+    engine: string;
+    short_version: string;
+    pgcrypto_enabled: boolean;
+    flyway_schema_version: string;
+    db_size_mb: number;
+    active_pg_connections: number;
+    max_pg_connections: number;
+    hikari: {
+      active: number;
+      idle: number;
+      total: number;
+      pending: number;
+      max_pool_size: number;
+    };
+    encrypted_tables: number;
+    disk_plaintext_files: number;
+    vault_files: number;
+    vault_encrypted_bytes: number;
+    key_version: string;
+    key_fingerprint: string;
+    backup: {
+      available: boolean;
+      backup_count: number;
+      latest_file: string | null;
+      latest_size_kb: number;
+      latest_at: string | null;
+    };
+  };
+  redis: HqRedisTelemetry & { hit_ratio_pct: number };
+  api_traffic: {
+    total_requests: number;
+    status_2xx: number;
+    status_4xx: number;
+    status_5xx: number;
+    avg_latency_ms: number;
+    max_latency_ms: number;
+    req_per_min: number;
+    error_rate_pct: number;
+    recent_requests: Array<{
+      method: string;
+      path: string;
+      status: number;
+      cost_ms: number;
+      trace_id: string;
+      ts: string;
+    }>;
+  };
+  fleet: {
+    total_nodes: number;
+    online_nodes: number;
+    live_redis_online_nodes: number;
+    offline_nodes: number;
+    locked_nodes: number;
+    strict_hmac_nodes: number;
+    hybrid_nodes: number;
+    total_online_seats: number;
+    total_authorized_seats: number;
+    seat_usage_pct: number;
+    pending_commands: number;
+    acked_commands: number;
+    expiring_licenses: number;
+    expired_licenses: number;
+    active_rbac_users: number;
+    total_audit_logs: number;
+    nodes: HqMonitorFleetNode[];
+  };
+  alerts: HqMonitorAlert[];
+  history: HqMonitorHistoryPoint[];
+}
+
+export type HqTab = 'overview' | 'monitor' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';

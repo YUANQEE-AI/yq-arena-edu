@@ -32,6 +32,7 @@
    - 全链路 `TraceIdFilter` 自动注入响应头 `X-Trace-Id` 与日志 MDC `%X{traceId}`。
    - **Springdoc OpenAPI 3 / Swagger UI**：`/swagger-ui/index.html`（规范 JSON：`/v3/api-docs`）。
    - **Spring Boot Actuator & Prometheus**：`/actuator/health`（含 liveness/readiness 探针公开）；`/actuator/metrics` 与 `/actuator/prometheus` 仅限 `SUPER_ADMIN` / `OPS_OPERATOR` 访问。
+   - **系统与服务实时监控大屏**：后台侧边栏「监控大屏」及一键全屏 NOC 大屏（`https://edu.arena.yuanqee.cn/?tab=monitor&fullscreen=1`），实时采集 JVM/CPU/内存/磁盘、PostgreSQL 16（连接池/体积/每日加密备份）、Redis 7、API 流量链路及全国校端心跳态势（接口 `GET /api/v1/monitor/snapshot`）。
 
 ## 构建与部署（Gradle + Docker）
 
