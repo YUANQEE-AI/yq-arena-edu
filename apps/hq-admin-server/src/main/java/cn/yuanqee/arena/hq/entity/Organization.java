@@ -45,6 +45,13 @@ public class Organization {
     private String serverSerial;
 
     @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "device_secret", columnDefinition = "TEXT")
+    private String deviceSecret;
+
+    @Column(name = "device_auth_mode", nullable = false, length = 24)
+    private String deviceAuthMode = "hybrid"; // hybrid | strict_hmac
+
+    @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "contact_name", columnDefinition = "TEXT")
     private String contactName;
 
@@ -132,6 +139,10 @@ public class Organization {
     public void setServerSerialHash(String serverSerialHash) { this.serverSerialHash = serverSerialHash; }
     public String getServerSerial() { return serverSerial; }
     public void setServerSerial(String serverSerial) { this.serverSerial = serverSerial; }
+    public String getDeviceSecret() { return deviceSecret; }
+    public void setDeviceSecret(String deviceSecret) { this.deviceSecret = deviceSecret; }
+    public String getDeviceAuthMode() { return deviceAuthMode; }
+    public void setDeviceAuthMode(String deviceAuthMode) { this.deviceAuthMode = deviceAuthMode; }
     public String getContactName() { return contactName; }
     public void setContactName(String contactName) { this.contactName = contactName; }
     public String getContactPhone() { return contactPhone; }

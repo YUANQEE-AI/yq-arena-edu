@@ -55,6 +55,7 @@ public class EncryptedFileVaultService {
         entity.setEncryptedBytes(cipherBlob.length);
         entity.setSha256Hex(DbEncryptionEngine.sha256Hex(plaintextBytes));
         entity.setCipherAlgo("AES-256-GCM");
+        entity.setKeyVersion(encryptionEngine.getActiveKeyVersion());
         entity.setEncryptedBlob(cipherBlob);
         entity.setUpdatedAt(now);
         return fileRepo.save(entity);
@@ -85,6 +86,7 @@ public class EncryptedFileVaultService {
             m.put("encrypted_bytes", f.getEncryptedBytes());
             m.put("sha256_hex", f.getSha256Hex());
             m.put("cipher_algo", f.getCipherAlgo());
+            m.put("key_version", f.getKeyVersion());
             m.put("downloadable", !"signing_key".equals(f.getFileCategory()));
             m.put("created_at", f.getCreatedAt());
             m.put("updated_at", f.getUpdatedAt());
@@ -94,5 +96,31 @@ public class EncryptedFileVaultService {
 
     public String getKeyFingerprint() {
         return encryptionEngine.getKeyFingerprint();
+    }
+
+    public String getActiveKeyVersion() {
+        return encryptionEngine.getActiveKeyVersion();
+    }
+
+    public boolean hasPreviousKey() {
+        return encryptionEngine.hasPreviousKey();
+    }
+
+    @Transactional
+    public int reEncryptAllVaultFiles() {
+        String now = Instant.now().toString();
+        int count = 0;
+        for (EncryptedDataFile f : fileRepo.findAll()) {
+            byte[] plain = encryptionEngine.decryptBytes(f.getEncryptedBlob());
+            byte[] reEncrypted = encryptionEngine.encryptBytes(plain);
+            f.setEncryptedBlob(reEncrypted);
+            f.setEncryptedBytes(reEncrypted.length);
+            f.setKeyVersion(encryptionEngine.getActiveKeyVersion());
+            f.setFileName(f.getFileName()); // trigger JPA field re-encryption
+            f.setUpdatedAt(now);
+            fileRepo.save(f);
+            count++;
+        }
+        return count;
     }
 }

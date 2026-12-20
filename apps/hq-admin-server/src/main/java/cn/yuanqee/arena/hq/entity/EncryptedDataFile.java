@@ -39,6 +39,9 @@ public class EncryptedDataFile {
     @Column(name = "cipher_algo", nullable = false, length = 32)
     private String cipherAlgo = "AES-256-GCM";
 
+    @Column(name = "key_version", nullable = false, length = 16)
+    private String keyVersion = "v1";
+
     @Basic(fetch = FetchType.LAZY)
     @Column(name = "encrypted_blob", nullable = false, columnDefinition = "BYTEA")
     private byte[] encryptedBlob;
@@ -69,6 +72,8 @@ public class EncryptedDataFile {
     public void setSha256Hex(String sha256Hex) { this.sha256Hex = sha256Hex; }
     public String getCipherAlgo() { return cipherAlgo; }
     public void setCipherAlgo(String cipherAlgo) { this.cipherAlgo = cipherAlgo; }
+    public String getKeyVersion() { return keyVersion; }
+    public void setKeyVersion(String keyVersion) { this.keyVersion = keyVersion; }
     public byte[] getEncryptedBlob() { return encryptedBlob; }
     public void setEncryptedBlob(byte[] encryptedBlob) { this.encryptedBlob = encryptedBlob; }
     public String getCreatedAt() { return createdAt; }

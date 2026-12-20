@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -20,9 +22,9 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Redis 7 middleware service powering:
- *  1. Encrypted distributed admin sessions & instant token revocation on logout/password-change
- *  2. Atomic login brute-force lockout & school heartbeat rate-limiting
+ * Enterprise Redis 7 middleware service (100% non-blocking cursor SCAN, zero KEYS *):
+ *  1. Encrypted Access (2h) + Single-Use Refresh (7d) sessions with instant revocation
+ *  2. Atomic login brute-force lockout, school heartbeat rate-limiting & anti-replay nonce guard
  *  3. Real-time school node online presence tracking with 90s TTL
  *  4. Encrypted dashboard overview cache (30s TTL) with write-through eviction
  *  5. Cloud control Pub/Sub event bus (yq:hq:channel:control)
@@ -34,18 +36,22 @@ public class RedisMiddlewareService {
 
     public static final String CONTROL_CHANNEL = "yq:hq:channel:control";
     private static final String PREFIX_SESSION = "yq:hq:session:";
+    private static final String PREFIX_REFRESH = "yq:hq:refresh:";
     private static final String PREFIX_USER_SESSIONS = "yq:hq:user:sessions:";
     private static final String PREFIX_LOGIN_FAIL = "yq:hq:ratelimit:login:fail:";
     private static final String PREFIX_LOGIN_LOCK = "yq:hq:ratelimit:login:lock:";
     private static final String PREFIX_HB_RATE = "yq:hq:ratelimit:hb:";
+    private static final String PREFIX_NONCE = "yq:hq:nonce:";
     private static final String PREFIX_NODE_ONLINE = "yq:hq:node:online:";
     private static final String KEY_OVERVIEW_CACHE = "yq:hq:cache:overview";
 
-    private static final Duration SESSION_TTL = Duration.ofHours(24);
+    private static final Duration ACCESS_SESSION_TTL = Duration.ofHours(2);
+    private static final Duration REFRESH_SESSION_TTL = Duration.ofDays(7);
     private static final Duration NODE_ONLINE_TTL = Duration.ofSeconds(90);
     private static final Duration OVERVIEW_CACHE_TTL = Duration.ofSeconds(30);
     private static final Duration LOGIN_FAIL_WINDOW = Duration.ofMinutes(15);
     private static final Duration LOGIN_LOCK_TTL = Duration.ofMinutes(5);
+    private static final Duration NONCE_TTL = Duration.ofSeconds(310);
     private static final int HEARTBEAT_MAX_PER_MINUTE = 120;
 
     private final StringRedisTemplate redis;
@@ -53,9 +59,11 @@ public class RedisMiddlewareService {
     private final ObjectMapper objectMapper;
     private final boolean redisEnabled;
 
-    // Lightweight local fallback & observability counters
+    // Isolated in-memory fallbacks for unit tests (when redis-enabled=false)
     private final Set<String> fallbackActiveSessions = ConcurrentHashMap.newKeySet();
     private final Set<String> fallbackRevokedSessions = ConcurrentHashMap.newKeySet();
+    private final Map<String, Map<String, String>> fallbackRefreshSessions = new ConcurrentHashMap<>();
+    private final Map<String, Long> fallbackNonces = new ConcurrentHashMap<>();
     private final Deque<Map<String, Object>> recentPubSubEvents = new ConcurrentLinkedDeque<>();
     private final AtomicLong cacheHits = new AtomicLong();
     private final AtomicLong cacheMisses = new AtomicLong();
@@ -78,29 +86,42 @@ public class RedisMiddlewareService {
         return redisEnabled;
     }
 
-    // ==================== 1. 分布式加密会话与即时吊销 ====================
+    // ==================== 1. 分布式加密 Access + Refresh 会话与即时吊销 ====================
 
-    public void registerSession(String token, String uid, String username) {
-        String tokenHash = tokenHash(token);
+    public void registerSessionPair(
+            String accessToken,
+            String refreshToken,
+            String uid,
+            String username,
+            String displayName,
+            String role
+    ) {
+        String accessHash = tokenHash(accessToken);
+        String refreshHash = tokenHash(refreshToken);
+        Map<String, String> sessionPayload = Map.of(
+                "uid", uid,
+                "username", username,
+                "display_name", displayName,
+                "role", role,
+                "issued_at", Instant.now().toString()
+        );
         if (!redisEnabled) {
-            fallbackRevokedSessions.remove(tokenHash);
-            fallbackActiveSessions.add(tokenHash);
+            fallbackRevokedSessions.remove(accessHash);
+            fallbackActiveSessions.add(accessHash);
+            fallbackRefreshSessions.put(refreshHash, sessionPayload);
             return;
         }
         try {
-            String plain = objectMapper.writeValueAsString(Map.of(
-                    "uid", uid,
-                    "username", username,
-                    "issued_at", Instant.now().toString()
-            ));
-            String encrypted = encryptionEngine.encryptString(plain);
-            redis.opsForValue().set(PREFIX_SESSION + tokenHash, encrypted, SESSION_TTL);
+            String encrypted = encryptionEngine.encryptString(objectMapper.writeValueAsString(sessionPayload));
+            redis.opsForValue().set(PREFIX_SESSION + accessHash, encrypted, ACCESS_SESSION_TTL);
+            redis.opsForValue().set(PREFIX_REFRESH + refreshHash, encrypted, REFRESH_SESSION_TTL);
             String userSetKey = PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid);
-            redis.opsForSet().add(userSetKey, tokenHash);
-            redis.expire(userSetKey, SESSION_TTL);
+            redis.opsForSet().add(userSetKey, "A:" + accessHash, "R:" + refreshHash);
+            redis.expire(userSetKey, REFRESH_SESSION_TTL);
         } catch (Exception e) {
-            log.warn("Redis registerSession fallback: {}", e.getMessage());
-            fallbackActiveSessions.add(tokenHash);
+            log.warn("Redis registerSessionPair fallback: {}", e.getMessage());
+            fallbackActiveSessions.add(accessHash);
+            fallbackRefreshSessions.put(refreshHash, sessionPayload);
         }
     }
 
@@ -119,30 +140,82 @@ public class RedisMiddlewareService {
         }
     }
 
-    public void revokeSession(String token, String uid) {
-        if (token == null || token.isBlank()) return;
-        String tokenHash = tokenHash(token);
-        fallbackActiveSessions.remove(tokenHash);
-        fallbackRevokedSessions.add(tokenHash);
-        if (!redisEnabled) return;
+    /**
+     * Single-use refresh token consumption (prevents refresh token replay).
+     */
+    public Optional<Map<String, String>> consumeRefreshToken(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()) return Optional.empty();
+        String refreshHash = tokenHash(refreshToken);
+        if (!redisEnabled) {
+            return Optional.ofNullable(fallbackRefreshSessions.remove(refreshHash));
+        }
         try {
-            redis.delete(PREFIX_SESSION + tokenHash);
-            if (uid != null && !uid.isBlank()) {
-                String userSetKey = PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid);
-                redis.opsForSet().remove(userSetKey, tokenHash);
+            String key = PREFIX_REFRESH + refreshHash;
+            String encrypted = redis.opsForValue().getAndDelete(key);
+            if (encrypted == null || encrypted.isBlank()) {
+                return Optional.empty();
             }
+            String plain = encryptionEngine.decryptString(encrypted);
+            Map<String, String> data = objectMapper.readValue(plain, new TypeReference<>() {});
+            String uid = data.get("uid");
+            if (uid != null && !uid.isBlank()) {
+                redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "R:" + refreshHash);
+            }
+            return Optional.of(data);
         } catch (Exception e) {
-            log.warn("Redis revokeSession warning: {}", e.getMessage());
+            log.warn("Redis consumeRefreshToken warning: {}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    public void revokeSession(String accessToken, String refreshToken, String uid) {
+        if (accessToken != null && !accessToken.isBlank()) {
+            String accessHash = tokenHash(accessToken);
+            fallbackActiveSessions.remove(accessHash);
+            fallbackRevokedSessions.add(accessHash);
+            if (redisEnabled) {
+                try {
+                    redis.delete(PREFIX_SESSION + accessHash);
+                    if (uid != null && !uid.isBlank()) {
+                        redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "A:" + accessHash);
+                    }
+                } catch (Exception e) {
+                    log.warn("Redis revokeSession access warning: {}", e.getMessage());
+                }
+            }
+        }
+        if (refreshToken != null && !refreshToken.isBlank()) {
+            String refreshHash = tokenHash(refreshToken);
+            fallbackRefreshSessions.remove(refreshHash);
+            if (redisEnabled) {
+                try {
+                    redis.delete(PREFIX_REFRESH + refreshHash);
+                    if (uid != null && !uid.isBlank()) {
+                        redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "R:" + refreshHash);
+                    }
+                } catch (Exception e) {
+                    log.warn("Redis revokeSession refresh warning: {}", e.getMessage());
+                }
+            }
         }
     }
 
     public void revokeAllUserSessions(String uid) {
-        if (!redisEnabled || uid == null || uid.isBlank()) return;
+        if (uid == null || uid.isBlank()) return;
+        if (!redisEnabled) {
+            fallbackRefreshSessions.entrySet().removeIf(e -> uid.equals(e.getValue().get("uid")));
+            return;
+        }
         try {
             String userSetKey = PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid);
-            Set<String> hashes = redis.opsForSet().members(userSetKey);
-            if (hashes != null && !hashes.isEmpty()) {
-                List<String> keys = hashes.stream().map(h -> PREFIX_SESSION + h).toList();
+            Set<String> members = redis.opsForSet().members(userSetKey);
+            if (members != null && !members.isEmpty()) {
+                List<String> keys = new ArrayList<>();
+                for (String m : members) {
+                    if (m.startsWith("A:")) keys.add(PREFIX_SESSION + m.substring(2));
+                    else if (m.startsWith("R:")) keys.add(PREFIX_REFRESH + m.substring(2));
+                    else keys.add(PREFIX_SESSION + m);
+                }
                 redis.delete(keys);
             }
             redis.delete(userSetKey);
@@ -151,7 +224,7 @@ public class RedisMiddlewareService {
         }
     }
 
-    // ==================== 2. 登录防爆破与校端心跳限流 ====================
+    // ==================== 2. 登录防爆破、心跳限流与防重放 Nonce ====================
 
     public long getLoginLockRemainingSeconds(String usernameHash) {
         if (!redisEnabled) return 0L;
@@ -199,14 +272,34 @@ public class RedisMiddlewareService {
         }
     }
 
-    // ==================== 3. 校端实时在线心跳 TTL 感知 ====================
+    /**
+     * Atomic anti-replay nonce consumption (returns true only on first use within 5-min window).
+     */
+    public boolean consumeDeviceNonce(String serialHash, String nonce) {
+        if (nonce == null || nonce.trim().length() < 8) return false;
+        String nonceHash = DbEncryptionEngine.sha256Hex((serialHash + ":" + nonce.trim()).getBytes(StandardCharsets.UTF_8));
+        if (!redisEnabled) {
+            long now = System.currentTimeMillis();
+            fallbackNonces.entrySet().removeIf(e -> e.getValue() < now);
+            return fallbackNonces.putIfAbsent(nonceHash, now + NONCE_TTL.toMillis()) == null;
+        }
+        try {
+            Boolean firstUse = redis.opsForValue().setIfAbsent(PREFIX_NONCE + nonceHash, "1", NONCE_TTL);
+            return Boolean.TRUE.equals(firstUse);
+        } catch (Exception e) {
+            log.warn("Redis consumeDeviceNonce fallback: {}", e.getMessage());
+            return true;
+        }
+    }
+
+    // ==================== 3. 校端实时在线心跳 TTL 感知 (非阻塞 SCAN) ====================
 
     public void touchNodeOnline(String orgId, String clientVersion, int onlineSeats) {
         if (!redisEnabled) return;
         try {
             String plain = objectMapper.writeValueAsString(Map.of(
                     "org_id", orgId,
-                    "client_version", clientVersion != null ? clientVersion : "2.0.0",
+                    "client_version", clientVersion != null ? clientVersion : "3.0.0",
                     "online_seats", onlineSeats,
                     "last_seen", Instant.now().toString()
             ));
@@ -218,17 +311,12 @@ public class RedisMiddlewareService {
 
     public Set<String> getLiveOnlineOrgIds() {
         if (!redisEnabled) return Set.of();
-        try {
-            Set<String> keys = redis.keys(PREFIX_NODE_ONLINE + "*");
-            if (keys == null || keys.isEmpty()) return Set.of();
-            Set<String> ids = new HashSet<>();
-            for (String k : keys) {
-                ids.add(k.substring(PREFIX_NODE_ONLINE.length()));
-            }
-            return ids;
-        } catch (Exception e) {
-            return Set.of();
+        Set<String> keys = scanKeys(PREFIX_NODE_ONLINE + "*");
+        Set<String> ids = new HashSet<>();
+        for (String k : keys) {
+            ids.add(k.substring(PREFIX_NODE_ONLINE.length()));
         }
+        return ids;
     }
 
     // ==================== 4. 总部大盘 AES-256-GCM 密文缓存 ====================
@@ -313,12 +401,33 @@ public class RedisMiddlewareService {
         }
     }
 
-    // ==================== 6. Redis 中间件实时遥测 ====================
+    // ==================== 6. 非阻塞 SCAN 键扫描与遥测 ====================
+
+    private Set<String> scanKeys(String pattern) {
+        if (!redisEnabled) return Set.of();
+        try {
+            Set<String> result = new HashSet<>();
+            ScanOptions options = ScanOptions.scanOptions().match(pattern).count(200).build();
+            redis.execute((RedisConnection conn) -> {
+                try (Cursor<byte[]> cursor = conn.keyCommands().scan(options)) {
+                    while (cursor.hasNext()) {
+                        result.add(new String(cursor.next(), StandardCharsets.UTF_8));
+                    }
+                }
+                return null;
+            });
+            return result;
+        } catch (Exception e) {
+            log.warn("Redis SCAN warning for {}: {}", pattern, e.getMessage());
+            return Set.of();
+        }
+    }
 
     public Map<String, Object> getTelemetry() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", redisEnabled);
         m.put("channel", CONTROL_CHANNEL);
+        m.put("scan_mode", "NON_BLOCKING_CURSOR_SCAN");
         m.put("encrypted_values", true);
         m.put("cache_hits", cacheHits.get());
         m.put("cache_misses", cacheMisses.get());
@@ -348,18 +457,18 @@ public class RedisMiddlewareService {
             String version = serverInfo != null ? serverInfo.getProperty("redis_version", "7.x") : "7.x";
             String usedMem = memInfo != null ? memInfo.getProperty("used_memory_human", "—") : "—";
 
-            Set<String> sessKeys = redis.keys(PREFIX_SESSION + "*");
-            Set<String> onlineKeys = redis.keys(PREFIX_NODE_ONLINE + "*");
-            Set<String> allYqKeys = redis.keys("yq:hq:*");
+            int sessCount = scanKeys(PREFIX_SESSION + "*").size();
+            int onlineCount = scanKeys(PREFIX_NODE_ONLINE + "*").size();
+            int allYqCount = scanKeys("yq:hq:*").size();
 
             m.put("connected", "PONG".equalsIgnoreCase(pong));
-            m.put("mode", "Docker Redis 7 密码鉴权 + AOF 持久化");
+            m.put("mode", "Docker Redis 7 密码鉴权 + 非阻塞 SCAN + AOF");
             m.put("redis_version", "Redis " + version);
             m.put("ping_ms", pingMs);
             m.put("used_memory_human", usedMem);
-            m.put("active_sessions", sessKeys != null ? sessKeys.size() : 0);
-            m.put("live_online_nodes", onlineKeys != null ? onlineKeys.size() : 0);
-            m.put("cached_keys", allYqKeys != null ? allYqKeys.size() : 0);
+            m.put("active_sessions", sessCount);
+            m.put("live_online_nodes", onlineCount);
+            m.put("cached_keys", allYqCount);
         } catch (Exception e) {
             m.put("connected", false);
             m.put("mode", "Redis 连接异常（自动降级保护中）");

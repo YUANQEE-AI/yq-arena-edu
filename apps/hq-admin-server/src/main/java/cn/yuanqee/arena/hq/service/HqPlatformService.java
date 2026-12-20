@@ -1,6 +1,9 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.entity.*;
+import cn.yuanqee.arena.hq.exception.BusinessException;
+import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.*;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,7 +37,9 @@ public class HqPlatformService {
     private final CoursePackRepository packRepo;
     private final AuditLogRepository auditRepo;
     private final CloudControlCommandRepository commandRepo;
+    private final HqAdminUserRepository adminRepo;
     private final CryptoService cryptoService;
+    private final DbEncryptionEngine encryptionEngine;
     private final EncryptedFileVaultService fileVault;
     private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
@@ -48,7 +53,9 @@ public class HqPlatformService {
             CoursePackRepository packRepo,
             AuditLogRepository auditRepo,
             CloudControlCommandRepository commandRepo,
+            HqAdminUserRepository adminRepo,
             CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
             EncryptedFileVaultService fileVault,
             RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper
@@ -61,11 +68,21 @@ public class HqPlatformService {
         this.packRepo = packRepo;
         this.auditRepo = auditRepo;
         this.commandRepo = commandRepo;
+        this.adminRepo = adminRepo;
         this.cryptoService = cryptoService;
+        this.encryptionEngine = encryptionEngine;
         this.fileVault = fileVault;
         this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
     }
+
+    public record DeviceAuthHeaders(
+            String method,
+            String path,
+            String timestamp,
+            String nonce,
+            String signature
+    ) {}
 
     public String nowIso() {
         return Instant.now().toString();
@@ -442,7 +459,13 @@ public class HqPlatformService {
     }
 
     @Transactional
-    public Map<String, Object> acknowledgeCommand(String commandId, String serverSerial, String status, String message) {
+    public Map<String, Object> acknowledgeCommand(
+            String commandId,
+            String serverSerial,
+            String status,
+            String message,
+            DeviceAuthHeaders authHeaders
+    ) {
         CloudControlCommand cmd = commandRepo.findById(commandId).orElse(null);
         if (cmd == null) {
             return Map.of("ok", false, "message", "控制指令不存在");
@@ -451,6 +474,9 @@ public class HqPlatformService {
         if (!serialHash.equals(cmd.getServerSerialHash())) {
             return Map.of("ok", false, "message", "设备序列号不匹配，拒绝回执");
         }
+        Organization org = orgRepo.findById(cmd.getOrgId()).orElse(null);
+        boolean hmacVerified = org != null && verifyDeviceAuth(org, serialHash, authHeaders);
+
         String now = nowIso();
         String normStatus = "failed".equalsIgnoreCase(status) ? "failed" : "acked";
         cmd.setStatus(normStatus);
@@ -458,14 +484,15 @@ public class HqPlatformService {
         cmd.setAckMessage(message != null && !message.isBlank() ? message.trim() : "校端已执行完成");
         commandRepo.save(cmd);
 
-        orgRepo.findById(cmd.getOrgId()).ifPresent(o -> {
-            o.setLastControlSyncAt(now);
-            o.setUpdatedAt(now);
-            orgRepo.save(o);
-        });
+        if (org != null) {
+            org.setLastControlSyncAt(now);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        }
 
         logAudit(cmd.getOrgId(), cmd.getSchoolName(), "school_node", "system", "cloud_control_ack",
-                "校端回执指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + " → " + normStatus + "）：" + cmd.getAckMessage());
+                "校端回执指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + " → " + normStatus
+                        + (hmacVerified ? "，HMAC验签通过" : "") + "）：" + cmd.getAckMessage());
         redisMiddleware.evictBusinessCaches();
         redisMiddleware.publishControlEvent(
                 "COMMAND_ACKED",
@@ -473,7 +500,7 @@ public class HqPlatformService {
                 cmd.getCommandId(),
                 cmd.getSchoolName() + " · " + cmd.getCommandType() + " (" + normStatus + ")"
         );
-        return Map.of("ok", true, "command_id", cmd.getCommandId(), "status", cmd.getStatus());
+        return Map.of("ok", true, "command_id", cmd.getCommandId(), "status", cmd.getStatus(), "device_auth_verified", hmacVerified);
     }
 
     @Transactional
@@ -482,7 +509,8 @@ public class HqPlatformService {
             String clientVersion,
             Integer onlineSeats,
             String schoolNameHint,
-            boolean silentPoll
+            boolean silentPoll,
+            DeviceAuthHeaders authHeaders
     ) {
         String now = nowIso();
         String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
@@ -504,6 +532,7 @@ public class HqPlatformService {
         }
 
         Organization org = optOrg.get();
+        boolean hmacVerified = verifyDeviceAuth(org, serialHash, authHeaders);
         org.setNetworkStatus("online");
         if (clientVersion != null && !clientVersion.isBlank()) {
             org.setClientVersion(clientVersion.trim());
@@ -557,6 +586,8 @@ public class HqPlatformService {
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
         resp.put("registered", true);
+        resp.put("device_auth_verified", hmacVerified);
+        resp.put("device_auth_mode", org.getDeviceAuthMode());
         resp.put("synced_at", now);
         resp.put("org_id", org.getOrgId());
         resp.put("org_code", org.getOrgCode());
@@ -664,6 +695,67 @@ public class HqPlatformService {
         m.put("updated_at", lic.getUpdatedAt());
         m.put("eval", evaluateLicense(lic));
         return m;
+    }
+
+    private boolean verifyDeviceAuth(Organization org, String serialHash, DeviceAuthHeaders h) {
+        boolean strict = "strict_hmac".equalsIgnoreCase(org.getDeviceAuthMode());
+        boolean hasSig = h != null && h.signature() != null && !h.signature().isBlank();
+        if (!hasSig) {
+            if (strict) {
+                throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "该学校已启用严格 HMAC 设备认证，缺少防重放签名头");
+            }
+            return false;
+        }
+        if (org.getDeviceSecret() == null || org.getDeviceSecret().isBlank()) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "该学校尚未初始化设备认证密钥");
+        }
+        long tsSec;
+        try {
+            tsSec = Long.parseLong(h.timestamp() != null ? h.timestamp().trim() : "");
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "设备请求时间戳格式无效");
+        }
+        long drift = Math.abs(Instant.now().getEpochSecond() - tsSec);
+        if (drift > 300) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "设备请求时间偏移超过 5 分钟，已拒绝防重放");
+        }
+        if (h.nonce() == null || h.nonce().trim().length() < 8) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "缺少有效的防重放 Nonce");
+        }
+        String canonical = h.method().toUpperCase() + "\n" + h.path() + "\n" + tsSec + "\n" + h.nonce().trim() + "\n" + org.getServerSerial().toUpperCase();
+        if (!encryptionEngine.verifyDeviceHmac(org.getDeviceSecret(), canonical, h.signature())) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "校端设备 HMAC 签名校验失败");
+        }
+        if (!redisMiddleware.consumeDeviceNonce(serialHash, h.nonce())) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "检测到重放请求 Nonce，已拦截");
+        }
+        return true;
+    }
+
+    @Transactional
+    public Map<String, Object> rotateAllEncryptedData(String actor) {
+        String now = nowIso();
+        int rows = 0;
+        for (HqAdminUser u : adminRepo.findAll()) { u.setUpdatedAt(now); adminRepo.save(u); rows++; }
+        for (Organization o : orgRepo.findAll()) { o.setUpdatedAt(now); orgRepo.save(o); rows++; }
+        for (LicenseRecord l : licenseRepo.findAll()) { l.setUpdatedAt(now); licenseRepo.save(l); rows++; }
+        for (PointVoucher v : voucherRepo.findAll()) { v.setNote(v.getNote()); voucherRepo.save(v); rows++; }
+        for (MeterLedgerEntry m : ledgerRepo.findAll()) { m.setDetail(m.getDetail()); ledgerRepo.save(m); rows++; }
+        for (SchoolTeacher t : teacherRepo.findAll()) { t.setUpdatedAt(now); teacherRepo.save(t); rows++; }
+        for (CoursePackRelease p : packRepo.findAll()) { p.setPublishedAt(p.getPublishedAt()); packRepo.save(p); rows++; }
+        for (CloudControlCommand c : commandRepo.findAll()) { c.setPayloadJson(c.getPayloadJson()); commandRepo.save(c); rows++; }
+        int files = fileVault.reEncryptAllVaultFiles();
+        redisMiddleware.evictBusinessCaches();
+        logAudit(null, "总部平台", actor, "super_admin", "rotate_encryption_key",
+                "执行在线全库重加密（目标密钥版本 " + encryptionEngine.getActiveKeyVersion() + "，重加密 " + rows + " 条记录与 " + files + " 份密文文件）");
+        return Map.of(
+                "ok", true,
+                "key_version", encryptionEngine.getActiveKeyVersion(),
+                "key_fingerprint", encryptionEngine.getKeyFingerprint(),
+                "re_encrypted_records", rows,
+                "re_encrypted_files", files,
+                "message", "已完成全库 " + rows + " 条业务记录与 " + files + " 份密文文件的在线重加密"
+        );
     }
 
     public Map<String, Object> serializeCommand(CloudControlCommand cmd) {

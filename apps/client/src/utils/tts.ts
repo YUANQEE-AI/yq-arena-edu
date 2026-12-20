@@ -618,7 +618,7 @@ export function speakAuto(text: string, options?: SpeakOptions): void {
 }
 
 // 浏览器空闲时静默预热离线语音清单（仅校端教室使用，跳过总部多单位管理后台）
-if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/hq-admin')) {
+if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/hq-admin') && window.location.hostname !== 'edu.arena.yuanqee.cn') {
   window.setTimeout(() => {
     void loadVoiceManifest();
     if ('speechSynthesis' in window) {

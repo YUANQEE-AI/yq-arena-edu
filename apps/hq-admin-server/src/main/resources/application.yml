@@ -1,8 +1,9 @@
 server:
   address: ${YQ_HQ_HOST:127.0.0.1}
   port: ${YQ_HQ_PORT:18790}
+  forward-headers-strategy: framework
   servlet:
-    context-path: /hq-admin
+    context-path: ${YQ_HQ_CONTEXT_PATH:}
   compression:
     enabled: true
     mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json,image/svg+xml
@@ -17,9 +18,11 @@ spring:
     password: ${YQ_PG_PASSWORD:}
     driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 10
-      minimum-idle: 2
+      maximum-pool-size: 16
+      minimum-idle: 4
       connection-timeout: 15000
+      idle-timeout: 300000
+      max-lifetime: 1200000
   data:
     redis:
       host: ${YQ_REDIS_HOST:127.0.0.1}
@@ -27,10 +30,18 @@ spring:
       password: ${YQ_REDIS_PASSWORD:}
       timeout: 2000ms
       connect-timeout: 2000ms
+      repositories:
+        enabled: false
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+    locations: classpath:db/migration
+    validate-on-migrate: true
   jpa:
     open-in-view: false
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     properties:
       hibernate:
         format_sql: false
@@ -39,9 +50,36 @@ spring:
     serialization:
       write-dates-as-timestamps: false
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when_authorized
+  info:
+    env:
+      enabled: true
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%X{traceId:-no-trace}] %logger{36} - %msg%n"
+
 yq:
   hq:
-    version: 2.2.0
+    version: 3.0.0
     db-encryption-key: ${YQ_DB_ENCRYPTION_KEY:}
+    db-encryption-key-prev: ${YQ_DB_ENCRYPTION_KEY_PREV:}
+    db-encryption-key-version: ${YQ_DB_ENCRYPTION_KEY_VERSION:v1}
     redis-enabled: ${YQ_REDIS_ENABLED:true}
     seed-demo: ${YQ_HQ_SEED_DEMO:true}

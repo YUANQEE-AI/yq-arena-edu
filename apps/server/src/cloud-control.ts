@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { ArenaDatabase } from './db.js';
 
 export interface CloudPolicyState {
@@ -41,7 +42,22 @@ export function createCloudControlClient(
   };
 
   const getHqBase = (): string =>
-    (process.env.YQ_HQ_API_URL || 'http://127.0.0.1:18790/hq-admin/api/v1').replace(/\/+$/, '');
+    (process.env.YQ_HQ_API_URL || 'http://127.0.0.1:18790/api/v1').replace(/\/+$/, '');
+
+  const buildSignedHeaders = (method: string, apiPath: string, serverSerial: string): Record<string, string> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const secret = process.env.YQ_HQ_DEVICE_SECRET?.trim();
+    if (secret) {
+      const ts = String(Math.floor(Date.now() / 1000));
+      const nonce = crypto.randomBytes(12).toString('hex');
+      const canonical = `${method.toUpperCase()}\n${apiPath}\n${ts}\n${nonce}\n${serverSerial.toUpperCase()}`;
+      const sig = crypto.createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');
+      headers['X-YQ-Timestamp'] = ts;
+      headers['X-YQ-Nonce'] = nonce;
+      headers['X-YQ-Signature'] = sig;
+    }
+    return headers;
+  };
 
   const ackRemoteCommand = async (
     hqBase: string,
@@ -51,9 +67,10 @@ export function createCloudControlClient(
     message: string,
   ) => {
     try {
+      const apiPath = `/api/v1/online/commands/${encodeURIComponent(commandId)}/ack`;
       await fetch(`${hqBase}/online/commands/${encodeURIComponent(commandId)}/ack`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildSignedHeaders('POST', apiPath, serverSerial),
         body: JSON.stringify({ server_serial: serverSerial, status, message }),
         signal: AbortSignal.timeout(4000),
       });
@@ -75,7 +92,7 @@ export function createCloudControlClient(
     try {
       const resp = await fetch(`${hqBase}/online/heartbeat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildSignedHeaders('POST', '/api/v1/online/heartbeat', cfg.server_serial),
         body: JSON.stringify({
           server_serial: cfg.server_serial,
           client_version: cfg.client_version,

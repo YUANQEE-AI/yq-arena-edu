@@ -119,13 +119,23 @@ public class CryptoService {
     }
 
     public String issueToken(String uid, String username, String displayName, String role) {
+        return issueTypedToken(uid, username, displayName, role, "access", 2 * 3600L);
+    }
+
+    public String issueRefreshToken(String uid, String username, String displayName, String role) {
+        return issueTypedToken(uid, username, displayName, role, "refresh", 7 * 24 * 3600L);
+    }
+
+    private String issueTypedToken(String uid, String username, String displayName, String role, String type, long ttlSeconds) {
         try {
-            long exp = Instant.now().plusSeconds(24 * 3600L).getEpochSecond();
+            long exp = Instant.now().plusSeconds(ttlSeconds).getEpochSecond();
             Map<String, Object> claims = new LinkedHashMap<>();
             claims.put("uid", uid);
             claims.put("username", username);
             claims.put("display_name", displayName);
             claims.put("role", role);
+            claims.put("type", type);
+            claims.put("jti", UUID.randomUUID().toString().replace("-", "").substring(0, 16));
             claims.put("exp", exp);
             String payloadB64 = Base64.getUrlEncoder().withoutPadding()
                     .encodeToString(objectMapper.writeValueAsBytes(claims));
@@ -137,6 +147,14 @@ public class CryptoService {
     }
 
     public Optional<TokenClaims> verifyToken(String token) {
+        return verifyTypedToken(token, "access");
+    }
+
+    public Optional<TokenClaims> verifyRefreshToken(String token) {
+        return verifyTypedToken(token, "refresh");
+    }
+
+    private Optional<TokenClaims> verifyTypedToken(String token, String expectedType) {
         if (token == null || token.isBlank()) return Optional.empty();
         try {
             String[] parts = token.trim().split("\\.");
@@ -151,6 +169,8 @@ public class CryptoService {
             JsonNode node = objectMapper.readTree(raw);
             long exp = node.path("exp").asLong(0);
             if (exp <= Instant.now().getEpochSecond()) return Optional.empty();
+            String type = node.path("type").asText("access");
+            if (!expectedType.equals(type)) return Optional.empty();
             return Optional.of(new TokenClaims(
                     node.path("uid").asText(),
                     node.path("username").asText(),

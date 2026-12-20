@@ -442,6 +442,35 @@ export const HqCloudControlVaultTab: React.FC<{
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <a
+              href="/swagger-ui/index.html"
+              target="_blank"
+              rel="noreferrer"
+              className="yq-btn-secondary"
+            >
+              <FileKey2 className="h-4 w-4 text-[#0E3386]" />
+              OpenAPI 文档
+            </a>
+            <button
+              type="button"
+              disabled={busyKey === 'rotate-enc'}
+              onClick={async () => {
+                setBusyKey('rotate-enc');
+                try {
+                  const res = await hqRequest<{ message?: string }>('/vault/rotate-encryption', { method: 'POST' });
+                  await onRefresh();
+                  onNotify(res.message || '在线全库重加密已完成');
+                } catch (err) {
+                  onNotify(err instanceof Error ? err.message : '重加密失败（仅超级管理员可执行）', 'warn');
+                } finally {
+                  setBusyKey(null);
+                }
+              }}
+              className="yq-btn-secondary"
+            >
+              <ShieldCheck className="h-4 w-4 text-[#1D5C3B]" />
+              在线全库重加密
+            </button>
             <button
               type="button"
               disabled={busyKey === 'flush-redis'}
@@ -480,16 +509,16 @@ export const HqCloudControlVaultTab: React.FC<{
                 {vaultData.database_engine.split(' on ')[0]}
               </div>
               <div className="mt-1 text-[11px] font-semibold text-[#1D5C3B]">
-                {vaultData.pgcrypto_enabled ? 'pgcrypto 扩展已激活' : '加密存储引擎运行中'}
+                {vaultData.pgcrypto_enabled ? 'pgcrypto 已激活' : '加密存储运行中'} · Flyway {vaultData.flyway_schema_version ?? 'V2'}
               </div>
             </div>
 
             <div className="yq-panel p-4">
               <div className="flex items-center gap-1.5 text-xs font-bold text-[#64748B]">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#1D5C3B]" />
-                加密算法与密钥指纹
+                加密算法与密钥环
               </div>
-              <div className="mt-1.5 text-sm font-black text-[#0F172A]">AES-256-GCM + 盲索引</div>
+              <div className="mt-1.5 text-sm font-black text-[#0F172A]">AES-256-GCM ({vaultData.key_version ?? 'v1'}) + 盲索引</div>
               <div className="mt-1 font-mono text-[11px] font-bold text-[#0E3386]">{vaultData.key_fingerprint}</div>
             </div>
 

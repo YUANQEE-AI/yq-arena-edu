@@ -1,7 +1,9 @@
 package cn.yuanqee.arena.hq.config;
 
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.entity.*;
 import cn.yuanqee.arena.hq.repository.*;
+import cn.yuanqee.arena.hq.security.HqRole;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,6 +21,7 @@ public class DataSeeder implements CommandLineRunner {
     private final SchoolTeacherRepository teacherRepo;
     private final CoursePackRepository packRepo;
     private final CryptoService cryptoService;
+    private final DbEncryptionEngine encryptionEngine;
     private final HqPlatformService platformService;
     private final boolean seedDemo;
 
@@ -28,6 +31,7 @@ public class DataSeeder implements CommandLineRunner {
             SchoolTeacherRepository teacherRepo,
             CoursePackRepository packRepo,
             CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
             HqPlatformService platformService,
             @Value("${yq.hq.seed-demo:true}") boolean seedDemo
     ) {
@@ -36,6 +40,7 @@ public class DataSeeder implements CommandLineRunner {
         this.teacherRepo = teacherRepo;
         this.packRepo = packRepo;
         this.cryptoService = cryptoService;
+        this.encryptionEngine = encryptionEngine;
         this.platformService = platformService;
         this.seedDemo = seedDemo;
     }
@@ -47,33 +52,53 @@ public class DataSeeder implements CommandLineRunner {
         if (seedDemo && orgRepo.count() == 0) {
             seedSampleOrganizations();
         }
+        backfillMissingDeviceSecrets();
     }
 
     private void seedAdmins() {
         String now = platformService.nowIso();
-        if (adminRepo.findByUsernameHash(cryptoService.blindIndex("admin_user", "admin")).isEmpty()) {
+        ensureAdmin("hq_super_01", "admin", "总部超级管理员", HqRole.SUPER_ADMIN.code(), "admin123", now);
+        ensureAdmin("hq_lic_02", "hqadmin", "商务授权专员", HqRole.LICENSE_MANAGER.code(), "hqadmin123", now);
+        if (seedDemo) {
+            ensureAdmin("hq_ops_03", "opsadmin", "云控运维巡检员", HqRole.OPS_OPERATOR.code(), "opsadmin123", now);
+            ensureAdmin("hq_aud_04", "auditor", "安全合规审计员", HqRole.AUDITOR.code(), "auditor123", now);
+        }
+    }
+
+    private void ensureAdmin(String uid, String username, String displayName, String role, String pwd, String now) {
+        String hash = cryptoService.blindIndex("admin_user", username);
+        var existing = adminRepo.findByUsernameHash(hash);
+        if (existing.isEmpty()) {
             HqAdminUser u = new HqAdminUser();
-            u.setUid("hq_super_01");
-            u.setUsername("admin");
-            u.setDisplayName("总部超级管理员");
-            u.setRole("hq_admin");
-            u.setPasswordHash(cryptoService.hashPassword("admin123"));
+            u.setUid(uid);
+            u.setUsername(username);
+            u.setDisplayName(displayName);
+            u.setRole(role);
+            u.setPasswordHash(cryptoService.hashPassword(pwd));
             u.setActive(true);
             u.setCreatedAt(now);
+            u.setUpdatedAt(now);
+            adminRepo.save(u);
+        } else if ("hq_admin".equals(existing.get().getRole())) {
+            // Seamlessly normalize legacy role into 4-tier RBAC without changing password
+            HqAdminUser u = existing.get();
+            u.setRole(role);
             u.setUpdatedAt(now);
             adminRepo.save(u);
         }
-        if (adminRepo.findByUsernameHash(cryptoService.blindIndex("admin_user", "hqadmin")).isEmpty()) {
-            HqAdminUser u = new HqAdminUser();
-            u.setUid("hq_ops_02");
-            u.setUsername("hqadmin");
-            u.setDisplayName("多单位授权专员");
-            u.setRole("hq_admin");
-            u.setPasswordHash(cryptoService.hashPassword("hqadmin123"));
-            u.setActive(true);
-            u.setCreatedAt(now);
-            u.setUpdatedAt(now);
-            adminRepo.save(u);
+    }
+
+    private void backfillMissingDeviceSecrets() {
+        String now = platformService.nowIso();
+        for (Organization org : orgRepo.findAll()) {
+            if (org.getDeviceSecret() == null || org.getDeviceSecret().isBlank()) {
+                org.setDeviceSecret(encryptionEngine.generateDeviceSecret());
+                if (org.getDeviceAuthMode() == null || org.getDeviceAuthMode().isBlank()) {
+                    org.setDeviceAuthMode("hybrid");
+                }
+                org.setUpdatedAt(now);
+                orgRepo.save(org);
+            }
         }
     }
 
@@ -179,6 +204,8 @@ public class DataSeeder implements CommandLineRunner {
         o.setCountryCode("CN");
         o.setVenueName(venue);
         o.setServerSerial(serial);
+        o.setDeviceSecret(encryptionEngine.generateDeviceSecret());
+        o.setDeviceAuthMode("hybrid");
         o.setContactName(contact);
         o.setContactPhone(phone);
         o.setNetworkStatus(netStatus);

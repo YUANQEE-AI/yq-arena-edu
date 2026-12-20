@@ -24,7 +24,7 @@ import { AppTopBar } from '../components/AppChrome';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../components/ConfirmModal';
 import { DesktopOnlyGate } from '../components/DesktopOnlyGate';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from '../utils/device-guard';
-import { getHqStoredUser, getHqToken, HqApiError, hqRequest, setHqSession } from './hq-api';
+import { getHqRefreshToken, getHqStoredUser, getHqToken, HqApiError, hqRequest, setHqSession, type HqStoredUser } from './hq-api';
 import { HqTabsPrimary } from './HqTabsPrimary';
 import { HqTabsSecondary } from './HqTabsSecondary';
 import { HqCloudControlVaultTab } from './HqCloudControlVaultTab';
@@ -57,8 +57,8 @@ export const HqAdminApp: React.FC = () => {
   }, []);
 
   const [authed, setAuthed] = useState(Boolean(getHqToken()));
-  const [adminUser, setAdminUser] = useState<{ username: string; display_name: string }>(
-    () => getHqStoredUser() ?? { username: 'admin', display_name: '总部超级管理员' },
+  const [adminUser, setAdminUser] = useState<HqStoredUser>(
+    () => getHqStoredUser() ?? { username: 'admin', display_name: '总部超级管理员', role: 'super_admin', role_label: '超级管理员' },
   );
   const [loginUser, setLoginUser] = useState('admin');
   const [loginPass, setLoginPass] = useState('admin123');
@@ -217,13 +217,14 @@ export const HqAdminApp: React.FC = () => {
     try {
       const resp = await hqRequest<{
         token: string;
-        user: { username: string; display_name: string };
+        refresh_token?: string;
+        user: HqStoredUser;
       }>('/auth/login', {
         method: 'POST',
         auth: false,
         body: { username: loginUser.trim(), password: loginPass },
       });
-      setHqSession(resp.token, resp.user);
+      setHqSession(resp.token, resp.user, resp.refresh_token ?? null);
       setAdminUser(resp.user);
       setAuthed(true);
     } catch (err) {
@@ -251,7 +252,7 @@ export const HqAdminApp: React.FC = () => {
             {/* 左：总部多单位云端授权视窗 */}
             <div className="yq-login-vista relative hidden flex-col justify-between overflow-hidden p-8 md:flex md:border-r md:border-[#E2E8F0]/80 lg:p-10">
               <div className="relative z-10 flex items-center justify-between">
-                <img src="/hq-admin/logo.png" alt="元企科技" className="h-8 w-auto object-contain" />
+                <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-8 w-auto object-contain" />
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9F5EE] px-3 py-1 text-xs font-bold text-[#1D5C3B] ring-1 ring-[#B6DFC7]">
                   <Globe className="h-3.5 w-3.5" />
                   多单位联网授权中心
@@ -292,7 +293,7 @@ export const HqAdminApp: React.FC = () => {
               </div>
 
               <div className="relative z-10 flex items-center justify-between text-xs text-[#64748B]">
-                <span>独立部署路径：/hq-admin/</span>
+                <span>独立管理域名：{typeof window !== 'undefined' ? window.location.host : 'edu.arena.yuanqee.cn'}</span>
                 <div className="h-1 w-10 rounded-full bg-[#EA5B18]" />
               </div>
             </div>
@@ -400,7 +401,7 @@ export const HqAdminApp: React.FC = () => {
     <div className="flex h-screen flex-col overflow-hidden yq-page-canvas">
       <AppTopBar
         roleLabel="总部多单位管理后台"
-        subtitle={`${adminUser.display_name} · 总部多单位授权中心`}
+        subtitle={`${adminUser.display_name} · ${adminUser.role_label || '超级管理员'}`}
         connected={Boolean(overview)}
         connectedLabel="总部授权中心在线"
         disconnectedLabel="总部连接中"
@@ -418,7 +419,10 @@ export const HqAdminApp: React.FC = () => {
               type="button"
               onClick={async () => {
                 try {
-                  await hqRequest('/auth/logout', { method: 'POST' });
+                  await hqRequest('/auth/logout', {
+                    method: 'POST',
+                    body: { refresh_token: getHqRefreshToken() },
+                  });
                 } catch {
                   // Clear local session regardless of transient network errors
                 }

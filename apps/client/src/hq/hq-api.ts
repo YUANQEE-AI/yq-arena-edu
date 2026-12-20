@@ -1,15 +1,26 @@
 const TOKEN_KEY = 'yq_hq_admin_token';
+const REFRESH_KEY = 'yq_hq_admin_refresh_token';
 const USER_KEY = 'yq_hq_admin_user';
 
-export const HQ_API_BASE = '/hq-admin/api/v1';
+export const HQ_API_BASE = '/api/v1';
+
+export interface HqStoredUser {
+  uid?: string;
+  username: string;
+  display_name: string;
+  role?: string;
+  role_label?: string;
+}
 
 export class HqApiError extends Error {
   status: number;
   code?: string;
-  constructor(message: string, status: number, code?: string) {
+  traceId?: string;
+  constructor(message: string, status: number, code?: string, traceId?: string) {
     super(message);
     this.status = status;
     this.code = code;
+    this.traceId = traceId;
   }
 }
 
@@ -21,13 +32,23 @@ export function getHqToken(): string | null {
   }
 }
 
-export function setHqSession(token: string | null, user?: { username: string; display_name: string }) {
+export function getHqRefreshToken(): string | null {
+  try {
+    return sessionStorage.getItem(REFRESH_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setHqSession(token: string | null, user?: HqStoredUser, refreshToken?: string | null) {
   try {
     if (token) {
       sessionStorage.setItem(TOKEN_KEY, token);
+      if (refreshToken) sessionStorage.setItem(REFRESH_KEY, refreshToken);
       if (user) sessionStorage.setItem(USER_KEY, JSON.stringify(user));
     } else {
       sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(REFRESH_KEY);
       sessionStorage.removeItem(USER_KEY);
     }
   } catch {
@@ -35,20 +56,55 @@ export function setHqSession(token: string | null, user?: { username: string; di
   }
 }
 
-export function getHqStoredUser(): { username: string; display_name: string } | null {
+export function getHqStoredUser(): HqStoredUser | null {
   try {
     const raw = sessionStorage.getItem(USER_KEY);
-    return raw ? (JSON.parse(raw) as { username: string; display_name: string }) : null;
+    return raw ? (JSON.parse(raw) as HqStoredUser) : null;
   } catch {
     return null;
   }
 }
 
+let inflightRefresh: Promise<boolean> | null = null;
+
+async function tryRotateRefreshToken(): Promise<boolean> {
+  const rt = getHqRefreshToken();
+  if (!rt) return false;
+  if (!inflightRefresh) {
+    inflightRefresh = (async () => {
+      try {
+        const resp = await fetch(`${HQ_API_BASE}/auth/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: rt }),
+        });
+        if (!resp.ok) return false;
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          token?: string;
+          refresh_token?: string;
+          user?: HqStoredUser;
+        };
+        if (data.ok && data.token) {
+          setHqSession(data.token, data.user ?? getHqStoredUser() ?? undefined, data.refresh_token ?? null);
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      } finally {
+        inflightRefresh = null;
+      }
+    })();
+  }
+  return inflightRefresh;
+}
+
 export async function hqRequest<T>(
   path: string,
-  options: { method?: string; body?: unknown; auth?: boolean } = {},
+  options: { method?: string; body?: unknown; auth?: boolean; _retried?: boolean } = {},
 ): Promise<T> {
-  const { method = 'GET', body, auth = true } = options;
+  const { method = 'GET', body, auth = true, _retried = false } = options;
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (auth) {
@@ -60,6 +116,15 @@ export async function hqRequest<T>(
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+
+  // Seamless single-use Refresh Token rotation on 401
+  if (resp.status === 401 && auth && !_retried && !path.startsWith('/auth/')) {
+    const refreshed = await tryRotateRefreshToken();
+    if (refreshed) {
+      return hqRequest<T>(path, { ...options, _retried: true });
+    }
+  }
+
   const text = await resp.text();
   let parsed: Record<string, unknown> = {};
   try {
@@ -72,6 +137,7 @@ export async function hqRequest<T>(
       String(parsed.message ?? `请求失败（HTTP ${resp.status}）`),
       resp.status,
       parsed.code ? String(parsed.code) : undefined,
+      parsed.trace_id ? String(parsed.trace_id) : undefined,
     );
   }
   return parsed as T;

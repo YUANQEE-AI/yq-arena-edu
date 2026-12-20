@@ -258,7 +258,10 @@ export interface HqVaultStatusResp {
   ok: boolean;
   database_engine: string;
   pgcrypto_enabled: boolean;
+  flyway_schema_version?: string;
   cipher_suite: string;
+  key_version?: string;
+  key_rotation_ready?: boolean;
   key_fingerprint: string;
   disk_plaintext_files: number;
   encrypted_tables: number;

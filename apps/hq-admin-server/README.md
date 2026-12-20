@@ -1,33 +1,46 @@
-# YQ Arena OS 教育版 · 总部多单位云端授权与控制服务 (`yq-hq-admin-server`)
+# YQ Arena OS 教育版 · 总部多单位云端授权与控制服务 (`yq-hq-admin-server` v3.0)
 
-基于 **Spring Boot 3.4 + Java 21 + Gradle 8.11 + Docker PostgreSQL 16 + Docker Redis 7** 构建的云端多单位授权与远程控制后台，独立部署于 `/hq-admin/`，采用**全密文入库 + Redis 分布式中间件**架构。
+基于 **Spring Boot 3.4 + Spring Security 6 + Java 21 + Gradle 8.11 + Flyway + Docker PostgreSQL 16 + Docker Redis 7** 构建的企业级多单位授权与云端控制后台，独立部署于独立域名 **`https://edu.arena.yuanqee.cn/`**。
 
-## 核心能力与安全加密架构
+## 企业级核心架构（v3.0）
 
-1. **Docker 独立 PostgreSQL 16 非明文加密存储**
-   - 容器配置见 [docker-compose.yml](./docker-compose.yml)（默认绑定 `127.0.0.1:15432`，自动启用 `pgcrypto` 扩展）。
-   - **字段级透明加密**：通过 `DbEncryptionEngine` + JPA `EncryptedStringConverter`，从环境变量 `YQ_DB_ENCRYPTION_KEY`（PBKDF2-HMAC-SHA256 120,000 次迭代）派生 4 组独立 256 位子密钥，所有业务敏感字段（学校名、序列号、联系人、电话、授权与点卡 JSON、公告、审计详情等）均以 **AES-256-GCM**（随机 96 位 IV + 128 位认证标签，`ENC:v1:...`）密文写入 PostgreSQL。
-   - **盲索引查询**：登录账号、单位编码、设备序列号同时生成 **HMAC-SHA256** 盲索引列，保证数据库无明文的同时支持 O(1) 精确索引查询。
-   - **密文数据文件库 (`hq_encrypted_files`)**：数字签名私钥、公钥、签发授权凭证及点卡凭证均经 AES-256-GCM 加密为 `BYTEA` 存入 PostgreSQL，**宿主机磁盘零明文密钥或数据文件**；私钥禁止经接口下载。
-2. **云端远程控制中心（`/api/v1/control/**` & `/api/v1/online/**`）**
-   - 支持单校或全网批量派发云控指令：远程推送最新授权、同步课程包、远程锁定/解除锁定服务、下发/清除全校公告、强制心跳巡检。
-   - 校内节点通过 `YQ_HQ_API_URL` 自动定时心跳（或由教师端手动触发）拉取待执行指令、本地生效并上报执行回执。
+1. **Spring Security 6 + 四级 RBAC 与双令牌轮换**
+   - 内置四级最小权限角色体系，全接口通过 `@PreAuthorize` 强制鉴权：
+     - `super_admin`（超级管理员）：全功能 + 管理员账号管理 + 在线主密钥重加密 + Actuator 监控指标
+     - `license_manager`（商务授权员）：单位管理、授权签发/续期、点卡核销、课程包管理
+     - `ops_operator`（运维巡检员）：云端远程控制指令派发、刷新缓存、教师账号管理
+     - `auditor`（只读审计员）：全局只读看板、分页审计日志、CSV 导出（禁止写操作）
+   - **Access Token (2h) + 单次轮换 Refresh Token (7d)**：刷新后旧 Refresh Token 原子作废，拦截重放；登出/改密/停用账号即时吊销全部 Redis 会话。
+   - 默认演示账号（仅 `yq.hq.seed-demo=true` 生效）：`admin / admin123`、`hqadmin / hqadmin123`、`opsadmin / opsadmin123`、`auditor / auditor123`。
 
-3. **Redis 7 分布式中间件（`yq-hq-redis`，端口 `127.0.0.1:16380`，密码鉴权 + AOF 持久化）**
-   - **密文会话与即时吊销**：登录令牌经 AES-256-GCM 加密存入 `yq:hq:session:*`，登出（`POST /api/v1/auth/logout`）或改密即时吊销在线会话。
-   - **防爆破与心跳限流**：登录失败计数与锁定 TTL、校端心跳每分钟滑动限流均由 Redis 原子操作保障。
-   - **90 秒心跳实时在线态**：校端每次上报刷新 `yq:hq:node:online:<orgId>` TTL，实时感知在线/离线状态。
-   - **大盘密文缓存 + 写穿失效**：总部总览大盘经 AES-256-GCM 加密缓存 30 秒，任何单位/授权/点卡/云控变更即时驱逐缓存。
-   - **云控 Pub/Sub 事件总线**：向 `yq:hq:channel:control` 频道实时广播指令派发、撤销与校端回执事件。
+2. **Flyway 版本化数据库迁移 + Docker PostgreSQL 16 全密文存储**
+   - 生产关闭 `ddl-auto: update`，采用 `hibernate.ddl-auto: validate` + **Flyway**（`V1__init_encrypted_schema.sql`、`V2__enterprise_rbac_and_device_auth.sql`）管理全部 10 张业务表与 12 组复合索引。
+   - **多版本主密钥环（AES-256-GCM + HMAC-SHA256 盲索引）**：通过 `YQ_DB_ENCRYPTION_KEY` / `YQ_DB_ENCRYPTION_KEY_VERSION` / `YQ_DB_ENCRYPTION_KEY_PREV` 支持零停机在线滚动重加密（`POST /api/v1/vault/rotate-encryption`）。
+   - **密文数据文件库 (`hq_encrypted_files`)**：数字签名私钥、公钥、授权凭证及点卡凭证均加密为 `BYTEA` 入库，宿主机磁盘零明文文件；私钥严格禁止经 API 下载。
+   - **自动化每日加密备份**：配合 `systemd` 定时任务 `yq-hq-pg-backup.timer` 每日自动导出压缩归档（`chmod 600`）并按保留策略清理旧备份。
+
+3. **校端设备防重放双向 HMAC-SHA256 认证**
+   - 每台纳管校端设备自动签发独立 `device_secret`（加密落库，支持在线轮换），支持 `hybrid`（兼容平滑升级）与 `strict_hmac`（强制验签）两种模式。
+   - 校端上报心跳与指令回执须携带 `X-YQ-Timestamp`（±300s 窗口）、`X-YQ-Nonce`（Redis `SETNX` 10 分钟防重放）与 `X-YQ-Signature`（HMAC-SHA256）。
+
+4. **Redis 7 非阻塞分布式中间件（`yq-hq-redis`，`127.0.0.1:16380`）**
+   - 100% 采用非阻塞游标 `SCAN` 替代 `KEYS *`，杜绝线上主线程卡顿。
+   - 覆盖密文双令牌会话、登录防爆破锁定、心跳滑动限流、Nonce 防重放、90s 在线校端心跳感知、加密大盘缓存（写穿失效）及 `yq:hq:channel:control` Pub/Sub 事件总线。
+
+5. **契约校验、OpenAPI 3 文档与可观测性**
+   - 全量请求改用 Java 21 `record` DTO + Jakarta `@Valid` 校验，统一由 `@RestControllerAdvice` 返回含 `code`、`message`、`field_errors`、`trace_id` 的规范 JSON。
+   - 全链路 `TraceIdFilter` 自动注入响应头 `X-Trace-Id` 与日志 MDC `%X{traceId}`。
+   - **Springdoc OpenAPI 3 / Swagger UI**：`/swagger-ui/index.html`（规范 JSON：`/v3/api-docs`）。
+   - **Spring Boot Actuator & Prometheus**：`/actuator/health`（含 liveness/readiness 探针公开）；`/actuator/metrics` 与 `/actuator/prometheus` 仅限 `SUPER_ADMIN` / `OPS_OPERATOR` 访问。
 
 ## 构建与部署（Gradle + Docker）
 
-### 1. 启动加密 PostgreSQL 容器
+### 1. 启动隔离的 PostgreSQL 16 与 Redis 7 容器
 
 ```bash
 cd apps/hq-admin-server
 cp .env.example .env && chmod 600 .env
-# 编辑 .env 填入高强度 YQ_PG_PASSWORD 与 YQ_DB_ENCRYPTION_KEY（切勿提交到 Git）
+# 编辑 .env 填入高强度 YQ_PG_PASSWORD、YQ_REDIS_PASSWORD 与 YQ_DB_ENCRYPTION_KEY（严禁提交到 Git）
 docker compose --env-file .env up -d
 ```
 
@@ -37,7 +50,7 @@ docker compose --env-file .env up -d
 # 仓库根目录构建总部 SPA 至 src/main/resources/static/
 pnpm --filter @yq-edu/client build:hq
 
-# 使用 Gradle 执行 JUnit 5 密文与云控集成测试并打包可执行 JAR
+# 使用 Gradle 执行 JUnit 5 企业级全链路测试并打包可执行 JAR
 cd apps/hq-admin-server
 ./gradlew clean test bootJar
 ```

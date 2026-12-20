@@ -1,0 +1,89 @@
+package cn.yuanqee.arena.hq.exception;
+
+import cn.yuanqee.arena.hq.security.TraceIdFilter;
+import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<Map<String, Object>> handleBusiness(BusinessException ex, HttpServletRequest req) {
+        return build(ex.getErrorCode().status(), ex.getErrorCode().code(), ex.getMessage(), null, req);
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<Map<String, Object>> handleValidation(MethodArgumentNotValidException ex, HttpServletRequest req) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        String firstMsg = "请求参数校验不通过";
+        for (FieldError fe : ex.getBindingResult().getFieldErrors()) {
+            fields.put(fe.getField(), fe.getDefaultMessage());
+            if ("请求参数校验不通过".equals(firstMsg) && fe.getDefaultMessage() != null) {
+                firstMsg = fe.getDefaultMessage();
+            }
+        }
+        return build(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED.code(), firstMsg, fields, req);
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleUnreadable(HttpMessageNotReadableException ex, HttpServletRequest req) {
+        return build(HttpStatus.BAD_REQUEST, ErrorCode.BAD_REQUEST.code(), "请求 JSON 格式不正确或包含无效字段类型", null, req);
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> handleIllegalArg(IllegalArgumentException ex, HttpServletRequest req) {
+        return build(HttpStatus.BAD_REQUEST, ErrorCode.BAD_REQUEST.code(), ex.getMessage(), null, req);
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleAccessDenied(AccessDeniedException ex, HttpServletRequest req) {
+        return build(HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN.code(), "当前账号角色权限不足，无法执行此操作", null, req);
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, Object>> handleUnexpected(Exception ex, HttpServletRequest req) {
+        String traceId = TraceIdFilter.currentTraceId(req);
+        log.error("Unhandled server exception [traceId={}]: {}", traceId, ex.getMessage(), ex);
+        return build(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                ErrorCode.INTERNAL_ERROR.code(),
+                "服务内部处理异常，请凭追踪编号 " + traceId + " 联系技术支持",
+                null,
+                req
+        );
+    }
+
+    private ResponseEntity<Map<String, Object>> build(
+            HttpStatus status,
+            String code,
+            String message,
+            Map<String, String> fieldErrors,
+            HttpServletRequest req
+    ) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", false);
+        body.put("code", code);
+        body.put("message", message);
+        if (fieldErrors != null && !fieldErrors.isEmpty()) {
+            body.put("field_errors", fieldErrors);
+        }
+        body.put("trace_id", TraceIdFilter.currentTraceId(req));
+        body.put("timestamp", Instant.now().toString());
+        return ResponseEntity.status(status).body(body);
+    }
+}

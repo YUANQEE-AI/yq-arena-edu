@@ -1,6 +1,12 @@
 package cn.yuanqee.arena.hq.controller;
 
+import cn.yuanqee.arena.hq.dto.HqDtos.CommandAckRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.SchoolHeartbeatRequest;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -8,7 +14,12 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/online")
+@Tag(name = "校端联网心跳与云控回执", description = "支持设备专属 HMAC-SHA256 防重放签名校验的校端双向同步通道")
 public class OnlineVerifyController {
+
+    public static final String HDR_TIMESTAMP = "X-YQ-Timestamp";
+    public static final String HDR_NONCE = "X-YQ-Nonce";
+    public static final String HDR_SIGNATURE = "X-YQ-Signature";
 
     private final HqPlatformService platformService;
 
@@ -17,21 +28,26 @@ public class OnlineVerifyController {
     }
 
     @PostMapping({"/heartbeat", "/verify"})
-    public ResponseEntity<Map<String, Object>> heartbeat(@RequestBody Map<String, Object> body) {
-        String serial = body.get("server_serial") != null ? String.valueOf(body.get("server_serial")).trim().toUpperCase() : "";
-        if (serial.isEmpty()) {
-            return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "缺少 server_serial 参数"));
-        }
-        String clientVer = body.get("client_version") != null ? String.valueOf(body.get("client_version")).trim() : null;
-        Integer onlineSeats = null;
-        if (body.get("online_seats") != null) {
-            try {
-                onlineSeats = Integer.parseInt(String.valueOf(body.get("online_seats")));
-            } catch (Exception ignored) {}
-        }
-        String schoolHint = body.get("school_name") != null ? String.valueOf(body.get("school_name")).trim() : null;
-        boolean silentPoll = Boolean.TRUE.equals(body.get("silent"));
-        Map<String, Object> result = platformService.handleSchoolHeartbeat(serial, clientVer, onlineSeats, schoolHint, silentPoll);
+    @Operation(summary = "校端心跳上报、授权核验与云控指令拉取（支持防重放 HMAC 签名）")
+    public ResponseEntity<Map<String, Object>> heartbeat(
+            HttpServletRequest req,
+            @Valid @RequestBody SchoolHeartbeatRequest body
+    ) {
+        String serial = body.serverSerial().trim().toUpperCase();
+        Map<String, Object> result = platformService.handleSchoolHeartbeat(
+                serial,
+                body.clientVersion(),
+                body.onlineSeats(),
+                body.schoolName(),
+                Boolean.TRUE.equals(body.silent()),
+                new HqPlatformService.DeviceAuthHeaders(
+                        req.getMethod(),
+                        "/api/v1/online/heartbeat",
+                        req.getHeader(HDR_TIMESTAMP),
+                        req.getHeader(HDR_NONCE),
+                        req.getHeader(HDR_SIGNATURE)
+                )
+        );
         if (Boolean.TRUE.equals(result.get("rate_limited"))) {
             return ResponseEntity.status(429).body(result);
         }
@@ -39,17 +55,28 @@ public class OnlineVerifyController {
     }
 
     @PostMapping("/commands/{commandId}/ack")
+    @Operation(summary = "校端上报云控指令执行回执（支持防重放 HMAC 签名）")
     public ResponseEntity<Map<String, Object>> ackCommand(
+            HttpServletRequest req,
             @PathVariable String commandId,
-            @RequestBody Map<String, Object> body
+            @Valid @RequestBody CommandAckRequest body
     ) {
-        String serial = body.get("server_serial") != null ? String.valueOf(body.get("server_serial")).trim().toUpperCase() : "";
-        if (serial.isEmpty()) {
-            return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "缺少 server_serial 参数"));
-        }
-        String status = body.get("status") != null ? String.valueOf(body.get("status")).trim() : "acked";
-        String message = body.get("message") != null ? String.valueOf(body.get("message")).trim() : "校端已执行完成";
-        Map<String, Object> result = platformService.acknowledgeCommand(commandId, serial, status, message);
+        String serial = body.serverSerial().trim().toUpperCase();
+        String status = body.status() != null && !body.status().isBlank() ? body.status().trim() : "acked";
+        String message = body.message() != null && !body.message().isBlank() ? body.message().trim() : "校端已执行完成";
+        Map<String, Object> result = platformService.acknowledgeCommand(
+                commandId,
+                serial,
+                status,
+                message,
+                new HqPlatformService.DeviceAuthHeaders(
+                        req.getMethod(),
+                        "/api/v1/online/commands/" + commandId + "/ack",
+                        req.getHeader(HDR_TIMESTAMP),
+                        req.getHeader(HDR_NONCE),
+                        req.getHeader(HDR_SIGNATURE)
+                )
+        );
         if (Boolean.FALSE.equals(result.get("ok"))) {
             return ResponseEntity.badRequest().body(result);
         }

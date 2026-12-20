@@ -120,11 +120,13 @@ export const App: React.FC = () => {
           </div>
           <h1 className="mt-4 text-2xl font-black text-[#0F172A]">管理员入口已独立迁移</h1>
           <p className="mt-2.5 text-sm leading-relaxed text-[#475569]">
-            本校机位登记、学生数据合规清理、本校加密备份与远程协助已整合至「教师端 → 机房运维」；全区多校系统授权、点卡与课程包统一签发已迁移至独立的总部多单位管理后台路径。
+            本校机位登记、学生数据合规清理、本校加密备份与远程协助已整合至「教师端 → 机房运维」；全区多校系统授权、点卡与课程包统一签发已独立部署至总部多单位管理后台（edu.arena.yuanqee.cn）。
           </p>
           <div className="mt-6 flex flex-wrap gap-3">
             <a
-              href="/hq-admin/"
+              href="https://edu.arena.yuanqee.cn/"
+              target="_blank"
+              rel="noreferrer"
               className="inline-flex items-center justify-center rounded-xl bg-[#0E3386] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#1742A4]"
             >
               前往总部多单位管理后台

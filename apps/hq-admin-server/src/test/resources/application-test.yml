@@ -4,12 +4,23 @@ spring:
     username: sa
     password: ""
     driver-class-name: org.h2.Driver
+  flyway:
+    enabled: true
+    baseline-on-migrate: false
+    locations: classpath:db/migration
   jpa:
     hibernate:
-      ddl-auto: create-drop
+      ddl-auto: validate
+
+management:
+  health:
+    redis:
+      enabled: false
 
 yq:
   hq:
     db-encryption-key: unit-test-ephemeral-encryption-key-2026
+    db-encryption-key-prev: unit-test-previous-key-2025
+    db-encryption-key-version: v1
     redis-enabled: false
     seed-demo: true

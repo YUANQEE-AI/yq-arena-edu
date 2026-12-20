@@ -1,20 +1,31 @@
 package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.config.AuthInterceptor;
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.dto.HqDtos.*;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
+import cn.yuanqee.arena.hq.exception.BusinessException;
+import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.*;
+import cn.yuanqee.arena.hq.security.HqRole;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.http.ResponseEntity;
+import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
 @RestController
 @RequestMapping("/api/v1")
+@Tag(name = "总览大盘与合作单位管理", description = "全平台统计大盘（Redis 密文缓存）与合作单位档案、设备认证密钥管理")
 public class DashboardOrgController {
 
     private final OrganizationRepository orgRepo;
@@ -23,6 +34,7 @@ public class DashboardOrgController {
     private final CoursePackRepository packRepo;
     private final AuditLogRepository auditRepo;
     private final CryptoService cryptoService;
+    private final DbEncryptionEngine encryptionEngine;
     private final HqPlatformService platformService;
     private final RedisMiddlewareService redisMiddleware;
 
@@ -33,6 +45,7 @@ public class DashboardOrgController {
             CoursePackRepository packRepo,
             AuditLogRepository auditRepo,
             CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
             HqPlatformService platformService,
             RedisMiddlewareService redisMiddleware
     ) {
@@ -42,11 +55,14 @@ public class DashboardOrgController {
         this.packRepo = packRepo;
         this.auditRepo = auditRepo;
         this.cryptoService = cryptoService;
+        this.encryptionEngine = encryptionEngine;
         this.platformService = platformService;
         this.redisMiddleware = redisMiddleware;
     }
 
     @GetMapping("/dashboard/overview")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
+    @Operation(summary = "获取全平台多单位总览大盘（30s Redis 密文缓存）")
     public Map<String, Object> overview(@RequestParam(required = false, defaultValue = "false") boolean refresh) {
         if (!refresh) {
             Optional<Map<String, Object>> cached = redisMiddleware.getCachedOverview();
@@ -122,17 +138,17 @@ public class DashboardOrgController {
                         "message", "尚未签发正式授权"
                 ));
             }
-            if ("suspended".equalsIgnoreCase(org.getStatus())) {
+            if ("suspended".equalsIgnoreCase(org.getStatus()) || org.isCloudLocked()) {
                 alerts.add(Map.of(
                         "level", "danger",
                         "org_id", org.getOrgId(),
                         "school_name", org.getSchoolName(),
                         "sku", lic != null ? lic.getSku() : "—",
-                        "message", "单位服务已被总部暂停"
+                        "message", org.isCloudLocked() ? "单位服务已被云控远程锁定" : "单位服务已被总部暂停"
                 ));
             }
 
-            orgSummaries.add(serializeOrg(org, lic));
+            orgSummaries.add(serializeOrg(org, lic, false));
         }
 
         Map<String, Object> kpis = new LinkedHashMap<>();
@@ -159,46 +175,72 @@ public class DashboardOrgController {
     }
 
     @GetMapping("/orgs")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
+    @Operation(summary = "分页查询合作单位列表（支持状态与关键字检索）")
     public Map<String, Object> listOrgs(
+            HttpServletRequest req,
             @RequestParam(required = false) String q,
-            @RequestParam(required = false) String status
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, defaultValue = "0") int page,
+            @RequestParam(required = false, defaultValue = "100") int size
     ) {
-        List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(200, size));
+        boolean canSeeSecretPreview = canInspectDeviceSecret(req);
+
         Map<String, LicenseRecord> currentByOrg = new HashMap<>();
         for (LicenseRecord lic : licenseRepo.findAllByOrderByIssuedAtDesc()) {
             if (lic.isCurrent() && !currentByOrg.containsKey(lic.getOrgId())) {
                 currentByOrg.put(lic.getOrgId(), lic);
             }
         }
+
         String kw = q != null ? q.trim().toLowerCase() : "";
-        List<Map<String, Object>> list = orgs.stream()
-                .filter(o -> status == null || status.isBlank() || "all".equals(status) || status.equalsIgnoreCase(o.getStatus()))
-                .filter(o -> kw.isEmpty()
-                        || o.getSchoolName().toLowerCase().contains(kw)
-                        || o.getOrgCode().toLowerCase().contains(kw)
-                        || o.getServerSerial().toLowerCase().contains(kw)
-                        || o.getRegion().toLowerCase().contains(kw))
-                .map(o -> serializeOrg(o, currentByOrg.get(o.getOrgId())))
-                .toList();
-        return Map.of("ok", true, "organizations", list);
+        List<Map<String, Object>> list;
+        PageMeta pageMeta;
+
+        if (kw.isEmpty()) {
+            Page<Organization> pg = (status != null && !status.isBlank() && !"all".equals(status))
+                    ? orgRepo.findByStatusOrderByCreatedAtDesc(status, PageRequest.of(safePage, safeSize))
+                    : orgRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(safePage, safeSize));
+            list = pg.getContent().stream()
+                    .map(o -> serializeOrg(o, currentByOrg.get(o.getOrgId()), canSeeSecretPreview))
+                    .toList();
+            pageMeta = new PageMeta(pg.getNumber(), pg.getSize(), pg.getTotalElements(), pg.getTotalPages());
+        } else {
+            List<Organization> filtered = orgRepo.findAllByOrderByCreatedAtDesc().stream()
+                    .filter(o -> status == null || status.isBlank() || "all".equals(status) || status.equalsIgnoreCase(o.getStatus()))
+                    .filter(o -> o.getSchoolName().toLowerCase().contains(kw)
+                            || o.getOrgCode().toLowerCase().contains(kw)
+                            || o.getServerSerial().toLowerCase().contains(kw)
+                            || o.getRegion().toLowerCase().contains(kw))
+                    .toList();
+            int from = Math.min(safePage * safeSize, filtered.size());
+            int to = Math.min(from + safeSize, filtered.size());
+            list = filtered.subList(from, to).stream()
+                    .map(o -> serializeOrg(o, currentByOrg.get(o.getOrgId()), canSeeSecretPreview))
+                    .toList();
+            int totalPages = (int) Math.ceil((double) filtered.size() / safeSize);
+            pageMeta = new PageMeta(safePage, safeSize, filtered.size(), totalPages);
+        }
+
+        return Map.of("ok", true, "organizations", list, "pagination", pageMeta);
     }
 
     @PostMapping("/orgs")
-    public ResponseEntity<Map<String, Object>> createOrg(
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "新建合作单位并自动生成专属设备 HMAC 认证密钥")
+    public Map<String, Object> createOrg(
             HttpServletRequest req,
-            @RequestBody Map<String, Object> body
+            @Valid @RequestBody CreateOrgRequest body
     ) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
-        String schoolName = str(body.get("school_name"));
-        String region = str(body.get("region"));
-        String venueName = str(body.get("venue_name"));
-        String serverSerial = str(body.get("server_serial")).toUpperCase();
-        String orgCode = str(body.get("org_code")).toUpperCase();
+        String schoolName = body.schoolName().trim();
+        String region = body.region().trim();
+        String venueName = str(body.venueName()).isEmpty() ? "信息科技教室 1" : str(body.venueName());
+        String serverSerial = str(body.serverSerial()).toUpperCase();
+        String orgCode = str(body.orgCode()).toUpperCase();
 
-        if (schoolName.isEmpty() || region.isEmpty()) {
-            return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "请填写单位/学校名称与所属地区"));
-        }
-        if (venueName.isEmpty()) venueName = "信息科技教室 1";
         if (serverSerial.isEmpty()) {
             serverSerial = "YQSRV-" + UUID.randomUUID().toString().replace("-", "").substring(0, 4).toUpperCase()
                     + "-" + String.format("%04d", new Random().nextInt(9000) + 1000);
@@ -207,27 +249,30 @@ public class DashboardOrgController {
             orgCode = "ORG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase();
         }
         if (orgRepo.findByServerSerialHash(cryptoService.blindIndex("server_serial", serverSerial)).isPresent()) {
-            return ResponseEntity.status(409).body(Map.of("ok", false, "message", "该服务器序列号已被其他单位绑定：" + serverSerial));
+            throw new BusinessException(ErrorCode.CONFLICT, "该服务器序列号已被其他单位绑定：" + serverSerial);
         }
         if (orgRepo.findByOrgCodeHash(cryptoService.blindIndex("org_code", orgCode)).isPresent()) {
-            return ResponseEntity.status(409).body(Map.of("ok", false, "message", "单位编码已存在：" + orgCode));
+            throw new BusinessException(ErrorCode.CONFLICT, "单位编码已存在：" + orgCode);
         }
 
+        String authMode = "strict_hmac".equalsIgnoreCase(str(body.deviceAuthMode())) ? "strict_hmac" : "hybrid";
         String now = platformService.nowIso();
         Organization org = new Organization();
         org.setOrgId("org_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
         org.setOrgCode(orgCode);
         org.setSchoolName(schoolName);
-        org.setOrgType(str(body.get("org_type")).isEmpty() ? "primary_school" : str(body.get("org_type")));
+        org.setOrgType(str(body.orgType()).isEmpty() ? "primary_school" : str(body.orgType()));
         org.setRegion(region);
-        org.setCountryCode(str(body.get("country_code")).isEmpty() ? "CN" : str(body.get("country_code")).toUpperCase());
+        org.setCountryCode(str(body.countryCode()).isEmpty() ? "CN" : str(body.countryCode()).toUpperCase());
         org.setVenueName(venueName);
         org.setServerSerial(serverSerial);
-        org.setContactName(str(body.get("contact_name")));
-        org.setContactPhone(str(body.get("contact_phone")));
-        org.setNotes(str(body.get("notes")));
+        org.setDeviceSecret(encryptionEngine.generateDeviceSecret());
+        org.setDeviceAuthMode(authMode);
+        org.setContactName(str(body.contactName()));
+        org.setContactPhone(str(body.contactPhone()));
+        org.setNotes(str(body.notes()));
         org.setNetworkStatus("offline");
-        org.setClientVersion("2.0.0");
+        org.setClientVersion("3.0.0");
         org.setStatus("active");
         org.setCreatedAt(now);
         org.setUpdatedAt(now);
@@ -235,40 +280,40 @@ public class DashboardOrgController {
         redisMiddleware.evictBusinessCaches();
 
         platformService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
-                "create_org", "新建合作单位「" + org.getSchoolName() + "」（编码 " + orgCode + "，序列号 " + serverSerial + "）");
-        return ResponseEntity.ok(Map.of("ok", true, "organization", serializeOrg(org, null)));
+                "create_org", "新建合作单位「" + org.getSchoolName() + "」（编码 " + orgCode + "，序列号 " + serverSerial + "，认证模式 " + authMode + "）");
+        Map<String, Object> serialized = serializeOrg(org, null, true);
+        return Map.of("ok", true, "organization", serialized, "device_secret", org.getDeviceSecret());
     }
 
     @PutMapping("/orgs/{orgId}")
-    public ResponseEntity<Map<String, Object>> updateOrg(
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "更新合作单位档案与设备 HMAC 认证模式")
+    public Map<String, Object> updateOrg(
             HttpServletRequest req,
             @PathVariable String orgId,
-            @RequestBody Map<String, Object> body
+            @Valid @RequestBody UpdateOrgRequest body
     ) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
-        Organization org = orgRepo.findById(orgId).orElse(null);
-        if (org == null) {
-            return ResponseEntity.status(404).body(Map.of("ok", false, "message", "单位不存在"));
-        }
+        Organization org = orgRepo.findById(orgId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "单位不存在"));
 
-        String schoolName = str(body.get("school_name"));
-        if (!schoolName.isEmpty()) org.setSchoolName(schoolName);
-        String orgType = str(body.get("org_type"));
-        if (!orgType.isEmpty()) org.setOrgType(orgType);
-        String region = str(body.get("region"));
-        if (!region.isEmpty()) org.setRegion(region);
-        String venue = str(body.get("venue_name"));
-        if (!venue.isEmpty()) org.setVenueName(venue);
-        String serial = str(body.get("server_serial")).toUpperCase();
+        if (!str(body.schoolName()).isEmpty()) org.setSchoolName(str(body.schoolName()));
+        if (!str(body.orgType()).isEmpty()) org.setOrgType(str(body.orgType()));
+        if (!str(body.region()).isEmpty()) org.setRegion(str(body.region()));
+        if (!str(body.venueName()).isEmpty()) org.setVenueName(str(body.venueName()));
+        String serial = str(body.serverSerial()).toUpperCase();
         if (!serial.isEmpty() && !serial.equals(org.getServerSerial())) {
             if (orgRepo.findByServerSerialHash(cryptoService.blindIndex("server_serial", serial)).isPresent()) {
-                return ResponseEntity.status(409).body(Map.of("ok", false, "message", "该设备序列号已被其他单位绑定"));
+                throw new BusinessException(ErrorCode.CONFLICT, "该设备序列号已被其他单位绑定");
             }
             org.setServerSerial(serial);
         }
-        if (body.containsKey("contact_name")) org.setContactName(str(body.get("contact_name")));
-        if (body.containsKey("contact_phone")) org.setContactPhone(str(body.get("contact_phone")));
-        if (body.containsKey("notes")) org.setNotes(str(body.get("notes")));
+        if (body.contactName() != null) org.setContactName(str(body.contactName()));
+        if (body.contactPhone() != null) org.setContactPhone(str(body.contactPhone()));
+        if (body.notes() != null) org.setNotes(str(body.notes()));
+        if (body.deviceAuthMode() != null && Set.of("hybrid", "strict_hmac").contains(body.deviceAuthMode().trim().toLowerCase())) {
+            org.setDeviceAuthMode(body.deviceAuthMode().trim().toLowerCase());
+        }
         org.setUpdatedAt(platformService.nowIso());
         orgRepo.save(org);
         redisMiddleware.evictBusinessCaches();
@@ -276,35 +321,69 @@ public class DashboardOrgController {
         LicenseRecord cur = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId).orElse(null);
         platformService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
                 "update_org", "更新单位档案「" + org.getSchoolName() + "」（序列号 " + org.getServerSerial() + "）");
-        return ResponseEntity.ok(Map.of("ok", true, "organization", serializeOrg(org, cur)));
+        return Map.of("ok", true, "organization", serializeOrg(org, cur, canInspectDeviceSecret(req)));
     }
 
     @PatchMapping("/orgs/{orgId}/status")
-    public ResponseEntity<Map<String, Object>> updateOrgStatus(
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "变更单位服务状态（active / suspended / archived）")
+    public Map<String, Object> updateOrgStatus(
             HttpServletRequest req,
             @PathVariable String orgId,
-            @RequestBody Map<String, String> body
+            @Valid @RequestBody OrgStatusRequest body
     ) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
-        Organization org = orgRepo.findById(orgId).orElse(null);
-        if (org == null) {
-            return ResponseEntity.status(404).body(Map.of("ok", false, "message", "单位不存在"));
-        }
-        String nextStatus = body.getOrDefault("status", "active");
-        if (!Set.of("active", "suspended", "archived").contains(nextStatus)) {
-            return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "无效状态"));
-        }
-        org.setStatus(nextStatus);
+        Organization org = orgRepo.findById(orgId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "单位不存在"));
+        org.setStatus(body.status());
         org.setUpdatedAt(platformService.nowIso());
         orgRepo.save(org);
         redisMiddleware.evictBusinessCaches();
         platformService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
-                "update_org_status", "变更单位「" + org.getSchoolName() + "」状态为 " + nextStatus);
+                "update_org_status", "变更单位「" + org.getSchoolName() + "」状态为 " + body.status());
         LicenseRecord cur = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId).orElse(null);
-        return ResponseEntity.ok(Map.of("ok", true, "organization", serializeOrg(org, cur)));
+        return Map.of("ok", true, "organization", serializeOrg(org, cur, canInspectDeviceSecret(req)));
     }
 
-    private Map<String, Object> serializeOrg(Organization org, LicenseRecord lic) {
+    @PostMapping("/orgs/{orgId}/rotate-device-secret")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','OPS_OPERATOR')")
+    @Operation(summary = "轮换指定学校的校端 HMAC 设备认证密钥")
+    public Map<String, Object> rotateDeviceSecret(
+            HttpServletRequest req,
+            @PathVariable String orgId,
+            @RequestParam(required = false) String authMode
+    ) {
+        CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
+        Organization org = orgRepo.findById(orgId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "单位不存在"));
+        String nextSecret = encryptionEngine.generateDeviceSecret();
+        org.setDeviceSecret(nextSecret);
+        if (authMode != null && Set.of("hybrid", "strict_hmac").contains(authMode.trim().toLowerCase())) {
+            org.setDeviceAuthMode(authMode.trim().toLowerCase());
+        }
+        org.setUpdatedAt(platformService.nowIso());
+        orgRepo.save(org);
+        redisMiddleware.evictBusinessCaches();
+
+        platformService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
+                "rotate_device_secret", "轮换「" + org.getSchoolName() + "」设备 HMAC 认证密钥（模式：" + org.getDeviceAuthMode() + "）");
+        return Map.of(
+                "ok", true,
+                "org_id", org.getOrgId(),
+                "server_serial", org.getServerSerial(),
+                "device_auth_mode", org.getDeviceAuthMode(),
+                "device_secret", nextSecret
+        );
+    }
+
+    private boolean canInspectDeviceSecret(HttpServletRequest req) {
+        CryptoService.TokenClaims c = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
+        if (c == null) return false;
+        HqRole r = HqRole.fromCode(c.role());
+        return r == HqRole.SUPER_ADMIN || r == HqRole.OPS_OPERATOR;
+    }
+
+    private Map<String, Object> serializeOrg(Organization org, LicenseRecord lic, boolean includeSecretPreview) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("org_id", org.getOrgId());
         m.put("org_code", org.getOrgCode());
@@ -314,6 +393,11 @@ public class DashboardOrgController {
         m.put("country_code", org.getCountryCode());
         m.put("venue_name", org.getVenueName());
         m.put("server_serial", org.getServerSerial());
+        m.put("device_auth_mode", org.getDeviceAuthMode());
+        if (includeSecretPreview && org.getDeviceSecret() != null && org.getDeviceSecret().length() > 12) {
+            m.put("device_secret_masked", org.getDeviceSecret().substring(0, 10) + "••••••"
+                    + org.getDeviceSecret().substring(org.getDeviceSecret().length() - 4));
+        }
         m.put("contact_name", org.getContactName());
         m.put("contact_phone", org.getContactPhone());
         m.put("network_status", org.getNetworkStatus());
@@ -336,7 +420,7 @@ public class DashboardOrgController {
         return m;
     }
 
-    private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o).trim();
+    private static String str(String s) {
+        return s == null ? "" : s.trim();
     }
 }

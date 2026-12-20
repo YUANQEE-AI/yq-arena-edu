@@ -1,9 +1,12 @@
 package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.config.AuthInterceptor;
+import cn.yuanqee.arena.hq.dto.HqDtos.*;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.entity.PointVoucher;
+import cn.yuanqee.arena.hq.exception.BusinessException;
+import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.MeterLedgerRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
@@ -12,10 +15,14 @@ import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.nio.charset.StandardCharsets;
@@ -23,6 +30,7 @@ import java.util.*;
 
 @RestController
 @RequestMapping("/api/v1")
+@Tag(name = "多单位授权与点卡池", description = "四大商业模式授权签发、续期、吊销、离线凭证下载及 EDU-Y1 点卡池管理")
 public class LicenseVoucherController {
 
     private final OrganizationRepository orgRepo;
@@ -52,87 +60,89 @@ public class LicenseVoucherController {
     }
 
     @GetMapping("/licenses")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
+    @Operation(summary = "查询多单位系统授权列表（支持分页与筛选）")
     public Map<String, Object> listLicenses(
             @RequestParam(required = false) String orgId,
             @RequestParam(required = false) String licenseType,
-            @RequestParam(required = false, defaultValue = "false") boolean includeHistory
+            @RequestParam(required = false, defaultValue = "false") boolean includeHistory,
+            @RequestParam(required = false, defaultValue = "0") int page,
+            @RequestParam(required = false, defaultValue = "200") int size
     ) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(300, size));
         List<LicenseRecord> rows = (orgId != null && !orgId.isBlank())
                 ? licenseRepo.findByOrgIdOrderByIssuedAtDesc(orgId)
                 : licenseRepo.findAllByOrderByIssuedAtDesc();
-        List<Map<String, Object>> list = rows.stream()
+        List<Map<String, Object>> filtered = rows.stream()
                 .filter(l -> includeHistory || l.isCurrent())
                 .filter(l -> licenseType == null || licenseType.isBlank() || "all".equals(licenseType) || licenseType.equalsIgnoreCase(l.getLicenseType()))
                 .map(platformService::serializeLicense)
                 .toList();
-        return Map.of("ok", true, "licenses", list);
+        int from = Math.min(safePage * safeSize, filtered.size());
+        int to = Math.min(from + safeSize, filtered.size());
+        int totalPages = (int) Math.ceil((double) filtered.size() / safeSize);
+        return Map.of(
+                "ok", true,
+                "licenses", filtered.subList(from, to),
+                "pagination", new PageMeta(safePage, safeSize, filtered.size(), totalPages)
+        );
     }
 
     @PostMapping("/licenses")
-    @SuppressWarnings("unchecked")
-    public ResponseEntity<Map<String, Object>> issueLicense(
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "为合作单位签发新授权并密文归档至加密文件库")
+    public Map<String, Object> issueLicense(
             HttpServletRequest req,
-            @RequestBody Map<String, Object> body
+            @Valid @RequestBody IssueLicenseRequest body
     ) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
-        String orgId = str(body.get("org_id"));
-        Organization org = orgRepo.findById(orgId).orElse(null);
-        if (org == null) {
-            return ResponseEntity.status(404).body(Map.of("ok", false, "message", "请选择有效的合作单位"));
-        }
+        Organization org = orgRepo.findById(body.orgId().trim())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效的合作单位"));
 
-        String licenseType = str(body.get("license_type"));
-        if (licenseType.isEmpty()) licenseType = "perpetual";
-        int studentSeats = toInt(body.get("student_seats"), 45);
-        int teacherAccounts = toInt(body.get("teacher_accounts"), 5);
-        List<String> packIds = body.get("pack_ids") instanceof List<?> rawList
-                ? rawList.stream().map(String::valueOf).toList()
-                : List.of("base_v2");
-        String serviceStart = str(body.get("service_start_date"));
-        String serviceEnd = str(body.get("service_end_date"));
-        String expireAt = str(body.get("expire_at"));
-        String watermarkText = str(body.get("watermark_text"));
-        String countryCode = str(body.get("country_code"));
-        String locale = str(body.get("locale"));
-        String tierLabel = str(body.get("tier_label"));
+        String licenseType = str(body.licenseType()).isEmpty() ? "perpetual" : str(body.licenseType());
+        int studentSeats = body.studentSeats() != null ? body.studentSeats() : 45;
+        int teacherAccounts = body.teacherAccounts() != null ? body.teacherAccounts() : 5;
+        List<String> packIds = (body.packIds() != null && !body.packIds().isEmpty()) ? body.packIds() : List.of("base_v2");
 
         LicenseRecord rec = platformService.issueLicense(
                 org, licenseType, studentSeats, teacherAccounts, packIds,
-                serviceStart, serviceEnd, expireAt, watermarkText, countryCode, locale, tierLabel,
+                str(body.serviceStartDate()), str(body.serviceEndDate()), str(body.expireAt()),
+                str(body.watermarkText()), str(body.countryCode()), str(body.locale()), str(body.tierLabel()),
                 actor.username()
         );
-        return ResponseEntity.ok(Map.of("ok", true, "license", platformService.serializeLicense(rec)));
+        return Map.of("ok", true, "license", platformService.serializeLicense(rec));
     }
 
     @PutMapping("/licenses/{licenseId}")
-    public ResponseEntity<Map<String, Object>> updateLicense(
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "续期或扩容授权并自动重签凭证")
+    public Map<String, Object> updateLicense(
             HttpServletRequest req,
             @PathVariable String licenseId,
-            @RequestBody Map<String, Object> body
+            @Valid @RequestBody UpdateLicenseRequest body
     ) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
-        LicenseRecord rec = licenseRepo.findById(licenseId).orElse(null);
-        if (rec == null) {
-            return ResponseEntity.status(404).body(Map.of("ok", false, "message", "授权记录不存在"));
-        }
+        LicenseRecord rec = licenseRepo.findById(licenseId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "授权记录不存在"));
 
-        if (body.containsKey("student_seats")) {
-            rec.setStudentSeats(Math.max(10, Math.min(120, toInt(body.get("student_seats"), rec.getStudentSeats()))));
+        if (body.studentSeats() != null) {
+            rec.setStudentSeats(Math.max(10, Math.min(500, body.studentSeats())));
         }
-        if (body.containsKey("teacher_accounts")) {
-            rec.setTeacherAccounts(Math.max(1, Math.min(50, toInt(body.get("teacher_accounts"), rec.getTeacherAccounts()))));
+        if (body.teacherAccounts() != null) {
+            rec.setTeacherAccounts(Math.max(1, Math.min(100, body.teacherAccounts())));
         }
-        if (body.containsKey("service_end_date") && !str(body.get("service_end_date")).isEmpty()) {
-            rec.setServiceEndDate(str(body.get("service_end_date")));
+        if (!str(body.serviceEndDate()).isEmpty()) {
+            rec.setServiceEndDate(str(body.serviceEndDate()));
         }
-        if (body.containsKey("expire_at")) {
-            String exp = str(body.get("expire_at"));
+        if (body.expireAt() != null) {
+            String exp = str(body.expireAt());
             rec.setExpireAt(exp.isEmpty() ? null : exp);
         }
-        if (body.containsKey("pack_ids") && body.get("pack_ids") instanceof List<?> rawList) {
-            List<Map<String, String>> packObjs = rawList.stream().map(id -> {
+        if (body.packIds() != null) {
+            List<Map<String, String>> packObjs = body.packIds().stream().map(id -> {
                 Map<String, String> item = new LinkedHashMap<>();
-                item.put("pack_id", String.valueOf(id));
+                item.put("pack_id", id);
                 item.put("version", "2.0.0");
                 return item;
             }).toList();
@@ -145,23 +155,21 @@ public class LicenseVoucherController {
                 rec, actor.username(), "renew_license",
                 "续期/调整授权 " + licenseId + "（" + rec.getStudentSeats() + " 席，服务期至 " + rec.getServiceEndDate() + "）"
         );
-        return ResponseEntity.ok(Map.of("ok", true, "license", platformService.serializeLicense(saved)));
+        return Map.of("ok", true, "license", platformService.serializeLicense(saved));
     }
 
     @PostMapping("/licenses/{licenseId}/revoke")
-    public ResponseEntity<Map<String, Object>> revokeLicense(
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "吊销授权")
+    public Map<String, Object> revokeLicense(
             HttpServletRequest req,
             @PathVariable String licenseId,
-            @RequestBody(required = false) Map<String, String> body
+            @RequestBody(required = false) RevokeLicenseRequest body
     ) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
-        LicenseRecord rec = licenseRepo.findById(licenseId).orElse(null);
-        if (rec == null) {
-            return ResponseEntity.status(404).body(Map.of("ok", false, "message", "授权记录不存在"));
-        }
-        String reason = body != null && body.get("reason") != null && !body.get("reason").isBlank()
-                ? body.get("reason").trim()
-                : "总部管理员手动吊销";
+        LicenseRecord rec = licenseRepo.findById(licenseId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "授权记录不存在"));
+        String reason = (body != null && !str(body.reason()).isEmpty()) ? str(body.reason()) : "总部管理员手动吊销";
         rec.setStatus("revoked");
         rec.setRevokedReason(reason);
         rec.setUpdatedAt(platformService.nowIso());
@@ -169,19 +177,19 @@ public class LicenseVoucherController {
         redisMiddleware.evictBusinessCaches();
         platformService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor.username(), actor.role(),
                 "revoke_license", "吊销授权 " + licenseId + "（原因：" + reason + "）");
-        return ResponseEntity.ok(Map.of("ok", true, "license", platformService.serializeLicense(rec)));
+        return Map.of("ok", true, "license", platformService.serializeLicense(rec));
     }
 
     @PostMapping("/licenses/{licenseId}/restore")
-    public ResponseEntity<Map<String, Object>> restoreLicense(
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "恢复已吊销授权")
+    public Map<String, Object> restoreLicense(
             HttpServletRequest req,
             @PathVariable String licenseId
     ) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
-        LicenseRecord rec = licenseRepo.findById(licenseId).orElse(null);
-        if (rec == null) {
-            return ResponseEntity.status(404).body(Map.of("ok", false, "message", "授权记录不存在"));
-        }
+        LicenseRecord rec = licenseRepo.findById(licenseId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "授权记录不存在"));
         rec.setStatus("active");
         rec.setRevokedReason(null);
         rec.setUpdatedAt(platformService.nowIso());
@@ -189,15 +197,15 @@ public class LicenseVoucherController {
         redisMiddleware.evictBusinessCaches();
         platformService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor.username(), actor.role(),
                 "restore_license", "恢复授权 " + licenseId + " 为生效状态");
-        return ResponseEntity.ok(Map.of("ok", true, "license", platformService.serializeLicense(rec)));
+        return Map.of("ok", true, "license", platformService.serializeLicense(rec));
     }
 
     @GetMapping("/licenses/{licenseId}/download")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR')")
+    @Operation(summary = "下载数字签名离线授权凭证文件")
     public ResponseEntity<byte[]> downloadLicense(@PathVariable String licenseId) {
-        LicenseRecord rec = licenseRepo.findById(licenseId).orElse(null);
-        if (rec == null) {
-            return ResponseEntity.notFound().build();
-        }
+        LicenseRecord rec = licenseRepo.findById(licenseId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "授权记录不存在"));
         String filename = rec.getLicenseId() + "_" + rec.getServerSerial() + ".yqlic.json";
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
@@ -206,6 +214,8 @@ public class LicenseVoucherController {
     }
 
     @GetMapping("/vouchers")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
+    @Operation(summary = "查询全平台点卡签发记录、余额与流水账本")
     public Map<String, Object> listVouchers(@RequestParam(required = false) String orgId) {
         List<PointVoucher> vouchers = (orgId != null && !orgId.isBlank())
                 ? voucherRepo.findByOrgIdOrderByIssuedAtDesc(orgId)
@@ -232,32 +242,27 @@ public class LicenseVoucherController {
     }
 
     @PostMapping("/vouchers/issue")
-    public ResponseEntity<Map<String, Object>> issueVoucher(
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "为单位签发计次点卡并实时记入点数流水账本")
+    public Map<String, Object> issueVoucher(
             HttpServletRequest req,
-            @RequestBody Map<String, Object> body
+            @Valid @RequestBody IssueVoucherRequest body
     ) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
-        String orgId = str(body.get("org_id"));
-        Organization org = orgRepo.findById(orgId).orElse(null);
-        if (org == null) {
-            return ResponseEntity.status(404).body(Map.of("ok", false, "message", "请选择有效单位"));
-        }
-        int points = toInt(body.get("points"), 100);
-        if (points <= 0 || points > 100_000) {
-            return ResponseEntity.badRequest().body(Map.of("ok", false, "message", "充值点数须在 1–100000 之间"));
-        }
+        Organization org = orgRepo.findById(body.orgId().trim())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效单位"));
         PointVoucher v = platformService.issueVoucher(
-                org, points, str(body.get("tier_label")), str(body.get("note")), actor.username()
+                org, body.points(), str(body.tierLabel()), str(body.note()), actor.username()
         );
-        return ResponseEntity.ok(Map.of("ok", true, "voucher", v, "point_balance", org.getPointBalance()));
+        return Map.of("ok", true, "voucher", v, "point_balance", org.getPointBalance());
     }
 
     @GetMapping("/vouchers/{voucherId}/download")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR')")
+    @Operation(summary = "下载计次点卡签名凭证")
     public ResponseEntity<byte[]> downloadVoucher(@PathVariable String voucherId) {
-        PointVoucher v = voucherRepo.findById(voucherId).orElse(null);
-        if (v == null) {
-            return ResponseEntity.notFound().build();
-        }
+        PointVoucher v = voucherRepo.findById(voucherId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "点卡记录不存在"));
         String filename = v.getVoucherId() + "_" + v.getServerSerial() + ".yqvoucher.json";
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
@@ -265,16 +270,7 @@ public class LicenseVoucherController {
                 .body(v.getSignedJson().getBytes(StandardCharsets.UTF_8));
     }
 
-    private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o).trim();
-    }
-
-    private static int toInt(Object o, int fallback) {
-        if (o == null) return fallback;
-        try {
-            return Integer.parseInt(String.valueOf(o).trim());
-        } catch (Exception e) {
-            return fallback;
-        }
+    private static String str(String s) {
+        return s == null ? "" : s.trim();
     }
 }

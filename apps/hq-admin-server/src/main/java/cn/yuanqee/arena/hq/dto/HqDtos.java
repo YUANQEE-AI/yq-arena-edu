@@ -1,0 +1,210 @@
+package cn.yuanqee.arena.hq.dto;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+import jakarta.validation.constraints.*;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Strongly-typed Jakarta Bean Validation request/response DTOs for enterprise REST APIs.
+ */
+public final class HqDtos {
+
+    private HqDtos() {}
+
+    public record LoginRequest(
+            @NotBlank(message = "请输入管理员账号")
+            @Size(min = 2, max = 64, message = "账号长度须为 2-64 位")
+            String username,
+            @NotBlank(message = "请输入登录密码")
+            @Size(min = 4, max = 128, message = "密码长度须为 4-128 位")
+            String password
+    ) {}
+
+    public record RefreshTokenRequest(
+            @JsonProperty("refresh_token")
+            @NotBlank(message = "缺少 refresh_token")
+            String refreshToken
+    ) {}
+
+    public record LogoutRequest(
+            @JsonProperty("refresh_token")
+            String refreshToken
+    ) {}
+
+    public record ChangePasswordRequest(
+            @JsonProperty("old_password")
+            @NotBlank(message = "请输入当前密码")
+            String oldPassword,
+            @JsonProperty("new_password")
+            @NotBlank(message = "请输入新密码")
+            @Size(min = 6, max = 128, message = "新密码至少需要 6 位")
+            String newPassword
+    ) {}
+
+    public record CreateAdminUserRequest(
+            @NotBlank(message = "请输入登录账号")
+            @Size(min = 3, max = 64, message = "账号长度须为 3-64 位")
+            String username,
+            @JsonProperty("display_name")
+            @NotBlank(message = "请输入姓名")
+            @Size(max = 64)
+            String displayName,
+            @NotBlank(message = "请选择角色")
+            String role,
+            @NotBlank(message = "请输入初始密码")
+            @Size(min = 6, max = 128, message = "初始密码至少需要 6 位")
+            String password
+    ) {}
+
+    public record UpdateAdminUserRequest(
+            @JsonProperty("display_name") String displayName,
+            String role,
+            Boolean active,
+            @JsonProperty("reset_password") String resetPassword
+    ) {}
+
+    public record CreateOrgRequest(
+            @JsonProperty("school_name")
+            @NotBlank(message = "请填写单位/学校名称")
+            @Size(max = 120)
+            String schoolName,
+            @NotBlank(message = "请填写所属地区")
+            @Size(max = 120)
+            String region,
+            @JsonProperty("venue_name") String venueName,
+            @JsonProperty("server_serial") String serverSerial,
+            @JsonProperty("org_code") String orgCode,
+            @JsonProperty("org_type") String orgType,
+            @JsonProperty("country_code") String countryCode,
+            @JsonProperty("contact_name") String contactName,
+            @JsonProperty("contact_phone") String contactPhone,
+            @JsonProperty("device_auth_mode") String deviceAuthMode,
+            String notes
+    ) {}
+
+    public record UpdateOrgRequest(
+            @JsonProperty("school_name") String schoolName,
+            @JsonProperty("org_type") String orgType,
+            String region,
+            @JsonProperty("venue_name") String venueName,
+            @JsonProperty("server_serial") String serverSerial,
+            @JsonProperty("contact_name") String contactName,
+            @JsonProperty("contact_phone") String contactPhone,
+            @JsonProperty("device_auth_mode") String deviceAuthMode,
+            String notes
+    ) {}
+
+    public record OrgStatusRequest(
+            @NotBlank(message = "请指定状态")
+            @Pattern(regexp = "active|suspended|archived", message = "无效状态，仅支持 active / suspended / archived")
+            String status
+    ) {}
+
+    public record IssueLicenseRequest(
+            @JsonProperty("org_id")
+            @NotBlank(message = "请选择有效的合作单位")
+            String orgId,
+            @JsonProperty("license_type") String licenseType,
+            @JsonProperty("student_seats")
+            @Min(value = 10, message = "学生席位最少 10 席")
+            @Max(value = 500, message = "学生席位上限 500 席")
+            Integer studentSeats,
+            @JsonProperty("teacher_accounts")
+            @Min(value = 1, message = "教师名额最少 1 位")
+            @Max(value = 100, message = "教师名额上限 100 位")
+            Integer teacherAccounts,
+            @JsonProperty("pack_ids") List<String> packIds,
+            @JsonProperty("service_start_date") String serviceStartDate,
+            @JsonProperty("service_end_date") String serviceEndDate,
+            @JsonProperty("expire_at") String expireAt,
+            @JsonProperty("watermark_text") String watermarkText,
+            @JsonProperty("country_code") String countryCode,
+            String locale,
+            @JsonProperty("tier_label") String tierLabel
+    ) {}
+
+    public record UpdateLicenseRequest(
+            @JsonProperty("student_seats") @Min(10) @Max(500) Integer studentSeats,
+            @JsonProperty("teacher_accounts") @Min(1) @Max(100) Integer teacherAccounts,
+            @JsonProperty("service_end_date") String serviceEndDate,
+            @JsonProperty("expire_at") String expireAt,
+            @JsonProperty("pack_ids") List<String> packIds
+    ) {}
+
+    public record RevokeLicenseRequest(String reason) {}
+
+    public record IssueVoucherRequest(
+            @JsonProperty("org_id")
+            @NotBlank(message = "请选择有效单位")
+            String orgId,
+            @NotNull(message = "请填写充值点数")
+            @Min(value = 1, message = "充值点数须在 1–100000 之间")
+            @Max(value = 100_000, message = "充值点数须在 1–100000 之间")
+            Integer points,
+            @JsonProperty("tier_label") String tierLabel,
+            String note
+    ) {}
+
+    public record CreateTeacherRequest(
+            @JsonProperty("org_id") @NotBlank(message = "请选择所属学校/单位") String orgId,
+            @NotBlank(message = "请填写登录账号") @Size(min = 2, max = 64) String username,
+            @JsonProperty("display_name") @NotBlank(message = "请填写教师姓名") @Size(max = 64) String displayName,
+            @NotBlank(message = "请填写至少 6 位登录密码") @Size(min = 6, max = 128, message = "登录密码至少 6 位") String password,
+            String subject,
+            String phone
+    ) {}
+
+    public record UpdateTeacherRequest(
+            Boolean active,
+            @JsonProperty("reset_password") String resetPassword
+    ) {}
+
+    public record SavePackRequest(
+            @JsonProperty("pack_id") @NotBlank(message = "请填写课程包编号") String packId,
+            @NotBlank(message = "请填写课程包名称") String name,
+            @JsonProperty("pack_type") String packType,
+            @NotBlank(message = "请填写版本号") String version,
+            @JsonProperty("unit_count") @Min(1) @Max(200) Integer unitCount,
+            @JsonProperty("grade_band") String gradeBand,
+            String description,
+            String status
+    ) {}
+
+    public record GrantPackRequest(
+            @JsonProperty("org_ids")
+            @NotEmpty(message = "请至少选择一所授权单位")
+            List<String> orgIds
+    ) {}
+
+    public record DispatchCommandRequest(
+            @JsonProperty("org_id") String orgId,
+            @JsonProperty("org_ids") List<String> orgIds,
+            @JsonProperty("all_orgs") Boolean allOrgs,
+            @JsonProperty("command_type")
+            @NotBlank(message = "请指定云端控制指令类型")
+            String commandType,
+            Map<String, Object> payload
+    ) {}
+
+    public record SchoolHeartbeatRequest(
+            @JsonProperty("server_serial")
+            @NotBlank(message = "缺少 server_serial 参数")
+            String serverSerial,
+            @JsonProperty("client_version") String clientVersion,
+            @JsonProperty("online_seats") Integer onlineSeats,
+            @JsonProperty("school_name") String schoolName,
+            Boolean silent
+    ) {}
+
+    public record CommandAckRequest(
+            @JsonProperty("server_serial")
+            @NotBlank(message = "缺少 server_serial 参数")
+            String serverSerial,
+            String status,
+            String message
+    ) {}
+
+    public record PageMeta(int page, int size, long total, int total_pages) {}
+}

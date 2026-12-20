@@ -1,6 +1,8 @@
 package cn.yuanqee.arena.hq.repository;
 
 import cn.yuanqee.arena.hq.entity.Organization;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -10,4 +12,6 @@ public interface OrganizationRepository extends JpaRepository<Organization, Stri
     Optional<Organization> findByServerSerialHash(String serverSerialHash);
     Optional<Organization> findByOrgCodeHash(String orgCodeHash);
     List<Organization> findAllByOrderByCreatedAtDesc();
+    Page<Organization> findAllByOrderByCreatedAtDesc(Pageable pageable);
+    Page<Organization> findByStatusOrderByCreatedAtDesc(String status, Pageable pageable);
 }
