@@ -35,14 +35,49 @@ const RouteFallback: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
 
 type AppRoute = 'landing' | 'student' | 'teacher' | 'admin' | 'wizard' | 'showcase';
 
-function readHashRoute(): AppRoute {
-  const h = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim();
-  if (h === 'student' || h === 'teacher' || h === 'admin' || h === 'wizard' || h === 'showcase') return h;
+function mapSegmentToRoute(seg: string): AppRoute | null {
+  const s = seg.toLowerCase();
+  if (s === 'pupil' || s === 'student') return 'student';
+  if (s === 'teacher') return 'teacher';
+  if (s === 'admin') return 'admin';
+  if (s === 'wizard') return 'wizard';
+  if (s === 'showcase') return 'showcase';
+  return null;
+}
+
+function routeToPath(route: AppRoute): string {
+  switch (route) {
+    case 'student':
+      return '/pupil';
+    case 'teacher':
+      return '/teacher';
+    case 'admin':
+      return '/admin';
+    case 'wizard':
+      return '/wizard';
+    case 'showcase':
+      return '/showcase';
+    default:
+      return '/';
+  }
+}
+
+function readCurrentRoute(): AppRoute {
+  // 1. Clean path-based routing (/pupil, /teacher, /admin, /showcase, /wizard)
+  const pathSeg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] ?? '';
+  const fromPath = mapSegmentToRoute(pathSeg);
+  if (fromPath) return fromPath;
+
+  // 2. Fallback to hash routing (Electron file:// & legacy links)
+  const hashSeg = window.location.hash.replace(/^#\/?/, '').split('?')[0].split('/')[0].trim();
+  const fromHash = mapSegmentToRoute(hashSeg);
+  if (fromHash) return fromHash;
+
   return 'landing';
 }
 
 export const App: React.FC = () => {
-  const [route, setRoute] = useState<AppRoute>(readHashRoute);
+  const [route, setRoute] = useState<AppRoute>(readCurrentRoute);
   const [studentLocked, setStudentLocked] = useState(false);
   const [watermarkText, setWatermarkText] = useState<string | null>(null);
   const [desktopBlockReason, setDesktopBlockReason] = useState<DesktopGuardReason>(() =>
@@ -55,7 +90,7 @@ export const App: React.FC = () => {
         license_type?: string;
         watermark_text?: string | null;
       }>('/api/v1/discovery', { allowWhenSimOffline: true });
-      const wm = info.license_type === 'demo' ? (info.watermark_text || '元启具身 · 测试专用') : (info.watermark_text || null);
+      const wm = info.license_type === 'demo' ? (info.watermark_text || '元启具身 · 试点专用') : (info.watermark_text || null);
       setWatermarkText(wm);
     } catch {
       // Keep previous watermark state when briefly offline
@@ -70,21 +105,27 @@ export const App: React.FC = () => {
   }, [refreshWatermark, route]);
 
   useEffect(() => {
-    const onHash = () => {
-      const next = readHashRoute();
+    const onRouteChange = () => {
+      const next = readCurrentRoute();
       if (studentLocked && next !== 'student') {
-        window.location.hash = '#/student';
+        if (window.location.protocol !== 'file:') {
+          window.history.replaceState({}, '', '/pupil');
+        } else {
+          window.location.hash = '#/pupil';
+        }
         setRoute('student');
         return;
       }
       setRoute(next);
     };
     const onViewportChange = () => setDesktopBlockReason(checkCurrentDesktopAccess());
-    window.addEventListener('hashchange', onHash);
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('orientationchange', onViewportChange);
     return () => {
-      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('popstate', onRouteChange);
+      window.removeEventListener('hashchange', onRouteChange);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('orientationchange', onViewportChange);
     };
@@ -98,7 +139,14 @@ export const App: React.FC = () => {
     if (studentLocked && next !== 'student') return;
     if (next !== 'student') setStudentLocked(false);
     setRoute(next);
-    window.location.hash = next === 'landing' ? '' : `#/${next}`;
+    if (window.location.protocol !== 'file:') {
+      const targetPath = routeToPath(next);
+      if (window.location.pathname !== targetPath || window.location.hash) {
+        window.history.pushState({}, '', targetPath);
+      }
+    } else {
+      window.location.hash = next === 'landing' ? '' : `#/${next === 'student' ? 'pupil' : next}`;
+    }
   };
 
   let page: React.ReactNode;
@@ -112,38 +160,7 @@ export const App: React.FC = () => {
   } else if (route === 'teacher') {
     page = <TeacherPortal onGoHome={() => navigate('landing')} />;
   } else if (route === 'admin') {
-    page = (
-      <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-[#F3F6FA] via-[#EDF2F9] to-[#E7EEF7] p-6">
-        <div className="w-full max-w-lg rounded-3xl border border-white/80 bg-white/90 p-8 shadow-xl backdrop-blur-md">
-          <h1 className="text-2xl font-black text-[#0F172A]">管理入口已变更</h1>
-          <p className="mt-2.5 text-sm leading-relaxed text-[#475569]">
-            校内机房运维请在教师端进入，多单位授权与运维请前往总部管理后台。
-          </p>
-          <div className="mt-6 flex flex-wrap gap-3">
-            <a
-              href="/admin/"
-              className="inline-flex items-center justify-center rounded-xl bg-[#0E3386] px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#1742A4]"
-            >
-              前往总部管理后台
-            </a>
-            <button
-              type="button"
-              onClick={() => navigate('teacher')}
-              className="rounded-xl border border-[#CBD5E1] bg-white px-4 py-2.5 text-sm font-bold text-[#0F172A] transition hover:bg-[#F8FAFC] cursor-pointer"
-            >
-              进入教师端
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('landing')}
-              className="rounded-xl px-4 py-2.5 text-sm font-semibold text-[#64748B] transition hover:text-[#0F172A] cursor-pointer"
-            >
-              返回首页
-            </button>
-          </div>
-        </div>
-      </div>
-    );
+    page = <AdminPortal onGoHome={() => navigate('landing')} />;
   } else if (route === 'wizard') {
     page = <AdminPortal startInWizard onGoHome={() => navigate('landing')} />;
   } else if (route === 'showcase') {

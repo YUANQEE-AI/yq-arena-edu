@@ -250,7 +250,7 @@ export const HqAdminApp: React.FC = () => {
     return (
       <div className="relative flex min-h-screen flex-col overflow-hidden yq-page-canvas">
         <AppTopBar
-          roleLabel="总部管理后台"
+          roleLabel="总管理端"
           connectedLabel="服务在线"
           disconnectedLabel="连接中"
         />
@@ -394,7 +394,7 @@ export const HqAdminApp: React.FC = () => {
   return (
     <div className="flex h-screen flex-col overflow-hidden yq-page-canvas">
       <AppTopBar
-        roleLabel="总部管理后台"
+        roleLabel="总管理端"
         subtitle={
           adminUser.role_label && !adminUser.display_name.includes(adminUser.role_label)
             ? `${adminUser.display_name} · ${adminUser.role_label}`

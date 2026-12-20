@@ -139,8 +139,8 @@ export const AdminPortal: React.FC<{
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
   const [discoveredSerial, setDiscoveredSerial] = useState<string>('');
   const [localFirstRunOtp, setLocalFirstRunOtp] = useState<string | null>(null);
-  const [username, setUsername] = useState('admin');
-  const [password, setPassword] = useState(() => (isDemoMode() ? 'admin123' : ''));
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>('license');
   const [banner, setBanner] = useState<{ text: string; tone: 'ok' | 'err' | 'warn' } | null>(null);
@@ -166,10 +166,6 @@ export const AdminPortal: React.FC<{
         setDemoMode(isD);
         if (d.server_serial) setDiscoveredSerial(d.server_serial);
         if (d.lan_ips && d.lan_ips[0]) setWizNet(`http://${d.lan_ips[0]}:8780`);
-        if (isD) {
-          setPassword((cur) => cur || 'admin123');
-          setWizOtp((cur) => cur || 'YQ-INIT-2027');
-        }
       })
       .catch(() => {});
 
@@ -633,32 +629,21 @@ export const AdminPortal: React.FC<{
     return (
       <AuthLoginPage
         variant="admin"
-        topBarRoleLabel="管理员 · 登录"
+        topBarRoleLabel="学校管理端 · 登录"
         onGoHome={onGoHome}
-        roleTitle="实验室 · 管理台"
+        roleTitle="学校管理端"
         roleMeta="授权 · 机位 · 备份恢复"
-        formTitle="管理员登录"
-        formHint="仅用于设备与授权运维"
+        formTitle="学校管理员登录"
+        formHint="请输入学校管理员账号与密码"
         usernameLabel="账号"
         usernamePlaceholder="请输入管理员账号"
         username={username}
         onUsernameChange={setUsername}
         password={password}
         onPasswordChange={setPassword}
-        submitLabel="登录管理台"
+        submitLabel="登录学校管理端"
         errorMsg={loginErr}
         onSubmit={(e) => void handleLogin(e)}
-        {...(demoMode
-          ? {
-              demoUser: 'admin',
-              demoPass: 'admin123',
-              onFillDemo: () => {
-                setUsername('admin');
-                setPassword('admin123');
-                setLoginErr(null);
-              },
-            }
-          : {})}
       />
     );
   }
@@ -678,7 +663,7 @@ export const AdminPortal: React.FC<{
   return (
     <div className="flex h-screen flex-col overflow-hidden yq-page-canvas">
       <AppTopBar
-        roleLabel="管理员"
+        roleLabel="学校管理端"
         subtitle={status ? `序列号 ${status.server_serial} · v${status.server_version}` : ''}
         onGoHome={onGoHome}
         rightSlot={

@@ -3,7 +3,7 @@ server:
   port: ${YQ_HQ_PORT:18790}
   forward-headers-strategy: framework
   servlet:
-    context-path: ${YQ_HQ_CONTEXT_PATH:/admin}
+    context-path: ${YQ_HQ_CONTEXT_PATH:/master}
   compression:
     enabled: true
     mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json,image/svg+xml

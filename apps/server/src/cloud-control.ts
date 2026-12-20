@@ -42,7 +42,7 @@ export function createCloudControlClient(
   };
 
   const getHqBase = (): string =>
-    (process.env.YQ_HQ_API_URL || 'http://127.0.0.1:18790/admin/api/v1').replace(/\/+$/, '');
+    (process.env.YQ_HQ_API_URL || 'http://127.0.0.1:18790/master/api/v1').replace(/\/+$/, '');
 
   const buildSignedHeaders = (method: string, apiPath: string, serverSerial: string): Record<string, string> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };

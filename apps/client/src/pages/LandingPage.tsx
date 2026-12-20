@@ -278,6 +278,13 @@ export const LandingPage: React.FC<{
         <div className="flex shrink-0 items-center gap-2 2xl:justify-self-end">
           <button
             type="button"
+            onClick={() => onSelectRole('admin', info)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/65 px-3 py-1.5 text-xs font-bold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1)] backdrop-blur-md transition hover:bg-white hover:text-[#0E3386] cursor-pointer"
+          >
+            <span>{locale === 'en-US' ? 'School Admin' : '学校管理端'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')}
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/65 px-3 py-1.5 text-xs font-bold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1)] backdrop-blur-md transition hover:bg-white hover:text-[#0E3386] cursor-pointer"
             title="Switch Language / 切换界面语言"
@@ -406,10 +413,10 @@ export const LandingPage: React.FC<{
                     Icon: Bot,
                     iconCls: 'bg-[#FFF3EC] text-[#EA5B18] ring-[#F4C4AC]/70',
                     accentBar: 'from-[#F57232] to-[#EA5B18]',
-                    title: '学生端（引导模式）',
+                    title: '小学学生端',
                     desc: '按机位或 4 位班级码免键入座，通过积木编排与 3D 仿真完成对比实验与原理测验。',
                     tags: ['积木编排', '3D 实景仿真', '双屏回放'],
-                    action: '进入学生端',
+                    action: '进入小学学生端',
                     badge: info?.active_session ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9F5EE]/90 px-2.5 py-1 text-[11px] font-bold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.18)] backdrop-blur-md tabular-nums">
                         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#16A34A]" />

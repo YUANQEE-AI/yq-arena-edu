@@ -1,6 +1,6 @@
 # YQ Arena OS 教育版 · 总部多单位云端授权与控制服务 (`yq-hq-admin-server` v3.0)
 
-基于 **Spring Boot 3.4 + Spring Security 6 + Java 21 + Gradle 8.11 + Flyway + Docker PostgreSQL 16 + Docker Redis 7** 构建的企业级多单位授权与云端控制后台，统一部署于 **`https://edu.arena.yuanqee.cn/admin/`**（教学三端位于根路径 `https://edu.arena.yuanqee.cn/`）。
+基于 **Spring Boot 3.4 + Spring Security 6 + Java 21 + Gradle 8.11 + Flyway + Docker PostgreSQL 16 + Docker Redis 7** 构建的企业级多单位授权与云端控制总管理端，统一部署于 **`https://edu.arena.yuanqee.cn/master/`**（小学学生端 `/pupil`、老师端 `/teacher`、学校管理端 `/admin`）。
 
 ## 企业级核心架构（v3.0）
 
@@ -30,9 +30,9 @@
 5. **契约校验、OpenAPI 3 文档与可观测性**
    - 全量请求改用 Java 21 `record` DTO + Jakarta `@Valid` 校验，统一由 `@RestControllerAdvice` 返回含 `code`、`message`、`field_errors`、`trace_id` 的规范 JSON。
    - 全链路 `TraceIdFilter` 自动注入响应头 `X-Trace-Id` 与日志 MDC `%X{traceId}`。
-   - **Springdoc OpenAPI 3 / Swagger UI**：`/admin/swagger-ui/index.html`（规范 JSON：`/admin/v3/api-docs`）。
-   - **Spring Boot Actuator & Prometheus**：`/admin/actuator/health`（含 liveness/readiness 探针公开）；`/admin/actuator/metrics` 与 `/admin/actuator/prometheus` 仅限 `SUPER_ADMIN` / `OPS_OPERATOR` 访问。
-   - **系统与服务实时监控大屏**：后台侧边栏「监控大屏」及一键全屏大屏（`https://edu.arena.yuanqee.cn/admin/?tab=monitor&fullscreen=1`），实时采集 JVM/CPU/内存/磁盘、PostgreSQL 16（连接池/体积/每日加密备份）、Redis 7、API 流量链路及全国校端心跳态势（接口 `GET /admin/api/v1/monitor/snapshot`）。
+   - **Springdoc OpenAPI 3 / Swagger UI**：`/master/swagger-ui/index.html`（规范 JSON：`/master/v3/api-docs`）。
+   - **Spring Boot Actuator & Prometheus**：`/master/actuator/health`（含 liveness/readiness 探针公开）；`/master/actuator/metrics` 与 `/master/actuator/prometheus` 仅限 `SUPER_ADMIN` / `OPS_OPERATOR` 访问。
+   - **系统与服务实时监控大屏**：总管理端侧边栏「监控大屏」及一键全屏大屏（`https://edu.arena.yuanqee.cn/master/?tab=monitor&fullscreen=1`），实时采集 JVM/CPU/内存/磁盘、PostgreSQL 16（连接池/体积/每日加密备份）、Redis 7、API 流量链路及全国校端心跳态势（接口 `GET /master/api/v1/monitor/snapshot`）。
 
 ## 构建与部署（Gradle + Docker）
 
