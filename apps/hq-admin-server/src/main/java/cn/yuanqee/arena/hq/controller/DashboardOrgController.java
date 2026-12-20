@@ -6,6 +6,7 @@ import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.repository.*;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
+import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -23,6 +24,7 @@ public class DashboardOrgController {
     private final AuditLogRepository auditRepo;
     private final CryptoService cryptoService;
     private final HqPlatformService platformService;
+    private final RedisMiddlewareService redisMiddleware;
 
     public DashboardOrgController(
             OrganizationRepository orgRepo,
@@ -31,7 +33,8 @@ public class DashboardOrgController {
             CoursePackRepository packRepo,
             AuditLogRepository auditRepo,
             CryptoService cryptoService,
-            HqPlatformService platformService
+            HqPlatformService platformService,
+            RedisMiddlewareService redisMiddleware
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -40,10 +43,18 @@ public class DashboardOrgController {
         this.auditRepo = auditRepo;
         this.cryptoService = cryptoService;
         this.platformService = platformService;
+        this.redisMiddleware = redisMiddleware;
     }
 
     @GetMapping("/dashboard/overview")
-    public Map<String, Object> overview() {
+    public Map<String, Object> overview(@RequestParam(required = false, defaultValue = "false") boolean refresh) {
+        if (!refresh) {
+            Optional<Map<String, Object>> cached = redisMiddleware.getCachedOverview();
+            if (cached.isPresent()) {
+                return cached.get();
+            }
+        }
+        Set<String> redisOnlineIds = redisMiddleware.getLiveOnlineOrgIds();
         List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
         List<LicenseRecord> allLicenses = licenseRepo.findAllByOrderByIssuedAtDesc();
         Map<String, LicenseRecord> currentByOrg = new HashMap<>();
@@ -72,7 +83,7 @@ public class DashboardOrgController {
 
         for (Organization org : orgs) {
             if ("active".equalsIgnoreCase(org.getStatus())) activeOrgs++;
-            if ("online".equalsIgnoreCase(org.getNetworkStatus())) onlineOrgs++;
+            if ("online".equalsIgnoreCase(org.getNetworkStatus()) || redisOnlineIds.contains(org.getOrgId())) onlineOrgs++;
             totalOnlineSeats += org.getOnlineSeats();
             totalPointBalance += org.getPointBalance();
 
@@ -143,6 +154,7 @@ public class DashboardOrgController {
         resp.put("alerts", alerts);
         resp.put("organizations", orgSummaries);
         resp.put("recent_logs", auditRepo.findTop300ByOrderByCreatedAtDesc().stream().limit(12).toList());
+        redisMiddleware.putCachedOverview(resp);
         return resp;
     }
 
@@ -220,6 +232,7 @@ public class DashboardOrgController {
         org.setCreatedAt(now);
         org.setUpdatedAt(now);
         orgRepo.save(org);
+        redisMiddleware.evictBusinessCaches();
 
         platformService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
                 "create_org", "新建合作单位「" + org.getSchoolName() + "」（编码 " + orgCode + "，序列号 " + serverSerial + "）");
@@ -258,6 +271,7 @@ public class DashboardOrgController {
         if (body.containsKey("notes")) org.setNotes(str(body.get("notes")));
         org.setUpdatedAt(platformService.nowIso());
         orgRepo.save(org);
+        redisMiddleware.evictBusinessCaches();
 
         LicenseRecord cur = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId).orElse(null);
         platformService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
@@ -283,6 +297,7 @@ public class DashboardOrgController {
         org.setStatus(nextStatus);
         org.setUpdatedAt(platformService.nowIso());
         orgRepo.save(org);
+        redisMiddleware.evictBusinessCaches();
         platformService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
                 "update_org_status", "变更单位「" + org.getSchoolName() + "」状态为 " + nextStatus);
         LicenseRecord cur = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId).orElse(null);

@@ -16,6 +16,7 @@ import {
   Wifi,
   WifiOff,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { StatusPill } from '../components/AppChrome';
 import { buildHqDownloadUrl, hqRequest } from './hq-api';
@@ -430,19 +431,42 @@ export const HqCloudControlVaultTab: React.FC<{
 
   if (tab === 'vault') {
     const files = vaultData?.files ?? [];
+    const redis = vaultData?.redis;
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black text-[#0F172A]">加密数据库与密文文件库</h1>
+            <h1 className="text-2xl font-black text-[#0F172A]">加密数据库与 Redis 中间件</h1>
             <p className="mt-1 text-sm text-[#475569]">
-              全量业务字段、签名私钥与已签发的授权/点卡凭证均经 AES-256-GCM 透明加密后存入独立容器化 PostgreSQL 数据库，宿主机磁盘零明文落盘。
+              全量业务字段、签名私钥与已签发凭证均经 AES-256-GCM 透明加密后存入独立 PostgreSQL，并结合 Redis 7 实现密文会话吊销、限流防爆破、实时心跳在线态与云控事件总线。
             </p>
           </div>
-          <button type="button" onClick={() => void onRefresh()} className="yq-btn-secondary">
-            <RefreshCw className="h-4 w-4 text-[#0E3386]" />
-            刷新加密态
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busyKey === 'flush-redis'}
+              onClick={async () => {
+                setBusyKey('flush-redis');
+                try {
+                  await hqRequest('/vault/redis/flush-cache', { method: 'POST' });
+                  await onRefresh();
+                  onNotify('已清空 Redis 大盘业务缓存');
+                } catch (err) {
+                  onNotify(err instanceof Error ? err.message : '清缓存失败', 'warn');
+                } finally {
+                  setBusyKey(null);
+                }
+              }}
+              className="yq-btn-secondary"
+            >
+              <Zap className="h-4 w-4 text-[#EA5B18]" />
+              清空业务缓存
+            </button>
+            <button type="button" onClick={() => void onRefresh()} className="yq-btn-secondary">
+              <RefreshCw className="h-4 w-4 text-[#0E3386]" />
+              刷新状态
+            </button>
+          </div>
         </div>
 
         {vaultData && (
@@ -497,6 +521,81 @@ export const HqCloudControlVaultTab: React.FC<{
                 共 {vaultData.encrypted_tables} 张表全密文保护
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Redis 7 中间件实时状态卡片 */}
+        {redis && (
+          <div className="yq-panel p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#FFF3EC] text-[#EA5B18] ring-1 ring-[#F4C4AC]">
+                  <Zap className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-base font-black text-[#0F172A]">Redis 中间件运行状态</span>
+                    <StatusPill tone={redis.connected ? 'green' : 'orange'}>
+                      {redis.connected ? `${redis.redis_version} · 已连接` : '降级运行'}
+                    </StatusPill>
+                    {redis.encrypted_values && (
+                      <StatusPill tone="blue">会话与缓存密文存储</StatusPill>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-xs text-[#64748B]">
+                    {redis.mode} · 延迟 {redis.ping_ms >= 0 ? `${redis.ping_ms} ms` : '—'} · 内存 {redis.used_memory_human} · 事件频道 <span className="font-mono">{redis.channel}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="text-right font-mono text-xs text-[#475569]">
+                当前键数：<span className="font-black text-[#0F172A]">{redis.cached_keys}</span>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <div className="text-[11px] font-bold text-[#64748B]">在线加密会话</div>
+                <div className="mt-1 text-xl font-black text-[#0F172A] tabular-nums">{redis.active_sessions}</div>
+                <div className="text-[11px] text-[#64748B]">退出/改密即时吊销令牌</div>
+              </div>
+              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <div className="text-[11px] font-bold text-[#64748B]">90s 心跳实时在线校</div>
+                <div className="mt-1 text-xl font-black text-[#1D5C3B] tabular-nums">{redis.live_online_nodes}</div>
+                <div className="text-[11px] text-[#64748B]">心跳限流防洪 + TTL 自动离线</div>
+              </div>
+              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <div className="text-[11px] font-bold text-[#64748B]">大盘缓存命中 / 穿透</div>
+                <div className="mt-1 text-xl font-black text-[#0E3386] tabular-nums">
+                  {redis.cache_hits} <span className="text-xs font-semibold text-[#64748B]">/ {redis.cache_misses}</span>
+                </div>
+                <div className="text-[11px] text-[#64748B]">30s TTL · 变更写穿自动失效</div>
+              </div>
+              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <div className="text-[11px] font-bold text-[#64748B]">云控 Pub/Sub 事件</div>
+                <div className="mt-1 text-xl font-black text-[#EA5B18] tabular-nums">
+                  {redis.pubsub_published} <span className="text-xs font-semibold text-[#64748B]">发 / {redis.pubsub_received} 收</span>
+                </div>
+                <div className="text-[11px] text-[#64748B]">指令派发与校端回执实时广播</div>
+              </div>
+            </div>
+
+            {redis.recent_events.length > 0 && (
+              <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <div className="text-xs font-bold text-[#334155]">近期 Pub/Sub 云控广播事件</div>
+                <div className="mt-2 space-y-1.5">
+                  {redis.recent_events.slice(0, 5).map((ev, i) => (
+                    <div key={`${ev.command_id}-${i}`} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <StatusPill tone={ev.event_type === 'COMMAND_ACKED' ? 'green' : 'blue'}>{ev.event_type}</StatusPill>
+                        <span className="font-mono text-[11px] font-bold text-[#0F172A]">{ev.command_id}</span>
+                        <span className="text-[#475569]">{ev.summary}</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#64748B]">{ev.ts.replace('T', ' ').slice(0, 19)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

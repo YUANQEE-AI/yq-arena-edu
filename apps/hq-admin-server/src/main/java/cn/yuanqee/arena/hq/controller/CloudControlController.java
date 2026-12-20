@@ -12,6 +12,7 @@ import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.EncryptedFileVaultService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
+import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -31,6 +32,7 @@ public class CloudControlController {
     private final EncryptedDataFileRepository fileRepo;
     private final EncryptedFileVaultService fileVault;
     private final HqPlatformService platformService;
+    private final RedisMiddlewareService redisMiddleware;
     private final JdbcTemplate jdbcTemplate;
 
     public CloudControlController(
@@ -40,6 +42,7 @@ public class CloudControlController {
             EncryptedDataFileRepository fileRepo,
             EncryptedFileVaultService fileVault,
             HqPlatformService platformService,
+            RedisMiddlewareService redisMiddleware,
             JdbcTemplate jdbcTemplate
     ) {
         this.orgRepo = orgRepo;
@@ -48,6 +51,7 @@ public class CloudControlController {
         this.fileRepo = fileRepo;
         this.fileVault = fileVault;
         this.platformService = platformService;
+        this.redisMiddleware = redisMiddleware;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -181,6 +185,8 @@ public class CloudControlController {
         commandRepo.save(cmd);
         platformService.logAudit(cmd.getOrgId(), cmd.getSchoolName(), actor.username(), actor.role(),
                 "cancel_control_command", "撤销待执行云控指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + "）");
+        redisMiddleware.evictBusinessCaches();
+        redisMiddleware.publishControlEvent("COMMAND_CANCELLED", cmd.getOrgId(), cmd.getCommandId(), cmd.getSchoolName() + " · 撤销指令");
         return ResponseEntity.ok(Map.of("ok", true, "command", platformService.serializeCommand(cmd)));
     }
 
@@ -223,7 +229,17 @@ public class CloudControlController {
         m.put("license_files", fileRepo.countByFileCategory("license_bundle"));
         m.put("voucher_files", fileRepo.countByFileCategory("voucher_bundle"));
         m.put("files", files);
+        m.put("redis", redisMiddleware.getTelemetry());
         return m;
+    }
+
+    @PostMapping("/vault/redis/flush-cache")
+    public Map<String, Object> flushRedisCache(HttpServletRequest req) {
+        CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
+        long evicted = redisMiddleware.evictBusinessCaches();
+        platformService.logAudit(null, "总部平台", actor.username(), actor.role(),
+                "flush_redis_cache", "手动清理 Redis 业务缓存（移除 " + evicted + " 项大盘缓存键）");
+        return Map.of("ok", true, "evicted", evicted, "message", "已清空 Redis 业务缓存");
     }
 
     @GetMapping("/vault/files/{fileId}/download")

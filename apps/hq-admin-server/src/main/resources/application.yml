@@ -20,6 +20,13 @@ spring:
       maximum-pool-size: 10
       minimum-idle: 2
       connection-timeout: 15000
+  data:
+    redis:
+      host: ${YQ_REDIS_HOST:127.0.0.1}
+      port: ${YQ_REDIS_PORT:16380}
+      password: ${YQ_REDIS_PASSWORD:}
+      timeout: 2000ms
+      connect-timeout: 2000ms
   jpa:
     open-in-view: false
     hibernate:
@@ -34,6 +41,7 @@ spring:
 
 yq:
   hq:
-    version: 2.1.0
+    version: 2.2.0
     db-encryption-key: ${YQ_DB_ENCRYPTION_KEY:}
+    redis-enabled: ${YQ_REDIS_ENABLED:true}
     seed-demo: ${YQ_HQ_SEED_DEMO:true}

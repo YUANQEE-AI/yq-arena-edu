@@ -5,6 +5,7 @@ import cn.yuanqee.arena.hq.entity.*;
 import cn.yuanqee.arena.hq.repository.*;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
+import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
@@ -25,6 +26,7 @@ public class TeacherPackAuditController {
     private final AuditLogRepository auditRepo;
     private final CryptoService cryptoService;
     private final HqPlatformService platformService;
+    private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
 
     public TeacherPackAuditController(
@@ -35,6 +37,7 @@ public class TeacherPackAuditController {
             AuditLogRepository auditRepo,
             CryptoService cryptoService,
             HqPlatformService platformService,
+            RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper
     ) {
         this.orgRepo = orgRepo;
@@ -44,6 +47,7 @@ public class TeacherPackAuditController {
         this.auditRepo = auditRepo;
         this.cryptoService = cryptoService;
         this.platformService = platformService;
+        this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
     }
 
@@ -129,6 +133,7 @@ public class TeacherPackAuditController {
         t.setCreatedAt(now);
         t.setUpdatedAt(now);
         teacherRepo.save(t);
+        redisMiddleware.evictBusinessCaches();
 
         platformService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
                 "create_teacher", "为单位「" + org.getSchoolName() + "」新建教师账号：" + username + "（" + displayName + "）");
@@ -166,6 +171,7 @@ public class TeacherPackAuditController {
         }
         t.setUpdatedAt(platformService.nowIso());
         teacherRepo.save(t);
+        redisMiddleware.evictBusinessCaches();
 
         platformService.logAudit(t.getOrgId(), t.getSchoolName(), actor.username(), actor.role(),
                 "update_teacher", "更新单位「" + t.getSchoolName() + "」教师账号 " + t.getUsername()
@@ -184,6 +190,7 @@ public class TeacherPackAuditController {
             return ResponseEntity.status(404).body(Map.of("ok", false, "message", "教师账号不存在"));
         }
         teacherRepo.delete(t);
+        redisMiddleware.evictBusinessCaches();
         platformService.logAudit(t.getOrgId(), t.getSchoolName(), actor.username(), actor.role(),
                 "delete_teacher", "删除单位「" + t.getSchoolName() + "」教师账号：" + t.getUsername());
         return ResponseEntity.ok(Map.of("ok", true));
@@ -249,6 +256,7 @@ public class TeacherPackAuditController {
         p.setStatus(str(body.get("status")).isEmpty() ? "published" : str(body.get("status")));
         p.setPublishedAt(platformService.nowIso());
         packRepo.save(p);
+        redisMiddleware.evictBusinessCaches();
 
         platformService.logAudit(null, "总部平台", actor.username(), actor.role(),
                 "publish_pack", "发布/更新课程包 " + name + "（" + packId + " v" + version + "）");

@@ -11,4 +11,5 @@ spring:
 yq:
   hq:
     db-encryption-key: unit-test-ephemeral-encryption-key-2026
+    redis-enabled: false
     seed-demo: true

@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'cn.yuanqee.arena'
-version = '2.1.0'
+version = '2.2.0'
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -20,6 +20,7 @@ repositories {
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
 
     runtimeOnly 'org.postgresql:postgresql'

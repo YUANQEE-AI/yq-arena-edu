@@ -389,7 +389,7 @@ export const HqAdminApp: React.FC = () => {
     { id: 'vouchers', label: '点卡与计次', Icon: Coins },
     { id: 'teachers', label: '各校教师账号', Icon: Users },
     { id: 'packs', label: '课程包发布', Icon: Package },
-    { id: 'vault', label: '密文数据库', Icon: Database },
+    { id: 'vault', label: '密文库与缓存', Icon: Database },
     { id: 'logs', label: '全局审计日志', Icon: Activity },
   ];
 
@@ -416,7 +416,12 @@ export const HqAdminApp: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                try {
+                  await hqRequest('/auth/logout', { method: 'POST' });
+                } catch {
+                  // Clear local session regardless of transient network errors
+                }
                 setHqSession(null);
                 setAuthed(false);
               }}

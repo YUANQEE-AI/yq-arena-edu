@@ -36,6 +36,7 @@ public class HqPlatformService {
     private final CloudControlCommandRepository commandRepo;
     private final CryptoService cryptoService;
     private final EncryptedFileVaultService fileVault;
+    private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
 
     public HqPlatformService(
@@ -49,6 +50,7 @@ public class HqPlatformService {
             CloudControlCommandRepository commandRepo,
             CryptoService cryptoService,
             EncryptedFileVaultService fileVault,
+            RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper
     ) {
         this.orgRepo = orgRepo;
@@ -61,6 +63,7 @@ public class HqPlatformService {
         this.commandRepo = commandRepo;
         this.cryptoService = cryptoService;
         this.fileVault = fileVault;
+        this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
     }
 
@@ -257,6 +260,7 @@ public class HqPlatformService {
         logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "issue_license",
                 "签发授权 " + licId + "（" + sku + " / " + rec.getStudentSeats() + " 席 / "
                         + rec.getTeacherAccounts() + " 教师 / " + packObjs.size() + " 课程包，密文入库）");
+        redisMiddleware.evictBusinessCaches();
         return saved;
     }
 
@@ -280,6 +284,7 @@ public class HqPlatformService {
                 saved.getSignedJson().getBytes(StandardCharsets.UTF_8)
         );
         logAudit(rec.getOrgId(), rec.getSchoolName(), actor, "hq_admin", action, detail);
+        redisMiddleware.evictBusinessCaches();
         return saved;
     }
 
@@ -351,6 +356,7 @@ public class HqPlatformService {
 
         logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "issue_voucher",
                 "为「" + org.getSchoolName() + "」签发点卡 " + voucherId + "（+" + safePoints + " 点，当前余额 " + org.getPointBalance() + " 点）");
+        redisMiddleware.evictBusinessCaches();
         return v;
     }
 
@@ -425,6 +431,13 @@ public class HqPlatformService {
         logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "cloud_control_" + normType.toLowerCase(),
                 "向「" + org.getSchoolName() + "」（" + org.getServerSerial() + "）派发云端控制指令 "
                         + normType + "（" + saved.getCommandId() + "）");
+        redisMiddleware.evictBusinessCaches();
+        redisMiddleware.publishControlEvent(
+                "COMMAND_DISPATCHED",
+                org.getOrgId(),
+                saved.getCommandId(),
+                org.getSchoolName() + " · " + normType
+        );
         return saved;
     }
 
@@ -453,6 +466,13 @@ public class HqPlatformService {
 
         logAudit(cmd.getOrgId(), cmd.getSchoolName(), "school_node", "system", "cloud_control_ack",
                 "校端回执指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + " → " + normStatus + "）：" + cmd.getAckMessage());
+        redisMiddleware.evictBusinessCaches();
+        redisMiddleware.publishControlEvent(
+                "COMMAND_ACKED",
+                cmd.getOrgId(),
+                cmd.getCommandId(),
+                cmd.getSchoolName() + " · " + cmd.getCommandType() + " (" + normStatus + ")"
+        );
         return Map.of("ok", true, "command_id", cmd.getCommandId(), "status", cmd.getStatus());
     }
 
@@ -466,6 +486,13 @@ public class HqPlatformService {
     ) {
         String now = nowIso();
         String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
+        if (!redisMiddleware.allowSchoolHeartbeat(serialHash)) {
+            Map<String, Object> rateLimited = new LinkedHashMap<>();
+            rateLimited.put("ok", false);
+            rateLimited.put("rate_limited", true);
+            rateLimited.put("message", "校端心跳请求过于频繁，请稍后再试");
+            return rateLimited;
+        }
         Optional<Organization> optOrg = orgRepo.findByServerSerialHash(serialHash);
         if (optOrg.isEmpty()) {
             Map<String, Object> notFound = new LinkedHashMap<>();
@@ -488,6 +515,7 @@ public class HqPlatformService {
         org.setLastControlSyncAt(now);
         org.setUpdatedAt(now);
         orgRepo.save(org);
+        redisMiddleware.touchNodeOnline(org.getOrgId(), org.getClientVersion(), org.getOnlineSeats());
 
         Optional<LicenseRecord> optLic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId());
         LicenseRecord lic = optLic.orElse(null);

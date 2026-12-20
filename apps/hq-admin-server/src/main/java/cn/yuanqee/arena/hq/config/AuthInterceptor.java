@@ -1,6 +1,7 @@
 package cn.yuanqee.arena.hq.config;
 
 import cn.yuanqee.arena.hq.service.CryptoService;
+import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -14,12 +15,19 @@ import java.util.Optional;
 public class AuthInterceptor implements HandlerInterceptor {
 
     public static final String ATTR_CLAIMS = "yq.hq.claims";
+    public static final String ATTR_TOKEN = "yq.hq.token";
 
     private final CryptoService cryptoService;
+    private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
 
-    public AuthInterceptor(CryptoService cryptoService, ObjectMapper objectMapper) {
+    public AuthInterceptor(
+            CryptoService cryptoService,
+            RedisMiddlewareService redisMiddleware,
+            ObjectMapper objectMapper
+    ) {
         this.cryptoService = cryptoService;
+        this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
     }
 
@@ -30,15 +38,16 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
         String token = extractToken(request);
         Optional<CryptoService.TokenClaims> claims = cryptoService.verifyToken(token);
-        if (claims.isEmpty()) {
+        if (claims.isEmpty() || !redisMiddleware.isSessionActive(token)) {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setContentType("application/json;charset=UTF-8");
             response.getWriter().write(objectMapper.writeValueAsString(
-                    Map.of("ok", false, "code", "UNAUTHORIZED", "message", "登录状态已失效，请重新登录总部管理后台")
+                    Map.of("ok", false, "code", "UNAUTHORIZED", "message", "登录状态已失效或已退出，请重新登录总部管理后台")
             ));
             return false;
         }
         request.setAttribute(ATTR_CLAIMS, claims.get());
+        request.setAttribute(ATTR_TOKEN, token);
         return true;
     }
 

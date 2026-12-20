@@ -10,6 +10,7 @@ import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.repository.PointVoucherRepository;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
+import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
@@ -29,6 +30,7 @@ public class LicenseVoucherController {
     private final PointVoucherRepository voucherRepo;
     private final MeterLedgerRepository ledgerRepo;
     private final HqPlatformService platformService;
+    private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
 
     public LicenseVoucherController(
@@ -37,6 +39,7 @@ public class LicenseVoucherController {
             PointVoucherRepository voucherRepo,
             MeterLedgerRepository ledgerRepo,
             HqPlatformService platformService,
+            RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper
     ) {
         this.orgRepo = orgRepo;
@@ -44,6 +47,7 @@ public class LicenseVoucherController {
         this.voucherRepo = voucherRepo;
         this.ledgerRepo = ledgerRepo;
         this.platformService = platformService;
+        this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
     }
 
@@ -162,6 +166,7 @@ public class LicenseVoucherController {
         rec.setRevokedReason(reason);
         rec.setUpdatedAt(platformService.nowIso());
         licenseRepo.save(rec);
+        redisMiddleware.evictBusinessCaches();
         platformService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor.username(), actor.role(),
                 "revoke_license", "吊销授权 " + licenseId + "（原因：" + reason + "）");
         return ResponseEntity.ok(Map.of("ok", true, "license", platformService.serializeLicense(rec)));
@@ -181,6 +186,7 @@ public class LicenseVoucherController {
         rec.setRevokedReason(null);
         rec.setUpdatedAt(platformService.nowIso());
         licenseRepo.save(rec);
+        redisMiddleware.evictBusinessCaches();
         platformService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor.username(), actor.role(),
                 "restore_license", "恢复授权 " + licenseId + " 为生效状态");
         return ResponseEntity.ok(Map.of("ok", true, "license", platformService.serializeLicense(rec)));

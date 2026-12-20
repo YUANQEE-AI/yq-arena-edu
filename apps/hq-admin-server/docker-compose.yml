@@ -19,3 +19,30 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: yq-hq-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "128mb"
+      - --maxmemory-policy
+      - "allkeys-lru"
+      - --requirepass
+      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD in .env}"
+    ports:
+      - "127.0.0.1:${YQ_REDIS_PORT:-16380}:6379"
+    volumes:
+      - ./redisdata:/data
+    mem_limit: 256m
+    environment:
+      REDISCLI_AUTH: ${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

@@ -229,6 +229,31 @@ export interface HqVaultFile {
   updated_at: string;
 }
 
+export interface HqRedisTelemetry {
+  enabled: boolean;
+  connected: boolean;
+  mode: string;
+  redis_version: string;
+  ping_ms: number;
+  used_memory_human: string;
+  active_sessions: number;
+  live_online_nodes: number;
+  cached_keys: number;
+  cache_hits: number;
+  cache_misses: number;
+  pubsub_published: number;
+  pubsub_received: number;
+  channel: string;
+  encrypted_values: boolean;
+  recent_events: Array<{
+    event_type: string;
+    org_id: string;
+    command_id: string;
+    summary: string;
+    ts: string;
+  }>;
+}
+
 export interface HqVaultStatusResp {
   ok: boolean;
   database_engine: string;
@@ -243,6 +268,7 @@ export interface HqVaultStatusResp {
   license_files: number;
   voucher_files: number;
   files: HqVaultFile[];
+  redis?: HqRedisTelemetry;
 }
 
 export type HqTab = 'overview' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';

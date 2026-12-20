@@ -32,6 +32,9 @@ public class OnlineVerifyController {
         String schoolHint = body.get("school_name") != null ? String.valueOf(body.get("school_name")).trim() : null;
         boolean silentPoll = Boolean.TRUE.equals(body.get("silent"));
         Map<String, Object> result = platformService.handleSchoolHeartbeat(serial, clientVer, onlineSeats, schoolHint, silentPoll);
+        if (Boolean.TRUE.equals(result.get("rate_limited"))) {
+            return ResponseEntity.status(429).body(result);
+        }
         return ResponseEntity.ok(result);
     }
 

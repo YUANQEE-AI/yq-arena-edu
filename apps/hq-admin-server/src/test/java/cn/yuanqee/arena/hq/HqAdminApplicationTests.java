@@ -190,15 +190,32 @@ class HqAdminApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("acked"));
 
-        // 9. Vault status check + verify private signing key download is strictly forbidden (403)
+        // 9. Vault + Redis middleware telemetry & private key 403 guard
         mockMvc.perform(get("/api/v1/vault/status")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.disk_plaintext_files").value(0))
-                .andExpect(jsonPath("$.signing_key_files").value(2));
+                .andExpect(jsonPath("$.signing_key_files").value(2))
+                .andExpect(jsonPath("$.redis.channel").value("yq:hq:channel:control"))
+                .andExpect(jsonPath("$.redis.pubsub_published").value(4));
+
+        mockMvc.perform(post("/api/v1/vault/redis/flush-cache")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true));
 
         mockMvc.perform(get("/api/v1/vault/files/FILE-KEY-SIGNING-PRIV/download")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isForbidden());
+
+        // 10. Instant session revocation via /auth/logout (Redis middleware)
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true));
+
+        mockMvc.perform(get("/api/v1/auth/me")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized());
     }
 }
