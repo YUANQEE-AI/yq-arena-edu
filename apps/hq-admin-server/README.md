@@ -32,7 +32,13 @@
    - 全链路 `TraceIdFilter` 自动注入响应头 `X-Trace-Id` 与日志 MDC `%X{traceId}`。
    - **Springdoc OpenAPI 3 / Swagger UI**：`/master/swagger-ui/index.html`（规范 JSON：`/master/v3/api-docs`）。
    - **Spring Boot Actuator & Prometheus**：`/master/actuator/health`（含 liveness/readiness 探针公开）；`/master/actuator/metrics` 与 `/master/actuator/prometheus` 仅限 `SUPER_ADMIN` / `OPS_OPERATOR` 访问。
-   - **系统与服务实时监控大屏**：总管理端侧边栏「监控大屏」及一键全屏大屏（`https://edu.arena.yuanqee.cn/master/?tab=monitor&fullscreen=1`），实时采集 JVM/CPU/内存/磁盘、PostgreSQL 16（连接池/体积/每日加密备份）、Redis 7、API 流量链路及全国校端心跳态势（接口 `GET /master/api/v1/monitor/snapshot`）。
+   - **系统与服务实时监控大屏**：总管理端侧边栏「监控大屏」及一键全屏大屏（`https://edu.arena.yuanqee.cn/master/?tab=monitor&fullscreen=1`），实时采集 JVM/CPU/内存/磁盘、PostgreSQL 16（连接池/体积/每日加密备份）、Redis 7、API 流量链路、限流/幂等遥测、告警通道状态及全国校端心跳态势（接口 `GET /master/api/v1/monitor/snapshot`）。
+
+6. **生产级防护与治理组件（AOP 幂等、Bucket4j 限流、虚拟线程告警、异步 JSON 日志）**
+   - **Spring AOP 声明式幂等与审计切面（`@Idempotent` / `@AuditAction`）**：覆盖新建单位、授权签发/更新、点卡生成、云控指令派发、主密钥重加密及告警通道测试等高危写接口；支持显式 `Idempotency-Key` 请求头或载荷 SHA-256 指纹 + Redis `SETNX` 原子防重（重复拦截返回 `409 DUPLICATE_REQUEST`，异常自动释放锁），并输出含 `traceId` 与耗时的结构化 `AUDIT` 审计事件。
+   - **Bucket4j + Lettuce Redis 分布式分级限流（`RateLimitFilter`）**：内置 `AUTH`（25 次/分）、`HEAVY`（30 次/分，覆盖导出/下载/重加密）、`API_GENERAL`（240 次/分）三档令牌桶策略；响应自动注入 `X-Rate-Limit-Remaining` 与 `X-Rate-Limit-Policy`，超限返回 `429 RATE_LIMITED` 与 `Retry-After`；Redis 不可用时自动降级为有界本地令牌桶。
+   - **Java 21 虚拟线程 + 异步告警推送引擎（`AlertDispatchService`）**：开启 `spring.threads.virtual.enabled=true` 与 `@EnableAsync`，定时巡检监控告警并基于 Redis 冷却去重防风暴，支持钉钉（`dingtalk`）、飞书（`feishu`）、企业微信（`wecom`）、通用 JSON Webhook（`YQ_ALERT_WEBHOOK_URL` / `YQ_ALERT_WEBHOOK_TYPE`）与 SMTP 邮件（`YQ_ALERT_MAIL_TO`），提供 `POST /master/api/v1/monitor/alerts/test` 一键通道自检（未配置外部通道时自动演练记录）。
+   - **Logstash 异步滚动 JSON 日志（`logback-spring.xml`）**：非测试环境通过 `AsyncAppender`（`neverBlock=true`）将含 `traceId`、`service`、`version` 的标准 JSON 日志写入 `${YQ_LOG_DIR}/yq-hq-admin.json.log`，按天+50MB 切分压缩（`.gz`），保留 30 天且总容量上限 1GB，可直接对接 Loki / ELK / Filebeat。
 
 ## 构建与部署（Gradle + Docker）
 

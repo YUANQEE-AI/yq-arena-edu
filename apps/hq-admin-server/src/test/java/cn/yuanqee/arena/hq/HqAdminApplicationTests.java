@@ -269,6 +269,85 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.fleet.total_nodes").isNumber())
                 .andExpect(jsonPath("$.history.length()").isNumber());
 
+        // 7c. Spring AOP @Idempotent (explicit Idempotency-Key & automatic payload SHA-256 fingerprint)
+        String voucherPayloadA = "{\"org_id\":\"" + orgId + "\",\"points\":200,\"note\":\"显式幂等键测试\"}";
+        mockMvc.perform(post("/api/v1/vouchers/issue")
+                        .header("Authorization", "Bearer " + licenseMgrToken)
+                        .header("Idempotency-Key", "idem-voucher-001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(voucherPayloadA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true));
+        mockMvc.perform(post("/api/v1/vouchers/issue")
+                        .header("Authorization", "Bearer " + licenseMgrToken)
+                        .header("Idempotency-Key", "idem-voucher-001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(voucherPayloadA))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("DUPLICATE_REQUEST"));
+
+        String voucherPayloadB = "{\"org_id\":\"" + orgId + "\",\"points\":350,\"note\":\"自动载荷指纹防重测试\"}";
+        mockMvc.perform(post("/api/v1/vouchers/issue")
+                        .header("Authorization", "Bearer " + licenseMgrToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(voucherPayloadB))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/v1/vouchers/issue")
+                        .header("Authorization", "Bearer " + licenseMgrToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(voucherPayloadB))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("DUPLICATE_REQUEST"));
+
+        // 7d. Bucket4j tiered rate limiting headers & 429 burst enforcement on HEAVY tier
+        mockMvc.perform(get("/api/v1/dashboard/overview")
+                        .header("Authorization", "Bearer " + auditorToken)
+                        .header("X-Real-IP", "10.99.0.88"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists("X-Rate-Limit-Remaining"))
+                .andExpect(header().string("X-Rate-Limit-Policy", "api_general;limit=500;w=60"));
+
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(get("/api/v1/audit-logs/export")
+                            .header("Authorization", "Bearer " + auditorToken)
+                            .header("X-Real-IP", "10.99.0.88"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("X-Rate-Limit-Policy", "heavy;limit=5;w=60"));
+        }
+        mockMvc.perform(get("/api/v1/audit-logs/export")
+                        .header("Authorization", "Bearer " + auditorToken)
+                        .header("X-Real-IP", "10.99.0.88"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"))
+                .andExpect(jsonPath("$.code").value("RATE_LIMITED"));
+
+        // 7e. Async alert dispatch channel test (RBAC + @Idempotent + dry-run + monitor telemetry)
+        mockMvc.perform(post("/api/v1/monitor/alerts/test")
+                        .header("Authorization", "Bearer " + auditorToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/monitor/alerts/test")
+                        .header("Authorization", "Bearer " + superToken)
+                        .header("Idempotency-Key", "idem-alert-test-001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.dispatch.status").value("dry_run"));
+        mockMvc.perform(post("/api/v1/monitor/alerts/test")
+                        .header("Authorization", "Bearer " + superToken)
+                        .header("Idempotency-Key", "idem-alert-test-001"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("DUPLICATE_REQUEST"));
+
+        MvcResult telemetryRes = mockMvc.perform(get("/api/v1/monitor/snapshot")
+                        .header("Authorization", "Bearer " + auditorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rate_limit.enabled").value(true))
+                .andExpect(jsonPath("$.alert_dispatch.enabled").value(true))
+                .andReturn();
+        JsonNode telemetryJson = objectMapper.readTree(telemetryRes.getResponse().getContentAsString());
+        assertThat(telemetryJson.path("rate_limit").path("blocked_total").asLong()).isGreaterThanOrEqualTo(1L);
+        assertThat(telemetryJson.path("idempotency").path("blocked_total").asLong()).isGreaterThanOrEqualTo(3L);
+        assertThat(telemetryJson.path("alert_dispatch").path("total_dry_run").asLong()).isGreaterThanOrEqualTo(1L);
+
         // 8. Instant logout revocation
         mockMvc.perform(post("/api/v1/auth/logout").header("Authorization", "Bearer " + superToken))
                 .andExpect(status().isOk());

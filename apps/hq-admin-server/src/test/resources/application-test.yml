@@ -24,3 +24,11 @@ yq:
     db-encryption-key-version: v1
     redis-enabled: false
     seed-demo: true
+    rate-limit:
+      enabled: true
+      auth-per-min: 50
+      heavy-per-min: 5
+      general-per-min: 500
+    alert:
+      enabled: true
+      cooldown-minutes: 5

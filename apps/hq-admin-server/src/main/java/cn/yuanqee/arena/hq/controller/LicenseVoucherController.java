@@ -1,5 +1,7 @@
 package cn.yuanqee.arena.hq.controller;
 
+import cn.yuanqee.arena.hq.aop.AuditAction;
+import cn.yuanqee.arena.hq.aop.Idempotent;
 import cn.yuanqee.arena.hq.config.AuthInterceptor;
 import cn.yuanqee.arena.hq.dto.HqDtos.*;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
@@ -91,6 +93,8 @@ public class LicenseVoucherController {
 
     @PostMapping("/licenses")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Idempotent(prefix = "issue_license", ttlSeconds = 8, message = "授权签发请求已提交，请勿重复操作")
+    @AuditAction(action = "issue_license")
     @Operation(summary = "为合作单位签发新授权并密文归档至加密文件库")
     public Map<String, Object> issueLicense(
             HttpServletRequest req,
@@ -116,6 +120,8 @@ public class LicenseVoucherController {
 
     @PutMapping("/licenses/{licenseId}")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Idempotent(prefix = "update_license", ttlSeconds = 5, message = "授权续期/变更已提交，请勿重复操作")
+    @AuditAction(action = "update_license")
     @Operation(summary = "续期或扩容授权并自动重签凭证")
     public Map<String, Object> updateLicense(
             HttpServletRequest req,
@@ -243,6 +249,8 @@ public class LicenseVoucherController {
 
     @PostMapping("/vouchers/issue")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Idempotent(prefix = "issue_voucher", ttlSeconds = 10, message = "点卡签发请求已提交，请勿重复充值")
+    @AuditAction(action = "issue_voucher")
     @Operation(summary = "为单位签发计次点卡并实时记入点数流水账本")
     public Map<String, Object> issueVoucher(
             HttpServletRequest req,

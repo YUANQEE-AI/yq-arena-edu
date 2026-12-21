@@ -12,6 +12,9 @@ server:
 spring:
   application:
     name: yq-hq-admin-server
+  threads:
+    virtual:
+      enabled: true
   datasource:
     url: jdbc:postgresql://${YQ_PG_HOST:127.0.0.1}:${YQ_PG_PORT:15432}/${YQ_PG_DB:yq_hq_admin}
     username: ${YQ_PG_USER:yq_hq_user}
@@ -72,8 +75,8 @@ springdoc:
     operations-sorter: method
 
 logging:
-  pattern:
-    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%X{traceId:-no-trace}] %logger{36} - %msg%n"
+  level:
+    root: INFO
 
 yq:
   hq:
@@ -83,3 +86,15 @@ yq:
     db-encryption-key-version: ${YQ_DB_ENCRYPTION_KEY_VERSION:v1}
     redis-enabled: ${YQ_REDIS_ENABLED:true}
     seed-demo: ${YQ_HQ_SEED_DEMO:true}
+    log-dir: ${YQ_LOG_DIR:/opt/yq-hq-admin/logs}
+    rate-limit:
+      enabled: ${YQ_RATE_LIMIT_ENABLED:true}
+      auth-per-min: ${YQ_RATE_LIMIT_AUTH_PER_MIN:25}
+      heavy-per-min: ${YQ_RATE_LIMIT_HEAVY_PER_MIN:30}
+      general-per-min: ${YQ_RATE_LIMIT_GENERAL_PER_MIN:240}
+    alert:
+      enabled: ${YQ_ALERT_ENABLED:true}
+      webhook-url: ${YQ_ALERT_WEBHOOK_URL:}
+      webhook-type: ${YQ_ALERT_WEBHOOK_TYPE:generic}
+      mail-to: ${YQ_ALERT_MAIL_TO:}
+      cooldown-minutes: ${YQ_ALERT_COOLDOWN_MINUTES:30}

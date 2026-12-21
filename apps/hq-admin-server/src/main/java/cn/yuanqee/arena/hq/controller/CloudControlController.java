@@ -1,5 +1,7 @@
 package cn.yuanqee.arena.hq.controller;
 
+import cn.yuanqee.arena.hq.aop.AuditAction;
+import cn.yuanqee.arena.hq.aop.Idempotent;
 import cn.yuanqee.arena.hq.config.AuthInterceptor;
 import cn.yuanqee.arena.hq.dto.HqDtos.DispatchCommandRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
@@ -132,6 +134,8 @@ public class CloudControlController {
 
     @PostMapping("/control/commands")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','OPS_OPERATOR')")
+    @Idempotent(prefix = "dispatch_cmd", ttlSeconds = 5, message = "控制指令已派发，请勿重复提交")
+    @AuditAction(action = "dispatch_cmd")
     @Operation(summary = "单校或批量派发云端远程控制指令")
     public Map<String, Object> dispatchCommands(
             HttpServletRequest req,
@@ -276,6 +280,8 @@ public class CloudControlController {
 
     @PostMapping("/vault/rotate-encryption")
     @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @Idempotent(prefix = "rotate_enc", ttlSeconds = 15, message = "密钥重加密正在执行，请勿重复触发")
+    @AuditAction(action = "rotate_enc")
     @Operation(summary = "在线全库重加密迁移至当前激活主密钥版本（仅超级管理员）")
     public Map<String, Object> rotateEncryption(HttpServletRequest req) {
         CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);

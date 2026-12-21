@@ -1,5 +1,7 @@
 package cn.yuanqee.arena.hq.controller;
 
+import cn.yuanqee.arena.hq.aop.AuditAction;
+import cn.yuanqee.arena.hq.aop.Idempotent;
 import cn.yuanqee.arena.hq.config.AuthInterceptor;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.dto.HqDtos.*;
@@ -229,6 +231,8 @@ public class DashboardOrgController {
 
     @PostMapping("/orgs")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Idempotent(prefix = "create_org", ttlSeconds = 8, message = "正在创建单位，请勿重复提交")
+    @AuditAction(action = "create_org")
     @Operation(summary = "新建合作单位并自动生成专属设备 HMAC 认证密钥")
     public Map<String, Object> createOrg(
             HttpServletRequest req,

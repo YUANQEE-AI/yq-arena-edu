@@ -42,6 +42,8 @@ public class RedisMiddlewareService {
     private static final String PREFIX_LOGIN_LOCK = "yq:hq:ratelimit:login:lock:";
     private static final String PREFIX_HB_RATE = "yq:hq:ratelimit:hb:";
     private static final String PREFIX_NONCE = "yq:hq:nonce:";
+    private static final String PREFIX_IDEMPOTENT = "yq:hq:idemp:";
+    private static final String PREFIX_ALERT_COOLDOWN = "yq:hq:alert:cool:";
     private static final String PREFIX_NODE_ONLINE = "yq:hq:node:online:";
     private static final String KEY_OVERVIEW_CACHE = "yq:hq:cache:overview";
 
@@ -64,11 +66,14 @@ public class RedisMiddlewareService {
     private final Set<String> fallbackRevokedSessions = ConcurrentHashMap.newKeySet();
     private final Map<String, Map<String, String>> fallbackRefreshSessions = new ConcurrentHashMap<>();
     private final Map<String, Long> fallbackNonces = new ConcurrentHashMap<>();
+    private final Map<String, Long> fallbackIdempLocks = new ConcurrentHashMap<>();
+    private final Map<String, Long> fallbackAlertCooldowns = new ConcurrentHashMap<>();
     private final Deque<Map<String, Object>> recentPubSubEvents = new ConcurrentLinkedDeque<>();
     private final AtomicLong cacheHits = new AtomicLong();
     private final AtomicLong cacheMisses = new AtomicLong();
     private final AtomicLong pubSubPublished = new AtomicLong();
     private final AtomicLong pubSubReceived = new AtomicLong();
+    private final AtomicLong idempotencyBlocked = new AtomicLong();
 
     public RedisMiddlewareService(
             ObjectProvider<StringRedisTemplate> redisProvider,
@@ -290,6 +295,68 @@ public class RedisMiddlewareService {
             log.warn("Redis consumeDeviceNonce fallback: {}", e.getMessage());
             return true;
         }
+    }
+
+    /**
+     * Atomic distributed idempotency lock via Redis SETNX + TTL (prevents double-click duplicate writes).
+     */
+    public boolean acquireIdempotencyLock(String idempKey, Duration ttl) {
+        if (idempKey == null || idempKey.isBlank()) return true;
+        String keyHash = DbEncryptionEngine.sha256Hex(idempKey.getBytes(StandardCharsets.UTF_8));
+        if (!redisEnabled) {
+            long now = System.currentTimeMillis();
+            fallbackIdempLocks.entrySet().removeIf(e -> e.getValue() < now);
+            boolean acquired = fallbackIdempLocks.putIfAbsent(keyHash, now + ttl.toMillis()) == null;
+            if (!acquired) idempotencyBlocked.incrementAndGet();
+            return acquired;
+        }
+        try {
+            Boolean acquired = redis.opsForValue().setIfAbsent(PREFIX_IDEMPOTENT + keyHash, "1", ttl);
+            if (!Boolean.TRUE.equals(acquired)) {
+                idempotencyBlocked.incrementAndGet();
+                return false;
+            }
+            return true;
+        } catch (Exception e) {
+            log.warn("Redis acquireIdempotencyLock fallback: {}", e.getMessage());
+            return true;
+        }
+    }
+
+    public void releaseIdempotencyLock(String idempKey) {
+        if (idempKey == null || idempKey.isBlank()) return;
+        String keyHash = DbEncryptionEngine.sha256Hex(idempKey.getBytes(StandardCharsets.UTF_8));
+        fallbackIdempLocks.remove(keyHash);
+        if (redisEnabled) {
+            try {
+                redis.delete(PREFIX_IDEMPOTENT + keyHash);
+            } catch (Exception e) {
+                log.warn("Redis releaseIdempotencyLock warning: {}", e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Distributed alert cooldown deduplication (returns true if alert should fire now, false if in cooldown).
+     */
+    public boolean tryConsumeAlertCooldown(String alertId, Duration cooldown) {
+        if (alertId == null || alertId.isBlank()) return true;
+        if (!redisEnabled) {
+            long now = System.currentTimeMillis();
+            fallbackAlertCooldowns.entrySet().removeIf(e -> e.getValue() < now);
+            return fallbackAlertCooldowns.putIfAbsent(alertId, now + cooldown.toMillis()) == null;
+        }
+        try {
+            Boolean acquired = redis.opsForValue().setIfAbsent(PREFIX_ALERT_COOLDOWN + alertId, Instant.now().toString(), cooldown);
+            return Boolean.TRUE.equals(acquired);
+        } catch (Exception e) {
+            log.warn("Redis tryConsumeAlertCooldown fallback: {}", e.getMessage());
+            return true;
+        }
+    }
+
+    public long getIdempotencyBlockedCount() {
+        return idempotencyBlocked.get();
     }
 
     // ==================== 3. 校端实时在线心跳 TTL 感知 (非阻塞 SCAN) ====================
