@@ -25,6 +25,7 @@ public class AdminAuthService {
     private final RedisMiddlewareService redisMiddleware;
     private final TotpService totpService;
     private final AuditChainService auditChainService;
+    private final LocalL1CacheService localL1Cache;
     private final String version;
     private final boolean seedDemo;
 
@@ -34,6 +35,7 @@ public class AdminAuthService {
             RedisMiddlewareService redisMiddleware,
             TotpService totpService,
             AuditChainService auditChainService,
+            LocalL1CacheService localL1Cache,
             @Value("${yq.hq.version:3.0.0}") String version,
             @Value("${yq.hq.seed-demo:true}") boolean seedDemo
     ) {
@@ -42,6 +44,7 @@ public class AdminAuthService {
         this.redisMiddleware = redisMiddleware;
         this.totpService = totpService;
         this.auditChainService = auditChainService;
+        this.localL1Cache = localL1Cache;
         this.version = version;
         this.seedDemo = seedDemo;
     }
@@ -61,7 +64,9 @@ public class AdminAuthService {
     }
 
     public Map<String, Object> publicKey() {
-        return Map.of("ok", true, "algorithm", "Ed25519", "public_key_pem", cryptoService.getPublicKeyPem());
+        return localL1Cache.getOrLoadPublicKey(
+                () -> Map.of("ok", true, "algorithm", "Ed25519", "public_key_pem", cryptoService.getPublicKeyPem())
+        );
     }
 
     // Intentionally NOT @Transactional: failed login counters and audit entries must persist even when BusinessException is thrown.

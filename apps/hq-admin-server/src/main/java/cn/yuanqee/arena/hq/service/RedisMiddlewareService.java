@@ -3,6 +3,9 @@ package cn.yuanqee.arena.hq.service;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -46,6 +49,8 @@ public class RedisMiddlewareService {
     private static final String KEY_ONLINE_NODES_ZSET = "yq:hq:nodes:online:zset";
     private static final String KEY_SESSIONS_ZSET = "yq:hq:sessions:active:zset";
     private static final String KEY_OVERVIEW_CACHE = "yq:hq:cache:overview";
+    private static final String KEY_MONITOR_HISTORY = "yq:hq:monitor:history";
+    private static final Duration MONITOR_HISTORY_TTL = Duration.ofMinutes(15);
 
     private static final Duration ACCESS_SESSION_TTL = Duration.ofHours(2);
     private static final Duration REFRESH_SESSION_TTL = Duration.ofDays(7);
@@ -59,7 +64,10 @@ public class RedisMiddlewareService {
     private final StringRedisTemplate redis;
     private final DbEncryptionEngine encryptionEngine;
     private final ObjectMapper objectMapper;
+    private final LocalL1CacheService localL1Cache;
+    private final CircuitBreaker redisCircuitBreaker;
     private final boolean redisEnabled;
+    private final String instanceId = UUID.randomUUID().toString().substring(0, 8);
 
     // Isolated in-memory fallbacks for unit tests (when redis-enabled=false)
     private final Set<String> fallbackActiveSessions = ConcurrentHashMap.newKeySet();
@@ -79,11 +87,15 @@ public class RedisMiddlewareService {
             ObjectProvider<StringRedisTemplate> redisProvider,
             DbEncryptionEngine encryptionEngine,
             ObjectMapper objectMapper,
+            LocalL1CacheService localL1Cache,
+            CircuitBreakerRegistry circuitBreakerRegistry,
             @Value("${yq.hq.redis-enabled:true}") boolean redisEnabled
     ) {
         this.redis = redisProvider.getIfAvailable();
         this.encryptionEngine = encryptionEngine;
         this.objectMapper = objectMapper;
+        this.localL1Cache = localL1Cache;
+        this.redisCircuitBreaker = circuitBreakerRegistry.circuitBreaker("redis");
         this.redisEnabled = redisEnabled && this.redis != null;
     }
 
@@ -140,8 +152,10 @@ public class RedisMiddlewareService {
             return !fallbackRevokedSessions.contains(tokenHash);
         }
         try {
-            Boolean exists = redis.hasKey(PREFIX_SESSION + tokenHash);
+            Boolean exists = redisCircuitBreaker.executeSupplier(() -> redis.hasKey(PREFIX_SESSION + tokenHash));
             return Boolean.TRUE.equals(exists);
+        } catch (CallNotPermittedException open) {
+            return !fallbackRevokedSessions.contains(tokenHash);
         } catch (Exception e) {
             log.warn("Redis isSessionActive fallback: {}", e.getMessage());
             return !fallbackRevokedSessions.contains(tokenHash);
@@ -281,12 +295,16 @@ public class RedisMiddlewareService {
     public boolean allowSchoolHeartbeat(String serialHash) {
         if (!redisEnabled) return true;
         try {
-            String key = PREFIX_HB_RATE + serialHash;
-            Long count = redis.opsForValue().increment(key);
-            if (count != null && count == 1L) {
-                redis.expire(key, Duration.ofMinutes(1));
-            }
-            return count == null || count <= HEARTBEAT_MAX_PER_MINUTE;
+            return redisCircuitBreaker.executeSupplier(() -> {
+                String key = PREFIX_HB_RATE + serialHash;
+                Long count = redis.opsForValue().increment(key);
+                if (count != null && count == 1L) {
+                    redis.expire(key, Duration.ofMinutes(1));
+                }
+                return count == null || count <= HEARTBEAT_MAX_PER_MINUTE;
+            });
+        } catch (CallNotPermittedException open) {
+            return true;
         } catch (Exception e) {
             return true;
         }
@@ -386,9 +404,13 @@ public class RedisMiddlewareService {
                     "last_seen", Instant.now().toString()
             ));
             long nowMs = System.currentTimeMillis();
-            redis.opsForValue().set(PREFIX_NODE_ONLINE + orgId, encryptionEngine.encryptString(plain), NODE_ONLINE_TTL);
-            redis.opsForZSet().add(KEY_ONLINE_NODES_ZSET, orgId, nowMs + NODE_ONLINE_TTL.toMillis());
-            redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+            String encNode = encryptionEngine.encryptString(plain);
+            redisCircuitBreaker.executeRunnable(() -> {
+                redis.opsForValue().set(PREFIX_NODE_ONLINE + orgId, encNode, NODE_ONLINE_TTL);
+                redis.opsForZSet().add(KEY_ONLINE_NODES_ZSET, orgId, nowMs + NODE_ONLINE_TTL.toMillis());
+                redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+            });
+        } catch (CallNotPermittedException ignored) {
         } catch (Exception e) {
             log.warn("Redis touchNodeOnline warning: {}", e.getMessage());
         }
@@ -397,10 +419,14 @@ public class RedisMiddlewareService {
     public Set<String> getLiveOnlineOrgIds() {
         if (!redisEnabled) return Set.of();
         try {
-            long nowMs = System.currentTimeMillis();
-            redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
-            Set<String> ids = redis.opsForZSet().rangeByScore(KEY_ONLINE_NODES_ZSET, nowMs, Double.POSITIVE_INFINITY);
-            return ids != null ? ids : Set.of();
+            return redisCircuitBreaker.executeSupplier(() -> {
+                long nowMs = System.currentTimeMillis();
+                redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+                Set<String> ids = redis.opsForZSet().rangeByScore(KEY_ONLINE_NODES_ZSET, nowMs, Double.POSITIVE_INFINITY);
+                return ids != null ? ids : Set.of();
+            });
+        } catch (CallNotPermittedException open) {
+            return Set.of();
         } catch (Exception e) {
             log.warn("Redis ZSET online node query warning: {}", e.getMessage());
             return Set.of();
@@ -415,7 +441,7 @@ public class RedisMiddlewareService {
             return Optional.empty();
         }
         try {
-            String enc = redis.opsForValue().get(KEY_OVERVIEW_CACHE);
+            String enc = redisCircuitBreaker.executeSupplier(() -> redis.opsForValue().get(KEY_OVERVIEW_CACHE));
             if (enc == null || enc.isBlank()) {
                 cacheMisses.incrementAndGet();
                 return Optional.empty();
@@ -424,6 +450,9 @@ public class RedisMiddlewareService {
             Map<String, Object> parsed = objectMapper.readValue(plain, new TypeReference<>() {});
             cacheHits.incrementAndGet();
             return Optional.of(parsed);
+        } catch (CallNotPermittedException open) {
+            cacheMisses.incrementAndGet();
+            return Optional.empty();
         } catch (Exception e) {
             cacheMisses.incrementAndGet();
             return Optional.empty();
@@ -434,19 +463,74 @@ public class RedisMiddlewareService {
         if (!redisEnabled) return;
         try {
             String json = objectMapper.writeValueAsString(overview);
-            redis.opsForValue().set(KEY_OVERVIEW_CACHE, encryptionEngine.encryptString(json), OVERVIEW_CACHE_TTL);
+            String enc = encryptionEngine.encryptString(json);
+            redisCircuitBreaker.executeRunnable(() ->
+                    redis.opsForValue().set(KEY_OVERVIEW_CACHE, enc, OVERVIEW_CACHE_TTL)
+            );
+        } catch (CallNotPermittedException ignored) {
         } catch (Exception e) {
             log.warn("Redis putCachedOverview warning: {}", e.getMessage());
         }
     }
 
     public long evictBusinessCaches() {
+        localL1Cache.evictBusinessCachesLocal();
         if (!redisEnabled) return 0L;
         try {
-            Boolean deleted = redis.delete(KEY_OVERVIEW_CACHE);
-            return Boolean.TRUE.equals(deleted) ? 1L : 0L;
+            long deletedCount = redisCircuitBreaker.executeSupplier(() -> {
+                Boolean deleted = redis.delete(KEY_OVERVIEW_CACHE);
+                return Boolean.TRUE.equals(deleted) ? 1L : 0L;
+            });
+            try {
+                String evictMsg = objectMapper.writeValueAsString(Map.of(
+                        "event_type", "CACHE_EVICT",
+                        "origin", instanceId,
+                        "ts", Instant.now().toString()
+                ));
+                redis.convertAndSend(CONTROL_CHANNEL, evictMsg);
+            } catch (Exception ignored) {}
+            return deletedCount;
         } catch (Exception e) {
             return 0L;
+        }
+    }
+
+    // ==================== 4b. 多副本共享监控时序环形缓冲 ====================
+
+    public void pushMonitorHistoryPoint(Map<String, Object> point, int maxPoints) {
+        if (!redisEnabled) return;
+        try {
+            String enc = encryptionEngine.encryptString(objectMapper.writeValueAsString(point));
+            redisCircuitBreaker.executeRunnable(() -> {
+                redis.opsForList().rightPush(KEY_MONITOR_HISTORY, enc);
+                redis.opsForList().trim(KEY_MONITOR_HISTORY, -maxPoints, -1);
+                redis.expire(KEY_MONITOR_HISTORY, MONITOR_HISTORY_TTL);
+            });
+        } catch (CallNotPermittedException ignored) {
+        } catch (Exception e) {
+            log.warn("Redis pushMonitorHistoryPoint warning: {}", e.getMessage());
+        }
+    }
+
+    public List<Map<String, Object>> getMonitorHistory(int maxPoints) {
+        if (!redisEnabled) return List.of();
+        try {
+            List<String> raw = redisCircuitBreaker.executeSupplier(() ->
+                    redis.opsForList().range(KEY_MONITOR_HISTORY, -maxPoints, -1)
+            );
+            if (raw == null || raw.isEmpty()) return List.of();
+            List<Map<String, Object>> out = new ArrayList<>(raw.size());
+            for (String enc : raw) {
+                if (enc == null || enc.isBlank()) continue;
+                String plain = encryptionEngine.decryptString(enc);
+                out.add(objectMapper.readValue(plain, new TypeReference<>() {}));
+            }
+            return out;
+        } catch (CallNotPermittedException open) {
+            return List.of();
+        } catch (Exception e) {
+            log.warn("Redis getMonitorHistory warning: {}", e.getMessage());
+            return List.of();
         }
     }
 
@@ -477,6 +561,12 @@ public class RedisMiddlewareService {
     public void onPubSubMessage(String rawMessage) {
         try {
             Map<String, Object> parsed = objectMapper.readValue(rawMessage, new TypeReference<>() {});
+            if ("CACHE_EVICT".equals(parsed.get("event_type"))) {
+                if (!instanceId.equals(parsed.get("origin"))) {
+                    localL1Cache.evictBusinessCachesLocal();
+                }
+                return;
+            }
             recordPubSubReceived(parsed);
         } catch (Exception ignored) {}
     }

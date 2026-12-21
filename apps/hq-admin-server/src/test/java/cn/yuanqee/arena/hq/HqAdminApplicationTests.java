@@ -1,11 +1,14 @@
 package cn.yuanqee.arena.hq;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.entity.AsyncOutboxEvent;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
+import cn.yuanqee.arena.hq.repository.AsyncOutboxRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.security.TotpService;
+import cn.yuanqee.arena.hq.service.AlertDispatchService;
 import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.LicenseVoucherService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -21,10 +24,14 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -64,6 +71,12 @@ class HqAdminApplicationTests {
 
     @Autowired
     private LicenseRecordRepository licenseRecordRepository;
+
+    @Autowired
+    private AsyncOutboxRepository asyncOutboxRepository;
+
+    @Autowired
+    private AlertDispatchService alertDispatchService;
 
     private JsonNode login(String username, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
@@ -582,5 +595,121 @@ class HqAdminApplicationTests {
         for (JsonNode f : files) {
             assertThat(f.path("file_name").asText()).doesNotStartWith("ENC:");
         }
+    }
+
+    @Test
+    void p1ResilienceCaffeineSingleflightAndOutboxClaimWorkCleanly() throws Exception {
+        String superToken = login("admin", "admin123").path("token").asText();
+
+        // 1. Resilience4j & Caffeine L1 telemetry exposed on monitoring snapshot
+        MvcResult snap1 = mockMvc.perform(get("/api/v1/monitor/snapshot")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.resilience.circuit_breakers.redis.state").value("CLOSED"))
+                .andExpect(jsonPath("$.resilience.circuit_breakers.alertWebhook.state").value("CLOSED"))
+                .andExpect(jsonPath("$.resilience.circuit_breakers.alertMail.state").value("CLOSED"))
+                .andExpect(jsonPath("$.resilience.bulkheads.alertWebhook.max_allowed_concurrent_calls").value(8))
+                .andExpect(jsonPath("$.l1_cache.overview").exists())
+                .andReturn();
+        assertThat(snap1.getResponse().getStatus()).isEqualTo(200);
+
+        // 2. Micrometer Actuator exposes Resilience4j metrics and custom HQ gauges
+        // (Prometheus scrape endpoint requires a live web server / PrometheusMeterRegistry export enabled)
+        mockMvc.perform(get("/actuator/metrics/resilience4j.circuitbreaker.state")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("resilience4j.circuitbreaker.state"));
+        mockMvc.perform(get("/actuator/metrics/yq_hq_online_nodes")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("yq_hq_online_nodes"));
+
+        // 3. Caffeine L1 cache hit increment + flush-cache invalidation
+        mockMvc.perform(get("/api/v1/dashboard/overview").header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk());
+        JsonNode beforeHit = objectMapper.readTree(mockMvc.perform(get("/api/v1/monitor/snapshot")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString())
+                .path("l1_cache").path("overview");
+        long hitsBefore = beforeHit.path("hits").asLong();
+        long missesBefore = beforeHit.path("misses").asLong();
+
+        mockMvc.perform(get("/api/v1/dashboard/overview").header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk());
+        JsonNode afterHit = objectMapper.readTree(mockMvc.perform(get("/api/v1/monitor/snapshot")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString())
+                .path("l1_cache").path("overview");
+        assertThat(afterHit.path("hits").asLong()).isGreaterThan(hitsBefore);
+
+        mockMvc.perform(post("/api/v1/vault/redis/flush-cache").header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/dashboard/overview").header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk());
+        JsonNode afterFlush = objectMapper.readTree(mockMvc.perform(get("/api/v1/monitor/snapshot")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString())
+                .path("l1_cache").path("overview");
+        assertThat(afterFlush.path("misses").asLong()).isGreaterThan(missesBefore);
+
+        // 4. Atomic multi-worker Outbox claim (no duplicate processing)
+        String oldCreated = Instant.now().minus(Duration.ofMinutes(20)).toString();
+        List<String> createdIds = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            AsyncOutboxEvent ev = new AsyncOutboxEvent();
+            String id = "OUT-P1-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase();
+            ev.setEventId(id);
+            ev.setTopic("alert_dispatch");
+            ev.setSeverity("info");
+            ev.setSource("p1_test");
+            ev.setTitle("并发抢占测试 #" + i);
+            ev.setPayloadJson("{\"detail\":\"test\"}");
+            ev.setStatus("pending");
+            ev.setAttempts(0);
+            ev.setMaxAttempts(5);
+            ev.setCreatedAt(oldCreated);
+            ev.setUpdatedAt(oldCreated);
+            asyncOutboxRepository.saveAndFlush(ev);
+            createdIds.add(id);
+        }
+
+        List<String> workerA;
+        List<String> workerB;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            Future<List<String>> f1 = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                return alertDispatchService.claimDueOutboxEvents(2);
+            });
+            Future<List<String>> f2 = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                return alertDispatchService.claimDueOutboxEvents(2);
+            });
+            ready.await();
+            start.countDown();
+            workerA = f1.get();
+            workerB = f2.get();
+        }
+        Set<String> allClaimed = new HashSet<>(workerA);
+        allClaimed.addAll(workerB);
+        assertThat(workerA).hasSize(2);
+        assertThat(workerB).hasSize(2);
+        assertThat(allClaimed).hasSize(4);
+        assertThat(allClaimed).containsExactlyInAnyOrderElementsOf(createdIds);
+        for (String id : createdIds) {
+            assertThat(asyncOutboxRepository.findById(id).orElseThrow().getStatus()).isEqualTo("processing");
+        }
+
+        // 5. Stale 'processing' recovery moves abandoned row back to 'retry_wait'
+        String staleId = createdIds.get(0);
+        AsyncOutboxEvent staleEv = asyncOutboxRepository.findById(staleId).orElseThrow();
+        staleEv.setUpdatedAt(Instant.now().minus(Duration.ofMinutes(10)).toString());
+        asyncOutboxRepository.saveAndFlush(staleEv);
+        int recovered = alertDispatchService.recoverStaleProcessingEvents(Duration.ofMinutes(5));
+        assertThat(recovered).isGreaterThanOrEqualTo(1);
+        assertThat(asyncOutboxRepository.findById(staleId).orElseThrow().getStatus()).isEqualTo("retry_wait");
     }
 }

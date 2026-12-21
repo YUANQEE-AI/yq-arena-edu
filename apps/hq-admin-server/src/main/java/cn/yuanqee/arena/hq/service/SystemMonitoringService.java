@@ -6,7 +6,10 @@ import cn.yuanqee.arena.hq.repository.*;
 import cn.yuanqee.arena.hq.security.TraceIdFilter;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -23,6 +26,8 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Real-time enterprise observability & operations telemetry collector
@@ -51,6 +56,9 @@ public class SystemMonitoringService {
     private final String backupDir;
 
     private final ConcurrentLinkedDeque<Map<String, Object>> history = new ConcurrentLinkedDeque<>();
+    private final AtomicInteger lastOnlineNodes = new AtomicInteger(0);
+    private final AtomicInteger lastOnlineSeats = new AtomicInteger(0);
+    private final AtomicReference<Double> lastDbPingMs = new AtomicReference<>(0.0);
 
     public SystemMonitoringService(
             DataSource dataSource,
@@ -65,6 +73,7 @@ public class SystemMonitoringService {
             EncryptedDataFileRepository fileRepo,
             HqAdminUserRepository adminRepo,
             AuditLogRepository auditRepo,
+            MeterRegistry meterRegistry,
             @Value("${yq.hq.version:3.0.0}") String appVersion,
             @Value("${yq.hq.pg-backup-dir:/opt/yq-hq-admin/pg-backups}") String backupDir
     ) {
@@ -82,6 +91,12 @@ public class SystemMonitoringService {
         this.auditRepo = auditRepo;
         this.appVersion = appVersion;
         this.backupDir = backupDir;
+        Gauge.builder("yq_hq_online_nodes", lastOnlineNodes, AtomicInteger::get)
+                .description("Online school nodes tracked by HQ monitoring").register(meterRegistry);
+        Gauge.builder("yq_hq_online_seats", lastOnlineSeats, AtomicInteger::get)
+                .description("Active student seats across online school nodes").register(meterRegistry);
+        Gauge.builder("yq_hq_db_ping_ms", lastDbPingMs, AtomicReference::get)
+                .description("Latest database ping latency in milliseconds").register(meterRegistry);
     }
 
     @PostConstruct
@@ -93,6 +108,7 @@ public class SystemMonitoringService {
     }
 
     @Scheduled(fixedRate = 10000, initialDelay = 10000)
+    @SchedulerLock(name = "hq_monitor_sampler", lockAtMostFor = "PT9S", lockAtLeastFor = "PT5S")
     public void recordPeriodicSample() {
         try {
             Map<String, Object> runtime = collectRuntimeMetrics();
@@ -112,6 +128,10 @@ public class SystemMonitoringService {
                 }
             }
 
+            lastOnlineNodes.set(onlineNodes);
+            lastOnlineSeats.set(onlineSeats);
+            lastDbPingMs.set(dbMs);
+
             Instant now = Instant.now();
             Map<String, Object> point = new LinkedHashMap<>();
             point.put("ts", now.toString());
@@ -125,6 +145,7 @@ public class SystemMonitoringService {
             point.put("online_nodes", onlineNodes);
             point.put("online_seats", onlineSeats);
 
+            redisMiddleware.pushMonitorHistoryPoint(point, MAX_HISTORY_POINTS);
             history.addLast(point);
             while (history.size() > MAX_HISTORY_POINTS) {
                 history.pollFirst();
@@ -153,7 +174,10 @@ public class SystemMonitoringService {
 
         List<Map<String, Object>> services = buildServiceMatrix(runtime, database, redisTel, traffic, fleet);
 
-        List<Map<String, Object>> historyPoints = new ArrayList<>(history);
+        List<Map<String, Object>> historyPoints = redisMiddleware.getMonitorHistory(MAX_HISTORY_POINTS);
+        if (historyPoints.isEmpty()) {
+            historyPoints = new ArrayList<>(history);
+        }
         if (historyPoints.isEmpty()) {
             recordPeriodicSample();
             historyPoints = new ArrayList<>(history);

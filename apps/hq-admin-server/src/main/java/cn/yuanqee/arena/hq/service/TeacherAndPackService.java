@@ -35,6 +35,7 @@ public class TeacherAndPackService {
     private final RedisMiddlewareService redisMiddleware;
     private final AuditChainService auditChainService;
     private final LicenseVoucherService licenseVoucherService;
+    private final LocalL1CacheService localL1Cache;
     private final ObjectMapper objectMapper;
 
     public TeacherAndPackService(
@@ -46,6 +47,7 @@ public class TeacherAndPackService {
             RedisMiddlewareService redisMiddleware,
             AuditChainService auditChainService,
             LicenseVoucherService licenseVoucherService,
+            LocalL1CacheService localL1Cache,
             ObjectMapper objectMapper
     ) {
         this.orgRepo = orgRepo;
@@ -56,6 +58,7 @@ public class TeacherAndPackService {
         this.redisMiddleware = redisMiddleware;
         this.auditChainService = auditChainService;
         this.licenseVoucherService = licenseVoucherService;
+        this.localL1Cache = localL1Cache;
         this.objectMapper = objectMapper;
     }
 
@@ -174,6 +177,10 @@ public class TeacherAndPackService {
     }
 
     public Map<String, Object> listPacks() {
+        return localL1Cache.getOrLoadPacks(this::loadPacksFromDb);
+    }
+
+    private Map<String, Object> loadPacksFromDb() {
         List<CoursePackRelease> packs = packRepo.findAllByOrderByPublishedAtDesc();
         List<LicenseRecord> currentLicenses = licenseRepo.findByCurrentTrueOrderByIssuedAtDesc();
 

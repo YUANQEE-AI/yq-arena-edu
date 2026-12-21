@@ -39,6 +39,7 @@ public class OrganizationService {
     private final RedisMiddlewareService redisMiddleware;
     private final AuditChainService auditChainService;
     private final LicenseVoucherService licenseVoucherService;
+    private final LocalL1CacheService localL1Cache;
 
     public OrganizationService(
             OrganizationRepository orgRepo,
@@ -50,7 +51,8 @@ public class OrganizationService {
             DbEncryptionEngine encryptionEngine,
             RedisMiddlewareService redisMiddleware,
             AuditChainService auditChainService,
-            LicenseVoucherService licenseVoucherService
+            LicenseVoucherService licenseVoucherService,
+            LocalL1CacheService localL1Cache
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -62,9 +64,14 @@ public class OrganizationService {
         this.redisMiddleware = redisMiddleware;
         this.auditChainService = auditChainService;
         this.licenseVoucherService = licenseVoucherService;
+        this.localL1Cache = localL1Cache;
     }
 
     public Map<String, Object> buildOverview(boolean refresh) {
+        return localL1Cache.getOrLoadOverview(refresh, () -> computeOverview(refresh));
+    }
+
+    private Map<String, Object> computeOverview(boolean refresh) {
         if (!refresh) {
             Optional<Map<String, Object>> cached = redisMiddleware.getCachedOverview();
             if (cached.isPresent()) {

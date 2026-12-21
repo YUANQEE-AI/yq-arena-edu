@@ -2,13 +2,17 @@ package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.aop.AuditAction;
 import cn.yuanqee.arena.hq.aop.Idempotent;
+import cn.yuanqee.arena.hq.config.ResilienceConfig;
 import cn.yuanqee.arena.hq.config.ShedLockConfig;
 import cn.yuanqee.arena.hq.security.AuthRequestContext;
 import cn.yuanqee.arena.hq.security.RateLimitService;
 import cn.yuanqee.arena.hq.service.AlertDispatchService;
 import cn.yuanqee.arena.hq.service.CryptoService;
+import cn.yuanqee.arena.hq.service.LocalL1CacheService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import cn.yuanqee.arena.hq.service.SystemMonitoringService;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,19 +32,31 @@ public class MonitoringController {
     private final RateLimitService rateLimitService;
     private final RedisMiddlewareService redisMiddleware;
     private final ShedLockConfig shedLockConfig;
+    private final ResilienceConfig resilienceConfig;
+    private final CircuitBreakerRegistry circuitBreakerRegistry;
+    private final BulkheadRegistry bulkheadRegistry;
+    private final LocalL1CacheService localL1Cache;
 
     public MonitoringController(
             SystemMonitoringService monitoringService,
             AlertDispatchService alertDispatchService,
             RateLimitService rateLimitService,
             RedisMiddlewareService redisMiddleware,
-            ShedLockConfig shedLockConfig
+            ShedLockConfig shedLockConfig,
+            ResilienceConfig resilienceConfig,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            BulkheadRegistry bulkheadRegistry,
+            LocalL1CacheService localL1Cache
     ) {
         this.monitoringService = monitoringService;
         this.alertDispatchService = alertDispatchService;
         this.rateLimitService = rateLimitService;
         this.redisMiddleware = redisMiddleware;
         this.shedLockConfig = shedLockConfig;
+        this.resilienceConfig = resilienceConfig;
+        this.circuitBreakerRegistry = circuitBreakerRegistry;
+        this.bulkheadRegistry = bulkheadRegistry;
+        this.localL1Cache = localL1Cache;
     }
 
     @GetMapping("/snapshot")
@@ -52,6 +68,8 @@ public class MonitoringController {
         out.put("idempotency", Map.of("blocked_total", redisMiddleware.getIdempotencyBlockedCount()));
         out.put("scheduler_lock", shedLockConfig.getTelemetry());
         out.put("alert_dispatch", alertDispatchService.getStatus());
+        out.put("resilience", resilienceConfig.getTelemetry(circuitBreakerRegistry, bulkheadRegistry));
+        out.put("l1_cache", localL1Cache.getTelemetry());
         return out;
     }
 

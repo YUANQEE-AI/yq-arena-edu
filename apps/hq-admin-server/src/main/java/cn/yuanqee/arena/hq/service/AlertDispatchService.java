@@ -6,21 +6,30 @@ import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.AsyncOutboxRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -45,6 +54,13 @@ public class AlertDispatchService {
     private final ObjectMapper objectMapper;
     private final ObjectProvider<JavaMailSender> mailSenderProvider;
     private final ObjectProvider<AlertDispatchService> selfProvider;
+    private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate txTemplate;
+    private final boolean isPostgreSql;
+    private final CircuitBreaker webhookCircuitBreaker;
+    private final CircuitBreaker mailCircuitBreaker;
+    private final Bulkhead webhookBulkhead;
+    private final Bulkhead mailBulkhead;
 
     private final boolean enabled;
     private final String webhookUrl;
@@ -69,6 +85,11 @@ public class AlertDispatchService {
             ObjectMapper objectMapper,
             ObjectProvider<JavaMailSender> mailSenderProvider,
             ObjectProvider<AlertDispatchService> selfProvider,
+            CircuitBreakerRegistry circuitBreakerRegistry,
+            BulkheadRegistry bulkheadRegistry,
+            JdbcTemplate jdbcTemplate,
+            DataSource dataSource,
+            PlatformTransactionManager txManager,
             @Value("${yq.hq.alert.enabled:true}") boolean enabled,
             @Value("${yq.hq.alert.webhook-url:}") String webhookUrl,
             @Value("${yq.hq.alert.webhook-type:generic}") String webhookType,
@@ -82,12 +103,28 @@ public class AlertDispatchService {
         this.objectMapper = objectMapper;
         this.mailSenderProvider = mailSenderProvider;
         this.selfProvider = selfProvider;
+        this.jdbcTemplate = jdbcTemplate;
+        this.txTemplate = new TransactionTemplate(txManager);
+        this.isPostgreSql = detectPostgreSql(dataSource);
+        this.webhookCircuitBreaker = circuitBreakerRegistry.circuitBreaker("alertWebhook");
+        this.mailCircuitBreaker = circuitBreakerRegistry.circuitBreaker("alertMail");
+        this.webhookBulkhead = bulkheadRegistry.bulkhead("alertWebhook");
+        this.mailBulkhead = bulkheadRegistry.bulkhead("alertMail");
         this.enabled = enabled;
         this.webhookUrl = webhookUrl != null ? webhookUrl.trim() : "";
         this.webhookType = webhookType != null ? webhookType.trim().toLowerCase() : "generic";
         this.mailTo = mailTo != null ? mailTo.trim() : "";
         this.mailFrom = mailFrom != null ? mailFrom.trim() : "";
         this.cooldownMinutes = Math.max(1, cooldownMinutes);
+    }
+
+    private static boolean detectPostgreSql(DataSource dataSource) {
+        try (Connection conn = dataSource.getConnection()) {
+            String name = conn.getMetaData().getDatabaseProductName();
+            return name != null && name.toLowerCase().contains("postgresql");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     @Scheduled(fixedDelay = 60000, initialDelay = 30000)
@@ -127,19 +164,77 @@ public class AlertDispatchService {
     @SchedulerLock(name = "hq_outbox_retry_worker", lockAtMostFor = "PT45S", lockAtLeastFor = "PT10S")
     public void processRetryOutbox() {
         if (!enabled) return;
-        String nowIso = Instant.now().toString();
         try {
-            List<AsyncOutboxEvent> due = outboxRepo.findTop50ByStatusInOrderByCreatedAtAsc(List.of("pending", "retry_wait"));
-            for (AsyncOutboxEvent ev : due) {
-                if (ev.getNextRetryAt() != null && ev.getNextRetryAt().compareTo(nowIso) > 0) {
-                    continue;
-                }
-                AlertDispatchService proxy = selfProvider.getIfAvailable();
-                (proxy != null ? proxy : this).deliverOutboxEventAsync(ev.getEventId());
+            recoverStaleProcessingEvents(Duration.ofMinutes(5));
+            List<String> claimedIds = claimDueOutboxEvents(50);
+            AlertDispatchService proxy = selfProvider.getIfAvailable();
+            AlertDispatchService target = proxy != null ? proxy : this;
+            for (String eventId : claimedIds) {
+                target.deliverOutboxEventAsync(eventId);
             }
         } catch (Exception e) {
             log.warn("Outbox retry worker warning: {}", e.getMessage());
         }
+    }
+
+    /**
+     * Atomically claims due Outbox events into 'processing' state.
+     * Uses PostgreSQL UPDATE ... FOR UPDATE SKIP LOCKED RETURNING for multi-worker concurrency;
+     * uses transactional SELECT ... FOR UPDATE + UPDATE fallback on H2 test databases.
+     */
+    public List<String> claimDueOutboxEvents(int batchSize) {
+        int safeLimit = Math.max(1, Math.min(200, batchSize));
+        String nowIso = Instant.now().toString();
+        List<String> claimed = txTemplate.execute(status -> {
+            if (isPostgreSql) {
+                return jdbcTemplate.queryForList("""
+                        UPDATE hq_async_outbox
+                        SET status = 'processing', updated_at = ?
+                        WHERE event_id IN (
+                            SELECT event_id FROM hq_async_outbox
+                            WHERE status IN ('pending', 'retry_wait')
+                              AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                            ORDER BY created_at ASC
+                            LIMIT ?
+                            FOR UPDATE SKIP LOCKED
+                        )
+                        RETURNING event_id
+                        """, String.class, nowIso, nowIso, safeLimit);
+            }
+            List<String> ids = jdbcTemplate.queryForList("""
+                    SELECT event_id FROM hq_async_outbox
+                    WHERE status IN ('pending', 'retry_wait')
+                      AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                    ORDER BY created_at ASC
+                    FETCH FIRST ? ROWS ONLY
+                    FOR UPDATE
+                    """, String.class, nowIso, safeLimit);
+            if (!ids.isEmpty()) {
+                List<Object[]> batchArgs = ids.stream()
+                        .map(id -> new Object[]{nowIso, id})
+                        .toList();
+                jdbcTemplate.batchUpdate(
+                        "UPDATE hq_async_outbox SET status = 'processing', updated_at = ? WHERE event_id = ?",
+                        batchArgs
+                );
+            }
+            return ids;
+        });
+        return claimed != null ? claimed : List.of();
+    }
+
+    /**
+     * Recovers Outbox events stuck in 'processing' beyond staleThreshold (e.g. after a replica crash).
+     */
+    public int recoverStaleProcessingEvents(Duration staleThreshold) {
+        String nowIso = Instant.now().toString();
+        String cutoffIso = Instant.now().minus(staleThreshold).toString();
+        Integer recovered = txTemplate.execute(status -> jdbcTemplate.update("""
+                UPDATE hq_async_outbox
+                SET status = 'retry_wait', next_retry_at = ?, updated_at = ?
+                WHERE status = 'processing' AND updated_at < ?
+                """, nowIso, nowIso, cutoffIso));
+        return recovered != null ? recovered : 0;
     }
 
     @Async
@@ -226,9 +321,11 @@ public class AlertDispatchService {
         List<String> channels = new ArrayList<>();
         List<String> errors = new ArrayList<>();
 
+        final String detailText = detail;
         if (webhookConfigured) {
             try {
-                sendWebhook(ev.getSeverity(), ev.getSource(), ev.getTitle(), detail, ts);
+                executeWithResilience(webhookBulkhead, webhookCircuitBreaker,
+                        () -> sendWebhook(ev.getSeverity(), ev.getSource(), ev.getTitle(), detailText, ts));
                 channels.add("webhook:" + webhookType);
             } catch (Exception e) {
                 errors.add("webhook(" + e.getMessage() + ")");
@@ -238,7 +335,8 @@ public class AlertDispatchService {
 
         if (mailConfigured) {
             try {
-                sendMail(ev.getSeverity(), ev.getSource(), ev.getTitle(), detail, ts);
+                executeWithResilience(mailBulkhead, mailCircuitBreaker,
+                        () -> sendMail(ev.getSeverity(), ev.getSource(), ev.getTitle(), detailText, ts));
                 channels.add("mail");
             } catch (Exception e) {
                 errors.add("mail(" + e.getMessage() + ")");
@@ -270,6 +368,32 @@ public class AlertDispatchService {
         totalFailed.incrementAndGet();
         return recordDispatch(ev.getEventId(), ev.getStatus(), ev.getSeverity(), ev.getSource(),
                 ev.getTitle(), "推送异常（第 " + ev.getAttempts() + "/" + ev.getMaxAttempts() + " 次）：" + errSummary, ts);
+    }
+
+    @FunctionalInterface
+    private interface CheckedAction {
+        void run() throws Exception;
+    }
+
+    private static void executeWithResilience(Bulkhead bulkhead, CircuitBreaker circuitBreaker, CheckedAction action) throws Exception {
+        if (!bulkhead.tryAcquirePermission()) {
+            throw new IllegalStateException("Bulkhead full: " + bulkhead.getName());
+        }
+        try {
+            if (!circuitBreaker.tryAcquirePermission()) {
+                throw new IllegalStateException("CircuitBreaker OPEN: " + circuitBreaker.getName());
+            }
+            long startNs = System.nanoTime();
+            try {
+                action.run();
+                circuitBreaker.onSuccess(System.nanoTime() - startNs, java.util.concurrent.TimeUnit.NANOSECONDS);
+            } catch (Exception ex) {
+                circuitBreaker.onError(System.nanoTime() - startNs, java.util.concurrent.TimeUnit.NANOSECONDS, ex);
+                throw ex;
+            }
+        } finally {
+            bulkhead.releasePermission();
+        }
     }
 
     private void sendWebhook(String severity, String source, String title, String detail, String ts) throws Exception {
@@ -346,6 +470,7 @@ public class AlertDispatchService {
     public Map<String, Object> getStatus() {
         Map<String, Object> outbox = new LinkedHashMap<>();
         outbox.put("pending", outboxRepo.countByStatus("pending"));
+        outbox.put("processing", outboxRepo.countByStatus("processing"));
         outbox.put("retry_wait", outboxRepo.countByStatus("retry_wait"));
         outbox.put("dead_letter", outboxRepo.countByStatus("dead_letter"));
         outbox.put("sent", outboxRepo.countByStatus("sent"));
