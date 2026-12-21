@@ -88,6 +88,29 @@ describe('Desktop & Web URL resolution', () => {
       'ws://192.168.0.110:8780/ws',
     );
   });
+
+  it('resolves Tauri 2 packaged origins (http://tauri.localhost and tauri://localhost) safely', () => {
+    expect(
+      resolveApiBaseUrl({ storedUrl: '', defaultDesktopUrl: '', protocol: 'http:', host: 'tauri.localhost' }),
+    ).toBe(DEFAULT_LOCAL_SERVER_URL);
+    expect(
+      resolveApiBaseUrl({
+        storedUrl: '',
+        defaultDesktopUrl: 'http://192.168.10.2:8780/',
+        protocol: 'https:',
+        host: 'app.tauri.localhost',
+      }),
+    ).toBe('http://192.168.10.2:8780');
+    expect(
+      resolveApiBaseUrl({ storedUrl: '', defaultDesktopUrl: '', protocol: 'tauri:', host: 'localhost' }),
+    ).toBe(DEFAULT_LOCAL_SERVER_URL);
+    expect(
+      resolveWebSocketUrl({ baseUrl: '', protocol: 'http:', host: 'tauri.localhost' }),
+    ).toBe('ws://127.0.0.1:8780/ws');
+    expect(
+      resolveWebSocketUrl({ baseUrl: '', protocol: 'tauri:', host: 'localhost' }),
+    ).toBe('ws://127.0.0.1:8780/ws');
+  });
 });
 
 describe('Windows multi-NIC ranking & Electron desktop helpers', () => {

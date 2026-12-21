@@ -1,0 +1,256 @@
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyStatus {
+    pub supported: bool,
+    pub task_mgr_disabled: bool,
+    pub win_keys_disabled: bool,
+    pub kiosk_policy_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemGuardStatus {
+    pub supported: bool,
+    pub native_helper_available: bool,
+    pub helper_running: bool,
+    pub keys_locked: bool,
+    pub input_locked: bool,
+    pub black_screen: bool,
+    pub kb_hook_active: bool,
+    pub mouse_hook_active: bool,
+    pub elevated: bool,
+    pub monitors: i64,
+    pub policy: PolicyStatus,
+    pub classroom_locked: bool,
+    pub watchdog_active: bool,
+}
+
+#[derive(Default)]
+struct GuardInner {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    keys_locked: bool,
+    input_locked: bool,
+    black_screen: bool,
+    message: String,
+    kb_hook: bool,
+    mouse_hook: bool,
+    elevated: bool,
+    monitors: i64,
+}
+
+pub struct SystemGuardController {
+    exe_path: Option<PathBuf>,
+    inner: Arc<Mutex<GuardInner>>,
+    on_event: Arc<dyn Fn(Value) + Send + Sync>,
+}
+
+pub fn resolve_native_guard_path(resource_dir: Option<&PathBuf>) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(rd) = resource_dir {
+        candidates.push(rd.join("resources").join("native").join("yq-system-guard.exe"));
+        candidates.push(rd.join("native").join("yq-system-guard.exe"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("resources").join("native").join("yq-system-guard.exe"));
+            candidates.push(dir.join("native").join("yq-system-guard.exe"));
+        }
+    }
+    candidates.push(PathBuf::from("apps/desktop-tauri/src-tauri/resources/native/yq-system-guard.exe"));
+    candidates.push(PathBuf::from("apps/desktop/native/yq-system-guard.exe"));
+    candidates.into_iter().find(|p| p.exists())
+}
+
+#[cfg(windows)]
+fn query_reg_dword(hive: winreg::HKEY, subkey: &str, value_name: &str) -> Option<u32> {
+    use winreg::RegKey;
+    RegKey::predef(hive).open_subkey(subkey).ok()?.get_value(value_name).ok()
+}
+
+pub fn detect_windows_policy_status() -> PolicyStatus {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        let tm_hkcu = query_reg_dword(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr");
+        let tm_hklm = query_reg_dword(HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr");
+        let wk_hkcu = query_reg_dword(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoWinKeys");
+        let wk_hklm = query_reg_dword(HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoWinKeys");
+        let task_mgr_disabled = tm_hkcu == Some(1) || tm_hklm == Some(1);
+        let win_keys_disabled = wk_hkcu == Some(1) || wk_hklm == Some(1);
+        PolicyStatus {
+            supported: true,
+            task_mgr_disabled,
+            win_keys_disabled,
+            kiosk_policy_active: task_mgr_disabled || win_keys_disabled,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        PolicyStatus {
+            supported: false,
+            task_mgr_disabled: false,
+            win_keys_disabled: false,
+            kiosk_policy_active: false,
+        }
+    }
+}
+
+impl SystemGuardController {
+    pub fn new(resource_dir: Option<&PathBuf>, on_event: Arc<dyn Fn(Value) + Send + Sync>) -> Self {
+        Self {
+            exe_path: if cfg!(windows) { resolve_native_guard_path(resource_dir) } else { None },
+            inner: Arc::new(Mutex::new(GuardInner { monitors: 1, ..Default::default() })),
+            on_event,
+        }
+    }
+
+    fn ensure_running(&self) -> bool {
+        let Some(ref exe) = self.exe_path else { return false };
+        let mut g = self.inner.lock().unwrap();
+        if let Some(ref mut ch) = g.child {
+            if matches!(ch.try_wait(), Ok(None)) {
+                return true;
+            }
+            g.child = None;
+            g.stdin = None;
+        }
+        let mut cmd = Command::new(exe);
+        cmd.arg(format!("--parent-pid={}", std::process::id()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let Ok(mut child) = cmd.spawn() else {
+            return false;
+        };
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        g.child = Some(child);
+        g.stdin = stdin;
+        drop(g);
+
+        if let Some(out) = stdout {
+            let inner = self.inner.clone();
+            let cb = self.on_event.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(out);
+                for line in reader.lines().map_while(Result::ok) {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    if let Ok(msg) = serde_json::from_str::<Value>(&line) {
+                        {
+                            let mut st = inner.lock().unwrap();
+                            if let Some(v) = msg.get("keys_locked").and_then(|x| x.as_bool()) { st.keys_locked = v; }
+                            if let Some(v) = msg.get("input_locked").and_then(|x| x.as_bool()) { st.input_locked = v; }
+                            if let Some(v) = msg.get("black_screen").and_then(|x| x.as_bool()) { st.black_screen = v; }
+                            if let Some(v) = msg.get("kb_hook").and_then(|x| x.as_bool()) { st.kb_hook = v; }
+                            if let Some(v) = msg.get("mouse_hook").and_then(|x| x.as_bool()) { st.mouse_hook = v; }
+                            if let Some(v) = msg.get("elevated").and_then(|x| x.as_bool()) { st.elevated = v; }
+                            if let Some(v) = msg.get("monitors").and_then(|x| x.as_i64()) { st.monitors = v; }
+                        }
+                        cb(msg);
+                    }
+                }
+                let mut st = inner.lock().unwrap();
+                st.kb_hook = false;
+                st.mouse_hook = false;
+                st.child = None;
+                st.stdin = None;
+            });
+        }
+        true
+    }
+
+    fn send_cmd(&self, cmd: &Value) -> bool {
+        if !self.ensure_running() {
+            return false;
+        }
+        let mut g = self.inner.lock().unwrap();
+        let Some(ref mut stdin) = g.stdin else { return false };
+        let line = format!("{}\n", cmd);
+        stdin.write_all(line.as_bytes()).is_ok() && stdin.flush().is_ok()
+    }
+
+    pub fn set_state(&self, keys_locked: bool, input_locked: bool, black_screen: bool, message: &str) {
+        let should_send = {
+            let mut g = self.inner.lock().unwrap();
+            g.keys_locked = keys_locked;
+            g.input_locked = input_locked;
+            g.black_screen = black_screen;
+            g.message = message.to_string();
+            keys_locked || input_locked || black_screen || g.child.is_some()
+        };
+        if should_send {
+            let mut payload = json!({
+                "cmd": "set_state",
+                "lock_keys": keys_locked,
+                "input_locked": input_locked,
+                "black_screen": black_screen,
+            });
+            if !message.is_empty() {
+                payload.as_object_mut().unwrap().insert("message".to_string(), json!(message));
+            }
+            self.send_cmd(&payload);
+        }
+    }
+
+    pub fn execute_power(&self, mode: &str, delay_s: i64) -> Value {
+        if !matches!(mode, "reboot" | "shutdown" | "cancel") {
+            return json!({ "ok": false, "error": "unsupported_power_mode" });
+        }
+        let clamped = delay_s.clamp(5, 300);
+        let ok = self.send_cmd(&json!({ "cmd": "power", "mode": mode, "delay_s": clamped }));
+        json!({ "ok": ok, "mode": mode, "delay_s": clamped, "dry_run": false })
+    }
+
+    pub fn get_status(&self, classroom_locked: bool, watchdog_active: bool) -> SystemGuardStatus {
+        let mut g = self.inner.lock().unwrap();
+        let helper_running = g.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        SystemGuardStatus {
+            supported: cfg!(windows),
+            native_helper_available: self.exe_path.is_some(),
+            helper_running,
+            keys_locked: g.keys_locked,
+            input_locked: g.input_locked,
+            black_screen: g.black_screen,
+            kb_hook_active: g.kb_hook,
+            mouse_hook_active: g.mouse_hook,
+            elevated: g.elevated,
+            monitors: g.monitors,
+            policy: detect_windows_policy_status(),
+            classroom_locked,
+            watchdog_active,
+        }
+    }
+
+    pub fn stop(&self) {
+        let (stdin_opt, child_opt) = {
+            let mut g = self.inner.lock().unwrap();
+            (g.stdin.take(), g.child.take())
+        };
+        if let Some(mut stdin) = stdin_opt {
+            let _ = stdin.write_all(b"{\"cmd\":\"quit\"}\n");
+            let _ = stdin.flush();
+        }
+        if let Some(mut child) = child_opt {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+        }
+    }
+}

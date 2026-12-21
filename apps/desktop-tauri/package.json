@@ -1,0 +1,17 @@
+{
+  "name": "@yq-edu/desktop-tauri",
+  "version": "2.0.0",
+  "private": true,
+  "description": "YQ Arena 具身智能教育实训平台 Tauri 2 + Pure Rust 桌面端与内置校内服务端",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build --bundles nsis"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  },
+  "dependencies": {
+    "yq-arena-os-edu": "file:../.."
+  }
+}

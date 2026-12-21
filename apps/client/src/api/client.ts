@@ -78,6 +78,8 @@ export interface DesktopSystemGuardStatus {
 
 export interface DesktopBridge {
   isElectron: boolean;
+  isTauri?: boolean;
+  isDesktop?: boolean;
   isPackaged?: boolean;
   launchedAtLogin?: boolean;
   platform?: string;
@@ -103,7 +105,7 @@ export interface DesktopBridge {
 export function getDesktopBridge(): DesktopBridge | null {
   if (typeof window === 'undefined') return null;
   const desktop = (window as Window & { yqDesktop?: DesktopBridge }).yqDesktop;
-  return desktop?.isElectron ? desktop : null;
+  return desktop?.isElectron || desktop?.isTauri || desktop?.isDesktop ? desktop : null;
 }
 
 export function isDesktopClient(): boolean {
@@ -119,14 +121,23 @@ export function normalizeServerUrl(url: string): string {
   return clean;
 }
 
+export function isPackagedDesktopOrigin(protocol?: string, host?: string): boolean {
+  if (protocol === 'file:' || protocol === 'tauri:') return true;
+  if (!host) return false;
+  const bareHost = host.split(':')[0].toLowerCase();
+  return bareHost === 'tauri.localhost' || bareHost.endsWith('.tauri.localhost');
+}
+
 export function resolveApiBaseUrl(options: {
   storedUrl?: string | null;
   defaultDesktopUrl?: string | null;
   protocol?: string;
+  host?: string;
+  isDesktopApp?: boolean;
 }): string {
   const stored = normalizeServerUrl(options.storedUrl ?? '');
   if (stored) return stored;
-  if (options.protocol === 'file:') {
+  if (options.isDesktopApp || isPackagedDesktopOrigin(options.protocol, options.host)) {
     const desktopDefault = normalizeServerUrl(options.defaultDesktopUrl ?? '');
     return desktopDefault || DEFAULT_LOCAL_SERVER_URL;
   }
@@ -137,12 +148,13 @@ export function resolveWebSocketUrl(options: {
   baseUrl?: string | null;
   protocol?: string;
   host?: string;
+  isDesktopApp?: boolean;
 }): string {
   const base = normalizeServerUrl(options.baseUrl ?? '');
   if (base) {
     return base.replace(/^http/i, 'ws') + '/ws';
   }
-  if (options.protocol === 'file:' || !options.host) {
+  if (options.isDesktopApp || isPackagedDesktopOrigin(options.protocol, options.host) || !options.host) {
     return DEFAULT_LOCAL_SERVER_URL.replace(/^http/i, 'ws') + '/ws';
   }
   const proto = options.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -158,13 +170,14 @@ export function getRawConfiguredServerUrl(): string {
 /**
  * 返回当前生效的 API 基地址：
  * - 浏览器 HTTP/HTTPS 访问且未指定自定义地址时返回空串（走同源相对路径）
- * - Electron 桌面端加载本地离线包（file://）且未指定地址时回退到默认本机地址，避免 fetch('/api/...') 命中 file:///
+ * - 桌面端加载本地离线包（file:// 或 Tauri tauri.localhost）且未指定地址时回退到默认本机地址
  */
 export function getServerBaseUrl(): string {
   const stored = getRawConfiguredServerUrl();
   const protocol = typeof window !== 'undefined' ? window.location.protocol : '';
+  const host = typeof window !== 'undefined' ? window.location.host : '';
   const defaultDesktopUrl = getDesktopBridge()?.defaultServerUrl ?? '';
-  return resolveApiBaseUrl({ storedUrl: stored, defaultDesktopUrl, protocol });
+  return resolveApiBaseUrl({ storedUrl: stored, defaultDesktopUrl, protocol, host });
 }
 
 export function setServerBaseUrl(url: string): void {

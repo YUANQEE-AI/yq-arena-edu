@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/yq-server",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+authors = ["珠海元企科技有限公司"]
+license = "LicenseRef-Commercial"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true

@@ -11,6 +11,8 @@ export interface DeviceSignals {
   pointerCoarse: boolean;
   hoverNone: boolean;
   isElectron?: boolean;
+  isTauri?: boolean;
+  isDesktop?: boolean;
 }
 
 export const MIN_DESKTOP_VIEWPORT_WIDTH = 768;
@@ -25,8 +27,8 @@ const MOBILE_UA_PATTERN =
 export function evaluateDesktopAccess(signals: DeviceSignals): DesktopGuardReason {
   const ua = signals.userAgent || '';
 
-  // 桌面端 Electron 客户端始终放行
-  if (signals.isElectron || /\bElectron\//i.test(ua)) {
+  // 桌面端客户端始终放行
+  if (signals.isElectron || signals.isTauri || signals.isDesktop || /\bElectron\//i.test(ua)) {
     return null;
   }
 
@@ -63,7 +65,7 @@ export function checkCurrentDesktopAccess(): DesktopGuardReason {
     userAgentData?: { mobile?: boolean };
   };
   const win = window as Window & {
-    yqDesktop?: { isElectron?: boolean };
+    yqDesktop?: { isElectron?: boolean; isTauri?: boolean; isDesktop?: boolean };
   };
 
   const match = (query: string): boolean => {
@@ -85,5 +87,7 @@ export function checkCurrentDesktopAccess(): DesktopGuardReason {
     pointerCoarse: match('(pointer: coarse)'),
     hoverNone: match('(hover: none)'),
     isElectron: Boolean(win.yqDesktop?.isElectron),
+    isTauri: Boolean(win.yqDesktop?.isTauri),
+    isDesktop: Boolean(win.yqDesktop?.isDesktop),
   });
 }

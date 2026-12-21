@@ -1,0 +1,45 @@
+[package]
+name = "yq-server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[lib]
+name = "yq_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yq-server"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+axum = { version = "0.7", features = ["ws", "multipart", "macros"] }
+base64 = "0.22"
+calamine = "0.26"
+chrono = { version = "0.4", features = ["serde"] }
+ed25519-dalek = { version = "2", features = ["pem", "pkcs8"] }
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+ipconfig = "0.3"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+rust_xlsxwriter = "0.79"
+scrypt = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = "0.5"
+subtle = "2"
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "fs", "compression-gzip"] }
+uuid = { version = "1", features = ["v4"] }
+zip = { version = ">=2.1, <2.3", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
