@@ -24,11 +24,12 @@ spring:
     password: ${YQ_PG_PASSWORD:}
     driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 16
+      maximum-pool-size: 24
       minimum-idle: 4
       connection-timeout: 15000
       idle-timeout: 300000
       max-lifetime: 1200000
+      leak-detection-threshold: 15000
   data:
     redis:
       host: ${YQ_REDIS_HOST:127.0.0.1}
@@ -89,6 +90,8 @@ yq:
     db-encryption-key-version: ${YQ_DB_ENCRYPTION_KEY_VERSION:v1}
     redis-enabled: ${YQ_REDIS_ENABLED:true}
     seed-demo: ${YQ_HQ_SEED_DEMO:true}
+    heartbeat:
+      db-persist-interval-seconds: ${YQ_HEARTBEAT_DB_PERSIST_INTERVAL_SECONDS:120}
     log-dir: ${YQ_LOG_DIR:/opt/yq-hq-admin/logs}
     rate-limit:
       enabled: ${YQ_RATE_LIMIT_ENABLED:true}

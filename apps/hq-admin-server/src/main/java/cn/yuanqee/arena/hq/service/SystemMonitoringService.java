@@ -494,10 +494,8 @@ public class SystemMonitoringService {
     private Map<String, Object> collectFleetMetrics(Instant now) {
         List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
         Map<String, LicenseRecord> currentByOrg = new HashMap<>();
-        for (LicenseRecord lic : licenseRepo.findAllByOrderByIssuedAtDesc()) {
-            if (lic.isCurrent() && !currentByOrg.containsKey(lic.getOrgId())) {
-                currentByOrg.put(lic.getOrgId(), lic);
-            }
+        for (LicenseRecord lic : licenseRepo.findByCurrentTrueOrderByIssuedAtDesc()) {
+            currentByOrg.putIfAbsent(lic.getOrgId(), lic);
         }
         Set<String> liveRedisIds = redisMiddleware.getLiveOnlineOrgIds();
 

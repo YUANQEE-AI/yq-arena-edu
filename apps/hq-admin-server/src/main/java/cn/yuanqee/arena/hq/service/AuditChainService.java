@@ -7,14 +7,17 @@ import cn.yuanqee.arena.hq.repository.AuditLogRepository;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 
 /**
- * Append-only SHA-256 hash-chained audit logging, integrity verification, paginated search, and CSV export.
+ * Append-only SHA-256 hash-chained audit logging using a database row lock (hq_audit_chain_head)
+ * for strict multi-replica ordering without JVM-level synchronized pinning on virtual threads.
  */
 @Service
 public class AuditChainService {
@@ -22,38 +25,61 @@ public class AuditChainService {
     private static final String AUDIT_GENESIS_HASH = "0000000000000000000000000000000000000000000000000000000000000000";
 
     private final AuditLogRepository auditRepo;
-    private final Object auditChainLock = new Object();
+    private final JdbcTemplate jdbcTemplate;
 
-    public AuditChainService(AuditLogRepository auditRepo) {
+    public AuditChainService(AuditLogRepository auditRepo, JdbcTemplate jdbcTemplate) {
         this.auditRepo = auditRepo;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     public String nowIso() {
         return Instant.now().toString();
     }
 
+    @Transactional
     public void logAudit(String orgId, String schoolName, String actor, String role, String action, String detail) {
-        synchronized (auditChainLock) {
-            Optional<AuditLog> latest = auditRepo.findTopByChainSeqIsNotNullOrderByChainSeqDesc();
-            long nextSeq = latest.map(a -> a.getChainSeq() + 1L).orElse(1L);
-            String prevHash = latest.map(AuditLog::getEntryHash).orElse(AUDIT_GENESIS_HASH);
-            String now = nowIso();
-            String logId = "LOG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
+        Map<String, Object> head = lockAuditChainHead();
+        long lastSeq = ((Number) head.get("last_seq")).longValue();
+        String prevHash = String.valueOf(head.get("last_hash"));
+        long nextSeq = lastSeq + 1L;
+        String now = nowIso();
+        String logId = "LOG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
+        String entryHash = computeAuditChainHash(nextSeq, prevHash, logId, orgId, actor, role, action, detail, now);
 
-            AuditLog log = new AuditLog();
-            log.setLogId(logId);
-            log.setOrgId(orgId);
-            log.setSchoolName(schoolName);
-            log.setActor(actor);
-            log.setRole(role);
-            log.setAction(action);
-            log.setDetail(detail);
-            log.setCreatedAt(now);
-            log.setChainSeq(nextSeq);
-            log.setPrevHash(prevHash);
-            log.setEntryHash(computeAuditChainHash(nextSeq, prevHash, logId, orgId, actor, role, action, detail, now));
-            auditRepo.save(log);
+        AuditLog log = new AuditLog();
+        log.setLogId(logId);
+        log.setOrgId(orgId);
+        log.setSchoolName(schoolName);
+        log.setActor(actor);
+        log.setRole(role);
+        log.setAction(action);
+        log.setDetail(detail);
+        log.setCreatedAt(now);
+        log.setChainSeq(nextSeq);
+        log.setPrevHash(prevHash);
+        log.setEntryHash(entryHash);
+        auditRepo.saveAndFlush(log);
+
+        jdbcTemplate.update(
+                "UPDATE hq_audit_chain_head SET last_seq = ?, last_hash = ? WHERE id = 1",
+                nextSeq, entryHash
+        );
+    }
+
+    private Map<String, Object> lockAuditChainHead() {
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT last_seq, last_hash FROM hq_audit_chain_head WHERE id = 1 FOR UPDATE"
+        );
+        if (!rows.isEmpty()) {
+            return rows.get(0);
         }
+        jdbcTemplate.update(
+                "INSERT INTO hq_audit_chain_head (id, last_seq, last_hash) VALUES (1, 0, ?)",
+                AUDIT_GENESIS_HASH
+        );
+        return jdbcTemplate.queryForMap(
+                "SELECT last_seq, last_hash FROM hq_audit_chain_head WHERE id = 1 FOR UPDATE"
+        );
     }
 
     public Map<String, Object> verifyAuditChain() {

@@ -8,8 +8,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.connection.RedisConnection;
-import org.springframework.data.redis.core.Cursor;
-import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -45,6 +43,8 @@ public class RedisMiddlewareService {
     private static final String PREFIX_IDEMPOTENT = "yq:hq:idemp:";
     private static final String PREFIX_ALERT_COOLDOWN = "yq:hq:alert:cool:";
     private static final String PREFIX_NODE_ONLINE = "yq:hq:node:online:";
+    private static final String KEY_ONLINE_NODES_ZSET = "yq:hq:nodes:online:zset";
+    private static final String KEY_SESSIONS_ZSET = "yq:hq:sessions:active:zset";
     private static final String KEY_OVERVIEW_CACHE = "yq:hq:cache:overview";
 
     private static final Duration ACCESS_SESSION_TTL = Duration.ofHours(2);
@@ -118,8 +118,11 @@ public class RedisMiddlewareService {
         }
         try {
             String encrypted = encryptionEngine.encryptString(objectMapper.writeValueAsString(sessionPayload));
+            long nowMs = System.currentTimeMillis();
             redis.opsForValue().set(PREFIX_SESSION + accessHash, encrypted, ACCESS_SESSION_TTL);
             redis.opsForValue().set(PREFIX_REFRESH + refreshHash, encrypted, REFRESH_SESSION_TTL);
+            redis.opsForZSet().add(KEY_SESSIONS_ZSET, accessHash, nowMs + ACCESS_SESSION_TTL.toMillis());
+            redis.opsForZSet().removeRangeByScore(KEY_SESSIONS_ZSET, Double.NEGATIVE_INFINITY, nowMs);
             String userSetKey = PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid);
             redis.opsForSet().add(userSetKey, "A:" + accessHash, "R:" + refreshHash);
             redis.expire(userSetKey, REFRESH_SESSION_TTL);
@@ -181,6 +184,7 @@ public class RedisMiddlewareService {
             if (redisEnabled) {
                 try {
                     redis.delete(PREFIX_SESSION + accessHash);
+                    redis.opsForZSet().remove(KEY_SESSIONS_ZSET, accessHash);
                     if (uid != null && !uid.isBlank()) {
                         redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "A:" + accessHash);
                     }
@@ -216,12 +220,23 @@ public class RedisMiddlewareService {
             Set<String> members = redis.opsForSet().members(userSetKey);
             if (members != null && !members.isEmpty()) {
                 List<String> keys = new ArrayList<>();
+                List<Object> accessHashes = new ArrayList<>();
                 for (String m : members) {
-                    if (m.startsWith("A:")) keys.add(PREFIX_SESSION + m.substring(2));
-                    else if (m.startsWith("R:")) keys.add(PREFIX_REFRESH + m.substring(2));
-                    else keys.add(PREFIX_SESSION + m);
+                    if (m.startsWith("A:")) {
+                        String hash = m.substring(2);
+                        keys.add(PREFIX_SESSION + hash);
+                        accessHashes.add(hash);
+                    } else if (m.startsWith("R:")) {
+                        keys.add(PREFIX_REFRESH + m.substring(2));
+                    } else {
+                        keys.add(PREFIX_SESSION + m);
+                        accessHashes.add(m);
+                    }
                 }
                 redis.delete(keys);
+                if (!accessHashes.isEmpty()) {
+                    redis.opsForZSet().remove(KEY_SESSIONS_ZSET, accessHashes.toArray());
+                }
             }
             redis.delete(userSetKey);
         } catch (Exception e) {
@@ -370,7 +385,10 @@ public class RedisMiddlewareService {
                     "online_seats", onlineSeats,
                     "last_seen", Instant.now().toString()
             ));
+            long nowMs = System.currentTimeMillis();
             redis.opsForValue().set(PREFIX_NODE_ONLINE + orgId, encryptionEngine.encryptString(plain), NODE_ONLINE_TTL);
+            redis.opsForZSet().add(KEY_ONLINE_NODES_ZSET, orgId, nowMs + NODE_ONLINE_TTL.toMillis());
+            redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
         } catch (Exception e) {
             log.warn("Redis touchNodeOnline warning: {}", e.getMessage());
         }
@@ -378,12 +396,15 @@ public class RedisMiddlewareService {
 
     public Set<String> getLiveOnlineOrgIds() {
         if (!redisEnabled) return Set.of();
-        Set<String> keys = scanKeys(PREFIX_NODE_ONLINE + "*");
-        Set<String> ids = new HashSet<>();
-        for (String k : keys) {
-            ids.add(k.substring(PREFIX_NODE_ONLINE.length()));
+        try {
+            long nowMs = System.currentTimeMillis();
+            redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+            Set<String> ids = redis.opsForZSet().rangeByScore(KEY_ONLINE_NODES_ZSET, nowMs, Double.POSITIVE_INFINITY);
+            return ids != null ? ids : Set.of();
+        } catch (Exception e) {
+            log.warn("Redis ZSET online node query warning: {}", e.getMessage());
+            return Set.of();
         }
-        return ids;
     }
 
     // ==================== 4. 总部大盘 AES-256-GCM 密文缓存 ====================
@@ -468,33 +489,13 @@ public class RedisMiddlewareService {
         }
     }
 
-    // ==================== 6. 非阻塞 SCAN 键扫描与遥测 ====================
-
-    private Set<String> scanKeys(String pattern) {
-        if (!redisEnabled) return Set.of();
-        try {
-            Set<String> result = new HashSet<>();
-            ScanOptions options = ScanOptions.scanOptions().match(pattern).count(200).build();
-            redis.execute((RedisConnection conn) -> {
-                try (Cursor<byte[]> cursor = conn.keyCommands().scan(options)) {
-                    while (cursor.hasNext()) {
-                        result.add(new String(cursor.next(), StandardCharsets.UTF_8));
-                    }
-                }
-                return null;
-            });
-            return result;
-        } catch (Exception e) {
-            log.warn("Redis SCAN warning for {}: {}", pattern, e.getMessage());
-            return Set.of();
-        }
-    }
+    // ==================== 6. O(log N) ZSET 索引遥测 ====================
 
     public Map<String, Object> getTelemetry() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", redisEnabled);
         m.put("channel", CONTROL_CHANNEL);
-        m.put("scan_mode", "NON_BLOCKING_CURSOR_SCAN");
+        m.put("scan_mode", "ZSET_INDEXED_O_LOG_N");
         m.put("encrypted_values", true);
         m.put("cache_hits", cacheHits.get());
         m.put("cache_misses", cacheMisses.get());
@@ -508,6 +509,7 @@ public class RedisMiddlewareService {
             m.put("redis_version", "N/A (Test Mode)");
             m.put("ping_ms", 0);
             m.put("used_memory_human", "0 B");
+            m.put("evicted_keys", 0L);
             m.put("active_sessions", fallbackActiveSessions.size());
             m.put("live_online_nodes", 0);
             m.put("cached_keys", 0);
@@ -521,27 +523,39 @@ public class RedisMiddlewareService {
 
             Properties serverInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("server"));
             Properties memInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("memory"));
+            Properties statsInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("stats"));
             String version = serverInfo != null ? serverInfo.getProperty("redis_version", "7.x") : "7.x";
             String usedMem = memInfo != null ? memInfo.getProperty("used_memory_human", "—") : "—";
+            long evictedKeys = 0L;
+            if (statsInfo != null) {
+                try {
+                    evictedKeys = Long.parseLong(statsInfo.getProperty("evicted_keys", "0"));
+                } catch (NumberFormatException ignored) {}
+            }
 
-            int sessCount = scanKeys(PREFIX_SESSION + "*").size();
-            int onlineCount = scanKeys(PREFIX_NODE_ONLINE + "*").size();
-            int allYqCount = scanKeys("yq:hq:*").size();
+            long nowMs = System.currentTimeMillis();
+            redis.opsForZSet().removeRangeByScore(KEY_SESSIONS_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+            redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+            Long sessCount = redis.opsForZSet().count(KEY_SESSIONS_ZSET, nowMs, Double.POSITIVE_INFINITY);
+            Long onlineCount = redis.opsForZSet().count(KEY_ONLINE_NODES_ZSET, nowMs, Double.POSITIVE_INFINITY);
+            Long dbSize = redis.execute((RedisConnection conn) -> conn.serverCommands().dbSize());
 
             m.put("connected", "PONG".equalsIgnoreCase(pong));
-            m.put("mode", "Docker Redis 7 密码鉴权 + 非阻塞 SCAN + AOF");
+            m.put("mode", "Docker Redis 7 密码鉴权 + ZSET 索引 + noeviction + AOF");
             m.put("redis_version", "Redis " + version);
             m.put("ping_ms", pingMs);
             m.put("used_memory_human", usedMem);
-            m.put("active_sessions", sessCount);
-            m.put("live_online_nodes", onlineCount);
-            m.put("cached_keys", allYqCount);
+            m.put("evicted_keys", evictedKeys);
+            m.put("active_sessions", sessCount != null ? sessCount.intValue() : 0);
+            m.put("live_online_nodes", onlineCount != null ? onlineCount.intValue() : 0);
+            m.put("cached_keys", dbSize != null ? dbSize.intValue() : 0);
         } catch (Exception e) {
             m.put("connected", false);
             m.put("mode", "Redis 连接异常（自动降级保护中）");
             m.put("redis_version", "Unavailable");
             m.put("ping_ms", -1);
             m.put("used_memory_human", "—");
+            m.put("evicted_keys", 0L);
             m.put("active_sessions", 0);
             m.put("live_online_nodes", 0);
             m.put("cached_keys", 0);

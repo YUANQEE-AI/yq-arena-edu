@@ -13,7 +13,7 @@ services:
     volumes:
       - ./pgdata:/var/lib/postgresql/data
       - ./pg-init:/docker-entrypoint-initdb.d:ro
-    mem_limit: 512m
+    mem_limit: 1g
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${YQ_PG_USER:-yq_hq_user} -d ${YQ_PG_DB:-yq_hq_admin}"]
       interval: 5s
@@ -29,16 +29,16 @@ services:
       - --appendonly
       - "yes"
       - --maxmemory
-      - "128mb"
+      - "512mb"
       - --maxmemory-policy
-      - "allkeys-lru"
+      - "noeviction"
       - --requirepass
       - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD in .env}"
     ports:
       - "127.0.0.1:${YQ_REDIS_PORT:-16380}:6379"
     volumes:
       - ./redisdata:/data
-    mem_limit: 256m
+    mem_limit: 768m
     environment:
       REDISCLI_AUTH: ${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD in .env}
     healthcheck:

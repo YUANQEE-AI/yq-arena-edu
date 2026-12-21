@@ -107,6 +107,10 @@ public class Organization {
     @Column(name = "updated_at", nullable = false, length = 40)
     private String updatedAt;
 
+    @Version
+    @Column(name = "version", nullable = false)
+    private long version = 0L;
+
     @PrePersist
     @PreUpdate
     public void syncBlindIndexes() {
@@ -177,4 +181,6 @@ public class Organization {
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(String updatedAt) { this.updatedAt = updatedAt; }
+    public long getVersion() { return version; }
+    public void setVersion(long version) { this.version = version; }
 }

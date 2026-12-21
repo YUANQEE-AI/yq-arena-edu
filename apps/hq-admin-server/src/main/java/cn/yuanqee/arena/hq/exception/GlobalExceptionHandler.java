@@ -1,12 +1,14 @@
 package cn.yuanqee.arena.hq.exception;
 
 import cn.yuanqee.arena.hq.security.TraceIdFilter;
+import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -60,6 +62,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Map<String, Object>> handleAccessDenied(AccessDeniedException ex, HttpServletRequest req) {
         return build(HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN.code(), "当前账号角色权限不足，无法执行此操作", null, req);
+    }
+
+    @ExceptionHandler({ObjectOptimisticLockingFailureException.class, OptimisticLockException.class})
+    public ResponseEntity<Map<String, Object>> handleOptimisticLock(Exception ex, HttpServletRequest req) {
+        return build(HttpStatus.CONFLICT, ErrorCode.CONFLICT.code(), "数据已被其他并发操作更新，请刷新后重试", null, req);
     }
 
     @ExceptionHandler(Exception.class)

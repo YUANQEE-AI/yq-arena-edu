@@ -13,11 +13,13 @@ import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 
@@ -46,6 +48,7 @@ public class DeviceHeartbeatService {
     private final AuditChainService auditChainService;
     private final LicenseVoucherService licenseVoucherService;
     private final ObjectMapper objectMapper;
+    private final long heartbeatDbPersistIntervalSeconds;
 
     public DeviceHeartbeatService(
             OrganizationRepository orgRepo,
@@ -56,7 +59,8 @@ public class DeviceHeartbeatService {
             RedisMiddlewareService redisMiddleware,
             AuditChainService auditChainService,
             LicenseVoucherService licenseVoucherService,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            @Value("${yq.hq.heartbeat.db-persist-interval-seconds:120}") long heartbeatDbPersistIntervalSeconds
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -67,6 +71,7 @@ public class DeviceHeartbeatService {
         this.auditChainService = auditChainService;
         this.licenseVoucherService = licenseVoucherService;
         this.objectMapper = objectMapper;
+        this.heartbeatDbPersistIntervalSeconds = Math.max(0L, heartbeatDbPersistIntervalSeconds);
     }
 
     public record DeviceAuthHeaders(
@@ -91,10 +96,8 @@ public class DeviceHeartbeatService {
         int safeSize = Math.max(1, Math.min(200, size));
         List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
         Map<String, LicenseRecord> currentByOrg = new HashMap<>();
-        for (LicenseRecord lic : licenseRepo.findAllByOrderByIssuedAtDesc()) {
-            if (lic.isCurrent() && !currentByOrg.containsKey(lic.getOrgId())) {
-                currentByOrg.put(lic.getOrgId(), lic);
-            }
+        for (LicenseRecord lic : licenseRepo.findByCurrentTrueOrderByIssuedAtDesc()) {
+            currentByOrg.putIfAbsent(lic.getOrgId(), lic);
         }
         Page<CloudControlCommand> cmdPage = commandRepo.findAllByOrderByIssuedAtDesc(PageRequest.of(safePage, safeSize));
         List<CloudControlCommand> commands = cmdPage.getContent();
@@ -364,6 +367,11 @@ public class DeviceHeartbeatService {
 
         Organization org = optOrg.get();
         boolean hmacVerified = verifyDeviceAuth(org, serialHash, authHeaders);
+        boolean wasOnline = "online".equalsIgnoreCase(org.getNetworkStatus());
+        String prevVersion = org.getClientVersion();
+        int prevSeats = org.getOnlineSeats();
+        String prevHeartbeatAt = org.getLastHeartbeatAt();
+
         org.setNetworkStatus("online");
         if (clientVersion != null && !clientVersion.isBlank()) {
             org.setClientVersion(clientVersion.trim());
@@ -371,10 +379,11 @@ public class DeviceHeartbeatService {
         if (onlineSeats != null && onlineSeats >= 0) {
             org.setOnlineSeats(onlineSeats);
         }
+        boolean versionChanged = !Objects.equals(prevVersion, org.getClientVersion());
+        boolean seatsChanged = prevSeats != org.getOnlineSeats();
         org.setLastHeartbeatAt(now);
         org.setLastControlSyncAt(now);
         org.setUpdatedAt(now);
-        orgRepo.save(org);
         redisMiddleware.touchNodeOnline(org.getOrgId(), org.getClientVersion(), org.getOnlineSeats());
 
         Optional<LicenseRecord> optLic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId());
@@ -403,6 +412,18 @@ public class DeviceHeartbeatService {
             cMap.put("issued_at", cmd.getIssuedAt());
             cMap.put("issued_by", cmd.getIssuedBy());
             pendingCmds.add(cMap);
+        }
+
+        boolean heartbeatIntervalElapsed = isHeartbeatPersistDue(prevHeartbeatAt);
+        boolean needsDbWrite = !redisMiddleware.isEnabled()
+                || !silentPoll
+                || !pendingCmds.isEmpty()
+                || !wasOnline
+                || versionChanged
+                || seatsChanged
+                || heartbeatIntervalElapsed;
+        if (needsDbWrite) {
+            orgRepo.save(org);
         }
 
         Map<String, Object> cloudPolicy = new LinkedHashMap<>();
@@ -465,6 +486,16 @@ public class DeviceHeartbeatService {
                             + (pendingCmds.isEmpty() ? "" : "，下发 " + pendingCmds.size() + " 条云控指令") + "）");
         }
         return resp;
+    }
+
+    private boolean isHeartbeatPersistDue(String prevHeartbeatAt) {
+        if (prevHeartbeatAt == null || prevHeartbeatAt.isBlank()) return true;
+        try {
+            long ageSec = Duration.between(Instant.parse(prevHeartbeatAt), Instant.now()).getSeconds();
+            return ageSec >= heartbeatDbPersistIntervalSeconds;
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     private boolean verifyDeviceAuth(Organization org, String serialHash, DeviceAuthHeaders h) {

@@ -142,9 +142,14 @@ public class LicenseVoucherService {
     public Map<String, Object> listLicenses(String orgId, String licenseType, boolean includeHistory, int page, int size) {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(300, size));
-        List<LicenseRecord> rows = (orgId != null && !orgId.isBlank())
-                ? licenseRepo.findByOrgIdOrderByIssuedAtDesc(orgId)
-                : licenseRepo.findAllByOrderByIssuedAtDesc();
+        List<LicenseRecord> rows;
+        if (orgId != null && !orgId.isBlank()) {
+            rows = licenseRepo.findByOrgIdOrderByIssuedAtDesc(orgId);
+        } else if (!includeHistory) {
+            rows = licenseRepo.findByCurrentTrueOrderByIssuedAtDesc();
+        } else {
+            rows = licenseRepo.findAllByOrderByIssuedAtDesc();
+        }
         List<Map<String, Object>> filtered = rows.stream()
                 .filter(l -> includeHistory || l.isCurrent())
                 .filter(l -> licenseType == null || licenseType.isBlank() || "all".equals(licenseType) || licenseType.equalsIgnoreCase(l.getLicenseType()))
@@ -195,6 +200,7 @@ public class LicenseVoucherService {
             String tierLabel,
             String actor
     ) {
+        Organization lockedOrg = orgRepo.findByIdForUpdate(org.getOrgId()).orElse(org);
         String now = auditChainService.nowIso();
         String normType = Set.of("perpetual", "subscription", "metered", "demo").contains(licenseType)
                 ? licenseType : "perpetual";
@@ -219,7 +225,7 @@ public class LicenseVoucherService {
             packObjs.add(item);
         }
 
-        List<LicenseRecord> prevList = licenseRepo.findByOrgIdOrderByIssuedAtDesc(org.getOrgId());
+        List<LicenseRecord> prevList = licenseRepo.findByOrgIdOrderByIssuedAtDesc(lockedOrg.getOrgId());
         for (LicenseRecord prev : prevList) {
             if (prev.isCurrent()) {
                 prev.setCurrent(false);
@@ -227,16 +233,17 @@ public class LicenseVoucherService {
                 licenseRepo.save(prev);
             }
         }
+        licenseRepo.flush();
 
         String licId = "YQEDU-" + LocalDate.now().getYear() + "-"
                 + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase();
 
         LicenseRecord rec = new LicenseRecord();
         rec.setLicenseId(licId);
-        rec.setOrgId(org.getOrgId());
-        rec.setSchoolName(org.getSchoolName());
-        rec.setVenueName(org.getVenueName());
-        rec.setServerSerial(org.getServerSerial());
+        rec.setOrgId(lockedOrg.getOrgId());
+        rec.setSchoolName(lockedOrg.getSchoolName());
+        rec.setVenueName(lockedOrg.getVenueName());
+        rec.setServerSerial(lockedOrg.getServerSerial());
         rec.setLicenseType(normType);
         rec.setSku(sku);
         rec.setTier("maker_room");
@@ -248,7 +255,7 @@ public class LicenseVoucherService {
         rec.setExpireAt(expireAt != null && !expireAt.isBlank() ? expireAt : ("perpetual".equals(normType) ? null : rec.getServiceEndDate()));
         rec.setWatermarkText(resolvedWatermark);
         rec.setMeterEnabled(meterEnabled);
-        rec.setCountryCode(countryCode != null && !countryCode.isBlank() ? countryCode.trim().toUpperCase() : org.getCountryCode());
+        rec.setCountryCode(countryCode != null && !countryCode.isBlank() ? countryCode.trim().toUpperCase() : lockedOrg.getCountryCode());
         rec.setLocale(locale != null && !locale.isBlank() ? locale : "zh-CN");
         rec.setStatus("active");
         rec.setCurrent(true);
@@ -263,17 +270,17 @@ public class LicenseVoucherService {
             throw new IllegalStateException("Failed to build signed license", e);
         }
 
-        LicenseRecord saved = licenseRepo.save(rec);
+        LicenseRecord saved = licenseRepo.saveAndFlush(rec);
         fileVault.storeEncryptedFile(
                 "FILE-LIC-" + saved.getLicenseId(),
                 "license_bundle",
-                org.getOrgId(),
+                lockedOrg.getOrgId(),
                 saved.getLicenseId(),
                 saved.getLicenseId() + "_" + saved.getServerSerial() + ".yqlic.json",
                 "application/json",
                 saved.getSignedJson().getBytes(StandardCharsets.UTF_8)
         );
-        auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "issue_license",
+        auditChainService.logAudit(lockedOrg.getOrgId(), lockedOrg.getSchoolName(), actor, "hq_admin", "issue_license",
                 "签发授权 " + licId + "（" + sku + " / " + rec.getStudentSeats() + " 席 / "
                         + rec.getTeacherAccounts() + " 教师 / " + packObjs.size() + " 课程包，密文入库）");
         redisMiddleware.evictBusinessCaches();
@@ -411,6 +418,8 @@ public class LicenseVoucherService {
 
     @Transactional
     public PointVoucher issueVoucher(Organization org, int points, String tierLabel, String note, String actor) {
+        Organization lockedOrg = orgRepo.findByIdForUpdate(org.getOrgId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效单位"));
         int safePoints = Math.max(1, Math.min(100_000, points));
         String now = auditChainService.nowIso();
         String voucherId = "YQVCH-" + LocalDate.now().getYear() + "-"
@@ -418,8 +427,8 @@ public class LicenseVoucherService {
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("voucher_id", voucherId);
-        payload.put("server_serial", org.getServerSerial());
-        payload.put("school_name", org.getSchoolName());
+        payload.put("server_serial", lockedOrg.getServerSerial());
+        payload.put("school_name", lockedOrg.getSchoolName());
         payload.put("points", safePoints);
         payload.put("tier_label", tierLabel != null && !tierLabel.isBlank() ? tierLabel.trim() : "EDU-Y1 计次点卡");
         payload.put("issued_at", now);
@@ -433,9 +442,9 @@ public class LicenseVoucherService {
 
         PointVoucher v = new PointVoucher();
         v.setVoucherId(voucherId);
-        v.setOrgId(org.getOrgId());
-        v.setSchoolName(org.getSchoolName());
-        v.setServerSerial(org.getServerSerial());
+        v.setOrgId(lockedOrg.getOrgId());
+        v.setSchoolName(lockedOrg.getSchoolName());
+        v.setServerSerial(lockedOrg.getServerSerial());
         v.setPoints(safePoints);
         v.setTierLabel((String) payload.get("tier_label"));
         v.setNote(note);
@@ -450,33 +459,36 @@ public class LicenseVoucherService {
         fileVault.storeEncryptedFile(
                 "FILE-VCH-" + v.getVoucherId(),
                 "voucher_bundle",
-                org.getOrgId(),
+                lockedOrg.getOrgId(),
                 v.getVoucherId(),
                 v.getVoucherId() + "_" + v.getServerSerial() + ".yqvoucher.json",
                 "application/json",
                 v.getSignedJson().getBytes(StandardCharsets.UTF_8)
         );
 
-        org.setPointBalance(org.getPointBalance() + safePoints);
-        org.setTotalRechargedPoints(org.getTotalRechargedPoints() + safePoints);
-        org.setUpdatedAt(now);
-        orgRepo.save(org);
+        lockedOrg.setPointBalance(lockedOrg.getPointBalance() + safePoints);
+        lockedOrg.setTotalRechargedPoints(lockedOrg.getTotalRechargedPoints() + safePoints);
+        lockedOrg.setUpdatedAt(now);
+        orgRepo.saveAndFlush(lockedOrg);
+        // Keep caller-supplied instance in sync for response DTOs
+        org.setPointBalance(lockedOrg.getPointBalance());
+        org.setTotalRechargedPoints(lockedOrg.getTotalRechargedPoints());
 
         MeterLedgerEntry entry = new MeterLedgerEntry();
         entry.setEntryId("LED-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
-        entry.setOrgId(org.getOrgId());
-        entry.setSchoolName(org.getSchoolName());
+        entry.setOrgId(lockedOrg.getOrgId());
+        entry.setSchoolName(lockedOrg.getSchoolName());
         entry.setEntryType("recharge");
         entry.setDeltaPoints(safePoints);
-        entry.setBalanceAfter(org.getPointBalance());
+        entry.setBalanceAfter(lockedOrg.getPointBalance());
         entry.setBillingMode("voucher_recharge");
         entry.setDetail("总部签发点卡 " + voucherId + "（+" + safePoints + " 点）" + (note != null && !note.isBlank() ? " · " + note : ""));
         entry.setActor(actor);
         entry.setCreatedAt(now);
         ledgerRepo.save(entry);
 
-        auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "issue_voucher",
-                "为「" + org.getSchoolName() + "」签发点卡 " + voucherId + "（+" + safePoints + " 点，当前余额 " + org.getPointBalance() + " 点）");
+        auditChainService.logAudit(lockedOrg.getOrgId(), lockedOrg.getSchoolName(), actor, "hq_admin", "issue_voucher",
+                "为「" + lockedOrg.getSchoolName() + "」签发点卡 " + voucherId + "（+" + safePoints + " 点，当前余额 " + lockedOrg.getPointBalance() + " 点）");
         redisMiddleware.evictBusinessCaches();
         return v;
     }

@@ -95,6 +95,10 @@ public class LicenseRecord {
     @Column(name = "updated_at", nullable = false, length = 40)
     private String updatedAt;
 
+    @Version
+    @Column(name = "version", nullable = false)
+    private long version = 0L;
+
     public String getLicenseId() { return licenseId; }
     public void setLicenseId(String licenseId) { this.licenseId = licenseId; }
     public String getOrgId() { return orgId; }
@@ -147,4 +151,6 @@ public class LicenseRecord {
     public void setIssuedAt(String issuedAt) { this.issuedAt = issuedAt; }
     public String getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(String updatedAt) { this.updatedAt = updatedAt; }
+    public long getVersion() { return version; }
+    public void setVersion(long version) { this.version = version; }
 }

@@ -1,7 +1,13 @@
 package cn.yuanqee.arena.hq;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.entity.LicenseRecord;
+import cn.yuanqee.arena.hq.entity.Organization;
+import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
+import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.security.TotpService;
+import cn.yuanqee.arena.hq.service.AuditChainService;
+import cn.yuanqee.arena.hq.service.LicenseVoucherService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -16,8 +22,12 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -42,6 +52,18 @@ class HqAdminApplicationTests {
 
     @Autowired
     private TotpService totpService;
+
+    @Autowired
+    private AuditChainService auditChainService;
+
+    @Autowired
+    private LicenseVoucherService licenseVoucherService;
+
+    @Autowired
+    private OrganizationRepository organizationRepository;
+
+    @Autowired
+    private LicenseRecordRepository licenseRecordRepository;
 
     private JsonNode login(String username, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
@@ -464,5 +486,101 @@ class HqAdminApplicationTests {
                 .andExpect(status().isOk());
         mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + superToken))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void p0ConcurrencyAuditChainAtomicPointsAndProjectionsWorkCleanly() throws Exception {
+        // 1. Virtual-thread concurrent tamper-evident audit hash chain (DB row lock, zero JVM synchronized)
+        int auditThreads = 12;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(auditThreads);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < auditThreads; i++) {
+                final int idx = i;
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    auditChainService.logAudit(null, "并发测试", "vt_tester", "ops_operator",
+                            "p0_concurrent_audit", "虚拟线程并发审计 #" + idx);
+                    return null;
+                }));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get();
+            }
+        }
+        Map<String, Object> chainCheck = auditChainService.verifyAuditChain();
+        assertThat(chainCheck.get("intact")).isEqualTo(true);
+        assertThat(chainCheck.get("broken_at_seq")).isNull();
+
+        // 2. Concurrent voucher recharge on same organization must not lose updates
+        Organization target = organizationRepository.findAllByOrderByCreatedAtDesc().get(0);
+        int initialBalance = target.getPointBalance();
+        int rechargeThreads = 10;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(rechargeThreads);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < rechargeThreads; i++) {
+                final int idx = i;
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    licenseVoucherService.issueVoucher(target, 10, "并发点卡", "并发 #" + idx, "admin");
+                    return null;
+                }));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get();
+            }
+        }
+        Organization afterRecharge = organizationRepository.findById(target.getOrgId()).orElseThrow();
+        assertThat(afterRecharge.getPointBalance()).isEqualTo(initialBalance + rechargeThreads * 10);
+
+        // 3. Concurrent license issuance must leave strictly one is_current=true record
+        int licThreads = 6;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(licThreads);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < licThreads; i++) {
+                final int seats = 45 + i;
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    licenseVoucherService.issueLicense(
+                            target, "perpetual", seats, 5, List.of("base_v2"),
+                            "2026-09-01", "2027-08-31", null, null, "CN", "zh-CN", "并发签发测试", "admin"
+                    );
+                    return null;
+                }));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get();
+            }
+        }
+        long currentCount = licenseRecordRepository.findByOrgIdOrderByIssuedAtDesc(target.getOrgId()).stream()
+                .filter(LicenseRecord::isCurrent)
+                .count();
+        assertThat(currentCount).isEqualTo(1L);
+
+        // 4. EncryptedFileSummaryView projection excludes BYTEA while still decrypting file_name via @Convert
+        String superToken = login("admin", "admin123").path("token").asText();
+        MvcResult vaultRes = mockMvc.perform(get("/api/v1/vault/status")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode files = objectMapper.readTree(vaultRes.getResponse().getContentAsString()).path("files");
+        assertThat(files.isArray() && !files.isEmpty()).isTrue();
+        for (JsonNode f : files) {
+            assertThat(f.path("file_name").asText()).doesNotStartWith("ENC:");
+        }
     }
 }

@@ -65,10 +65,8 @@ public class TeacherAndPackService {
                 : teacherRepo.findAllByOrderByCreatedAtDesc();
 
         Map<String, Integer> quotaByOrg = new HashMap<>();
-        for (LicenseRecord lic : licenseRepo.findAllByOrderByIssuedAtDesc()) {
-            if (lic.isCurrent() && !quotaByOrg.containsKey(lic.getOrgId())) {
-                quotaByOrg.put(lic.getOrgId(), lic.getTeacherAccounts());
-            }
+        for (LicenseRecord lic : licenseRepo.findByCurrentTrueOrderByIssuedAtDesc()) {
+            quotaByOrg.putIfAbsent(lic.getOrgId(), lic.getTeacherAccounts());
         }
 
         List<Map<String, Object>> list = rows.stream().map(t -> {
@@ -95,7 +93,7 @@ public class TeacherAndPackService {
         String username = body.username().trim();
         String displayName = body.displayName().trim();
 
-        Organization org = orgRepo.findById(orgId)
+        Organization org = orgRepo.findByIdForUpdate(orgId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择所属学校/单位"));
 
         if (teacherRepo.findByOrgIdAndUsernameHash(orgId, cryptoService.blindIndex("school_teacher", username)).isPresent()) {
@@ -138,6 +136,7 @@ public class TeacherAndPackService {
 
         if (body.active() != null) {
             if (body.active() && !t.isActive()) {
+                orgRepo.findByIdForUpdate(t.getOrgId());
                 int quota = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(t.getOrgId())
                         .map(LicenseRecord::getTeacherAccounts).orElse(5);
                 long activeCount = teacherRepo.countByOrgIdAndActiveTrue(t.getOrgId());
@@ -176,8 +175,7 @@ public class TeacherAndPackService {
 
     public Map<String, Object> listPacks() {
         List<CoursePackRelease> packs = packRepo.findAllByOrderByPublishedAtDesc();
-        List<LicenseRecord> currentLicenses = licenseRepo.findAllByOrderByIssuedAtDesc().stream()
-                .filter(LicenseRecord::isCurrent).toList();
+        List<LicenseRecord> currentLicenses = licenseRepo.findByCurrentTrueOrderByIssuedAtDesc();
 
         List<Map<String, Object>> enriched = packs.stream().map(p -> {
             List<String> grantedOrgIds = new ArrayList<>();

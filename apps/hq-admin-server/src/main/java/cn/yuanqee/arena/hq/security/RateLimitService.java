@@ -7,16 +7,21 @@ import io.github.bucket4j.BucketConfiguration;
 import io.github.bucket4j.ConsumptionProbe;
 import io.github.bucket4j.distributed.ExpirationAfterWriteStrategy;
 import io.github.bucket4j.distributed.proxy.ProxyManager;
-import io.github.bucket4j.redis.lettuce.cas.LettuceBasedProxyManager;
+import io.github.bucket4j.redis.lettuce.Bucket4jLettuce;
+import io.lettuce.core.AbstractRedisClient;
 import io.lettuce.core.RedisClient;
-import io.lettuce.core.RedisURI;
 import io.lettuce.core.api.StatefulRedisConnection;
+import io.lettuce.core.cluster.RedisClusterClient;
+import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.codec.ByteArrayCodec;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -27,7 +32,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Distributed token-bucket rate limiter backed by Bucket4j + Lettuce Redis 7,
+ * Distributed token-bucket rate limiter backed by Bucket4j + Spring-managed Lettuce RedisConnectionFactory
+ * (supports standalone, Sentinel, and Cluster topologies without duplicating client pools),
  * with automatic bounded local-memory fallback when Redis is disabled or temporarily unavailable.
  */
 @Service
@@ -43,37 +49,31 @@ public class RateLimitService {
 
     public record RateLimitResult(boolean allowed, long remainingTokens, long retryAfterSeconds, Tier tier) {}
 
+    private final ObjectProvider<RedisConnectionFactory> redisConnectionFactoryProvider;
     private final boolean enabled;
     private final boolean redisEnabled;
-    private final String redisHost;
-    private final int redisPort;
-    private final String redisPassword;
     private final long authPerMin;
     private final long heavyPerMin;
     private final long generalPerMin;
 
-    private RedisClient lettuceClient;
-    private StatefulRedisConnection<byte[], byte[]> lettuceConn;
+    private StatefulRedisConnection<byte[], byte[]> standaloneConn;
+    private StatefulRedisClusterConnection<byte[], byte[]> clusterConn;
     private ProxyManager<byte[]> redisProxyManager;
 
     private final ConcurrentHashMap<String, Bucket> localBuckets = new ConcurrentHashMap<>();
     private final AtomicLong blockedTotal = new AtomicLong();
 
     public RateLimitService(
+            ObjectProvider<RedisConnectionFactory> redisConnectionFactoryProvider,
             @Value("${yq.hq.rate-limit.enabled:true}") boolean enabled,
             @Value("${yq.hq.redis-enabled:true}") boolean redisEnabled,
-            @Value("${spring.data.redis.host:127.0.0.1}") String redisHost,
-            @Value("${spring.data.redis.port:16380}") int redisPort,
-            @Value("${spring.data.redis.password:}") String redisPassword,
             @Value("${yq.hq.rate-limit.auth-per-min:25}") long authPerMin,
             @Value("${yq.hq.rate-limit.heavy-per-min:30}") long heavyPerMin,
             @Value("${yq.hq.rate-limit.general-per-min:240}") long generalPerMin
     ) {
+        this.redisConnectionFactoryProvider = redisConnectionFactoryProvider;
         this.enabled = enabled;
         this.redisEnabled = redisEnabled;
-        this.redisHost = redisHost;
-        this.redisPort = redisPort;
-        this.redisPassword = redisPassword;
         this.authPerMin = Math.max(1, authPerMin);
         this.heavyPerMin = Math.max(1, heavyPerMin);
         this.generalPerMin = Math.max(1, generalPerMin);
@@ -85,21 +85,31 @@ public class RateLimitService {
             return;
         }
         try {
-            RedisURI.Builder builder = RedisURI.builder()
-                    .withHost(redisHost)
-                    .withPort(redisPort)
-                    .withTimeout(Duration.ofSeconds(2));
-            if (redisPassword != null && !redisPassword.isBlank()) {
-                builder.withPassword(redisPassword.toCharArray());
+            RedisConnectionFactory factory = redisConnectionFactoryProvider.getIfAvailable();
+            if (!(factory instanceof LettuceConnectionFactory lcf)) {
+                log.info("Bucket4j rate limiter: LettuceConnectionFactory unavailable, using local fallback");
+                return;
             }
-            this.lettuceClient = RedisClient.create(builder.build());
-            this.lettuceConn = lettuceClient.connect(ByteArrayCodec.INSTANCE);
-            this.redisProxyManager = LettuceBasedProxyManager.builderFor(lettuceConn)
-                    .withExpirationStrategy(
-                            ExpirationAfterWriteStrategy.basedOnTimeForRefillingBucketUpToMax(Duration.ofMinutes(2))
-                    )
-                    .build();
-            log.info("Bucket4j distributed Redis rate limiter initialized ({}:{})", redisHost, redisPort);
+            AbstractRedisClient nativeClient = lcf.getNativeClient();
+            if (nativeClient == null) {
+                log.info("Bucket4j rate limiter: native Lettuce client unavailable, using local fallback");
+                return;
+            }
+            ExpirationAfterWriteStrategy expiration = ExpirationAfterWriteStrategy
+                    .basedOnTimeForRefillingBucketUpToMax(Duration.ofMinutes(2));
+            if (nativeClient instanceof RedisClusterClient rcc) {
+                this.clusterConn = rcc.connect(ByteArrayCodec.INSTANCE);
+                this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.clusterConn)
+                        .expirationAfterWrite(expiration)
+                        .build();
+                log.info("Bucket4j distributed Redis rate limiter initialized (cluster topology)");
+            } else if (nativeClient instanceof RedisClient rc) {
+                this.standaloneConn = rc.connect(ByteArrayCodec.INSTANCE);
+                this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.standaloneConn)
+                        .expirationAfterWrite(expiration)
+                        .build();
+                log.info("Bucket4j distributed Redis rate limiter initialized (reusing Spring Lettuce client)");
+            }
         } catch (Exception e) {
             log.warn("Bucket4j Redis init failed, using local memory fallback: {}", e.getMessage());
             this.redisProxyManager = null;
@@ -108,8 +118,9 @@ public class RateLimitService {
 
     @PreDestroy
     public void shutdown() {
-        try { if (lettuceConn != null) lettuceConn.close(); } catch (Exception ignored) {}
-        try { if (lettuceClient != null) lettuceClient.shutdown(); } catch (Exception ignored) {}
+        // Close only our dedicated ByteArrayCodec connections; Spring owns the shared AbstractRedisClient lifecycle.
+        try { if (standaloneConn != null) standaloneConn.close(); } catch (Exception ignored) {}
+        try { if (clusterConn != null) clusterConn.close(); } catch (Exception ignored) {}
     }
 
     public RateLimitResult tryConsume(Tier tier, String clientKey) {
@@ -175,7 +186,7 @@ public class RateLimitService {
     public Map<String, Object> getTelemetry() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", enabled);
-        m.put("backend", redisProxyManager != null ? "bucket4j-redis-lettuce" : "bucket4j-local");
+        m.put("backend", redisProxyManager != null ? "bucket4j-redis-lettuce-shared" : "bucket4j-local");
         m.put("blocked_total", blockedTotal.get());
         m.put("policies", Map.of(
                 "auth_per_min", authPerMin,

@@ -9,6 +9,7 @@ import java.util.Optional;
 
 public interface LicenseRecordRepository extends JpaRepository<LicenseRecord, String>, JpaSpecificationExecutor<LicenseRecord> {
     List<LicenseRecord> findAllByOrderByIssuedAtDesc();
+    List<LicenseRecord> findByCurrentTrueOrderByIssuedAtDesc();
     List<LicenseRecord> findByOrgIdOrderByIssuedAtDesc(String orgId);
     Optional<LicenseRecord> findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(String orgId);
     Optional<LicenseRecord> findFirstByServerSerialAndCurrentTrueOrderByIssuedAtDesc(String serverSerial);

@@ -74,6 +74,7 @@ public class OrganizationService {
         Set<String> redisOnlineIds = redisMiddleware.getLiveOnlineOrgIds();
         List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
         Map<String, LicenseRecord> currentByOrg = loadCurrentLicensesByOrg();
+        Map<String, Long> activeTeachersByOrg = loadActiveTeacherCountsByOrg(null);
 
         int totalOrgs = orgs.size();
         int activeOrgs = 0;
@@ -143,7 +144,7 @@ public class OrganizationService {
                 ));
             }
 
-            orgSummaries.add(serializeOrg(org, lic, false));
+            orgSummaries.add(serializeOrg(org, lic, activeTeachersByOrg.getOrDefault(org.getOrgId(), 0L), false));
         }
 
         Map<String, Object> kpis = new LinkedHashMap<>();
@@ -182,8 +183,10 @@ public class OrganizationService {
             Page<Organization> pg = (status != null && !status.isBlank() && !"all".equals(status))
                     ? orgRepo.findByStatusOrderByCreatedAtDesc(status, PageRequest.of(safePage, safeSize))
                     : orgRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(safePage, safeSize));
+            List<String> pageOrgIds = pg.getContent().stream().map(Organization::getOrgId).toList();
+            Map<String, Long> activeTeachersByOrg = loadActiveTeacherCountsByOrg(pageOrgIds);
             list = pg.getContent().stream()
-                    .map(o -> serializeOrg(o, currentByOrg.get(o.getOrgId()), canSeeSecretPreview))
+                    .map(o -> serializeOrg(o, currentByOrg.get(o.getOrgId()), activeTeachersByOrg.getOrDefault(o.getOrgId(), 0L), canSeeSecretPreview))
                     .toList();
             pageMeta = new PageMeta(pg.getNumber(), pg.getSize(), pg.getTotalElements(), pg.getTotalPages());
         } else {
@@ -196,8 +199,11 @@ public class OrganizationService {
                     .toList();
             int from = Math.min(safePage * safeSize, filtered.size());
             int to = Math.min(from + safeSize, filtered.size());
-            list = filtered.subList(from, to).stream()
-                    .map(o -> serializeOrg(o, currentByOrg.get(o.getOrgId()), canSeeSecretPreview))
+            List<Organization> pageSlice = filtered.subList(from, to);
+            List<String> pageOrgIds = pageSlice.stream().map(Organization::getOrgId).toList();
+            Map<String, Long> activeTeachersByOrg = loadActiveTeacherCountsByOrg(pageOrgIds);
+            list = pageSlice.stream()
+                    .map(o -> serializeOrg(o, currentByOrg.get(o.getOrgId()), activeTeachersByOrg.getOrDefault(o.getOrgId(), 0L), canSeeSecretPreview))
                     .toList();
             int totalPages = (int) Math.ceil((double) filtered.size() / safeSize);
             pageMeta = new PageMeta(safePage, safeSize, filtered.size(), totalPages);
@@ -335,6 +341,10 @@ public class OrganizationService {
     }
 
     public Map<String, Object> serializeOrg(Organization org, LicenseRecord lic, boolean includeSecretPreview) {
+        return serializeOrg(org, lic, teacherRepo.countByOrgIdAndActiveTrue(org.getOrgId()), includeSecretPreview);
+    }
+
+    public Map<String, Object> serializeOrg(Organization org, LicenseRecord lic, long activeTeachers, boolean includeSecretPreview) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("org_id", org.getOrgId());
         m.put("org_code", org.getOrgCode());
@@ -364,7 +374,7 @@ public class OrganizationService {
         m.put("total_recharged_points", org.getTotalRechargedPoints());
         m.put("total_consumed_points", org.getTotalConsumedPoints());
         m.put("notes", org.getNotes());
-        m.put("active_teachers", teacherRepo.countByOrgIdAndActiveTrue(org.getOrgId()));
+        m.put("active_teachers", activeTeachers);
         m.put("current_license", lic != null ? licenseVoucherService.serializeLicense(lic) : null);
         m.put("created_at", org.getCreatedAt());
         m.put("updated_at", org.getUpdatedAt());
@@ -373,11 +383,25 @@ public class OrganizationService {
 
     private Map<String, LicenseRecord> loadCurrentLicensesByOrg() {
         Map<String, LicenseRecord> currentByOrg = new HashMap<>();
-        for (LicenseRecord lic : licenseRepo.findAllByOrderByIssuedAtDesc()) {
-            if (lic.isCurrent() && !currentByOrg.containsKey(lic.getOrgId())) {
-                currentByOrg.put(lic.getOrgId(), lic);
-            }
+        for (LicenseRecord lic : licenseRepo.findByCurrentTrueOrderByIssuedAtDesc()) {
+            currentByOrg.putIfAbsent(lic.getOrgId(), lic);
         }
         return currentByOrg;
+    }
+
+    private Map<String, Long> loadActiveTeacherCountsByOrg(Collection<String> orgIds) {
+        Map<String, Long> counts = new HashMap<>();
+        List<Object[]> rows;
+        if (orgIds == null) {
+            rows = teacherRepo.countActiveGroupedByOrg();
+        } else if (orgIds.isEmpty()) {
+            return counts;
+        } else {
+            rows = teacherRepo.countActiveGroupedByOrgIn(orgIds);
+        }
+        for (Object[] row : rows) {
+            counts.put(String.valueOf(row[0]), ((Number) row[1]).longValue());
+        }
+        return counts;
     }
 }
