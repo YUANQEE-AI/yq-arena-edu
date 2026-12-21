@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const srcFile = path.join(rootDir, 'apps/desktop/native/win-system-guard.cs');
-const outFile = path.join(rootDir, 'apps/desktop/native/yq-system-guard.exe');
+const srcFile = path.join(rootDir, 'apps/desktop-tauri/native/win-system-guard.cs');
+const outFile = path.join(rootDir, 'apps/desktop-tauri/src-tauri/resources/native/yq-system-guard.exe');
 
 function findCscExe() {
   const winDir = process.env.WINDIR || 'C:\\Windows';

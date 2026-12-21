@@ -80,7 +80,6 @@ export function initTauriDesktopBridge(): void {
   const invoke = core.invoke;
 
   const bridge: DesktopBridge = {
-    isElectron: false,
     isTauri: true,
     isDesktop: true,
     isPackaged: Boolean(boot.isPackaged),

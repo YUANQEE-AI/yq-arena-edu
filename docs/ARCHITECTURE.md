@@ -20,7 +20,7 @@
 | **确定性物理与运动学内核** | **自研 `packages/sim-engine` (50Hz 固定步长) + `ISimulationBackend` 抽象层** | 自研 | Mulberry32 种子 PRNG + 解析 3-DOF+腕部逆运动学 + 三圆-AABB 机身碰撞，误差 `0.0000m`；抽象层预留二期接入 MuJoCo WASM / 完整物理服务端 |
 | **离线语音点读（TTS）** | 预录音频 (`tts_audio`) → 本地 `Web Speech API` (Windows SAPI5 / macOS) → Web Audio 柔和提示音 | 系统内置 | 零外网请求、零额外安装包体积；预留 Sherpa-ONNX / Piper 本地神经网络语音替换接口 |
 | **学生机离线缓存** | IndexedDB (`idb`) | ISC | 30 秒 + 运行前自动保存；严格白名单字段，**绝不落盘学生姓名与学号（`NF-07`）** |
-| **桌面客户端封装** | Electron + `electron-builder` (NSIS) | MIT | 支持 Windows `/S` 静默安装、非管理员权限 (`asInvoker`)、外置还原卡缓存目录 (`--cache-dir=D:\YQArenaCache`) 与真实网卡 MAC 读取 |
+| **桌面客户端封装** | **Tauri 2 + WebView2 + 内嵌纯 Rust `yq-server` (NSIS)** | MIT / Apache-2.0 | 安装包约 14.3 MB、零 `node.exe`；支持 Windows `/S` 静默安装、非管理员权限 (`asInvoker`)、外置还原卡缓存目录 (`--cache-dir=D:\YQArenaCache`) 与真实网卡 MAC 读取 |
 | **校内服务端** | **Fastify 5 + `@fastify/websocket`** | MIT | 吞吐高、内存低（20–40 并发远低于 16GB/60% CPU 红线 `NF-03`），原生支持 WebSocket 实时推送 |
 | **持久化数据库** | **Node 22 内置 `node:sqlite` (WAL 模式)** | MIT | 零外部数据库进程与 C++ 原生编译依赖，WAL 模式抗断电；敏感学生姓名列与整库备份均用 **AES-256-GCM** 加密 |
 | **密码与离线签名** | Node 内置 `node:crypto`（**scrypt + Ed25519 + AES-256-GCM + HMAC-SHA256**） | MIT | 零第三方加密库风险；Ed25519 离线签发授权/课程包/更新包，服务器仅持公钥防篡改 |
@@ -32,7 +32,7 @@
 
 ```mermaid
 flowchart TB
-  subgraph Client["统一客户端 apps/client (+ Electron 桌面封装)"]
+  subgraph Client["统一客户端 apps/client (+ Tauri 2 桌面封装 & 内置纯 Rust 服务端)"]
     ST["学生端 W01–W06\nBlockly · 3D 视窗 · 离线点读"]
     TE["教师端 W07–W11\n班级/座次 · 课程库 · 备课 · 看板 · 档案"]
     AD["管理员 W12\n首次向导 · 授权 · 机位 · 备份 · 脱敏诊断"]

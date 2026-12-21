@@ -77,8 +77,7 @@ export interface DesktopSystemGuardStatus {
 }
 
 export interface DesktopBridge {
-  isElectron: boolean;
-  isTauri?: boolean;
+  isTauri: boolean;
   isDesktop?: boolean;
   isPackaged?: boolean;
   launchedAtLogin?: boolean;
@@ -105,7 +104,7 @@ export interface DesktopBridge {
 export function getDesktopBridge(): DesktopBridge | null {
   if (typeof window === 'undefined') return null;
   const desktop = (window as Window & { yqDesktop?: DesktopBridge }).yqDesktop;
-  return desktop?.isElectron || desktop?.isTauri || desktop?.isDesktop ? desktop : null;
+  return desktop?.isTauri || desktop?.isDesktop ? desktop : null;
 }
 
 export function isDesktopClient(): boolean {

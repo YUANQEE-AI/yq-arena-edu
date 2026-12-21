@@ -171,7 +171,7 @@ export const LandingPage: React.FC<{
     setErrorMsg(null);
     const desktop = getDesktopBridge();
     try {
-      // 若在 Electron 桌面端，首次无固定地址或点击“重新发现”时执行局域网 UDP 广播与本机探测（SV-03）
+      // 若在 Tauri 2 桌面端，首次无固定地址或点击“重新发现”时执行局域网 UDP 广播与本机探测（SV-03）
       if (desktop && (forceRediscover || !getRawConfiguredServerUrl())) {
         const found = await desktop.discoverServer();
         if (found?.url) setServerBaseUrl(found.url);

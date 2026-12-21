@@ -6,7 +6,7 @@ node_modules
 data
 backups
 vendor-secrets
-apps/desktop
+apps/desktop-tauri
 *.docx
 *.log
 .DS_Store

@@ -1131,12 +1131,12 @@ export const StudentFlow: React.FC<{
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('blur', onBlur);
     window.addEventListener('focus', onFocus);
-    const unsubElectronFocus = getDesktopBridge()?.onWindowFocusChange?.((focused) => reportFocus(focused));
+    const unsubDesktopFocus = getDesktopBridge()?.onWindowFocusChange?.((focused) => reportFocus(focused));
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('focus', onFocus);
-      unsubElectronFocus?.();
+      unsubDesktopFocus?.();
     };
   }, [isPreview, ctx, wsConnected]);
 

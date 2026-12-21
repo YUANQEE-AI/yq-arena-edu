@@ -11,7 +11,7 @@
 | **课程库与课程包** | `CL-01` ~ `CL-11`（含 P1 `CL-09`/`CL-10`） | 基础课程库 4 大标准场景 × **24 个 P0 单元**（精准匹配表 6-3：L1:6 / L2:10 / L3:4 / L4:4；附录 B `BASE-XQ-03` 参考程序实测 **48.02s / 92 分**）+ 3 个扩展课程包（公园巡检 8 单元、YQ MicroDuck 8 单元、YQ 风火轮 8 单元）= **48 个可运行单元** + 本校专属定制场景 |
 | **轻量运行环境** | `RT-01` ~ `RT-14`（含 P1 `RT-14`） | 纯 CPU 50Hz 固定时间步确定性引擎（Mulberry32 种子 PRNG，1×/2×/4× 判定完全一致，10 次重复误差 `0.0000m`）、SO-101 机械臂解析逆运动学、`ISimulationBackend` 抽象层（已附 `MockFullSimBackend` 预留二期 MuJoCo 完整物理仿真） |
 | **校内服务器与授权** | `SV-01` ~ `SV-18`，`IF-01` ~ `IF-31` | Node 22 内置 `node:sqlite` (WAL)、AES-256-GCM 学生姓名与 `.yqbak` 备份加密、Ed25519 离线授权/课程包/更新包签名校验（`E401`/`E403`/`E302`）、升级前自动备份与失败自动回滚（`E404`）、UDP 41234 局域网自动服务发现、20→40 席位并发控制（`E104`）、按学号级联彻底删除（`SV-18`）、零 PII 脱敏诊断包 `.zip`（`SV-12`）与指标导出（`SV-17`）、`IF-31` 二期训练队列预留接口 |
-| **内部工具与桌面端** | `apps/tools` & `apps/desktop` | `yq-license-tool`（Ed25519 签发与 JSONL 追溯台账）、`yq-unit-tool`（Schema/准入/低年级字表/10 次重复确定性/一致性批量校验）、Electron Windows NSIS 静默安装封装（`/S`） |
+| **内部工具与桌面端** | `apps/tools` & `apps/desktop-tauri` | `yq-license-tool`（Ed25519 签发与 JSONL 追溯台账）、`yq-unit-tool`（Schema/准入/低年级字表/10 次重复确定性/一致性批量校验）、Tauri 2 + 纯 Rust 内置 `yq-server` Windows NSIS 静默安装封装（`/S`，约 14.3 MB，零 `node.exe`） |
 
 ## 二、快速启动
 
@@ -31,12 +31,11 @@ pnpm start
 # 如需开发热更新模式（前后端并行，浏览器访问 http://127.0.0.1:5173）
 pnpm dev
 
-# 如需开发/运行 Windows/macOS Electron 桌面客户端
-pnpm desktop:install     # 首次安装 Electron 依赖
-pnpm dev:desktop         # 同步启动服务端 + 前端热更新 + Electron 桌面端
-pnpm start:desktop       # 使用已构建本地离线包启动 Electron 桌面端（需先 pnpm build 且启动服务端）
-pnpm desktop:pack:win    # 生成 Windows 免安装目录 apps/desktop/dist-installers/win-unpacked/
-pnpm desktop:dist:win    # 生成 Windows NSIS 安装包 YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe
+# 如需开发/打包 Windows Tauri 2 + 纯 Rust 服务端桌面客户端
+pnpm desktop:install     # 首次安装 Tauri 2 CLI 依赖
+pnpm dev:desktop         # 启动前端热更新 + Tauri 2 桌面端（内置纯 Rust 服务端）
+pnpm start:desktop       # 启动已构建的 Tauri 2 Release 桌面端（yq-arena-desktop.exe）
+pnpm release:win         # 导出课程目录并生成 Windows NSIS 安装包（apps/desktop-tauri/target/release/bundle/nsis/）
 
 # 如需测试出厂首次设置向导模式（SV-02，一次性初始密码 YQ-INIT-2027，跨平台兼容 Windows）
 pnpm dev:server:fresh

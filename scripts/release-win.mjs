@@ -6,13 +6,23 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
+const tauriDir = path.join(rootDir, 'apps/desktop-tauri');
 const isWin = process.platform === 'win32';
 const pnpmCmd = isWin ? 'pnpm.cmd' : 'pnpm';
 const npmCmd = isWin ? 'npm.cmd' : 'npm';
 
-function run(cmd, env) {
+const cargoBin = path.join(process.env.USERPROFILE || '', '.cargo', 'bin');
+const pathWithCargo = fs.existsSync(cargoBin)
+  ? `${cargoBin}${path.delimiter}${process.env.PATH || ''}`
+  : process.env.PATH || '';
+
+function run(cmd, cwd = rootDir, extraEnv = {}) {
   console.log(`\n▶ ${cmd}`);
-  execSync(cmd, { cwd: rootDir, stdio: 'inherit', ...(env ? { env: { ...process.env, ...env } } : {}) });
+  execSync(cmd, {
+    cwd,
+    stdio: 'inherit',
+    env: { ...process.env, PATH: pathWithCargo, ...extraEnv },
+  });
 }
 
 function sha256File(filePath) {
@@ -21,86 +31,67 @@ function sha256File(filePath) {
   return hash.digest('hex').toUpperCase();
 }
 
-function auditResourcesDir(dirPath) {
+function auditDir(dirPath) {
   if (!fs.existsSync(dirPath)) return;
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
     const full = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'vendor-private' || entry.name === 'vendor-secrets' || entry.name === 'sample-packages') {
+      if (['vendor-private', 'vendor-secrets', 'sample-packages'].includes(entry.name)) {
         throw new Error(`安全审计失败：发布目录禁止包含敏感目录 ${full}`);
       }
-      auditResourcesDir(full);
-    } else if (/private\.pem$/i.test(entry.name) || /\.yqlic\.json$/i.test(entry.name)) {
-      throw new Error(`安全审计失败：发布目录禁止包含私钥或示例授权文件 ${full}`);
+      auditDir(full);
+    } else if (/private\.pem$/i.test(entry.name) || /\.yqlic\.json$/i.test(entry.name) || /^node\.exe$/i.test(entry.name)) {
+      throw new Error(`安全审计失败：发布目录禁止包含 ${full}`);
     }
   }
 }
 
 console.log('══════════════════════════════════════════════════════════════');
-console.log('  YQ Arena OS 教育版 · Windows 正式商业版打包与安全审计流程');
+console.log('  YQ Arena OS 教育版 · Tauri 2 + 纯 Rust 服务端打包与审计流程');
 console.log('══════════════════════════════════════════════════════════════');
 
-// 1. 全量编译所有工作区包与前端（强制相对路径构建，确保 Electron file:// 加载资源零白屏）
-run(`${pnpmCmd} build`, { VITE_ELECTRON_BUILD: '1' });
+// 1. 导出课程目录与演示预计算结果至 Rust 内嵌资源
+run(`${pnpmCmd} exec tsx scripts/export-rust-catalog.mjs`);
 
-// 2. 编译并冒烟自检 Windows 系统级守护助手
+// 2. 全量编译工作区包与前端（强制相对路径兼顾离线）
+run(`${pnpmCmd} build`, rootDir, { VITE_DESKTOP_BUILD: '1' });
+
+// 3. 编译 Windows 系统级守护助手（直出至 Tauri 资源目录）
 run('node scripts/build-win-guard.mjs');
 
-// 3. 打包独立内置校内服务端（自动校验已内嵌厂商公钥且零私钥泄漏）
-run('node scripts/bundle-desktop-server.mjs');
-
-// 4. 清理旧版本安装包产物，确保 SHA256SUMS.txt 仅包含本次发版
-const distDir = path.join(rootDir, 'apps/desktop/dist-installers');
-if (fs.existsSync(distDir)) {
-  for (const name of fs.readdirSync(distDir)) {
-    if (/^YQ-Arena-OS-Edu-Setup-.*\.(exe|blockmap)$/i.test(name)) {
-      fs.unlinkSync(path.join(distDir, name));
-    }
-  }
+// 4. 确保 Tauri CLI 依赖已安装
+if (!fs.existsSync(path.join(tauriDir, 'node_modules/@tauri-apps/cli'))) {
+  run(`${npmCmd} --prefix apps/desktop-tauri install`);
 }
 
-// 5. 构建 Windows NSIS 正式商业安装包
-run(`${npmCmd} --prefix apps/desktop run dist:win`);
+// 5. 构建 Tauri 2 Windows NSIS 安装包
+run(`${npmCmd} --prefix apps/desktop-tauri run build`);
 
-// 6. 审计打包输出目录，确保不含任何厂商私钥或示例授权文件
-const unpackedResources = path.join(rootDir, 'apps/desktop/dist-installers/win-unpacked/resources');
-auditResourcesDir(unpackedResources);
+// 6. 审计产物（确认零私钥、零测试授权、零 node.exe）
+const nsisDir = path.join(tauriDir, 'target/release/bundle/nsis');
+if (!fs.existsSync(nsisDir)) {
+  throw new Error(`未找到 Tauri NSIS 输出目录：${nsisDir}`);
+}
+auditDir(path.join(tauriDir, 'target/release/resources'));
+auditDir(nsisDir);
 
-const serverBundleOut = path.join(unpackedResources, 'server-dist/server.cjs');
-const clientIndexOut = path.join(unpackedResources, 'client-dist/index.html');
-const guardExeOut = path.join(unpackedResources, 'native/yq-system-guard.exe');
-if (!fs.existsSync(serverBundleOut)) {
-  throw new Error(`构建校验失败：缺少内置服务端产物 ${serverBundleOut}`);
-}
-if (!fs.existsSync(clientIndexOut)) {
-  throw new Error(`构建校验失败：缺少客户端静态资源 ${clientIndexOut}`);
-}
-const clientIndexHtml = fs.readFileSync(clientIndexOut, 'utf8');
-if (/(?:src|href)=["']\/assets\//i.test(clientIndexHtml)) {
-  throw new Error('构建校验失败：client-dist/index.html 含绝对根路径 /assets/，会导致 Electron file:// 模式白屏，请使用 VITE_ELECTRON_BUILD=1 重新构建');
-}
-if (!fs.existsSync(guardExeOut)) {
-  throw new Error(`构建校验失败：缺少 Windows 系统守护助手 ${guardExeOut}`);
-}
-
-// 7. 生成交付校验文件 SHA256SUMS.txt
 const installers = fs
-  .readdirSync(distDir)
-  .filter((f) => /^YQ-Arena-OS-Edu-Setup-.*\.exe$/i.test(f))
+  .readdirSync(nsisDir)
+  .filter((f) => /\.exe$/i.test(f))
   .sort();
 if (installers.length === 0) {
-  throw new Error('未找到生成的 Windows NSIS 安装包 (.exe)');
+  throw new Error('未找到生成的 Tauri 2 NSIS 安装包 (.exe)');
 }
 
 const lines = installers.map((name) => {
-  const full = path.join(distDir, name);
+  const full = path.join(nsisDir, name);
   const digest = sha256File(full);
   const mb = (fs.statSync(full).size / (1024 * 1024)).toFixed(2);
-  console.log(`\n📦 安装包就绪：${full}`);
+  console.log(`\n📦 Tauri 2 安装包就绪：${full}`);
   console.log(`   大小：${mb} MB | SHA-256：${digest}`);
   return `${digest}  ${name}`;
 });
-const sumsPath = path.join(distDir, 'SHA256SUMS.txt');
+const sumsPath = path.join(nsisDir, 'SHA256SUMS.txt');
 fs.writeFileSync(sumsPath, lines.join('\n') + '\n', 'utf8');
 console.log(`✅ 校验清单已生成：${sumsPath}`);
-console.log('✅ 安全审计通过：安装包仅含厂商验签公钥，零私钥/零测试授权，默认正式商业模式。');
+console.log('✅ 安全审计通过：纯 Rust 内置校内服务端（零 node.exe），仅含厂商验签公钥，零私钥/零测试授权。');

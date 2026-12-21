@@ -5582,7 +5582,6 @@ dependencies = [
  "tokio",
  "tower",
  "tower-http",
- "uuid",
  "winreg 0.52.0",
  "zip",
 ]

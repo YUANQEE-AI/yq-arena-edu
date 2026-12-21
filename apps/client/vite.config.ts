@@ -28,7 +28,7 @@ function precompressAssetsPlugin(): Plugin {
 }
 
 export default defineConfig({
-  base: process.env.VITE_ELECTRON_BUILD === '1' ? './' : '/',
+  base: process.env.VITE_DESKTOP_BUILD === '1' || process.env.VITE_TAURI_BUILD === '1' ? './' : '/',
   plugins: [react(), tailwindcss(), precompressAssetsPlugin()],
   resolve: {
     dedupe: ['three'],

@@ -97,7 +97,7 @@ describe('DesktopOnlyGate device guard', () => {
     ).toBe('narrow_viewport');
   });
 
-  it('allows macOS, Windows, touch classroom whiteboards, and Electron desktop client', () => {
+  it('allows macOS, Windows, touch classroom whiteboards, and Tauri 2 desktop client', () => {
     expect(
       evaluateDesktopAccess({
         userAgent:
@@ -129,11 +129,11 @@ describe('DesktopOnlyGate device guard', () => {
       }),
     ).toBeNull();
 
-    // Electron 桌面客户端放行
+    // Tauri 2 桌面客户端放行
     expect(
       evaluateDesktopAccess({
         userAgent:
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Electron/31.0.0 Chrome/126.0.0.0 Safari/537.36',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0',
         maxTouchPoints: 0,
         innerWidth: 720,
         innerHeight: 600,
@@ -141,7 +141,8 @@ describe('DesktopOnlyGate device guard', () => {
         screenHeight: 1080,
         pointerCoarse: false,
         hoverNone: false,
-        isElectron: true,
+        isTauri: true,
+        isDesktop: true,
       }),
     ).toBeNull();
   });

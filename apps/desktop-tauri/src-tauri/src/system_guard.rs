@@ -68,7 +68,6 @@ pub fn resolve_native_guard_path(resource_dir: Option<&PathBuf>) -> Option<PathB
         }
     }
     candidates.push(PathBuf::from("apps/desktop-tauri/src-tauri/resources/native/yq-system-guard.exe"));
-    candidates.push(PathBuf::from("apps/desktop/native/yq-system-guard.exe"));
     candidates.into_iter().find(|p| p.exists())
 }
 

@@ -68,7 +68,7 @@ function readCurrentRoute(): AppRoute {
   const fromPath = mapSegmentToRoute(pathSeg);
   if (fromPath) return fromPath;
 
-  // 2. Fallback to hash routing (Electron file:// & legacy links)
+  // 2. Fallback to hash routing (local file:// & legacy links)
   const hashSeg = window.location.hash.replace(/^#\/?/, '').split('?')[0].split('/')[0].trim();
   const fromHash = mapSegmentToRoute(hashSeg);
   if (fromHash) return fromHash;

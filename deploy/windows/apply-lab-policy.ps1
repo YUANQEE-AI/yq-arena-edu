@@ -36,9 +36,9 @@ function Resolve-ClientExe {
   param([string]$Explicit)
   if ($Explicit -and (Test-Path $Explicit)) { return $Explicit }
   $candidates = @(
-    (Join-Path $env:LOCALAPPDATA "Programs\YQ Arena OS 具身智能教育实训平台\YQ Arena OS 具身智能教育实训平台.exe"),
-    (Join-Path $env:ProgramFiles "YQ Arena OS 具身智能教育实训平台\YQ Arena OS 具身智能教育实训平台.exe"),
-    "C:\YQArenaOS\YQ Arena OS 具身智能教育实训平台.exe"
+    (Join-Path $env:LOCALAPPDATA "YQ Arena 具身智能教育实训平台\yq-arena-desktop.exe"),
+    (Join-Path $env:ProgramFiles "YQ Arena 具身智能教育实训平台\yq-arena-desktop.exe"),
+    "C:\YQArenaOS\yq-arena-desktop.exe"
   )
   foreach ($c in $candidates) {
     if (Test-Path $c) { return $c }
@@ -119,26 +119,16 @@ if ($DisableLockAndSwitch) {
   Set-RegDwordSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "HideFastUserSwitching" -Value 1
 }
 
-# 5. 安装常驻后台守护代理（Windows 计划任务，登录后常驻后台连接校内服务器）
+# 5. 安装常驻后台守护代理（Windows 计划任务，登录后常驻 Tauri 2 客户端连接校内服务器）
 if ($InstallWatchdogService) {
-  $clientDir = Split-Path -Parent $resolvedClient
-  $watchdogCandidates = @(
-    (Join-Path $clientDir "resources\app.asar.unpacked\src\watchdog-agent.cjs"),
-    (Join-Path $clientDir "resources\app\src\watchdog-agent.cjs"),
-    (Join-Path $PSScriptRoot "..\..\apps\desktop\src\watchdog-agent.cjs")
-  )
-  $watchdogScript = $watchdogCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-  if (-not $watchdogScript) {
-    $watchdogScript = $watchdogCandidates[1]
-  }
   $seatArg = if ($SeatNo -gt 0) { " --seat-no=$SeatNo" } else { "" }
-  $cmdLine = "`"$watchdogScript`" --agent-mode --server-url=`"$ServerUrl`" --client-exec=`"$resolvedClient`"$seatArg"
+  $cmdArgs = "--autostart --mode=client --server-url=`"$ServerUrl`"$seatArg"
 
   if ($DryRun) {
-    Write-Host "[DRY-RUN] 将注册计划任务 YQArenaWatchdog，启动参数：$cmdLine" -ForegroundColor Cyan
+    Write-Host "[DRY-RUN] 将注册计划任务 YQArenaWatchdog，启动参数：$resolvedClient $cmdArgs" -ForegroundColor Cyan
   } else {
     $launcherBat = Join-Path $backupDir "start-watchdog-agent.cmd"
-    $batContent = "@echo off`r`nset ELECTRON_RUN_AS_NODE=1`r`n`"$resolvedClient`" $cmdLine`r`n"
+    $batContent = "@echo off`r`n`"$resolvedClient`" $cmdArgs`r`n"
     [System.IO.File]::WriteAllText($launcherBat, $batContent, [System.Text.Encoding]::ASCII)
 
     $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$launcherBat`""

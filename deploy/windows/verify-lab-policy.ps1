@@ -28,9 +28,9 @@ $autoRun = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVers
 $watchdogTask = Get-ScheduledTask -TaskName "YQArenaWatchdog" -ErrorAction SilentlyContinue
 
 $guardCandidates = @(
-  (Join-Path $PSScriptRoot "..\..\apps\desktop\native\yq-system-guard.exe"),
-  (Join-Path $env:LOCALAPPDATA "Programs\YQ Arena OS 具身智能教育实训平台\resources\native\yq-system-guard.exe"),
-  (Join-Path $env:ProgramFiles "YQ Arena OS 具身智能教育实训平台\resources\native\yq-system-guard.exe")
+  (Join-Path $PSScriptRoot "..\..\apps\desktop-tauri\src-tauri\resources\native\yq-system-guard.exe"),
+  (Join-Path $env:LOCALAPPDATA "YQ Arena 具身智能教育实训平台\resources\native\yq-system-guard.exe"),
+  (Join-Path $env:ProgramFiles "YQ Arena 具身智能教育实训平台\resources\native\yq-system-guard.exe")
 )
 $guardExe = $guardCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 

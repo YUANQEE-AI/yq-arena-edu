@@ -18,10 +18,10 @@
 
 ```bat
 :: 静默安装并默认开启开机自动启动（写入当前用户 HKCU\...\Run\YQArenaOSEdu，免管理员权限）
-YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe /S
+"YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe" /S
 
 :: 如不需要开机自动启动，可追加 /NOAUTOSTART 参数
-YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe /S /NOAUTOSTART
+"YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe" /S /NOAUTOSTART
 ```
 安装完成后也可随时在客户端首页右上角「服务器地址设置」中切换「开机自动启动」开关；卸载程序会自动清理开机自启动注册表项。
 
@@ -30,7 +30,7 @@ YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe /S /NOAUTOSTART
 
 - **方式 A（桌面快捷方式参数）**：
   ```bat
-  "C:\Program Files\YQ Arena OS 教育版\YQ Arena OS 教育版.exe" --cache-dir=D:\YQArenaCache
+  "%LOCALAPPDATA%\YQ Arena 具身智能教育实训平台\yq-arena-desktop.exe" --cache-dir=D:\YQArenaCache
   ```
 - **方式 B（系统环境变量）**：
   设置 `YQ_CACHE_DIR=D:\YQArenaCache`。
@@ -41,12 +41,10 @@ YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe /S /NOAUTOSTART
 - `requestedExecutionLevel: asInvoker` — 日常学生上课**不需要** Windows 管理员权限。
 - 最低硬件要求：Windows 10/11 64 位、Intel Core i5 第 8 代（4 核）、8 GB RAM、Intel UHD 620 集成显卡、20 GB 可用空间、1920×1080（兼容 1366×768）。
 
-## 四、客户端桌面安装包构建（需联网环境执行一次）
+## 四、客户端桌面安装包构建（Tauri 2 + 纯 Rust 服务端）
 
 ```bash
 cd yq-arena-os-edu
-pnpm build
-cd apps/desktop
-npm install
-npm run dist:win   # 生成 dist-installers/YQ-Arena-OS-Edu-Setup-1.0.3-x64.exe
+pnpm desktop:install   # 首次安装 @tauri-apps/cli
+pnpm release:win       # 生成 apps/desktop-tauri/target/release/bundle/nsis/YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe
 ```

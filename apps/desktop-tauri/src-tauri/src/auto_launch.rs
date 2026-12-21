@@ -135,3 +135,28 @@ pub fn set_auto_launch_state(
     let _ = (enabled, cache_dir, server_url);
     get_auto_launch_state(exec_path, is_packaged, launched_at_login)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_windows_auto_launch_command() {
+        assert_eq!(
+            format_windows_auto_launch_command(
+                r"C:\Program Files\YQ Arena\yq-arena-desktop.exe",
+                "",
+                ""
+            ),
+            r#""C:\Program Files\YQ Arena\yq-arena-desktop.exe" --autostart"#
+        );
+        assert_eq!(
+            format_windows_auto_launch_command(
+                r"C:\Program Files\YQ Arena\yq-arena-desktop.exe",
+                r"D:\YQ Cache",
+                "http://192.168.1.100:8780"
+            ),
+            r#""C:\Program Files\YQ Arena\yq-arena-desktop.exe" --autostart "--cache-dir=D:\YQ Cache" --server-url=http://192.168.1.100:8780"#
+        );
+    }
+}

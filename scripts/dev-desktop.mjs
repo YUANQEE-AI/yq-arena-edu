@@ -1,40 +1,47 @@
-import { spawn } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const desktopDir = path.join(rootDir, 'apps', 'desktop');
+const tauriDir = path.join(rootDir, 'apps', 'desktop-tauri');
 const isWin = process.platform === 'win32';
 const pnpmCmd = isWin ? 'pnpm.cmd' : 'pnpm';
 const npmCmd = isWin ? 'npm.cmd' : 'npm';
 
-const electronBin = path.join(
-  desktopDir,
-  'node_modules',
-  '.bin',
-  isWin ? 'electron.cmd' : 'electron',
-);
-
-if (!fs.existsSync(electronBin)) {
-  console.error('未检测到 Electron 依赖，请先执行：pnpm desktop:install');
+const tauriCliDir = path.join(tauriDir, 'node_modules', '@tauri-apps', 'cli');
+if (!fs.existsSync(tauriCliDir)) {
+  console.error('未检测到 Tauri 2 CLI 依赖，请先执行：pnpm desktop:install');
   process.exit(1);
 }
 
-const serverPort = Number(process.env.PORT ?? 8780);
-const clientPort = Number(process.env.VITE_PORT ?? 5173);
-const serverUrl = `http://127.0.0.1:${serverPort}`;
-const clientUrl = `http://127.0.0.1:${clientPort}`;
+const cargoBin = path.join(process.env.USERPROFILE || '', '.cargo', 'bin');
+const envPath = fs.existsSync(cargoBin)
+  ? `${cargoBin}${path.delimiter}${process.env.PATH || ''}`
+  : process.env.PATH || '';
 
+const catalogPath = path.join(tauriDir, 'crates', 'yq-server', 'assets', 'catalog-bundle.json');
+if (!fs.existsSync(catalogPath)) {
+  execSync(`${pnpmCmd} exec tsx scripts/export-rust-catalog.mjs`, {
+    cwd: rootDir,
+    stdio: 'inherit',
+    env: { ...process.env, PATH: envPath },
+  });
+}
+
+const clientPort = Number(process.env.VITE_PORT ?? 5173);
+const clientUrl = `http://127.0.0.1:${clientPort}`;
 const children = [];
 
 function spawnManaged(cmd, args, opts = {}) {
+  const { env: extraEnv, ...rest } = opts;
   const proc = spawn(cmd, args, {
     cwd: rootDir,
     stdio: 'inherit',
     shell: isWin,
-    ...opts,
+    ...rest,
+    env: { ...process.env, PATH: envPath, ...(extraEnv || {}) },
   });
   children.push(proc);
   return proc;
@@ -78,26 +85,19 @@ process.on('SIGTERM', () => {
   process.exit(0);
 });
 
-spawnManaged(pnpmCmd, ['--filter', '@yq-edu/server', 'dev']);
 spawnManaged(pnpmCmd, ['--filter', '@yq-edu/client', 'dev']);
 
-const [srvReady, cliReady] = await Promise.all([
-  waitForHttp(`${serverUrl}/api/v1/discovery`),
-  waitForHttp(clientUrl),
-]);
-
-if (!srvReady || !cliReady) {
-  console.error('等待本地开发服务启动超时，请检查端口 8780 / 5173 是否被占用。');
+const cliReady = await waitForHttp(clientUrl);
+if (!cliReady) {
+  console.error(`等待前端热更新服务超时：${clientUrl}`);
   cleanup();
   process.exit(1);
 }
 
-console.log(`正在启动桌面客户端（Web 热更新地址：${clientUrl}，后端地址：${serverUrl}）...`);
-const desktopProc = spawnManaged(npmCmd, ['--prefix', 'apps/desktop', 'start'], {
+console.log(`正在启动 Tauri 2 桌面客户端（热更新前端：${clientUrl}，内置纯 Rust 服务端自动拉起或复用 8780）...`);
+const desktopProc = spawnManaged(npmCmd, ['--prefix', 'apps/desktop-tauri', 'run', 'dev'], {
   env: {
-    ...process.env,
     YQ_CLIENT_URL: clientUrl,
-    YQ_SERVER_URL: serverUrl,
   },
 });
 

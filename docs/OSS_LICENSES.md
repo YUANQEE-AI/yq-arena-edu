@@ -18,7 +18,8 @@
 | **JSZip** | `^3.10.1` | MIT / GPL-3.0 双许可（按 MIT 选用） | 脱敏诊断包 `.zip` 离线打包 | `apps/server` |
 | **Zod** | `^3.24.2` | MIT | 任务描述/程序/授权文件运行时 Schema 校验 | `packages/shared` |
 | **Vite / TypeScript / Vitest** | 开发期工具 | MIT / Apache-2.0 | 构建、类型检查与自动化测试 | `devDependencies` |
-| **Electron / electron-builder** | 可选桌面打包 | MIT | Windows 静默安装桌面壳封装 | `apps/desktop` |
+| **Tauri 2** (`tauri`, `tauri-plugin-single-instance`) | `^2.5` | MIT / Apache-2.0 | Windows 桌面壳封装（基于系统 WebView2）与 NSIS 静默安装包 | `apps/desktop-tauri/src-tauri` |
+| **Rust 生态** (`axum`, `rusqlite`, `ed25519-dalek`, `scrypt`, `aes-gcm`, `rust_xlsxwriter`, `calamine`, `zip`, `reqwest`) | 见 `Cargo.lock` | MIT / Apache-2.0 | 内嵌纯 Rust 校内服务端（零 `node.exe`） | `apps/desktop-tauri/crates/yq-server` |
 
 ## 二、物理仿真与离线语音引擎（预留/配套）
 
