@@ -506,11 +506,17 @@ async fn download_lab_policy_kit(State(state): State<AppState>, headers: HeaderM
         .unwrap_or_else(|| format!("http://{}:8780", lan_ips.first().map(|s| s.as_str()).unwrap_or("127.0.0.1")));
 
     let mut files = HashMap::new();
-    let expected = ["apply-lab-policy.ps1", "revert-lab-policy.ps1", "verify-lab-policy.ps1", "kiosk-shell-launcher.xml", "README.md"];
+    let expected: [(&str, &str); 5] = [
+        ("apply-lab-policy.ps1", include_str!("../../../../../../deploy/windows/apply-lab-policy.ps1")),
+        ("revert-lab-policy.ps1", include_str!("../../../../../../deploy/windows/revert-lab-policy.ps1")),
+        ("verify-lab-policy.ps1", include_str!("../../../../../../deploy/windows/verify-lab-policy.ps1")),
+        ("kiosk-shell-launcher.xml", include_str!("../../../../../../deploy/windows/kiosk-shell-launcher.xml")),
+        ("README.md", include_str!("../../../../../../deploy/windows/README.md")),
+    ];
     for dir in ["deploy/windows", "../../deploy/windows", "../../../deploy/windows"] {
         let p = std::path::Path::new(dir);
         if p.exists() {
-            for fname in expected {
+            for (fname, _) in expected {
                 if let Ok(content) = fs::read_to_string(p.join(fname)) {
                     files.insert(fname.to_string(), content);
                 }
@@ -518,11 +524,8 @@ async fn download_lab_policy_kit(State(state): State<AppState>, headers: HeaderM
             break;
         }
     }
-    if files.is_empty() {
-        files.insert(
-            "README.md".to_string(),
-            format!("# YQ Arena Windows 机房系统级策略包\n\n校内服务器地址：{default_url}\n\n请将仓库 deploy/windows/ 目录下的策略脚本随客户端安装包一同下发至学生机房母盘。\n"),
-        );
+    for (fname, embedded) in expected {
+        files.entry(fname.to_string()).or_insert_with(|| embedded.to_string());
     }
     match build_lab_policy_kit_zip(&default_url, &cfg.school_name, &cfg.venue_name, &files) {
         Ok(buf) => {

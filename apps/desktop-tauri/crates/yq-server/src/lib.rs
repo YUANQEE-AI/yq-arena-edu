@@ -113,7 +113,7 @@ pub fn build_router(
         let index = dir.join("index.html");
         let serve = ServeDir::new(&dir)
             .precompressed_gzip()
-            .not_found_service(ServeFile::new(index));
+            .fallback(ServeFile::new(index));
         router = router.fallback_service(serve);
     } else if let Some(resolver) = embedded_asset_resolver {
         router = router.fallback(move |req: Request<axum::body::Body>| {
