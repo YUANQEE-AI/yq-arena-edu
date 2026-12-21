@@ -1,5 +1,5 @@
 use crate::crypto::verify_signed_license_file;
-use crate::db::queries::{CommandAck, PersistedCloudPolicy};
+use crate::db::{CommandAck, PersistedCloudPolicy};
 use crate::db::ArenaDb;
 use chrono::Utc;
 use hmac::{Hmac, Mac};

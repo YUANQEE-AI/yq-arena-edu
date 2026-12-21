@@ -1,0 +1,490 @@
+use crate::crypto::{compute_meter_ledger_hash, hash_voucher_id, sign_meter_guard_state};
+use crate::db::{ArenaDb, ServerConfigRow};
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::fs;
+
+impl ArenaDb {
+    fn write_meter_guard_file_locked(&self, conn: &Connection, cfg: &ServerConfigRow) {
+        let v_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM meter_vouchers", [], |r| r.get(0))
+            .unwrap_or(0);
+        let (max_id, last_hash): (i64, String) = conn
+            .query_row(
+                "SELECT COALESCE(MAX(id), 0), COALESCE((SELECT entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1), 'GENESIS') FROM meter_ledger",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, "GENESIS".to_string()));
+        let last_ts = cfg
+            .last_monotonic_ts
+            .clone()
+            .unwrap_or_else(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        let state = json!({
+            "server_serial": cfg.server_serial,
+            "voucher_count": v_count,
+            "max_ledger_id": max_id,
+            "last_entry_hash": last_hash,
+            "last_ts": last_ts,
+        });
+        let sig = sign_meter_guard_state(&state, &cfg.master_key_hex);
+        let content = serde_json::to_string_pretty(&json!({ "state": state, "sig": sig })).unwrap_or_default();
+        let _ = fs::write(&self.meter_guard_path, content);
+    }
+
+    pub fn check_and_touch_monotonic_clock(&self, now: DateTime<Utc>) -> Result<(), (&'static str, String)> {
+        let cfg = self.get_config();
+        if cfg.meter_security_locked {
+            return Err((
+                "E408",
+                cfg.meter_security_reason
+                    .unwrap_or_else(|| "计次账本或时钟校验异常已锁定".to_string()),
+            ));
+        }
+
+        let now_ms = now.timestamp_millis();
+        if let Some(ref prev_s) = cfg.last_monotonic_ts {
+            if let Ok(prev_dt) = DateTime::parse_from_rfc3339(prev_s) {
+                if now_ms + 10 * 60 * 1000 < prev_dt.timestamp_millis() {
+                    let reason = format!(
+                        "检测到系统时钟回拨（当前 {} 早于高水位 {prev_s}）",
+                        now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                    );
+                    {
+                        let conn = self.conn.lock().unwrap();
+                        let _ = conn.execute(
+                            "UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ?1 WHERE id = 1",
+                            params![&reason],
+                        );
+                    }
+                    self.log_audit("system", "admin", "meter_security_alert_E408", &reason);
+                    return Err(("E408", reason));
+                }
+            }
+        }
+
+        let (v_count, max_id, tamper_err): (i64, i64, Option<String>) = {
+            let conn = self.conn.lock().unwrap();
+            let mut prev_hash = "GENESIS".to_string();
+            let mut balance = 0i64;
+            let mut err_msg = None;
+            let mut max_ledger_id = 0i64;
+
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, prev_hash, entry_hash, created_at FROM meter_ledger ORDER BY id ASC",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<i64>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?,
+                        r.get::<_, String>(13)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        max_ledger_id = row.0;
+                        balance += row.2;
+                        let entry = json!({
+                            "entry_type": row.1,
+                            "delta_points": row.2,
+                            "balance_after": row.3,
+                            "billing_mode": row.4,
+                            "class_id": row.5,
+                            "session_id": row.6,
+                            "seat_no": row.7,
+                            "student_key": row.8,
+                            "voucher_id": row.9,
+                            "detail": row.10,
+                            "created_at": row.13,
+                        });
+                        let expected = compute_meter_ledger_hash(&prev_hash, &entry, &cfg.master_key_hex);
+                        if row.11 != prev_hash || row.12 != expected || row.3 != balance {
+                            err_msg = Some(format!("计次账本第 #{} 条校验哈希异常，疑似数据库篡改", row.0));
+                            break;
+                        }
+                        prev_hash = expected;
+                    }
+                }
+            }
+            let vc: i64 = conn
+                .query_row("SELECT COUNT(*) FROM meter_vouchers", [], |r| r.get(0))
+                .unwrap_or(0);
+            (vc, max_ledger_id, err_msg)
+        };
+
+        if let Some(reason) = tamper_err {
+            {
+                let conn = self.conn.lock().unwrap();
+                let _ = conn.execute(
+                    "UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ?1 WHERE id = 1",
+                    params![&reason],
+                );
+            }
+            self.log_audit("system", "admin", "meter_security_alert_E408", &reason);
+            return Err(("E408", reason));
+        }
+
+        if let Ok(raw) = fs::read_to_string(&self.meter_guard_path) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+                let state = &parsed["state"];
+                let sig = parsed["sig"].as_str().unwrap_or("");
+                let expected = sign_meter_guard_state(state, &cfg.master_key_hex);
+                if sig == expected && state["server_serial"].as_str() == Some(&cfg.server_serial) {
+                    let g_vc = state["voucher_count"].as_i64().unwrap_or(0);
+                    let g_mid = state["max_ledger_id"].as_i64().unwrap_or(0);
+                    if v_count < g_vc || max_id < g_mid {
+                        let reason = format!(
+                            "检测到计次账本或已核销点卡发生回滚（当前 {v_count}/{max_id} < 历史水位 {g_vc}/{g_mid}）"
+                        );
+                        {
+                            let conn = self.conn.lock().unwrap();
+                            let _ = conn.execute(
+                                "UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ?1 WHERE id = 1",
+                                params![&reason],
+                            );
+                        }
+                        self.log_audit("system", "admin", "meter_security_alert_E408", &reason);
+                        return Err(("E408", reason));
+                    }
+                }
+            }
+        }
+
+        let next_mono = match &cfg.last_monotonic_ts {
+            Some(prev) => {
+                if DateTime::parse_from_rfc3339(prev).is_ok_and(|dt| now_ms <= dt.timestamp_millis()) {
+                    prev.clone()
+                } else {
+                    now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                }
+            }
+            None => now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        };
+        let mut cfg_updated = cfg.clone();
+        cfg_updated.last_monotonic_ts = Some(next_mono.clone());
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "UPDATE server_config SET last_monotonic_ts = ?1 WHERE id = 1",
+            params![&next_mono],
+        );
+        if v_count > 0 || max_id > 0 {
+            self.write_meter_guard_file_locked(&conn, &cfg_updated);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_meter_ledger_locked(
+        &self,
+        conn: &Connection,
+        cfg: &ServerConfigRow,
+        entry_type: &str,
+        delta_points: i64,
+        billing_mode: Option<&str>,
+        class_id: Option<&str>,
+        session_id: Option<&str>,
+        seat_no: Option<i64>,
+        student_key: Option<&str>,
+        voucher_id: Option<&str>,
+        detail: &str,
+        created_at: &str,
+    ) -> i64 {
+        let (prev_balance, prev_hash): (i64, String) = conn
+            .query_row(
+                "SELECT balance_after, entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, "GENESIS".to_string()));
+        let balance_after = prev_balance + delta_points;
+        let entry = json!({
+            "entry_type": entry_type,
+            "delta_points": delta_points,
+            "balance_after": balance_after,
+            "billing_mode": billing_mode,
+            "class_id": class_id,
+            "session_id": session_id,
+            "seat_no": seat_no,
+            "student_key": student_key,
+            "voucher_id": voucher_id,
+            "detail": detail,
+            "created_at": created_at,
+        });
+        let entry_hash = compute_meter_ledger_hash(&prev_hash, &entry, &cfg.master_key_hex);
+        let _ = conn.execute(
+            r#"INSERT INTO meter_ledger (
+                entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no,
+                student_key, voucher_id, detail, prev_hash, entry_hash, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"#,
+            params![
+                entry_type, delta_points, balance_after, billing_mode, class_id, session_id,
+                seat_no, student_key, voucher_id, detail, prev_hash, entry_hash, created_at,
+            ],
+        );
+        let _ = conn.execute(
+            "UPDATE server_config SET last_monotonic_ts = ?1 WHERE id = 1",
+            params![created_at],
+        );
+        let mut updated = cfg.clone();
+        updated.last_monotonic_ts = Some(created_at.to_string());
+        self.write_meter_guard_file_locked(conn, &updated);
+        balance_after
+    }
+
+    pub fn get_meter_state(&self) -> Value {
+        let cfg = self.get_config();
+        let eval_lic = self.evaluate_current_license();
+        let conn = self.conn.lock().unwrap();
+        let balance: i64 = conn
+            .query_row("SELECT balance_after FROM meter_ledger ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .unwrap_or(0);
+        let (recharged, deducted, refunded): (i64, i64, i64) = conn
+            .query_row(
+                r#"SELECT
+                  COALESCE(SUM(CASE WHEN delta_points > 0 AND entry_type = 'recharge' THEN delta_points ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN delta_points < 0 THEN -delta_points ELSE 0 END), 0),
+                  COALESCE(SUM(CASE WHEN entry_type = 'study_tour_grace_refund' THEN delta_points ELSE 0 END), 0)
+                FROM meter_ledger"#,
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap_or((0, 0, 0));
+        let vouchers: Vec<Value> = conn
+            .prepare("SELECT voucher_id, points, tier_label, imported_at, actor FROM meter_vouchers ORDER BY imported_at DESC")
+            .and_then(|mut s| {
+                s.query_map([], |r| {
+                    Ok(json!({
+                        "voucher_id": r.get::<_, String>(0)?,
+                        "points": r.get::<_, i64>(1)?,
+                        "tier_label": r.get::<_, Option<String>>(2)?,
+                        "imported_at": r.get::<_, String>(3)?,
+                        "actor": r.get::<_, String>(4)?,
+                    }))
+                })
+                .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+        let ledger: Vec<Value> = conn
+            .prepare("SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, created_at FROM meter_ledger ORDER BY id DESC LIMIT 200")
+            .and_then(|mut s| {
+                s.query_map([], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "entry_type": r.get::<_, String>(1)?,
+                        "delta_points": r.get::<_, i64>(2)?,
+                        "balance_after": r.get::<_, i64>(3)?,
+                        "billing_mode": r.get::<_, Option<String>>(4)?,
+                        "class_id": r.get::<_, Option<String>>(5)?,
+                        "session_id": r.get::<_, Option<String>>(6)?,
+                        "seat_no": r.get::<_, Option<i64>>(7)?,
+                        "student_key": r.get::<_, Option<String>>(8)?,
+                        "voucher_id": r.get::<_, Option<String>>(9)?,
+                        "detail": r.get::<_, String>(10)?,
+                        "created_at": r.get::<_, String>(11)?,
+                    }))
+                })
+                .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+
+        json!({
+            "meter_enabled": eval_lic.meter_enabled,
+            "balance": balance,
+            "total_recharged": recharged,
+            "total_consumed": (deducted - refunded).max(0),
+            "security_locked": cfg.meter_security_locked,
+            "security_reason": cfg.meter_security_reason,
+            "vouchers": vouchers,
+            "ledger": ledger,
+        })
+    }
+
+    pub fn import_verified_voucher(&self, voucher: &Value, actor: &str) -> Result<(i64, i64, String), (&'static str, String)> {
+        self.check_and_touch_monotonic_clock(Utc::now())?;
+        let vid = voucher.pointer("/payload/voucher_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let points = voucher.pointer("/payload/points").and_then(|v| v.as_i64()).unwrap_or(0);
+        let tier_label = voucher.pointer("/payload/tier_label").and_then(|v| v.as_str()).unwrap_or("");
+        let v_hash = hash_voucher_id(&vid);
+        let cfg = self.get_config();
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+        let dup = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row("SELECT voucher_id FROM meter_vouchers WHERE voucher_hash = ?1", params![&v_hash], |r| r.get::<_, String>(0))
+                .optional()
+                .ok()
+                .flatten()
+                .is_some()
+        };
+        if dup {
+            self.log_audit(actor, "admin", "voucher_replay_blocked", &format!("拦截重复导入点卡：{vid}"));
+            return Err(("E407", format!("点卡 {vid} 已核销使用过，禁止重复充值")));
+        }
+
+        let balance = {
+            let conn = self.conn.lock().unwrap();
+            let _ = conn.execute(
+                "INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, imported_at, actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![&v_hash, &vid, points, tier_label, &now, actor],
+            );
+            self.append_meter_ledger_locked(
+                &conn,
+                &cfg,
+                "recharge",
+                points,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&vid),
+                &format!("导入离线点卡充值包 {vid}（+{points} 点 · {tier_label}）"),
+                &now,
+            )
+        };
+        self.log_audit(actor, "admin", "import_voucher", &format!("成功导入点卡 {vid}，充值 {points} 点，当前余额 {balance} 点"));
+        Ok((balance, points, vid))
+    }
+
+    pub fn deduct_study_tour_seat(&self, session_id: &str, class_id: &str, seat_no: i64, student_key: &str) -> Result<(bool, i64), (&'static str, String)> {
+        self.check_and_touch_monotonic_clock(Utc::now())?;
+        let cfg = self.get_config();
+        let conn = self.conn.lock().unwrap();
+        let net: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(delta_points), 0) FROM meter_ledger WHERE session_id = ?1 AND seat_no = ?2 AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')",
+                params![session_id, seat_no],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let cur_bal: i64 = conn
+            .query_row("SELECT balance_after FROM meter_ledger ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .unwrap_or(0);
+        if net < 0 {
+            return Ok((false, cur_bal));
+        }
+        if cur_bal < 1 {
+            return Err(("E406", "离线点数余额不足（0 点），请导入新点卡充值包".to_string()));
+        }
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let next = self.append_meter_ledger_locked(
+            &conn,
+            &cfg,
+            "study_tour_deduct",
+            -1,
+            Some("study_tour"),
+            Some(class_id),
+            Some(session_id),
+            Some(seat_no),
+            Some(student_key),
+            None,
+            &format!("研学体验模式核销：{seat_no:02} 号座入座体验（-1 点）"),
+            &now,
+        );
+        Ok((true, next))
+    }
+
+    pub fn refund_study_tour_grace_seat(&self, session_id: &str, class_id: &str, seat_no: i64) -> bool {
+        let cfg = self.get_config();
+        let conn = self.conn.lock().unwrap();
+        let started_at: Option<String> = conn
+            .query_row("SELECT started_at FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten();
+        let Some(sa) = started_at else { return false };
+        let Ok(dt) = DateTime::parse_from_rfc3339(&sa) else { return false };
+        if Utc::now().timestamp_millis() - dt.timestamp_millis() > 10 * 60 * 1000 {
+            return false;
+        }
+        let net: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(delta_points), 0) FROM meter_ledger WHERE session_id = ?1 AND seat_no = ?2 AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')",
+                params![session_id, seat_no],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if net >= 0 {
+            return false;
+        }
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let _ = self.append_meter_ledger_locked(
+            &conn,
+            &cfg,
+            "study_tour_grace_refund",
+            1,
+            Some("study_tour"),
+            Some(class_id),
+            Some(session_id),
+            Some(seat_no),
+            None,
+            None,
+            &format!("研学 10 分钟内误入退座自动退回：{seat_no:02} 号座（+1 点）"),
+            &now,
+        );
+        true
+    }
+
+    pub fn record_afterschool_lesson(&self, class_id: &str, session_id: &str, student_key: &str, seat_no: Option<i64>) -> Result<(i64, i64, i64), (&'static str, String)> {
+        self.check_and_touch_monotonic_clock(Utc::now())?;
+        let cfg = self.get_config();
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO afterschool_attendance (class_id, student_no, session_id, credited, created_at) VALUES (?1, ?2, ?3, 0, ?4)",
+            params![class_id, student_key, session_id, &now],
+        );
+        let pending_ids: Vec<i64> = conn
+            .prepare("SELECT id FROM afterschool_attendance WHERE class_id = ?1 AND student_no = ?2 AND credited = 0 ORDER BY id ASC")
+            .and_then(|mut s| s.query_map(params![class_id, student_key], |r| r.get::<_, i64>(0)).map(|x| x.flatten().collect()))
+            .unwrap_or_default();
+        let mut deducted = 0i64;
+        let mut balance: i64 = conn
+            .query_row("SELECT balance_after FROM meter_ledger ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .unwrap_or(0);
+        if pending_ids.len() >= 4 {
+            let blocks = (pending_ids.len() / 4) as i64;
+            if balance < blocks {
+                return Err(("E406", format!("430 课后社团扣点余额不足（需 {blocks} 点，当前 {balance} 点）")));
+            }
+            for id in &pending_ids[..(blocks as usize * 4)] {
+                let _ = conn.execute("UPDATE afterschool_attendance SET credited = 1 WHERE id = ?1", params![id]);
+            }
+            balance = self.append_meter_ledger_locked(
+                &conn,
+                &cfg,
+                "afterschool_430_deduct",
+                -blocks,
+                Some("afterschool_430"),
+                Some(class_id),
+                Some(session_id),
+                seat_no,
+                Some(student_key),
+                None,
+                &format!("公办 430 课后社团核销：学员 {student_key} 累计满 {} 节有效课时（-{blocks} 点）", blocks * 4),
+                &now,
+            );
+            deducted = blocks;
+        }
+        let remain: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM afterschool_attendance WHERE class_id = ?1 AND student_no = ?2 AND credited = 0",
+                params![class_id, student_key],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        Ok((remain, deducted, balance))
+    }
+}
+

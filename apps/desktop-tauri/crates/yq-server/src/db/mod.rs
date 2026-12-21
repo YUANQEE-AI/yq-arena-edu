@@ -1,6 +1,14 @@
-pub mod queries;
+pub mod backup;
+pub mod classroom;
+pub mod config_license;
+pub mod metering;
 pub mod schema;
 pub mod seed;
+
+pub use classroom::SeatQuizUpsert;
+pub use config_license::{
+    CloudConfig, CommandAck, FocusState, GuardState, OnlineSeatInfo, PersistedCloudPolicy,
+};
 
 use crate::catalog::catalog;
 use crate::crypto::{generate_master_key_hex, load_public_key_or_embedded};

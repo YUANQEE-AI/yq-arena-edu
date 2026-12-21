@@ -1,0 +1,122 @@
+import React, { useEffect, useRef } from 'react';
+import type { SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
+import type { SceneDefinition } from '@yq-edu/sim-engine';
+import { COLOR_HEX, interpolateFrame } from './sim-math';
+
+export function FallbackCanvas2D({
+  scene,
+  taskAnchors,
+  frames,
+  currentTime,
+  collisionPos,
+}: {
+  scene: SceneDefinition;
+  taskAnchors: SceneAnchor[];
+  frames: TrajectoryFrame[];
+  currentTime: number;
+  collisionPos?: [number, number, number] | null;
+}) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    const w = c.width;
+    const h = c.height;
+    ctx.fillStyle = scene.floorColor;
+    ctx.fillRect(0, 0, w, h);
+
+    const isTable = scene.mode === 'tabletop';
+    const scale = isTable ? Math.min(w, h) * 1.05 : Math.min(w, h) / 11.5;
+    const toX = (x: number) => w / 2 + x * scale;
+    const toY = (z: number) => h / 2 - z * scale;
+
+    ctx.strokeStyle = scene.gridColor;
+    ctx.lineWidth = 1;
+    const step = isTable ? 0.1 : 1;
+    for (let g = -6; g <= 6; g += step) {
+      ctx.beginPath(); ctx.moveTo(toX(g), 0); ctx.lineTo(toX(g), h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, toY(g)); ctx.lineTo(w, toY(g)); ctx.stroke();
+    }
+
+    for (const col of scene.colliders) {
+      ctx.fillStyle = col.color ?? '#8B7355';
+      const rw = col.size[0] * scale;
+      const rh = col.size[2] * scale;
+      ctx.fillRect(toX(col.position[0]) - rw / 2, toY(col.position[2]) - rh / 2, rw, rh);
+    }
+
+    if (frames.length > 1) {
+      ctx.strokeStyle = '#0E3386';
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      for (let i = 0; i < frames.length; i++) {
+        const f = frames[i];
+        if (f.t > currentTime) break;
+        const fx = isTable && f.armEnd ? f.armEnd[0] : f.x;
+        const fz = isTable && f.armEnd ? f.armEnd[2] : f.z;
+        if (i === 0) ctx.moveTo(toX(fx), toY(fz));
+        else ctx.lineTo(toX(fx), toY(fz));
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    const merged = taskAnchors.map((a) => ({
+      ...scene.defaultAnchors[a.id],
+      ...a,
+      position: a.position ?? scene.defaultAnchors[a.id]?.position ?? [0, 0, 0],
+    }));
+    for (const a of merged) {
+      const px = toX(a.position[0]);
+      const py = toY(a.position[2]);
+      if (a.type === 'obstacle') {
+        ctx.fillStyle = '#B88454';
+        ctx.fillRect(px - 16, py - 14, 32, 28);
+      } else {
+        ctx.fillStyle = a.type === 'start' ? '#0E3386' : a.color ? (COLOR_HEX[a.color] ?? '#2E7D52') : '#FFFFFF';
+        ctx.strokeStyle = '#0E3386';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(px, py, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.font = 'bold 13px "PingFang SC", "Microsoft YaHei", sans-serif';
+      const tw = ctx.measureText(a.label).width + 14;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.beginPath();
+      ctx.roundRect(px - tw / 2, py - 30, tw, 20, 10);
+      ctx.fill();
+      ctx.strokeStyle = a.type === 'obstacle' ? '#EA5B18' : '#0E3386';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#0F172A';
+      ctx.textAlign = 'center';
+      ctx.fillText(a.label, px, py - 15.5);
+    }
+
+    const cur = interpolateFrame(frames, currentTime);
+    const rx = cur ? (isTable && cur.armEnd ? cur.armEnd[0] : cur.x) : (merged[0]?.position[0] ?? 0);
+    const rz = cur ? (isTable && cur.armEnd ? cur.armEnd[2] : cur.z) : (merged[0]?.position[2] ?? 0);
+    ctx.fillStyle = '#252C34';
+    ctx.beginPath();
+    ctx.arc(toX(rx), toY(rz), 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText('R', toX(rx), toY(rz) + 3);
+
+    if (collisionPos) {
+      ctx.strokeStyle = '#DC2626';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(toX(collisionPos[0]), toY(collisionPos[2]), 20, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }, [scene, taskAnchors, frames, currentTime, collisionPos]);
+
+  return <canvas ref={ref} width={640} height={420} className="w-full h-full object-contain" />;
+}

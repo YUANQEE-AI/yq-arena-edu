@@ -254,7 +254,8 @@ async fn control_session(
         Ok(u) => u,
         Err(r) => return r,
     };
-    let ses: Option<(String, String, i64, String, String, String, String, String, String)> = state.db.with_conn(|c| {
+    type SessionControlRow = (String, String, i64, String, String, String, String, String, String);
+    let ses: Option<SessionControlRow> = state.db.with_conn(|c| {
         c.query_row(
             "SELECT status, plan_id, active_unit_index, locked_seats_json, black_screen_seats_json, input_locked_seats_json, temp_seating_json, absent_nos_json, class_id FROM sessions WHERE session_id = ?1",
             params![&session_id],

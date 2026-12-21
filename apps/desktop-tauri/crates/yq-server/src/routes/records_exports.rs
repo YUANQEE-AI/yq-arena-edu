@@ -202,7 +202,8 @@ async fn export_grades(State(state): State<AppState>, headers: HeaderMap, Query(
                 .unwrap_or_default()
         });
         for sid in sids {
-            let rr: Vec<(i64, String, i64, Option<f64>, Option<f64>)> = state.db.with_conn(|c| {
+            type BatchRunRow = (i64, String, i64, Option<f64>, Option<f64>);
+            let rr: Vec<BatchRunRow> = state.db.with_conn(|c| {
                 c.prepare("SELECT seat_no, unit_id, COUNT(*), MIN(CASE WHEN outcome = 'completed' THEN duration_s END), MAX(auto_score) FROM run_records WHERE session_id = ?1 GROUP BY seat_no, unit_id")
                     .and_then(|mut s| s.query_map(params![&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|x| x.flatten().collect()))
                     .unwrap_or_default()

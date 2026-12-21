@@ -1,0 +1,229 @@
+import React from 'react';
+import type { Program, SeatDashboardItem, TaskDescription } from '@yq-edu/shared';
+import type { SceneDefinition } from '@yq-edu/sim-engine';
+import { getAuthToken } from '../../api/client';
+
+export interface FeaturedRun {
+  run_id: string;
+  seat_no: number;
+  display_names: string[];
+  duration_s: number;
+  auto_score: number;
+  started_at: string;
+  program: Program;
+  params: Record<string, number>;
+  seed: number;
+}
+
+export interface ShowcaseLiveResponse {
+  ok: boolean;
+  school_name: string;
+  venue_name: string;
+  seat_capacity: number;
+  watermark_text?: string | null;
+  license_type?: string;
+  session: {
+    session_id: string;
+    class_name: string;
+    grade: string;
+    plan_title: string;
+    class_code: string;
+    unit_id: string;
+    unit_title: string;
+    curriculum_standards: string[];
+    gd_2plus1_grade: string;
+    competition_tags: string[];
+    paused: boolean;
+  } | null;
+  task?: TaskDescription;
+  scene?: SceneDefinition;
+  seats: SeatDashboardItem[];
+  kpis: {
+    online_count: number;
+    active_count: number;
+    seat_capacity: number;
+    completed_count: number;
+    completion_rate_pct: number;
+    avg_duration_s: number | null;
+    fastest_duration_s: number | null;
+    fastest_seat_no: number | null;
+    help_count: number;
+  };
+  featured_runs: FeaturedRun[];
+}
+
+export interface SeatReplayResponse {
+  ok: boolean;
+  seat_no: number;
+  display_names: string[];
+  task: TaskDescription;
+  scene: SceneDefinition;
+  selected_run: {
+    run_id: string;
+    duration_s: number;
+    auto_score: number;
+    started_at: string;
+    outcome: string;
+    program: Program;
+    params: Record<string, number>;
+    seed: number;
+  } | null;
+  work: {
+    program: Program;
+    params: Record<string, number>;
+    status: string;
+  } | null;
+}
+
+export interface CelebrationEvent {
+  id: string;
+  seat_no: number;
+  display_names: string[];
+  duration_s: number;
+  auto_score: number;
+  unit_title: string;
+  expiresAt: number;
+}
+
+export const SHOWCASE_TOKEN_KEY = 'yq_showcase_token';
+export const AUTO_ROTATE_MS = 14000;
+
+export function extractShowcaseToken(): string | null {
+  try {
+    const hash = window.location.hash || '';
+    const qIdx = hash.indexOf('?');
+    if (qIdx >= 0) {
+      const params = new URLSearchParams(hash.slice(qIdx + 1));
+      const st = params.get('st') || params.get('token');
+      if (st) {
+        sessionStorage.setItem(SHOWCASE_TOKEN_KEY, st);
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/showcase`);
+        return st;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return (
+    sessionStorage.getItem(SHOWCASE_TOKEN_KEY) ||
+    getAuthToken('teacher') ||
+    getAuthToken('admin') ||
+    null
+  );
+}
+
+export type HeatVisual = 'empty' | 'idle' | 'coding' | 'running' | 'completed' | 'help';
+
+export function classifySeatHeat(seat: SeatDashboardItem): HeatVisual {
+  const hasStudent = seat.display_names.length > 0 || seat.online || seat.run_count > 0;
+  if (!hasStudent) return 'empty';
+  if (seat.help_active) return 'help';
+  if (seat.status === 'running') return 'running';
+  if (seat.best_outcome === 'completed' || seat.status === 'completed' || seat.status === 'submitted') {
+    return 'completed';
+  }
+  if (seat.online || seat.status === 'editing' || seat.status === 'returned' || seat.run_count > 0) {
+    return 'coding';
+  }
+  return 'idle';
+}
+
+export function formatTimeMMSS(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+/** Lightweight Python syntax coloring for dark big-screen code trace */
+export function renderColoredPython(line: string): React.ReactNode {
+  const trimmed = line.trimStart();
+  if (trimmed.startsWith('#')) {
+    return <span className="text-slate-500">{line}</span>;
+  }
+  const m = /^(\s*)(robot)\.([a-zA-Z_]\w*)(\()(.*)(\))(.*)$/.exec(line);
+  if (m) {
+    const [, indent, obj, fn, lpar, args, rpar, tail] = m;
+    return (
+      <>
+        <span>{indent}</span>
+        <span className="text-sky-300">{obj}</span>
+        <span className="text-slate-400">.</span>
+        <span className="text-[#FF9E6D] font-semibold">{fn}</span>
+        <span className="text-slate-400">{lpar}</span>
+        <span className="text-emerald-300">{args}</span>
+        <span className="text-slate-400">{rpar}</span>
+        <span className="text-slate-300">{tail}</span>
+      </>
+    );
+  }
+  if (/^\s*(for|if|while|else|def|return)\b/.test(line)) {
+    const parts = line.split(/(\b(?:for|in|range|if|while|else|def|return)\b)/g);
+    return parts.map((p, i) =>
+      /^(for|in|range|if|while|else|def|return)$/.test(p) ? (
+        <span key={i} className="text-violet-300 font-semibold">
+          {p}
+        </span>
+      ) : (
+        <span key={i} className="text-slate-200">
+          {p}
+        </span>
+      ),
+    );
+  }
+  return <span className="text-slate-200">{line}</span>;
+}
+
+export const HEAT_STYLE: Record<
+  HeatVisual,
+  {
+    tile: string;
+    bar: string;
+    dot: string;
+    label: string;
+    metricCls: string;
+  }
+> = {
+  empty: {
+    tile: 'border-dashed border-white/[0.06] bg-white/[0.015] text-slate-600 hover:border-white/15 hover:bg-white/[0.03]',
+    bar: 'bg-transparent',
+    dot: 'bg-slate-700/70',
+    label: '空席',
+    metricCls: 'text-slate-700',
+  },
+  idle: {
+    tile: 'border-white/[0.09] bg-[#10181F]/80 text-slate-300 hover:border-slate-400/50',
+    bar: 'bg-slate-600/60',
+    dot: 'bg-slate-500',
+    label: '未开始',
+    metricCls: 'text-slate-500',
+  },
+  coding: {
+    tile: 'border-sky-400/30 bg-gradient-to-b from-sky-950/55 to-[#0D161E]/95 text-sky-50 hover:border-sky-400/70',
+    bar: 'bg-sky-400',
+    dot: 'bg-sky-400',
+    label: '编程调试',
+    metricCls: 'text-sky-300',
+  },
+  running: {
+    tile: 'border-[#EA5B18]/80 bg-gradient-to-b from-[#EA5B18]/28 to-[#161210]/95 text-orange-50 shadow-[0_0_20px_rgba(234,91,24,0.28)]',
+    bar: 'bg-[#EA5B18]',
+    dot: 'bg-[#EA5B18] animate-pulse',
+    label: '3D 运行中',
+    metricCls: 'text-[#FF9E6D]',
+  },
+  completed: {
+    tile: 'border-emerald-400/45 bg-gradient-to-b from-emerald-950/55 to-[#0B1715]/95 text-emerald-50 hover:border-emerald-400/80',
+    bar: 'bg-emerald-400',
+    dot: 'bg-emerald-400',
+    label: '挑战成功',
+    metricCls: 'text-emerald-300',
+  },
+  help: {
+    tile: 'border-rose-500/90 bg-gradient-to-b from-rose-950/75 to-[#1E0E13]/95 text-rose-50 shadow-[0_0_22px_rgba(244,63,94,0.42)]',
+    bar: 'bg-rose-500 animate-pulse',
+    dot: 'bg-rose-500 animate-ping',
+    label: '举手求助',
+    metricCls: 'text-rose-300',
+  },
+};

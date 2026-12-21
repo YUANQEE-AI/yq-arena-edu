@@ -16,12 +16,15 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/admin/setup-wizard", post(setup_wizard))
 }
 
+type LoginUserRow = (String, String, String, String, String, i64, i64, Option<String>);
+type AdminSetupRow = (String, String, String, String, i64, i64, Option<String>);
+
 async fn login(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
     let username = body.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
     let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
     let want_role = body.get("role").and_then(|v| v.as_str());
 
-    let user: Option<(String, String, String, String, String, i64, i64, Option<String>)> = state.db.with_conn(|c| {
+    let user: Option<LoginUserRow> = state.db.with_conn(|c| {
         c.query_row(
             "SELECT uid, username, display_name, role, password_hash, active, failed_attempts, locked_until FROM users WHERE username = ?1",
             params![username],
@@ -144,7 +147,7 @@ async fn setup_wizard(
     Json(body): Json<Value>,
 ) -> Response {
     let cfg = state.db.get_config();
-    let admin_row: Option<(String, String, String, String, i64, i64, Option<String>)> = state.db.with_conn(|c| {
+    let admin_row: Option<AdminSetupRow> = state.db.with_conn(|c| {
         c.query_row(
             "SELECT uid, username, display_name, password_hash, active, failed_attempts, locked_until FROM users WHERE role = 'admin' LIMIT 1",
             [],

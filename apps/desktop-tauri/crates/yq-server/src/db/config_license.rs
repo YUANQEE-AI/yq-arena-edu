@@ -1,0 +1,463 @@
+use crate::catalog::catalog;
+use crate::crypto::{decrypt_string, encrypt_string, evaluate_license_status, LicenseEvaluation};
+use crate::db::{ArenaDb, ServerConfigRow};
+use chrono::Utc;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandAck {
+    pub command_id: String,
+    pub command_type: String,
+    pub acked_at: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CloudConfig {
+    pub hq_api_url: String,
+    pub hq_sync_enabled: bool,
+    pub has_device_secret: bool,
+    pub device_secret_plain: Option<String>,
+    pub device_secret_hint: Option<String>,
+    pub has_hq_public_key: bool,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PersistedCloudPolicy {
+    pub registered: bool,
+    pub locked: bool,
+    pub lock_reason: Option<String>,
+    pub announcement: Option<String>,
+    pub synced_at: Option<String>,
+    pub last_command_ack: Option<CommandAck>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OnlineSeatInfo {
+    pub client_version: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FocusState {
+    pub focused: bool,
+    pub away_count: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GuardState {
+    pub os_guard_active: bool,
+    pub client_platform: Option<String>,
+}
+
+impl ArenaDb {
+    pub fn get_config(&self) -> ServerConfigRow {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            r#"SELECT server_serial, school_name, venue_name, network_address, setup_completed,
+                      server_version, runtime_version, client_version, curriculum_version_label,
+                      master_key_hex, token_secret_hex, remote_support_enabled, remote_support_expires_at,
+                      remote_support_purpose, initial_admin_otp, last_backup_at, last_backup_status,
+                      lab_seat_claim_mode, last_monotonic_ts, meter_security_locked, meter_security_reason,
+                      default_locale
+               FROM server_config WHERE id = 1"#,
+            [],
+            |r| {
+                let loc: String = r.get(21)?;
+                Ok(ServerConfigRow {
+                    server_serial: r.get(0)?,
+                    school_name: r.get(1)?,
+                    venue_name: r.get(2)?,
+                    network_address: r.get(3)?,
+                    setup_completed: r.get::<_, i64>(4)? != 0,
+                    server_version: r.get(5)?,
+                    runtime_version: r.get(6)?,
+                    client_version: r.get(7)?,
+                    curriculum_version_label: r.get(8)?,
+                    master_key_hex: r.get(9)?,
+                    token_secret_hex: r.get(10)?,
+                    remote_support_enabled: r.get::<_, i64>(11)? != 0,
+                    remote_support_expires_at: r.get(12)?,
+                    remote_support_purpose: r.get(13)?,
+                    initial_admin_otp: r.get(14)?,
+                    last_backup_at: r.get(15)?,
+                    last_backup_status: r.get(16)?,
+                    lab_seat_claim_mode: r.get::<_, i64>(17)? != 0,
+                    last_monotonic_ts: r.get(18)?,
+                    meter_security_locked: r.get::<_, i64>(19)? != 0,
+                    meter_security_reason: r.get(20)?,
+                    default_locale: if loc == "en-US" { "en-US".to_string() } else { "zh-CN".to_string() },
+                })
+            },
+        )
+        .expect("server_config row id=1 must exist")
+    }
+
+    pub fn switch_demo_school(&self, school_name: &str, record_audit: bool) -> ServerConfigRow {
+        let clean = school_name.trim();
+        let prev = self.get_config().school_name;
+        {
+            let conn = self.conn.lock().unwrap();
+            let _ = conn.execute(
+                "UPDATE server_config SET school_name = ?1 WHERE id = 1",
+                params![clean],
+            );
+            // Update local demo license school_name if unsigned demo seed
+            if let Ok(Some((id, raw))) = conn
+                .query_row(
+                    "SELECT id, signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+            {
+                if let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) {
+                    if parsed.get("signature").and_then(|v| v.as_str()) == Some("DEMO_LOCAL_SEED") {
+                        if let Some(p) = parsed.get_mut("payload").and_then(|v| v.as_object_mut()) {
+                            p.insert("school_name".to_string(), Value::String(clean.to_string()));
+                            let _ = conn.execute(
+                                "UPDATE licenses SET signed_json = ?1 WHERE id = ?2",
+                                params![parsed.to_string(), id],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if record_audit && prev != clean {
+            self.log_audit(
+                "demo_switch",
+                "admin",
+                "switch_demo_school",
+                &format!("切换测试学校：{prev} -> {clean}"),
+            );
+        }
+        self.get_config()
+    }
+
+    pub fn get_current_license(&self) -> Option<Value> {
+        let conn = self.conn.lock().unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    pub fn get_seat_capacity(&self) -> i64 {
+        let cat = catalog();
+        let raw = self
+            .get_current_license()
+            .and_then(|v| v.pointer("/payload/student_seats").and_then(|x| x.as_i64()))
+            .unwrap_or(cat.default_student_seats);
+        raw.clamp(1, cat.max_student_seats)
+    }
+
+    pub fn evaluate_current_license(&self) -> LicenseEvaluation {
+        let lic = self.get_current_license();
+        evaluate_license_status(lic.as_ref().and_then(|v| v.get("payload")), Utc::now())
+    }
+
+    pub fn get_trusted_public_keys(&self) -> Vec<String> {
+        let mut keys = vec![self.public_key_pem.clone()];
+        let hq_pub: Option<String> = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT hq_public_key_pem FROM server_config WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten();
+        if let Some(k) = hq_pub {
+            let trimmed = k.trim();
+            if trimmed.contains("BEGIN PUBLIC KEY") && !keys.iter().any(|x| x == trimmed) {
+                keys.push(trimmed.to_string());
+            }
+        }
+        keys
+    }
+
+    pub fn get_cloud_config(&self) -> CloudConfig {
+        let (master_key, db_url, sync_enabled, secret_enc, hq_pub): (
+            String,
+            Option<String>,
+            i64,
+            Option<String>,
+            Option<String>,
+        ) = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT master_key_hex, hq_api_url, hq_sync_enabled, hq_device_secret_enc, hq_public_key_pem FROM server_config WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .expect("server_config row exists");
+
+        let db_url_clean = db_url.map(|s| s.trim().to_string());
+        let env_url = std::env::var("YQ_HQ_API_URL").unwrap_or_default().trim().to_string();
+        let effective = match &db_url_clean {
+            Some(u) => u.trim_end_matches('/').to_string(),
+            None => env_url.trim_end_matches('/').to_string(),
+        };
+        let source = match &db_url_clean {
+            Some(u) => if u.is_empty() { "none" } else { "db" },
+            None => if env_url.is_empty() { "none" } else { "env" },
+        }
+        .to_string();
+
+        let mut secret_plain = secret_enc
+            .as_deref()
+            .and_then(|enc| decrypt_string(enc, &master_key).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if secret_plain.is_none() {
+            if let Ok(env_sec) = std::env::var("YQ_HQ_DEVICE_SECRET") {
+                let t = env_sec.trim();
+                if !t.is_empty() {
+                    secret_plain = Some(t.to_string());
+                }
+            }
+        }
+
+        let hint = secret_plain.as_deref().map(|s| {
+            if s.chars().count() > 4 {
+                let tail: String = s.chars().rev().take(4).collect::<String>().chars().rev().collect();
+                format!("****{tail}")
+            } else {
+                "****".to_string()
+            }
+        });
+
+        CloudConfig {
+            hq_api_url: effective,
+            hq_sync_enabled: sync_enabled != 0,
+            has_device_secret: secret_plain.is_some(),
+            device_secret_plain: secret_plain,
+            device_secret_hint: hint,
+            has_hq_public_key: hq_pub.as_deref().is_some_and(|p| p.contains("BEGIN PUBLIC KEY")),
+            source,
+        }
+    }
+
+    pub fn update_cloud_config(
+        &self,
+        hq_api_url: Option<Option<&str>>,
+        hq_sync_enabled: Option<bool>,
+        hq_device_secret: Option<&str>,
+        clear_secret: bool,
+        hq_public_key_pem: Option<Option<&str>>,
+    ) {
+        let master_key = self.get_config().master_key_hex;
+        let conn = self.conn.lock().unwrap();
+        if let Some(url_opt) = hq_api_url {
+            let val = url_opt.map(|s| s.trim().trim_end_matches('/').to_string());
+            let _ = conn.execute("UPDATE server_config SET hq_api_url = ?1 WHERE id = 1", params![val]);
+        }
+        if let Some(enabled) = hq_sync_enabled {
+            let _ = conn.execute(
+                "UPDATE server_config SET hq_sync_enabled = ?1 WHERE id = 1",
+                params![if enabled { 1 } else { 0 }],
+            );
+        }
+        if clear_secret {
+            let _ = conn.execute("UPDATE server_config SET hq_device_secret_enc = NULL WHERE id = 1", []);
+        } else if let Some(sec) = hq_device_secret {
+            let trimmed = sec.trim();
+            if !trimmed.is_empty() {
+                if let Ok(enc) = encrypt_string(trimmed, &master_key) {
+                    let _ = conn.execute(
+                        "UPDATE server_config SET hq_device_secret_enc = ?1 WHERE id = 1",
+                        params![enc],
+                    );
+                }
+            }
+        }
+        if let Some(pem_opt) = hq_public_key_pem {
+            match pem_opt.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                Some(pem) if pem.contains("BEGIN PUBLIC KEY") => {
+                    let _ = conn.execute(
+                        "UPDATE server_config SET hq_public_key_pem = ?1 WHERE id = 1",
+                        params![pem],
+                    );
+                }
+                None => {
+                    let _ = conn.execute("UPDATE server_config SET hq_public_key_pem = NULL WHERE id = 1", []);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn get_persisted_cloud_policy(&self) -> PersistedCloudPolicy {
+        let conn = self.conn.lock().unwrap();
+        let (reg, locked, reason, ann, synced_at, ack_json): (
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT cloud_registered, cloud_locked, cloud_lock_reason, cloud_announcement, cloud_synced_at, cloud_last_command_ack_json FROM server_config WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap_or((0, 0, None, None, None, None));
+        let last_command_ack = ack_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<CommandAck>(s).ok());
+        PersistedCloudPolicy {
+            registered: reg != 0,
+            locked: locked != 0,
+            lock_reason: reason,
+            announcement: ann,
+            synced_at,
+            last_command_ack,
+        }
+    }
+
+    pub fn save_persisted_cloud_policy(&self, p: &PersistedCloudPolicy) {
+        let ack_json = p
+            .last_command_ack
+            .as_ref()
+            .and_then(|a| serde_json::to_string(a).ok());
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            r#"UPDATE server_config
+               SET cloud_registered = ?1,
+                   cloud_locked = ?2,
+                   cloud_lock_reason = ?3,
+                   cloud_announcement = ?4,
+                   cloud_synced_at = ?5,
+                   cloud_last_command_ack_json = ?6
+               WHERE id = 1"#,
+            params![
+                if p.registered { 1 } else { 0 },
+                if p.locked { 1 } else { 0 },
+                p.lock_reason.as_deref(),
+                p.announcement.as_deref(),
+                p.synced_at.as_deref(),
+                ack_json.as_deref(),
+            ],
+        );
+    }
+
+    pub fn apply_verified_license(&self, license: &Value) {
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let lic_id = license
+            .pointer("/payload/license_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UNKNOWN");
+        let school = license
+            .pointer("/payload/school_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let venue = license
+            .pointer("/payload/venue_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute("UPDATE licenses SET is_current = 0", []);
+        let _ = conn.execute(
+            "INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?1, ?2, ?3, 1)",
+            params![lic_id, serde_json::to_string(license).unwrap_or_default(), now],
+        );
+        if !school.is_empty() || !venue.is_empty() {
+            let _ = conn.execute(
+                "UPDATE server_config SET school_name = ?1, venue_name = ?2 WHERE id = 1",
+                params![school, venue],
+            );
+        }
+    }
+
+    pub fn get_authorized_pack_ids(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if let Some(lic) = self.get_current_license() {
+            if let Some(arr) = lic.pointer("/payload/packs").and_then(|v| v.as_array()) {
+                for p in arr {
+                    if let Some(id) = p.get("pack_id").and_then(|v| v.as_str()) {
+                        out.insert(id.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn get_installed_pack_ids(&self) -> HashSet<String> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = HashSet::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT pack_id FROM installed_packs") {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for id in rows.flatten() {
+                    out.insert(id);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn log_audit(&self, actor: &str, role: &str, action: &str, detail: &str) {
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO audit_logs (actor, role, action, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![actor, role, action, detail, now],
+        );
+    }
+
+    pub fn encrypt_student_name(&self, name: &str) -> String {
+        let key = self.get_config().master_key_hex;
+        encrypt_string(name, &key).unwrap_or_default()
+    }
+
+    pub fn decrypt_student_name(&self, enc: &str) -> String {
+        let key = self.get_config().master_key_hex;
+        decrypt_string(enc, &key).unwrap_or_else(|_| "[密钥不匹配]".to_string())
+    }
+
+    pub fn get_student_name_map(&self) -> HashMap<String, String> {
+        let key = self.get_config().master_key_hex;
+        let conn = self.conn.lock().unwrap();
+        let mut map = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT student_no, name_enc FROM students") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for pair in rows.flatten() {
+                    let dec = decrypt_string(&pair.1, &key).unwrap_or_else(|_| "[密钥不匹配]".to_string());
+                    map.insert(pair.0, dec);
+                }
+            }
+        }
+        map
+    }
+
+    pub fn get_all_student_sensitive_strings(&self) -> Vec<String> {
+        let map = self.get_student_name_map();
+        let mut out = Vec::with_capacity(map.len() * 2);
+        for (no, name) in map {
+            out.push(no);
+            if !name.is_empty() && name != "[密钥不匹配]" {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+}

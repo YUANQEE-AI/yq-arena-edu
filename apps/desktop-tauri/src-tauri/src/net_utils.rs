@@ -59,7 +59,7 @@ pub fn select_primary_mac_address() -> Option<String> {
         }
         candidates.push((mac, score));
     }
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
     candidates.first().map(|(m, _)| m.clone())
 }
 

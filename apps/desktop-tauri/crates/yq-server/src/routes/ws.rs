@@ -1,5 +1,5 @@
 use crate::crypto::verify_auth_token;
-use crate::db::queries::{FocusState, GuardState};
+use crate::db::{FocusState, GuardState};
 use crate::state::{AppState, WsClientEntry};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -195,16 +195,15 @@ async fn handle_socket(
                         if let Some(b) = osg {
                             entry.os_guard_active = b;
                         }
-                        if (entry.client_platform.is_some() || osg.is_some())
-                            && entry.session_id.is_some()
-                            && entry.seat_no.is_some()
-                        {
-                            guard_update = Some((
-                                entry.session_id.clone().unwrap(),
-                                entry.seat_no.unwrap(),
-                                osg,
-                                entry.client_platform.clone(),
-                            ));
+                        if entry.client_platform.is_some() || osg.is_some() {
+                            if let (Some(sid), Some(seat_no)) = (&entry.session_id, entry.seat_no) {
+                                guard_update = Some((
+                                    sid.clone(),
+                                    seat_no,
+                                    osg,
+                                    entry.client_platform.clone(),
+                                ));
+                            }
                         }
                         sid_opt = entry.session_id.clone();
                     }

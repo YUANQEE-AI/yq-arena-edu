@@ -64,3 +64,45 @@ flowchart TB
   LIC -. "离线 .yqlic.json" .-> AD
   UNIT -. "离线 .yqpack.json" .-> AD
 ```
+
+## 四、代码目录结构总览
+
+```text
+yq-arena-os-edu/
+├── apps/
+│   ├── client/                   # React 19 + Vite 6 + Tailwind v4 统一前端
+│   │   └── src/
+│   │       ├── api/              # HTTP/WS 客户端、IndexedDB 离线缓存、Tauri 2 桥接 (tauri-bridge.ts)
+│   │       ├── blockly/          # Google Blockly 积木编辑器封装
+│   │       ├── components/       # 通用外壳、登录、确认弹窗、语音设置等组件
+│   │       ├── hq/               # 总部多单位云控管理台前端（含 HqLoginView / HqModals / 各业务 Tab）
+│   │       ├── pages/
+│   │       │   ├── admin/        # 管理端模块化拆分（types / SetupWizard / LicenseCloudTab / TeachersSeatsTab / OpsTabs / AdminPortal）
+│   │       │   ├── showcase/     # 教室大屏展演模块化（types / ShowcaseLoginGate / ShowcaseSeatMatrix / ShowcaseDashboard）
+│   │       │   ├── student/      # 学生端模块化拆分（任务卡、WorkspaceHeader、SimControlsBar、ParamSliders、回放、提交、弹窗）
+│   │       │   ├── teacher/      # 教师端模块化拆分（课堂总控、班级/座次、课程库、备课、档案、研学运维）
+│   │       │   ├── LandingPage.tsx
+│   │       │   └── ShowcaseDashboard.tsx  # 兼容重导出入口
+│   │       ├── sim3d/            # Three.js / Spark.js 3D 视窗（含 sim-math / FallbackCanvas2D / 机器人与场景贴图）
+│   │       ├── styles/           # Tailwind v4 样式分层（base-blockly / landing-auth / controls-layout / studio-components / showcase-motion）
+│   │       └── utils/            # 设备守卫、离线语音 TTS、音效、多语言、学习档案导出
+│   ├── desktop-tauri/            # Windows 桌面端（Tauri 2 + 纯 Rust 内置服务端，零 node.exe）
+│   │   ├── crates/yq-server/     # 纯 Rust Axum 校内服务端（可独立运行或进程内嵌入）
+│   │   │   └── src/
+│   │   │       ├── db/           # SQLite 模块化（schema / seed / config_license / backup / classroom / metering）
+│   │   │       └── routes/       # 路由层（含 admin/{mod,license_cloud,teachers_seats,ops}.rs）
+│   │   ├── native/               # Win32 底层键鼠/黑屏守护源码 (win-system-guard.cs)
+│   │   └── src-tauri/            # Tauri 2 壳、IPC 命令、AssetResolver、NSIS hooks 与自启动/防强杀看门狗
+│   ├── server/                   # Node 22 + Fastify 5 校内/云端服务端
+│   │   └── src/db/               # SQLite 模块化（schema / seed / backup / classroom / metering；db.ts 为外观门面）
+│   ├── hq-admin-server/          # Java Spring Boot 总部多单位总控后端
+│   └── tools/                    # Ed25519 授权签发与课程单元一致性校验 CLI
+├── packages/
+│   ├── shared/                   # Zod Schema、错误码目录 E101–E501、积木/机型定义
+│   ├── sim-engine/               # 50Hz 确定性运动学引擎（kinematic-backend / collision / ik / consistency）
+│   └── curriculum/               # 48 课程单元与 8 场景定义（单点真相源）
+├── deploy/                       # Windows 机房系统策略脚本（由 Rust 端 include_str! 内嵌兜底）与 Ubuntu 部署
+├── scripts/                      # 跨端构建、目录导出、守护助手编译与 release-win 打包审计脚本
+├── tests/                        # 跨端 URL/桥接、设备守卫、仿真一致性、Rust 服务端 E2E Parity 测试
+└── docs/                         # 架构、商业发布、机房部署、开源许可与图文手册
+```

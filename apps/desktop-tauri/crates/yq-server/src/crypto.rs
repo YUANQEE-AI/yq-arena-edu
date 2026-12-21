@@ -371,7 +371,7 @@ pub fn evaluate_license_status(license: Option<&Value>, now: DateTime<Utc>) -> L
         .get("expire_at")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .or_else(|| if enforces_expiry && !service_end.is_empty() { Some(service_end) } else { None });
+        .or(if enforces_expiry && !service_end.is_empty() { Some(service_end) } else { None });
     let expire_date_only = raw_expire.map(|s| s.chars().take(10).collect::<String>());
 
     let mut expired = false;

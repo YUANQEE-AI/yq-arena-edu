@@ -1,7 +1,7 @@
 use crate::catalog::{format_error_message, get_scene_definition, get_unit_bundle};
 use crate::cloud_control::CloudControlClient;
 use crate::crypto::{verify_auth_token, AuthTokenPayload};
-use crate::db::queries::{FocusState, GuardState, OnlineSeatInfo};
+use crate::db::{FocusState, GuardState, OnlineSeatInfo};
 use crate::db::ArenaDb;
 use crate::discovery::get_lan_ip_addresses;
 use axum::http::{HeaderMap, StatusCode};
@@ -248,10 +248,8 @@ impl AppState {
         let mut dead = Vec::new();
         let mut t = self.trackers.lock().unwrap();
         for (id, c) in &t.ws_clients {
-            if c.role == "teacher" || c.role == "showcase" {
-                if c.tx.send(raw.clone()).is_err() {
-                    dead.push(*id);
-                }
+            if (c.role == "teacher" || c.role == "showcase") && c.tx.send(raw.clone()).is_err() {
+                dead.push(*id);
             }
         }
         for id in dead {
@@ -474,7 +472,7 @@ impl AppState {
         &self,
         plan_id: &str,
         active_unit_index: i64,
-    ) -> Option<(Value, Vec<Value>, usize, Value, &'static Value, Value, &'static Value)> {
+    ) -> Option<SessionUnitContext> {
         let (title, units_json): (String, String) = self.db.with_conn(|c| {
             c.query_row(
                 "SELECT title, units_json FROM lesson_plans WHERE plan_id = ?1",
@@ -600,6 +598,8 @@ impl AppState {
         payload
     }
 }
+
+pub type SessionUnitContext = (Value, Vec<Value>, usize, Value, &'static Value, Value, &'static Value);
 
 pub fn normalize_client_ip(raw: Option<&str>) -> String {
     let Some(r) = raw else { return String::new() };

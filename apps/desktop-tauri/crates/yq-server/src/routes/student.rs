@@ -1,4 +1,5 @@
 use crate::catalog::{catalog, get_scene_definition, get_scene_family_name, get_trained_replay, get_unit_bundle};
+use crate::db::SeatQuizUpsert;
 use crate::state::{api_error, AppState, SeatClaim};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::StatusCode;
@@ -79,7 +80,8 @@ async fn student_join(
         }
     }
 
-    let ses: Option<(String, String, String, i64, i64, i64, String, i64, String, i64, String, Option<String>)> =
+    type ActiveSessionJoinRow = (String, String, String, i64, i64, i64, String, i64, String, i64, String, Option<String>);
+    let ses: Option<ActiveSessionJoinRow> =
         state.db.with_conn(|c| {
             let sql = if !class_code.is_empty() {
                 "SELECT session_id, class_id, plan_id, active_unit_index, paused, focus_locked, locked_seats_json, black_screen, black_screen_seats_json, input_locked, input_locked_seats_json, billing_mode FROM sessions WHERE status = 'active' AND class_code = ?1 ORDER BY started_at DESC LIMIT 1"
@@ -624,17 +626,17 @@ async fn student_quiz(State(state): State<AppState>, Json(body): Json<Value>) ->
         None
     };
     let (student_nos, _, _, _) = state.get_effective_seat_students(session_id, seat_no);
-    let saved = state.db.upsert_seat_quiz(
+    let saved = state.db.upsert_seat_quiz(SeatQuizUpsert {
         session_id,
         seat_no,
-        &student_nos,
+        student_nos: &student_nos,
         unit_id,
-        &Value::Object(normalized_json),
+        answers: &Value::Object(normalized_json),
         correct_count,
         total_count,
         passed,
         badge_name,
-    );
+    });
     Json(json!({ "ok": true, "quiz_state": saved })).into_response()
 }
 

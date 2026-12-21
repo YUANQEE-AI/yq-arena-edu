@@ -155,6 +155,9 @@ import { StudentSubmittedScreen } from './StudentSubmittedScreen';
 import { StudentReplayScreen } from './StudentReplayScreen';
 import { StudentResultModal } from './StudentResultModal';
 import { StudentLessonDrawer } from './StudentLessonDrawer';
+import { StudentWorkspaceHeader } from './StudentWorkspaceHeader';
+import { StudentPythonMirror, StudentSimControlsBar } from './StudentSimControlsBar';
+import { StudentParamSliders } from './StudentParamSliders';
 
 export type { StudentPreviewInput };
 
@@ -1921,143 +1924,30 @@ export const StudentFlow: React.FC<{
         }
       />
 
-      {/* PRD V2.0 自动静默热更新提示条（替代旧版 E501 镜像告警） */}
-      {hotUpdateVersion && (
-        <div className="flex items-center justify-center gap-3 bg-[#EAEFFA] border-b border-[#C5D6F5] px-4 py-1.5 text-xs font-bold text-[#0E3386]">
-          <Sparkles className="h-4 w-4" />
-          <span>系统已更新至 v{hotUpdateVersion}，请刷新页面</span>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            className="rounded-lg bg-[#0E3386] px-2.5 py-0.5 text-white hover:bg-[#0B286B] cursor-pointer"
-          >
-            立即刷新
-          </button>
-        </div>
-      )}
-
-      {/* 顶部任务动作栏（紧凑单行，不抢占积木与 3D 空间） */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[#E2E8F0]/70 bg-white/85 px-4 py-2 backdrop-blur-xl sm:px-5">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <h1 className="truncate text-[21px] font-black tracking-tight text-[#0F172A] sm:text-[23px]">
-            {ctx.task.title}
-          </h1>
-          <StatusPill tone={lockedBySubmit ? 'green' : workStatus === 'returned' ? 'orange' : 'blue'}>
-            {lockedBySubmit ? '已提交' : workStatus === 'returned' ? '老师已退回' : workStatus === 'pending_sync' ? '暂存本机' : '编辑中'}
-          </StatusPill>
-          {recentRuns.length > 0 && (
-            <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-xs font-bold text-[#475569] tabular-nums sm:inline-flex">
-              已试 <strong className="text-[#0F172A]">{recentRuns.length}</strong> 次
-              {bestRun?.outcome === 'completed' && (
-                <span className="text-[#1D5C3B]">· 最快 {bestRun.duration_s}s</span>
-              )}
-            </span>
-          )}
-          {isPreview && preview?.referenceProgram && (
-            <button
-              type="button"
-              onClick={() => editorRef.current?.loadProgram(preview.referenceProgram!)}
-              className="rounded-xl border border-[#0E3386] bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
-            >
-              载入参考程序
-            </button>
-          )}
-        </div>
-
-        <div className="yq-btn-group flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowPython((v) => !v)}
-            className={`inline-flex h-10 items-center gap-1.5 rounded-xl border-2 px-3.5 text-sm font-bold transition cursor-pointer ${
-              showPython
-                ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-                : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
-            }`}
-            title="打开积木 ↔ Python 代码双视图"
-          >
-            <Code2 className="h-4 w-4" />
-            Python
-          </button>
-          {ctx.level === 4 && (
-            <button
-              type="button"
-              onClick={() => setShowWeights((v) => !v)}
-              className={`inline-flex h-10 items-center gap-1.5 rounded-xl border-2 px-3.5 text-sm font-bold transition cursor-pointer ${
-                showWeights
-                  ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-                  : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
-              }`}
-            >
-              <Scale className="h-4 w-4" />
-              评分权重
-            </button>
-          )}
-          {ctx.trained_replay && recentRuns.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setReplayRunId(bestRun?.run_id ?? null);
-                setReplayTime(0);
-                setReplayPlaying(true);
-                setScreen('replay');
-              }}
-              className="inline-flex h-10 items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-white px-3.5 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
-            >
-              <Film className="h-4 w-4" />
-              看回放
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowLessonDrawer((v) => !v)}
-            className={`inline-flex h-10 items-center gap-1.5 rounded-xl border-2 px-3.5 text-sm font-bold transition cursor-pointer ${
-              showLessonDrawer
-                ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-                : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
-            }`}
-          >
-            <BookOpen className="h-4 w-4 text-[#0E3386]" />
-            课程指南
-          </button>
-          <button
-            type="button"
-            onClick={() => void toggleHelp()}
-            className={`inline-flex h-10 items-center gap-1.5 rounded-xl border-2 px-3.5 text-sm font-bold transition cursor-pointer ${
-              helpActive
-                ? 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412] help-beacon'
-                : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#EFF3F8]'
-            }`}
-          >
-            <Hand className="h-4 w-4" />
-            {helpActive ? '已举手' : '举手求助'}
-          </button>
-          {!isPreview && (
-            lockedBySubmit ? (
-              <button
-                type="button"
-                onClick={() => setScreen('submitted')}
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#236B46] px-5 text-sm font-extrabold text-white transition hover:bg-[#1D5C3B] cursor-pointer"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                返回复盘与测验
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowSubmitConfirm(true)}
-                className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-5 text-sm font-extrabold text-white shadow-xs transition cursor-pointer ${
-                  bestRun?.outcome === 'completed'
-                    ? 'bg-[#236B46] ring-2 ring-[#236B46]/25 hover:bg-[#1D5C3B]'
-                    : 'bg-[#252C34] hover:bg-[#EA5B18]'
-                }`}
-              >
-                <Send className="h-4 w-4" />
-                提交作品
-              </button>
-            )
-          )}
-        </div>
-      </div>
+      <StudentWorkspaceHeader
+        ctx={ctx}
+        isPreview={isPreview}
+        previewReferenceProgram={preview?.referenceProgram}
+        hotUpdateVersion={hotUpdateVersion}
+        workStatus={workStatus}
+        lockedBySubmit={lockedBySubmit}
+        recentRuns={recentRuns}
+        bestRun={bestRun}
+        showPython={showPython}
+        setShowPython={setShowPython}
+        showWeights={showWeights}
+        setShowWeights={setShowWeights}
+        showLessonDrawer={showLessonDrawer}
+        setShowLessonDrawer={setShowLessonDrawer}
+        helpActive={helpActive}
+        toggleHelp={toggleHelp}
+        editorRef={editorRef}
+        setReplayRunId={setReplayRunId}
+        setReplayTime={setReplayTime}
+        setReplayPlaying={setReplayPlaying}
+        setScreen={setScreen}
+        setShowSubmitConfirm={setShowSubmitConfirm}
+      />
 
       {/* 主体可拖拽双栏区：大屏左右分栏，窄桌面窗口（<1024px）自动上下排布避免积木画布过窄 */}
       <div
@@ -2238,266 +2128,52 @@ export const StudentFlow: React.FC<{
               </React.Suspense>
             </div>
 
-            {/* W06 Python 代码对照视图（ST-15 P0：语法着色 + 双向点击高亮 + 一键复制） */}
             {showPython && (
-              <div className="flex flex-col overflow-hidden rounded-2xl border border-[#16202A] bg-[#16202A] text-slate-100 shadow-sm">
-                <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-2">
-                  <span className="flex items-center gap-2 text-sm font-bold">
-                    <Code2 className="h-4 w-4 text-emerald-400" />
-                    Python 双视图（点击代码行定位积木）
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const txt = pythonLines.map((x) => x.line).join('\n');
-                        void navigator.clipboard?.writeText(txt).then(() => {
-                          setCopiedPy(true);
-                          window.setTimeout(() => setCopiedPy(false), 1500);
-                        });
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/8 px-2 py-0.5 text-[11px] font-bold text-slate-200 transition hover:bg-white/15 cursor-pointer"
-                    >
-                      {copiedPy ? <Check className="h-3 w-3 text-emerald-300" /> : <Copy className="h-3 w-3" />}
-                      {copiedPy ? '已复制' : '复制代码'}
-                    </button>
-                    <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/30">
-                      {stepStatusText ?? (activeBlockId ? '运行中' : selectedBlockId ? '已定位' : '同步中')}
-                    </span>
-                  </div>
-                </div>
-                <div ref={pyScrollRef} className="flex-1 overflow-auto p-3 font-mono text-[13.5px] leading-relaxed select-text">
-                  {pythonLines.map((item, idx) => {
-                    const isHi = Boolean(highlightedBlockId && item.blockId === highlightedBlockId);
-                    return (
-                      <div
-                        key={idx}
-                        data-block-id={item.blockId ?? undefined}
-                        onClick={() => {
-                          if (!item.blockId) return;
-                          setSelectedBlockId(item.blockId);
-                          editorRef.current?.selectBlock(item.blockId);
-                        }}
-                        className={`flex rounded-md px-2 py-0.5 transition-colors duration-150 ${
-                          item.blockId ? 'cursor-pointer hover:bg-white/[0.06]' : ''
-                        } ${
-                          isHi
-                            ? 'bg-[#EA5B18]/30 text-amber-100 ring-1 ring-[#EA5B18]/60'
-                            : ''
-                        }`}
-                      >
-                        <span className="mr-3 w-6 shrink-0 select-none text-right text-xs text-slate-500 tabular-nums">
-                          {idx + 1}
-                        </span>
-                        <span className="whitespace-pre">{renderPythonSyntax(item.line)}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 紧凑单行运行控制栏（零水平溢出，全部按钮直接可见） */}
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 yq-panel px-2.5 py-2">
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void handleRun()}
-                disabled={isPlaying && !isPausedRun}
-                title="快捷键：Ctrl+Enter / 空格"
-                className="yq-btn-primary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl bg-[#EA5B18] px-3 text-[13px] font-extrabold text-white shadow-xs transition hover:bg-[#D44D0F] active:scale-[0.98] disabled:opacity-50 cursor-pointer"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                {isPlaying ? (isPausedRun ? '继续' : '运行中') : recentRuns.length > 0 ? '再运行' : '运行'}
-              </button>
-              <button
-                type="button"
-                disabled={isPlaying && !isPausedRun}
-                onClick={handleStep}
-                title="逐块单步调试，观察当前积木与 3D 传感器响应"
-                className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#0E3386]/35 bg-[#EAEFFA] px-2.5 text-[13px] font-bold text-[#0E3386] hover:bg-[#dce7fa] disabled:opacity-40 cursor-pointer"
-              >
-                <StepForward className="h-3.5 w-3.5" />
-                单步
-              </button>
-              <button
-                type="button"
-                disabled={!isPlaying || isPausedRun}
-                onClick={() => {
-                  stepStopTimeRef.current = null;
-                  setIsPausedRun(true);
-                }}
-                className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-2.5 text-[13px] font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
-              >
-                <Pause className="h-3.5 w-3.5" />
-                暂停
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const wasRunning = isPlaying;
-                  stepStopTimeRef.current = null;
-                  setStepStatusText(null);
-                  setIsPlaying(false);
-                  setIsPausedRun(false);
-                  setPlayTime(0);
-                  setSimResult(null);
-                  setActiveOverlayLabel(null);
-                  wsRef.current?.send({ type: 'running_state', running: false });
-                  if (wasRunning) showToast(formatErrorMessage('E207', 'student'), 'info');
-                }}
-                className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-2.5 text-[13px] font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                重置
-              </button>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-1.5">
-              <RubberSegment
-                aria-label="仿真倍速"
-                value={String(speedMult)}
-                onChange={(v) => setSpeedMult(Number(v) as 1 | 2 | 4)}
-                items={[
-                  { value: '1', label: '1×' },
-                  { value: '2', label: '2×' },
-                  { value: '4', label: '4×' },
-                ]}
-                size="sm"
-                radius={999}
-                inset={3}
-                equalSlots
-                trackColor="#F1F5F9"
-                thumbColor="#0F172A"
-                textColor="#334155"
-                activeTextColor="#FFFFFF"
+              <StudentPythonMirror
+                pythonLines={pythonLines}
+                copiedPy={copiedPy}
+                setCopiedPy={setCopiedPy}
+                stepStatusText={stepStatusText}
+                activeBlockId={activeBlockId}
+                selectedBlockId={selectedBlockId}
+                highlightedBlockId={highlightedBlockId}
+                pyScrollRef={pyScrollRef}
+                setSelectedBlockId={setSelectedBlockId}
+                editorRef={editorRef}
               />
-              {recentRuns.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const d = buildStudentReportData();
-                      if (d) void downloadStudentReportPng(d);
-                    }}
-                    className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#159957]/40 bg-[#EDF9F2] px-2.5 text-xs font-extrabold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"
-                    title="一键下载高清成果海报（PNG）"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    报告
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowResultModal(true)}
-                    className="yq-btn-secondary h-9 whitespace-nowrap rounded-xl border border-[#0E3386]/30 bg-[#EAEFFA] px-2.5 text-xs font-extrabold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
-                  >
-                    对比({recentRuns.length})
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* 教师开放参数滑块区（ST-05：同类积木统一生效，超范围不可设置） */}
-          <div className="shrink-0 yq-panel px-4 py-3">
-            {showWeights && ctx.level === 4 ? (
-              <div>
-                <div className="mb-2 flex items-center justify-between text-sm font-bold text-[#0E3386]">
-                  <span className="flex items-center gap-1.5">
-                    <Scale className="h-4 w-4" />
-                    第四档 · 自定义评分权重（总和严格 100%）
-                  </span>
-                  <span>
-                    合计 {Math.round(Object.values(weights).reduce((a, b) => a + b, 0) * 100)}%
-                  </span>
-                </div>
-                <div className="grid gap-4 sm:grid-cols-3">
-                  {Object.entries(weights).map(([name, val]) => {
-                    const r = ctx.weight_ranges?.[name] ?? { min: 0.1, max: 0.8 };
-                    const pct = Math.round(val * 100);
-                    return (
-                      <div key={name}>
-                        <div className="flex justify-between text-base font-bold text-[#0F172A]">
-                          <span>{name}</span>
-                          <span className="text-[#0E3386]">{pct}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={Math.round(r.min * 100)}
-                          max={Math.round(r.max * 100)}
-                          step={5}
-                          disabled={lockedBySubmit}
-                          value={pct}
-                          onChange={(e) => handleWeightChange(name, Number(e.target.value))}
-                          className="yq-slider mt-1.5 w-full disabled:opacity-45"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : ctx.task.params.length > 0 ? (
-              <div>
-                {ctx.task.params.some((p) => Math.abs((params[p.name] ?? p.default) - p.default) > 1e-4) && !lockedBySubmit && (
-                  <div className="mb-1.5 flex items-center justify-end">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const defaults: Record<string, number> = {};
-                        for (const p of ctx.task.params) defaults[p.name] = p.default;
-                        setParams((prev) => ({ ...prev, ...defaults }));
-                      }}
-                      className="inline-flex items-center gap-1 rounded-full border border-[#CBD5E1] bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#475569] transition hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      恢复默认参数
-                    </button>
-                  </div>
-                )}
-                <div className={`grid gap-5 ${ctx.task.params.length >= 2 ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
-                {ctx.task.params.map((p) => {
-                  const val = params[p.name] ?? p.default;
-                  const unitCn = p.unit === 'm/s' ? '米/秒' : p.unit === 'm' ? '米' : p.unit === 'cm' ? '厘米' : p.unit;
-                  const label =
-                    p.label ??
-                    (p.name === 'speed' ? '速度' : p.name === 'safety_distance' ? '安全距离' : p.name === 'grasp_height_cm' ? '抓取高度' : p.name);
-                  return (
-                    <div key={p.name}>
-                      <div className="flex items-center justify-between text-[18px] font-bold text-[#0F172A]">
-                        <span className="flex items-center gap-1.5">
-                          <Sliders className="h-4 w-4 text-[#0E3386]" />
-                          {label}
-                        </span>
-                        <span className="rounded-lg bg-[#EAEFFA] px-2.5 py-0.5 text-[#0E3386]">
-                          {val} {unitCn}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        disabled={lockedBySubmit}
-                        min={p.min}
-                        max={p.max}
-                        step={p.step}
-                        value={val}
-                        onChange={(e) =>
-                          setParams((prev) => ({ ...prev, [p.name]: Number(e.target.value) }))
-                        }
-                        className="yq-slider mt-2 w-full"
-                      />
-                      <div className="mt-0.5 flex justify-between text-xs text-[#616E7C]">
-                        <span>{p.min} {unitCn}</span>
-                        <span>{p.max} {unitCn}</span>
-                      </div>
-                    </div>
-                  );
-                })}
-                </div>
-              </div>
-            ) : (
-              <div className="text-center text-base text-[#475569]">本节未开放额外参数滑块，直接拼积木运行即可。</div>
             )}
           </div>
+
+          <StudentSimControlsBar
+            isPlaying={isPlaying}
+            isPausedRun={isPausedRun}
+            recentRuns={recentRuns}
+            speedMult={speedMult}
+            setSpeedMult={setSpeedMult}
+            handleRun={handleRun}
+            handleStep={handleStep}
+            stepStopTimeRef={stepStopTimeRef}
+            setStepStatusText={setStepStatusText}
+            setIsPlaying={setIsPlaying}
+            setIsPausedRun={setIsPausedRun}
+            setPlayTime={setPlayTime}
+            setSimResult={setSimResult}
+            setActiveOverlayLabel={setActiveOverlayLabel}
+            wsRef={wsRef}
+            showToast={showToast}
+            buildStudentReportData={buildStudentReportData}
+            setShowResultModal={setShowResultModal}
+          />
+
+          <StudentParamSliders
+            ctx={ctx}
+            showWeights={showWeights}
+            lockedBySubmit={lockedBySubmit}
+            weights={weights}
+            handleWeightChange={handleWeightChange}
+            params={params}
+            setParams={setParams}
+          />
         </div>
       </div>
 

@@ -201,7 +201,7 @@ pub fn build_grades_xlsx(class_name: &str, rows: &[GradeExportRow]) -> Result<Ve
     let _ = ws.write_string_with_format(
         note_row,
         0,
-        &format!("说明：本文件导出自校内服务器（{class_name}），仅限校内教学使用。自动得分仅作参考，评价以教师给出的等级与评语为准。"),
+        format!("说明：本文件导出自校内服务器（{class_name}），仅限校内教学使用。自动得分仅作参考，评价以教师给出的等级与评语为准。"),
         &note_fmt,
     );
     wb.save_to_buffer().map_err(|e| e.to_string())

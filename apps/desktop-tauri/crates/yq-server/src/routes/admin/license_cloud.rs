@@ -1,0 +1,259 @@
+use super::{read_json_or_multipart, AdminQ};
+use crate::cloud_control::DEFAULT_OFFICIAL_HQ_API_URL;
+use crate::crypto::{
+    verify_signed_course_pack_file, verify_signed_license_file, verify_signed_update_pack_file,
+};
+use crate::state::{api_error, AppState};
+use axum::extract::{Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::Utc;
+use regex::Regex;
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
+use std::fs;
+
+pub(super) async fn import_license(State(state): State<AppState>, headers: HeaderMap, req: Request) -> Response {
+    let user = match state.require_role(&headers, None, &["admin"]) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let mut raw_json = match read_json_or_multipart(&state, &headers, req).await {
+        Ok(v) => v,
+        Err("missing_file") => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少文件" }))).into_response(),
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "E401", "staff", &[], None),
+    };
+    if let Some(fname) = raw_json.get("sample_filename").and_then(|v| v.as_str()) {
+        if state.db.production_mode {
+            return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "message": "正式商业版请上传元企科技签发的正式离线授权文件" }))).into_response();
+        }
+        let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let full = state.db.sample_dir.join(safe);
+        match fs::read_to_string(&full).ok().and_then(|s| serde_json::from_str(&s).ok()) {
+            Some(loaded) => raw_json = loaded,
+            None => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "示例授权文件不存在" }))).into_response(),
+        }
+    }
+    let cfg = state.db.get_config();
+    let expected_region = std::env::var("YQ_REGION_CODE").unwrap_or_else(|_| "CN".to_string()).trim().to_uppercase();
+    let keys = state.db.get_trusted_public_keys();
+    let valid = match verify_signed_license_file(&raw_json, &cfg.server_serial, &keys, Some(&expected_region)) {
+        Ok(v) => v,
+        Err((code, reason)) => {
+            state.db.log_audit(&user.username, "admin", "import_license_failed", &format!("{code}: {reason}"));
+            return api_error(StatusCode::BAD_REQUEST, code, "staff", &[], Some(json!({ "detail": reason })));
+        }
+    };
+    state.db.apply_verified_license(&valid);
+    let p = &valid["payload"];
+    state.db.log_audit(
+        &user.username,
+        "admin",
+        "import_license",
+        &format!(
+            "成功导入授权 {}（{} 席位，{} 个课程包）",
+            p["license_id"].as_str().unwrap_or(""),
+            p["student_seats"].as_i64().unwrap_or(0),
+            p["packs"].as_array().map(|a| a.len()).unwrap_or(0),
+        ),
+    );
+    Json(json!({ "ok": true, "license": p })).into_response()
+}
+
+pub(super) async fn get_cloud_config(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
+    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+        return r;
+    }
+    let cfg = state.db.get_config();
+    let mut sum = serde_json::to_value(state.cloud_control.get_config_summary()).unwrap_or(json!({}));
+    if let Some(m) = sum.as_object_mut() {
+        m.insert("ok".to_string(), json!(true));
+        m.insert("default_hq_api_url".to_string(), json!(DEFAULT_OFFICIAL_HQ_API_URL));
+        m.insert("server_serial".to_string(), json!(cfg.server_serial));
+        m.insert("cloud_policy".to_string(), serde_json::to_value(state.cloud_control.get_state()).unwrap_or(json!({})));
+    }
+    Json(sum).into_response()
+}
+
+pub(super) async fn put_cloud_config(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let user = match state.require_role(&headers, None, &["admin"]) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let mut url_patch: Option<Option<String>> = None;
+    if let Some(raw_val) = body.get("hq_api_url") {
+        if raw_val.is_null() || raw_val.as_str().unwrap_or("").trim().is_empty() {
+            url_patch = Some(Some(String::new()));
+        } else {
+            let raw = raw_val.as_str().unwrap_or("").trim().trim_end_matches('/');
+            let re = Regex::new(r"(?i)^https?://[^\s/]+").unwrap();
+            if !re.is_match(raw) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "message": "官网总部总控地址格式不正确，请以 http:// 或 https:// 开头" })),
+                )
+                    .into_response();
+            }
+            url_patch = Some(Some(raw.to_string()));
+        }
+    }
+    let sync_enabled = body.get("hq_sync_enabled").and_then(|v| v.as_bool());
+    let clear_secret = body.get("clear_secret").and_then(|v| v.as_bool()).unwrap_or(false);
+    let device_secret = body.get("hq_device_secret").and_then(|v| v.as_str());
+    state.db.update_cloud_config(
+        url_patch.as_ref().map(|o| o.as_deref()),
+        sync_enabled,
+        device_secret,
+        clear_secret,
+        None,
+    );
+    let summary = state.cloud_control.get_config_summary();
+    let sec_note = if clear_secret {
+        "已清除"
+    } else if device_secret.is_some_and(|s| !s.trim().is_empty()) {
+        "已更新"
+    } else if summary.has_device_secret {
+        "保持"
+    } else {
+        "未配置"
+    };
+    state.db.log_audit(
+        &user.username,
+        "admin",
+        "update_cloud_config",
+        &format!(
+            "更新官网云控配置（启用：{}，地址：{}，密钥：{sec_note}）",
+            if summary.hq_sync_enabled { "是" } else { "否" },
+            if summary.hq_api_url.is_empty() { "未配置" } else { &summary.hq_api_url }
+        ),
+    );
+    let sync_result = if body.get("sync_now").and_then(|v| v.as_bool()).unwrap_or(false) {
+        state.cloud_control.sync_with_hq(false, Some(&user.username), Some("admin")).await
+    } else {
+        Value::Null
+    };
+    let mut out = serde_json::to_value(state.cloud_control.get_config_summary()).unwrap_or(json!({}));
+    if let Some(m) = out.as_object_mut() {
+        m.insert("ok".to_string(), json!(true));
+        m.insert("default_hq_api_url".to_string(), json!(DEFAULT_OFFICIAL_HQ_API_URL));
+        m.insert("cloud_policy".to_string(), serde_json::to_value(state.cloud_control.get_state()).unwrap_or(json!({})));
+        m.insert("sync_result".to_string(), sync_result);
+    }
+    Json(out).into_response()
+}
+
+pub(super) async fn import_pack(State(state): State<AppState>, headers: HeaderMap, req: Request) -> Response {
+    let user = match state.require_role(&headers, None, &["admin"]) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let mut raw_json = match read_json_or_multipart(&state, &headers, req).await {
+        Ok(v) => v,
+        Err("missing_file") => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少文件" }))).into_response(),
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "E401", "staff", &[], None),
+    };
+    if let Some(fname) = raw_json.get("sample_filename").and_then(|v| v.as_str()) {
+        if state.db.production_mode {
+            return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "message": "正式商业版请上传正版离线课程包或更新包文件" }))).into_response();
+        }
+        let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let full = state.db.sample_dir.join(safe);
+        match fs::read_to_string(&full).ok().and_then(|s| serde_json::from_str(&s).ok()) {
+            Some(loaded) => raw_json = loaded,
+            None => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "示例授权文件不存在" }))).into_response(),
+        }
+    }
+    let cfg = state.db.get_config();
+    let keys = state.db.get_trusted_public_keys();
+    let fmt = raw_json.get("format").and_then(|v| v.as_str()).unwrap_or("");
+
+    if fmt == "yq-update-pack-v1" {
+        let lic = state.db.get_current_license();
+        let lic_p = lic.as_ref().and_then(|l| l.get("payload"));
+        let valid = match verify_signed_update_pack_file(&raw_json, &cfg.server_version, lic_p, &keys) {
+            Ok(v) => v,
+            Err((code, reason)) => {
+                state.db.log_audit(&user.username, "admin", "import_update_failed", &format!("{code}: {reason}"));
+                return api_error(StatusCode::BAD_REQUEST, code, "staff", &[], Some(json!({ "detail": reason })));
+            }
+        };
+        let pre_bak = state.db.create_encrypted_backup("pre_upgrade").unwrap_or(json!({}));
+        let bak_name = pre_bak["filename"].as_str().unwrap_or("").to_string();
+        let prev_ver = cfg.server_version.clone();
+        let prev_cv = cfg.client_version.clone();
+        let prev_cur = cfg.curriculum_version_label.clone();
+        let p = &valid["payload"];
+        if p.get("simulate_failure").and_then(|v| v.as_bool()).unwrap_or(false) {
+            state.db.with_conn(|c| {
+                let _ = c.execute(
+                    "UPDATE server_config SET server_version = ?1, client_version = ?2, curriculum_version_label = ?3 WHERE id = 1",
+                    params![&prev_ver, &prev_cv, &prev_cur],
+                );
+            });
+            state.db.log_audit(&user.username, "admin", "upgrade_rollback", &format!("升级失败已自动回滚至 {prev_ver}（E404）"));
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "E404",
+                "staff",
+                &[],
+                Some(json!({ "rolled_back_to": prev_ver, "backup_filename": bak_name })),
+            );
+        }
+        let next_ver = p["version"].as_str().unwrap_or(&prev_ver);
+        let next_cv = p["client_version"].as_str().unwrap_or(&prev_cv);
+        let next_cur = p["curriculum_version_label"].as_str().unwrap_or(&prev_cur);
+        state.db.with_conn(|c| {
+            let _ = c.execute(
+                "UPDATE server_config SET server_version = ?1, client_version = ?2, curriculum_version_label = ?3 WHERE id = 1",
+                params![next_ver, next_cv, next_cur],
+            );
+        });
+        let active_running: bool = state.db.with_conn(|c| {
+            c.query_row("SELECT 1 FROM sessions WHERE status = 'active' LIMIT 1", [], |r| r.get::<_, i64>(0))
+                .optional()
+                .ok()
+                .flatten()
+                .is_some()
+        });
+        state.db.log_audit(&user.username, "admin", "import_update", &format!("成功升级至 {next_ver}（已先备份 {bak_name}）"));
+        return Json(json!({
+            "ok": true,
+            "kind": "update",
+            "update": p,
+            "backup_filename": bak_name,
+            "deferred_until_class_end": active_running,
+        }))
+        .into_response();
+    }
+
+    let valid = match verify_signed_course_pack_file(&raw_json, &cfg.runtime_version, &keys) {
+        Ok(v) => v,
+        Err((code, reason)) => {
+            state.db.log_audit(&user.username, "admin", "import_pack_failed", &format!("{code}: {reason}"));
+            return api_error(StatusCode::BAD_REQUEST, code, "staff", &[], Some(json!({ "detail": reason })));
+        }
+    };
+    let m = &valid["manifest"];
+    let pid = m["pack_id"].as_str().unwrap_or("");
+    let ver = m["version"].as_str().unwrap_or("");
+    let name = m["name"].as_str().unwrap_or(pid);
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    state.db.with_conn(|c| {
+        let _ = c.execute(
+            "INSERT INTO installed_packs (pack_id, version, manifest_json, imported_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(pack_id) DO UPDATE SET version = excluded.version, manifest_json = excluded.manifest_json, imported_at = excluded.imported_at",
+            params![pid, ver, m.to_string(), &now],
+        );
+    });
+    let is_auth = state.db.get_authorized_pack_ids().contains(pid);
+    state.db.log_audit(&user.username, "admin", "import_pack", &format!("导入课程包 {name} ({ver})，授权状态：{}", if is_auth { "已开通" } else { "待导入授权" }));
+    Json(json!({
+        "ok": true,
+        "kind": "course_pack",
+        "manifest": m,
+        "authorized": is_auth,
+        "note": if is_auth { "课程包已开通，教师端立即可选用。" } else { "课程包文件已导入，但当前学校授权尚未开通此包，导入对应授权后即可解锁使用。" },
+    }))
+    .into_response()
+}
+

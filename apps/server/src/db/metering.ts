@@ -1,0 +1,370 @@
+import fs from 'node:fs';
+import type { MeterBillingMode, SignedVoucherFile } from '@yq-edu/shared';
+import { computeMeterLedgerHash, hashVoucherId, signMeterGuardState } from '../crypto.js';
+import type { ArenaDatabase } from '../db.js';
+
+  function writeMeterGuardFile(host: ArenaDatabase): void {
+    const cfg = host.getConfig();
+    const vCount = (host.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c;
+    const maxLedgerRow = host.db
+      .prepare('SELECT COALESCE(MAX(id), 0) as m, COALESCE((SELECT entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1), ?) as h FROM meter_ledger')
+      .get('GENESIS') as { m: number; h: string };
+    const state = {
+      server_serial: cfg.server_serial,
+      voucher_count: vCount,
+      max_ledger_id: Number(maxLedgerRow.m ?? 0),
+      last_entry_hash: String(maxLedgerRow.h ?? 'GENESIS'),
+      last_ts: cfg.last_monotonic_ts ?? new Date().toISOString(),
+    };
+    const sig = signMeterGuardState(state, cfg.master_key_hex);
+    try {
+      fs.writeFileSync(host.meterGuardPath, JSON.stringify({ state, sig }, null, 2), { encoding: 'utf8', mode: 0o600 });
+    } catch {
+      // ignore fs permission edge cases
+    }
+  }
+
+  export function checkAndTouchMonotonicClock(host: ArenaDatabase, now: Date = new Date()): { ok: true } | { ok: false; code: 'E408'; reason: string } {
+    const cfg = host.getConfig();
+    if (cfg.meter_security_locked) {
+      return { ok: false, code: 'E408', reason: cfg.meter_security_reason || '计次账本或时钟校验异常已锁定' };
+    }
+
+    const nowMs = now.getTime();
+    if (cfg.last_monotonic_ts) {
+      const prevMs = Date.parse(cfg.last_monotonic_ts);
+      if (Number.isFinite(prevMs) && nowMs + 10 * 60 * 1000 < prevMs) {
+        const reason = `检测到系统时钟回拨（当前 ${now.toISOString()} 早于高水位 ${cfg.last_monotonic_ts}）`;
+        host.db
+          .prepare('UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ? WHERE id = 1')
+          .run(reason);
+        host.logAudit('system', 'admin', 'meter_security_alert_E408', reason);
+        return { ok: false, code: 'E408', reason };
+      }
+    }
+
+    const ledgerRows = host.db.prepare('SELECT * FROM meter_ledger ORDER BY id ASC').all() as Array<Record<string, unknown>>;
+    let prevHash = 'GENESIS';
+    let runningBalance = 0;
+    for (const row of ledgerRows) {
+      const delta = Number(row.delta_points);
+      runningBalance += delta;
+      const expected = computeMeterLedgerHash(
+        prevHash,
+        {
+          entry_type: String(row.entry_type),
+          delta_points: delta,
+          balance_after: Number(row.balance_after),
+          billing_mode: row.billing_mode ? String(row.billing_mode) : null,
+          class_id: row.class_id ? String(row.class_id) : null,
+          session_id: row.session_id ? String(row.session_id) : null,
+          seat_no: row.seat_no !== null && row.seat_no !== undefined ? Number(row.seat_no) : null,
+          student_key: row.student_key ? String(row.student_key) : null,
+          voucher_id: row.voucher_id ? String(row.voucher_id) : null,
+          detail: String(row.detail),
+          created_at: String(row.created_at),
+        },
+        cfg.master_key_hex,
+      );
+      if (String(row.prev_hash) !== prevHash || String(row.entry_hash) !== expected || Number(row.balance_after) !== runningBalance) {
+        const reason = `计次账本第 #${row.id} 条校验哈希异常，疑似数据库篡改`;
+        host.db
+          .prepare('UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ? WHERE id = 1')
+          .run(reason);
+        host.logAudit('system', 'admin', 'meter_security_alert_E408', reason);
+        return { ok: false, code: 'E408', reason };
+      }
+      prevHash = expected;
+    }
+
+    const vCount = (host.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c;
+    const maxLedgerId = ledgerRows.length > 0 ? Number(ledgerRows[ledgerRows.length - 1].id) : 0;
+    if (fs.existsSync(host.meterGuardPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(host.meterGuardPath, 'utf8')) as {
+          state: { server_serial: string; voucher_count: number; max_ledger_id: number; last_entry_hash: string; last_ts: string };
+          sig: string;
+        };
+        const expectedSig = signMeterGuardState(parsed.state, cfg.master_key_hex);
+        if (parsed.sig === expectedSig && parsed.state.server_serial === cfg.server_serial) {
+          if (vCount < parsed.state.voucher_count || maxLedgerId < parsed.state.max_ledger_id) {
+            const reason = `检测到计次账本或已核销点卡发生回滚（当前 ${vCount}/${maxLedgerId} < 历史水位 ${parsed.state.voucher_count}/${parsed.state.max_ledger_id}）`;
+            host.db
+              .prepare('UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ? WHERE id = 1')
+              .run(reason);
+            host.logAudit('system', 'admin', 'meter_security_alert_E408', reason);
+            return { ok: false, code: 'E408', reason };
+          }
+        }
+      } catch {
+        // ignore unreadable external guard
+      }
+    }
+
+    const nextMono =
+      !cfg.last_monotonic_ts || nowMs > Date.parse(cfg.last_monotonic_ts) ? now.toISOString() : cfg.last_monotonic_ts;
+    host.db.prepare('UPDATE server_config SET last_monotonic_ts = ? WHERE id = 1').run(nextMono);
+    if (vCount > 0 || maxLedgerId > 0) {
+      writeMeterGuardFile(host);
+    }
+    return { ok: true };
+  }
+
+  function appendMeterLedger(host: ArenaDatabase, params: {
+    entry_type: 'recharge' | 'study_tour_deduct' | 'study_tour_grace_refund' | 'afterschool_430_deduct';
+    delta_points: number;
+    billing_mode?: MeterBillingMode | null;
+    class_id?: string | null;
+    session_id?: string | null;
+    seat_no?: number | null;
+    student_key?: string | null;
+    voucher_id?: string | null;
+    detail: string;
+    created_at?: string;
+  }): number {
+    const cfg = host.getConfig();
+    const last = host.db
+      .prepare('SELECT balance_after, entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1')
+      .get() as { balance_after: number; entry_hash: string } | undefined;
+    const prevHash = last?.entry_hash ?? 'GENESIS';
+    const prevBalance = Number(last?.balance_after ?? 0);
+    const balanceAfter = prevBalance + params.delta_points;
+    const createdAt = params.created_at ?? new Date().toISOString();
+    const entryHash = computeMeterLedgerHash(
+      prevHash,
+      {
+        entry_type: params.entry_type,
+        delta_points: params.delta_points,
+        balance_after: balanceAfter,
+        billing_mode: params.billing_mode ?? null,
+        class_id: params.class_id ?? null,
+        session_id: params.session_id ?? null,
+        seat_no: params.seat_no ?? null,
+        student_key: params.student_key ?? null,
+        voucher_id: params.voucher_id ?? null,
+        detail: params.detail,
+        created_at: createdAt,
+      },
+      cfg.master_key_hex,
+    );
+    host.db
+      .prepare(
+        `INSERT INTO meter_ledger (
+          entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no,
+          student_key, voucher_id, detail, prev_hash, entry_hash, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        params.entry_type,
+        params.delta_points,
+        balanceAfter,
+        params.billing_mode ?? null,
+        params.class_id ?? null,
+        params.session_id ?? null,
+        params.seat_no ?? null,
+        params.student_key ?? null,
+        params.voucher_id ?? null,
+        params.detail,
+        prevHash,
+        entryHash,
+        createdAt,
+      );
+    host.db.prepare('UPDATE server_config SET last_monotonic_ts = ? WHERE id = 1').run(createdAt);
+    writeMeterGuardFile(host);
+    return balanceAfter;
+  }
+
+  export function getMeterState(host: ArenaDatabase) {
+    const cfg = host.getConfig();
+    const evalLic = host.evaluateCurrentLicense();
+    const last = host.db
+      .prepare('SELECT balance_after FROM meter_ledger ORDER BY id DESC LIMIT 1')
+      .get() as { balance_after: number } | undefined;
+    const totals = host.db
+      .prepare(
+        `SELECT
+          COALESCE(SUM(CASE WHEN delta_points > 0 AND entry_type = 'recharge' THEN delta_points ELSE 0 END), 0) as recharged,
+          COALESCE(SUM(CASE WHEN delta_points < 0 THEN -delta_points ELSE 0 END), 0) as deducted,
+          COALESCE(SUM(CASE WHEN entry_type = 'study_tour_grace_refund' THEN delta_points ELSE 0 END), 0) as refunded
+         FROM meter_ledger`,
+      )
+      .get() as { recharged: number; deducted: number; refunded: number };
+    const vouchers = host.db
+      .prepare('SELECT voucher_id, points, tier_label, imported_at, actor FROM meter_vouchers ORDER BY imported_at DESC')
+      .all() as Array<{ voucher_id: string; points: number; tier_label: string | null; imported_at: string; actor: string }>;
+    const ledger = host.db
+      .prepare('SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, created_at FROM meter_ledger ORDER BY id DESC LIMIT 200')
+      .all() as Array<Record<string, unknown>>;
+
+    return {
+      meter_enabled: evalLic.meter_enabled,
+      balance: Number(last?.balance_after ?? 0),
+      total_recharged: Number(totals.recharged ?? 0),
+      total_consumed: Math.max(0, Number(totals.deducted ?? 0) - Number(totals.refunded ?? 0)),
+      security_locked: cfg.meter_security_locked,
+      security_reason: cfg.meter_security_reason,
+      vouchers,
+      ledger,
+    };
+  }
+
+  export function importVerifiedVoucher(host: ArenaDatabase,
+    voucher: SignedVoucherFile,
+    actor: string,
+  ): { ok: true; balance: number; points: number; voucher_id: string } | { ok: false; code: 'E407' | 'E408'; reason: string } {
+    const integrity = checkAndTouchMonotonicClock(host, );
+    if (!integrity.ok) return integrity;
+
+    const vHash = hashVoucherId(voucher.payload.voucher_id);
+    const exists = host.db.prepare('SELECT voucher_id FROM meter_vouchers WHERE voucher_hash = ?').get(vHash);
+    if (exists) {
+      host.logAudit(actor, 'admin', 'voucher_replay_blocked', `拦截重复导入点卡：${voucher.payload.voucher_id}`);
+      return { ok: false, code: 'E407', reason: `点卡 ${voucher.payload.voucher_id} 已核销使用过，禁止重复充值` };
+    }
+
+    const now = new Date().toISOString();
+    host.db.exec('BEGIN');
+    try {
+      host.db
+        .prepare('INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, imported_at, actor) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(vHash, voucher.payload.voucher_id, voucher.payload.points, voucher.payload.tier_label, now, actor);
+      const balance = appendMeterLedger(host, {
+        entry_type: 'recharge',
+        delta_points: voucher.payload.points,
+        voucher_id: voucher.payload.voucher_id,
+        detail: `导入离线点卡充值包 ${voucher.payload.voucher_id}（+${voucher.payload.points} 点 · ${voucher.payload.tier_label}）`,
+        created_at: now,
+      });
+      host.db.exec('COMMIT');
+      host.logAudit(actor, 'admin', 'import_voucher', `成功导入点卡 ${voucher.payload.voucher_id}，充值 ${voucher.payload.points} 点，当前余额 ${balance} 点`);
+      return { ok: true, balance, points: voucher.payload.points, voucher_id: voucher.payload.voucher_id };
+    } catch (err) {
+      host.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  export function deductStudyTourSeat(host: ArenaDatabase,
+    sessionId: string,
+    classId: string,
+    seatNo: number,
+    studentKey: string,
+  ): { ok: true; charged: boolean; balance: number } | { ok: false; code: 'E406' | 'E408'; reason: string } {
+    const integrity = checkAndTouchMonotonicClock(host, );
+    if (!integrity.ok) return integrity;
+
+    const netCharged = host.db
+      .prepare(
+        `SELECT COALESCE(SUM(delta_points), 0) as s FROM meter_ledger
+         WHERE session_id = ? AND seat_no = ? AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')`,
+      )
+      .get(sessionId, seatNo) as { s: number };
+    if (Number(netCharged.s) < 0) {
+      return { ok: true, charged: false, balance: host.getMeterState().balance };
+    }
+
+    const state = host.getMeterState();
+    if (state.balance < 1) {
+      return { ok: false, code: 'E406', reason: '离线点数余额不足（0 点），请导入新点卡充值包' };
+    }
+    const balance = appendMeterLedger(host, {
+      entry_type: 'study_tour_deduct',
+      delta_points: -1,
+      billing_mode: 'study_tour',
+      class_id: classId,
+      session_id: sessionId,
+      seat_no: seatNo,
+      student_key: studentKey,
+      detail: `研学体验模式核销：${String(seatNo).padStart(2, '0')} 号座入座体验（-1 点）`,
+    });
+    return { ok: true, charged: true, balance };
+  }
+
+  export function refundStudyTourGraceSeat(host: ArenaDatabase, sessionId: string, classId: string, seatNo: number): boolean {
+    const ses = host.db.prepare('SELECT started_at FROM sessions WHERE session_id = ?').get(sessionId) as
+      | { started_at: string }
+      | undefined;
+    if (!ses) return false;
+    const elapsedMs = Date.now() - Date.parse(ses.started_at);
+    if (elapsedMs > 10 * 60 * 1000) return false;
+
+    const netCharged = host.db
+      .prepare(
+        `SELECT COALESCE(SUM(delta_points), 0) as s FROM meter_ledger
+         WHERE session_id = ? AND seat_no = ? AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')`,
+      )
+      .get(sessionId, seatNo) as { s: number };
+    if (Number(netCharged.s) >= 0) return false;
+
+    appendMeterLedger(host, {
+      entry_type: 'study_tour_grace_refund',
+      delta_points: 1,
+      billing_mode: 'study_tour',
+      class_id: classId,
+      session_id: sessionId,
+      seat_no: seatNo,
+      detail: `研学 10 分钟内误入退座自动退回：${String(seatNo).padStart(2, '0')} 号座（+1 点）`,
+    });
+    return true;
+  }
+
+  export function recordAfterSchoolLesson(host: ArenaDatabase,
+    classId: string,
+    sessionId: string,
+    studentKey: string,
+    seatNo?: number | null,
+  ): { ok: true; uncredited_lessons: number; deducted_points: number; balance: number } | { ok: false; code: 'E406' | 'E408'; reason: string } {
+    const integrity = checkAndTouchMonotonicClock(host, );
+    if (!integrity.ok) return integrity;
+
+    const now = new Date().toISOString();
+    host.db
+      .prepare(
+        `INSERT OR IGNORE INTO afterschool_attendance (class_id, student_no, session_id, credited, created_at)
+         VALUES (?, ?, ?, 0, ?)`,
+      )
+      .run(classId, studentKey, sessionId, now);
+
+    const pendingRows = host.db
+      .prepare('SELECT id FROM afterschool_attendance WHERE class_id = ? AND student_no = ? AND credited = 0 ORDER BY id ASC')
+      .all(classId, studentKey) as Array<{ id: number }>;
+
+    let deductedPoints = 0;
+    let balance = host.getMeterState().balance;
+    if (pendingRows.length >= 4) {
+      const blocks = Math.floor(pendingRows.length / 4);
+      if (balance < blocks) {
+        return { ok: false, code: 'E406', reason: `430 课后社团扣点余额不足（需 ${blocks} 点，当前 ${balance} 点）` };
+      }
+      const consumeIds = pendingRows.slice(0, blocks * 4).map((r) => r.id);
+      host.db.exec('BEGIN');
+      try {
+        for (const id of consumeIds) {
+          host.db.prepare('UPDATE afterschool_attendance SET credited = 1 WHERE id = ?').run(id);
+        }
+        balance = appendMeterLedger(host, {
+          entry_type: 'afterschool_430_deduct',
+          delta_points: -blocks,
+          billing_mode: 'afterschool_430',
+          class_id: classId,
+          session_id: sessionId,
+          seat_no: seatNo ?? null,
+          student_key: studentKey,
+          detail: `公办 430 课后社团核销：学员 ${studentKey} 累计满 ${blocks * 4} 节有效课时（-${blocks} 点）`,
+          created_at: now,
+        });
+        deductedPoints = blocks;
+        host.db.exec('COMMIT');
+      } catch (err) {
+        host.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+
+    const remain = (
+      host.db
+        .prepare('SELECT COUNT(*) as c FROM afterschool_attendance WHERE class_id = ? AND student_no = ? AND credited = 0')
+        .get(classId, studentKey) as { c: number }
+    ).c;
+    return { ok: true, uncredited_lessons: remain, deducted_points: deductedPoints, balance };
+  }

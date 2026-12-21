@@ -59,7 +59,7 @@ pub fn get_lan_ip_addresses() -> Vec<String> {
             }
         }
     }
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
     let mut out = Vec::new();
     for (ip, _) in candidates {
         if !out.contains(&ip) {
