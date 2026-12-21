@@ -38,6 +38,16 @@ public class HqAdminUser {
     @Column(name = "locked_until", length = 40)
     private String lockedUntil;
 
+    @Column(name = "mfa_enabled", nullable = false)
+    private boolean mfaEnabled = false;
+
+    @Convert(converter = EncryptedStringConverter.class)
+    @Column(name = "mfa_secret", columnDefinition = "TEXT")
+    private String mfaSecret;
+
+    @Column(name = "mfa_verified_at", length = 40)
+    private String mfaVerifiedAt;
+
     @Column(name = "created_at", nullable = false, length = 40)
     private String createdAt;
 
@@ -70,6 +80,12 @@ public class HqAdminUser {
     public void setFailedAttempts(int failedAttempts) { this.failedAttempts = failedAttempts; }
     public String getLockedUntil() { return lockedUntil; }
     public void setLockedUntil(String lockedUntil) { this.lockedUntil = lockedUntil; }
+    public boolean isMfaEnabled() { return mfaEnabled; }
+    public void setMfaEnabled(boolean mfaEnabled) { this.mfaEnabled = mfaEnabled; }
+    public String getMfaSecret() { return mfaSecret; }
+    public void setMfaSecret(String mfaSecret) { this.mfaSecret = mfaSecret; }
+    public String getMfaVerifiedAt() { return mfaVerifiedAt; }
+    public void setMfaVerifiedAt(String mfaVerifiedAt) { this.mfaVerifiedAt = mfaVerifiedAt; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getUpdatedAt() { return updatedAt; }

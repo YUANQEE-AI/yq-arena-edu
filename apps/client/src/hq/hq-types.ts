@@ -137,6 +137,170 @@ export interface HqAuditLog {
   action: string;
   detail: string;
   createdAt: string;
+  chainSeq?: number | null;
+  entryHash?: string | null;
+}
+
+export interface HqAuditChainVerifyResp {
+  ok: boolean;
+  intact: boolean;
+  algorithm: string;
+  total_logs: number;
+  chained_logs: number;
+  legacy_unhashed_logs: number;
+  latest_seq: number;
+  latest_hash: string;
+  broken_at_seq: number | null;
+  broken_log_id: string | null;
+  broken_reason: string | null;
+  verified_at: string;
+}
+
+export interface HqAnalyticsSchoolRow {
+  org_id: string;
+  org_code: string;
+  school_name: string;
+  org_type: string;
+  org_type_label: string;
+  region: string;
+  region_group: string;
+  status: string;
+  network_status: string;
+  device_auth_mode: string;
+  cloud_locked: boolean;
+  sku: string;
+  license_type: string;
+  license_type_label: string;
+  license_status: string;
+  student_seats: number;
+  online_seats: number;
+  seat_utilization_pct: number;
+  active_teachers: number;
+  teacher_accounts: number;
+  point_balance: number;
+  total_recharged_points: number;
+  total_consumed_points: number;
+  expire_at: string;
+  days_until_expiry: number | null;
+  command_total: number;
+  command_acked: number;
+  command_ack_rate_pct: number;
+  created_at: string;
+}
+
+export interface HqAnalyticsSummaryResp {
+  ok: boolean;
+  generated_at: string;
+  granularity: 'day' | 'month';
+  matched_org_count: number;
+  kpis: {
+    total_orgs: number;
+    active_orgs: number;
+    online_orgs: number;
+    strict_hmac_orgs: number;
+    locked_orgs: number;
+    total_authorized_seats: number;
+    total_online_seats: number;
+    seat_utilization_pct: number;
+    total_teacher_quota: number;
+    active_teachers: number;
+    teacher_utilization_pct: number;
+    total_point_balance: number;
+    total_recharged_points: number;
+    total_consumed_points: number;
+    point_consumption_rate_pct: number;
+    expiring_in_30d: number;
+    expiring_in_90d: number;
+    expired_or_revoked: number;
+  };
+  by_org_type: Array<{
+    org_type: string;
+    label: string;
+    org_count: number;
+    online_count: number;
+    authorized_seats: number;
+    online_seats: number;
+    utilization_pct: number;
+    point_balance: number;
+    consumed_points: number;
+  }>;
+  by_sku: Array<{
+    sku: string;
+    license_type: string;
+    label: string;
+    license_count: number;
+    active_count: number;
+    revoked_count: number;
+    student_seats: number;
+    teacher_accounts: number;
+  }>;
+  by_auth_mode: Array<{
+    device_auth_mode: string;
+    label: string;
+    org_count: number;
+    online_count: number;
+  }>;
+  by_region: Array<{
+    region_group: string;
+    org_count: number;
+    online_count: number;
+    authorized_seats: number;
+    online_seats: number;
+    utilization_pct: number;
+    point_balance: number;
+  }>;
+  by_command_type: Array<{
+    command_type: string;
+    total_count: number;
+    acked_count: number;
+    pending_count: number;
+    failed_count: number;
+    ack_rate_pct: number;
+  }>;
+  by_audit_action: Array<{
+    action: string;
+    role: string;
+    event_count: number;
+  }>;
+  trends: {
+    licenses: Array<{ bucket: string; issued_count: number; seats_granted: number }>;
+    points: Array<{ bucket: string; recharged: number; consumed: number; net_delta: number; tx_count: number }>;
+    activity: Array<{ bucket: string; audit_events: number; cloud_commands: number }>;
+  };
+  renewal_pipeline: {
+    buckets: Array<{ key: string; label: string; count: number; tone: string }>;
+    watchlist: Array<{
+      org_id: string;
+      school_name: string;
+      region: string;
+      sku: string;
+      student_seats: number;
+      expire_at: string;
+      days_until_expiry: number;
+      bucket: string;
+    }>;
+  };
+  school_rankings: HqAnalyticsSchoolRow[];
+}
+
+export interface HqAnalyticsOrgQueryResp {
+  ok: boolean;
+  items: HqAnalyticsSchoolRow[];
+  subtotal: {
+    matched_orgs: number;
+    student_seats: number;
+    online_seats: number;
+    seat_utilization_pct: number;
+    active_teachers: number;
+    point_balance: number;
+    total_consumed_points: number;
+  };
+  pagination: {
+    page: number;
+    size: number;
+    total: number;
+    total_pages: number;
+  };
 }
 
 export interface HqOverviewResp {
@@ -437,4 +601,4 @@ export interface HqMonitorSnapshotResp {
   history: HqMonitorHistoryPoint[];
 }
 
-export type HqTab = 'overview' | 'monitor' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';
+export type HqTab = 'overview' | 'monitor' | 'analytics' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';

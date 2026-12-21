@@ -1,6 +1,7 @@
 package cn.yuanqee.arena.hq;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.security.TotpService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,9 @@ class HqAdminApplicationTests {
 
     @Autowired
     private DbEncryptionEngine encryptionEngine;
+
+    @Autowired
+    private TotpService totpService;
 
     private JsonNode login(String username, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
@@ -347,6 +351,113 @@ class HqAdminApplicationTests {
         assertThat(telemetryJson.path("rate_limit").path("blocked_total").asLong()).isGreaterThanOrEqualTo(1L);
         assertThat(telemetryJson.path("idempotency").path("blocked_total").asLong()).isGreaterThanOrEqualTo(3L);
         assertThat(telemetryJson.path("alert_dispatch").path("total_dry_run").asLong()).isGreaterThanOrEqualTo(1L);
+        assertThat(telemetryJson.path("scheduler_lock").path("enabled").asBoolean()).isTrue();
+        assertThat(telemetryJson.path("alert_dispatch").path("outbox").path("dry_run").asLong()).isGreaterThanOrEqualTo(1L);
+
+        // 7f. Lightweight complex analytics (JPA Specification + NamedParameterJdbcTemplate + EasyExcel .xlsx & CSV)
+        mockMvc.perform(post("/api/v1/analytics/summary")
+                        .header("Authorization", "Bearer " + auditorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"granularity\":\"month\",\"device_auth_mode\":\"strict_hmac\",\"region_keyword\":\"珠海\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.kpis.total_orgs").value(1))
+                .andExpect(jsonPath("$.by_org_type.length()").value(1))
+                .andExpect(jsonPath("$.by_sku.length()").value(1))
+                .andExpect(jsonPath("$.by_region.length()").value(1))
+                .andExpect(jsonPath("$.renewal_pipeline.buckets.length()").value(5));
+
+        mockMvc.perform(post("/api/v1/analytics/orgs/query")
+                        .header("Authorization", "Bearer " + auditorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sort_by\":\"student_seats\",\"sort_dir\":\"desc\",\"page\":0,\"size\":10}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.subtotal.matched_orgs").isNumber())
+                .andExpect(jsonPath("$.items.length()").isNumber());
+
+        MvcResult xlsxRes = mockMvc.perform(get("/api/v1/analytics/export-xlsx?granularity=day")
+                        .header("Authorization", "Bearer " + auditorToken)
+                        .header("X-Real-IP", "10.99.0.77"))
+                .andExpect(status().isOk())
+                .andReturn();
+        byte[] xlsxBytes = xlsxRes.getResponse().getContentAsByteArray();
+        assertThat(xlsxBytes.length).isGreaterThan(1000);
+        // ZIP / OpenXML .xlsx magic bytes "PK"
+        assertThat(xlsxBytes[0]).isEqualTo((byte) 0x50);
+        assertThat(xlsxBytes[1]).isEqualTo((byte) 0x4B);
+
+        mockMvc.perform(get("/api/v1/analytics/export?granularity=day")
+                        .header("Authorization", "Bearer " + auditorToken)
+                        .header("X-Real-IP", "10.99.0.77"))
+                .andExpect(status().isOk());
+
+        // 7g. Persistent Outbox encryption-at-rest + manual retry
+        String outboxEventId = telemetryJson.path("alert_dispatch").path("outbox").path("recent").get(0).path("event_id").asText();
+        assertThat(outboxEventId).startsWith("OUT-");
+        String rawOutboxTitle = jdbcTemplate.queryForObject(
+                "SELECT title FROM hq_async_outbox WHERE event_id = ?", String.class, outboxEventId
+        );
+        assertThat(rawOutboxTitle).startsWith("ENC:v1:").doesNotContain("监控告警");
+        mockMvc.perform(post("/api/v1/monitor/outbox/" + outboxEventId + "/retry")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true));
+
+        // 7h. Tamper-evident SHA-256 audit hash chain verification
+        mockMvc.perform(get("/api/v1/audit-logs/verify-chain")
+                        .header("Authorization", "Bearer " + auditorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.intact").value(true))
+                .andExpect(jsonPath("$.chained_logs").isNumber());
+
+        // 7i. RFC 6238 TOTP MFA full lifecycle (setup -> enable -> encrypted DB check -> login MFA gate -> disable)
+        MvcResult setupRes = mockMvc.perform(post("/api/v1/auth/mfa/setup")
+                        .header("Authorization", "Bearer " + opsToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.secret").isNotEmpty())
+                .andExpect(jsonPath("$.otpauth_uri").isNotEmpty())
+                .andReturn();
+        String mfaSecret = objectMapper.readTree(setupRes.getResponse().getContentAsString()).path("secret").asText();
+        String validCode = totpService.generateCode(mfaSecret, Instant.now().getEpochSecond());
+
+        mockMvc.perform(post("/api/v1/auth/mfa/enable")
+                        .header("Authorization", "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"secret\":\"" + mfaSecret + "\",\"code\":\"" + validCode + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mfa_enabled").value(true));
+
+        String rawMfaSecret = jdbcTemplate.queryForObject(
+                "SELECT mfa_secret FROM hq_admin_users WHERE mfa_enabled = TRUE", String.class
+        );
+        assertThat(rawMfaSecret).startsWith("ENC:v1:").doesNotContain(mfaSecret);
+
+        // Login without TOTP must be blocked with MFA_REQUIRED
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"opsadmin\",\"password\":\"opsadmin123\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("MFA_REQUIRED"));
+
+        // Login with valid TOTP succeeds
+        String freshCode = totpService.generateCode(mfaSecret, Instant.now().getEpochSecond());
+        MvcResult mfaLoginRes = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"opsadmin\",\"password\":\"opsadmin123\",\"totp_code\":\"" + freshCode + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.mfa_enabled").value(true))
+                .andReturn();
+        String mfaOpsToken = objectMapper.readTree(mfaLoginRes.getResponse().getContentAsString()).path("token").asText();
+
+        // Disable MFA cleanly
+        mockMvc.perform(post("/api/v1/auth/mfa/disable")
+                        .header("Authorization", "Bearer " + mfaOpsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"opsadmin123\",\"code\":\"" + freshCode + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mfa_enabled").value(false));
 
         // 8. Instant logout revocation
         mockMvc.perform(post("/api/v1/auth/logout").header("Authorization", "Bearer " + superToken))

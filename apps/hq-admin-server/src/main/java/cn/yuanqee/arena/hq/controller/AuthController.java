@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.controller;
 
+import cn.yuanqee.arena.hq.aop.AuditAction;
 import cn.yuanqee.arena.hq.config.AuthInterceptor;
 import cn.yuanqee.arena.hq.dto.HqDtos.*;
 import cn.yuanqee.arena.hq.entity.HqAdminUser;
@@ -7,6 +8,7 @@ import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
 import cn.yuanqee.arena.hq.security.HqRole;
+import cn.yuanqee.arena.hq.security.TotpService;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
@@ -30,6 +32,7 @@ public class AuthController {
     private final CryptoService cryptoService;
     private final HqPlatformService platformService;
     private final RedisMiddlewareService redisMiddleware;
+    private final TotpService totpService;
     private final String version;
     private final boolean seedDemo;
 
@@ -38,6 +41,7 @@ public class AuthController {
             CryptoService cryptoService,
             HqPlatformService platformService,
             RedisMiddlewareService redisMiddleware,
+            TotpService totpService,
             @Value("${yq.hq.version:3.0.0}") String version,
             @Value("${yq.hq.seed-demo:true}") boolean seedDemo
     ) {
@@ -45,6 +49,7 @@ public class AuthController {
         this.cryptoService = cryptoService;
         this.platformService = platformService;
         this.redisMiddleware = redisMiddleware;
+        this.totpService = totpService;
         this.version = version;
         this.seedDemo = seedDemo;
     }
@@ -113,6 +118,17 @@ public class AuthController {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
         }
 
+        // Optional RFC 6238 TOTP Multi-Factor Authentication gate
+        if (user.isMfaEnabled() && user.getMfaSecret() != null && !user.getMfaSecret().isBlank()) {
+            if (body.totpCode() == null || body.totpCode().isBlank()) {
+                throw new BusinessException(ErrorCode.MFA_REQUIRED, "该账号已启用双因素认证，请输入认证器中的 6 位动态口令");
+            }
+            if (!totpService.verifyCode(user.getMfaSecret(), body.totpCode())) {
+                platformService.logAudit(null, "总部平台", username, user.getRole(), "mfa_failed", "登录双因素动态口令校验失败");
+                throw new BusinessException(ErrorCode.MFA_REQUIRED, "动态口令无效或已过期，请核对时间后重试");
+            }
+        }
+
         user.setFailedAttempts(0);
         user.setLockedUntil(null);
         user.setUpdatedAt(platformService.nowIso());
@@ -123,7 +139,8 @@ public class AuthController {
         String accessToken = cryptoService.issueToken(user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
         String refreshToken = cryptoService.issueRefreshToken(user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
         redisMiddleware.registerSessionPair(accessToken, refreshToken, user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
-        platformService.logAudit(null, "总部平台", user.getUsername(), role.code(), "login", "登录总部多单位授权管理后台（角色：" + role.label() + "）");
+        platformService.logAudit(null, "总部平台", user.getUsername(), role.code(), "login",
+                "登录总部多单位授权管理后台（角色：" + role.label() + (user.isMfaEnabled() ? "，MFA 已核验" : "") + "）");
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
@@ -135,7 +152,8 @@ public class AuthController {
                 "username", user.getUsername(),
                 "display_name", user.getDisplayName(),
                 "role", role.code(),
-                "role_label", role.label()
+                "role_label", role.label(),
+                "mfa_enabled", user.isMfaEnabled()
         ));
         return resp;
     }
@@ -169,7 +187,8 @@ public class AuthController {
                 "username", sessionData.getOrDefault("username", user.getUsername()),
                 "display_name", user.getDisplayName(),
                 "role", role.code(),
-                "role_label", role.label()
+                "role_label", role.label(),
+                "mfa_enabled", user.isMfaEnabled()
         ));
         return resp;
     }
@@ -186,10 +205,11 @@ public class AuthController {
     }
 
     @GetMapping("/auth/me")
-    @Operation(summary = "获取当前登录管理员身份与角色权限")
+    @Operation(summary = "获取当前登录管理员身份、角色权限与 MFA 状态")
     public Map<String, Object> me(HttpServletRequest req) {
         CryptoService.TokenClaims c = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
         HqRole role = HqRole.fromCode(c.role());
+        boolean mfaEnabled = adminRepo.findById(c.uid()).map(HqAdminUser::isMfaEnabled).orElse(false);
         return Map.of(
                 "ok", true,
                 "user", Map.of(
@@ -197,10 +217,75 @@ public class AuthController {
                         "username", c.username(),
                         "display_name", c.displayName(),
                         "role", role.code(),
-                        "role_label", role.label()
+                        "role_label", role.label(),
+                        "mfa_enabled", mfaEnabled
                 ),
                 "version", version
         );
+    }
+
+    @PostMapping("/auth/mfa/setup")
+    @Operation(summary = "初始化 TOTP 双因素认证密钥与绑定 URI（未校验启用前不生效）")
+    public Map<String, Object> setupMfa(HttpServletRequest req) {
+        CryptoService.TokenClaims c = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
+        HqAdminUser user = adminRepo.findById(c.uid())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
+        String secret = totpService.generateSecret();
+        String uri = totpService.buildOtpAuthUri(user.getUsername(), secret);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("mfa_enabled", user.isMfaEnabled());
+        out.put("secret", secret);
+        out.put("otpauth_uri", uri);
+        out.put("issuer", "YQ Arena");
+        out.put("period_seconds", 30);
+        out.put("digits", 6);
+        return out;
+    }
+
+    @PostMapping("/auth/mfa/enable")
+    @AuditAction(action = "enable_mfa", summary = "启用管理员 TOTP 双因素认证")
+    @Operation(summary = "校验 6 位动态口令并正式开启当前账号 TOTP 双因素认证")
+    public Map<String, Object> enableMfa(HttpServletRequest req, @Valid @RequestBody MfaEnableRequest body) {
+        CryptoService.TokenClaims c = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
+        HqAdminUser user = adminRepo.findById(c.uid())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
+        String secret = body.secret().trim().toUpperCase();
+        if (!totpService.verifyCode(secret, body.code())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "6 位动态口令校验失败，请确认认证器时间已同步");
+        }
+        String now = platformService.nowIso();
+        user.setMfaSecret(secret);
+        user.setMfaEnabled(true);
+        user.setMfaVerifiedAt(now);
+        user.setUpdatedAt(now);
+        adminRepo.save(user);
+        platformService.logAudit(null, "总部平台", user.getUsername(), user.getRole(),
+                "enable_mfa", "当前管理员账号已启用 TOTP 双因素认证（密钥密文存储）");
+        return Map.of("ok", true, "mfa_enabled", true, "message", "双因素认证已开启，下次登录需输入 6 位动态口令");
+    }
+
+    @PostMapping("/auth/mfa/disable")
+    @AuditAction(action = "disable_mfa", summary = "关闭管理员 TOTP 双因素认证")
+    @Operation(summary = "验证密码与动态口令后关闭当前账号 TOTP 双因素认证")
+    public Map<String, Object> disableMfa(HttpServletRequest req, @Valid @RequestBody MfaDisableRequest body) {
+        CryptoService.TokenClaims c = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
+        HqAdminUser user = adminRepo.findById(c.uid())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
+        if (!cryptoService.verifyPassword(body.password(), user.getPasswordHash())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "当前登录密码不正确");
+        }
+        if (user.isMfaEnabled() && !totpService.verifyCode(user.getMfaSecret(), body.code())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "6 位动态口令校验失败");
+        }
+        user.setMfaEnabled(false);
+        user.setMfaSecret(null);
+        user.setMfaVerifiedAt(null);
+        user.setUpdatedAt(platformService.nowIso());
+        adminRepo.save(user);
+        platformService.logAudit(null, "总部平台", user.getUsername(), user.getRole(),
+                "disable_mfa", "当前管理员账号已关闭 TOTP 双因素认证");
+        return Map.of("ok", true, "mfa_enabled", false, "message", "已关闭双因素认证");
     }
 
     @PostMapping("/auth/change-password")
@@ -240,6 +325,7 @@ public class AuthController {
                     m.put("role", r.code());
                     m.put("role_label", r.label());
                     m.put("active", u.isActive());
+                    m.put("mfa_enabled", u.isMfaEnabled());
                     m.put("created_at", u.getCreatedAt());
                     m.put("updated_at", u.getUpdatedAt());
                     return m;

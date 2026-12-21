@@ -19,7 +19,26 @@ public final class HqDtos {
             String username,
             @NotBlank(message = "请输入登录密码")
             @Size(min = 4, max = 128, message = "密码长度须为 4-128 位")
-            String password
+            String password,
+            @JsonProperty("totp_code")
+            @Size(max = 16)
+            String totpCode
+    ) {}
+
+    public record MfaEnableRequest(
+            @NotBlank(message = "缺少密钥")
+            String secret,
+            @NotBlank(message = "请输入 6 位动态口令")
+            @Pattern(regexp = "\\d{6}", message = "动态口令必须为 6 位数字")
+            String code
+    ) {}
+
+    public record MfaDisableRequest(
+            @NotBlank(message = "请输入当前登录密码")
+            String password,
+            @NotBlank(message = "请输入 6 位动态口令")
+            @Pattern(regexp = "\\d{6}", message = "动态口令必须为 6 位数字")
+            String code
     ) {}
 
     public record RefreshTokenRequest(

@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  CheckCircle2,
   Coins,
   Download,
   Key,
@@ -8,13 +9,16 @@ import {
   RefreshCw,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserX,
 } from 'lucide-react';
 import { StatusPill } from '../components/AppChrome';
-import { buildHqDownloadUrl } from './hq-api';
+import { buildHqDownloadUrl, hqRequest } from './hq-api';
 import type {
+  HqAuditChainVerifyResp,
   HqAuditLog,
   HqCoursePack,
   HqLedgerEntry,
@@ -71,6 +75,20 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
   onOpenNewPack,
   onRefresh,
 }) => {
+  const [chainResult, setChainResult] = useState<HqAuditChainVerifyResp | null>(null);
+  const [verifyingChain, setVerifyingChain] = useState(false);
+
+  const handleVerifyChain = async () => {
+    setVerifyingChain(true);
+    try {
+      const res = await hqRequest<HqAuditChainVerifyResp>('/audit-logs/verify-chain');
+      setChainResult(res);
+    } catch {
+      setChainResult(null);
+    } finally {
+      setVerifyingChain(false);
+    }
+  };
   if (tab === 'vouchers') {
     return (
       <div className="space-y-5">
@@ -381,6 +399,15 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
             <h1 className="text-2xl font-black text-[#0F172A]">审计日志</h1>
           </div>
           <div className="yq-btn-group">
+            <button
+              type="button"
+              onClick={() => void handleVerifyChain()}
+              disabled={verifyingChain}
+              className="yq-btn-secondary"
+            >
+              <ShieldCheck className="h-4 w-4 text-[#1D5C3B]" />
+              {verifyingChain ? '校验中…' : '校验防篡改哈希链'}
+            </button>
             <button type="button" onClick={onRefresh} className="yq-btn-secondary">
               <RefreshCw className="h-4 w-4" />
               刷新
@@ -391,6 +418,26 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
             </a>
           </div>
         </div>
+
+        {chainResult && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs ${
+              chainResult.intact
+                ? 'border-[#B6DFC7] bg-[#E9F5EE] text-[#1D5C3B]'
+                : 'border-[#F5BDBD] bg-[#FEECEB] text-[#B91C1C]'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-bold">
+              {chainResult.intact ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <ShieldAlert className="h-4 w-4 shrink-0" />}
+              {chainResult.intact
+                ? `审计链完整性校验通过：已核验 ${chainResult.chained_logs} 条受保护记录（总日志 ${chainResult.total_logs} 条）`
+                : `检测到审计链异常（序号 #${chainResult.broken_at_seq ?? '?'} · ${chainResult.broken_reason ?? '摘要不匹配'}）`}
+            </div>
+            <div className="font-mono text-[11px] opacity-85">
+              最新链序号 #{chainResult.latest_seq} · 摘要 {chainResult.latest_hash.slice(0, 16)}…
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs">
           <div className="relative min-w-[240px] flex-1">
@@ -422,6 +469,7 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
               <thead className="bg-[#EFF3F8] font-bold text-[#475569]">
                 <tr>
                   <th className="px-4 py-2.5">时间</th>
+                  <th className="px-3 py-2.5">链序号</th>
                   <th className="px-4 py-2.5">所属单位</th>
                   <th className="px-4 py-2.5">操作人</th>
                   <th className="px-4 py-2.5">动作</th>
@@ -433,6 +481,9 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
                   <tr key={l.logId} className="hover:bg-[#F8FAFC]">
                     <td className="whitespace-nowrap px-4 py-2.5 font-mono text-[#64748B]">
                       {l.createdAt.slice(0, 19).replace('T', ' ')}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-[#0E3386]">
+                      {l.chainSeq ? `#${l.chainSeq}` : '—'}
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5 font-bold text-[#0F172A]">
                       {l.schoolName || '总部平台'}

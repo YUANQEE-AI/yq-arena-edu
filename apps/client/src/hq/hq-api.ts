@@ -10,6 +10,7 @@ export interface HqStoredUser {
   display_name: string;
   role?: string;
   role_label?: string;
+  mfa_enabled?: boolean;
 }
 
 export class HqApiError extends Error {

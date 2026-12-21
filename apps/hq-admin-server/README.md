@@ -40,6 +40,11 @@
    - **Java 21 虚拟线程 + 异步告警推送引擎（`AlertDispatchService`）**：开启 `spring.threads.virtual.enabled=true` 与 `@EnableAsync`，定时巡检监控告警并基于 Redis 冷却去重防风暴，支持钉钉（`dingtalk`）、飞书（`feishu`）、企业微信（`wecom`）、通用 JSON Webhook（`YQ_ALERT_WEBHOOK_URL` / `YQ_ALERT_WEBHOOK_TYPE`）与 SMTP 邮件（`YQ_ALERT_MAIL_TO`），提供 `POST /master/api/v1/monitor/alerts/test` 一键通道自检（未配置外部通道时自动演练记录）。
    - **Logstash 异步滚动 JSON 日志（`logback-spring.xml`）**：非测试环境通过 `AsyncAppender`（`neverBlock=true`）将含 `traceId`、`service`、`version` 的标准 JSON 日志写入 `${YQ_LOG_DIR}/yq-hq-admin.json.log`，按天+50MB 切分压缩（`.gz`），保留 30 天且总容量上限 1GB，可直接对接 Loki / ELK / Filebeat。
 
+7. **轻量级复杂统计与政企合规增强（v3.1）**
+   - **多维统计与动态报表引擎（`JPA Specification` + `NamedParameterJdbcTemplate`）**：无需引入 MyBatis，支持单位类型、授权 SKU、服务/联网状态、设备认证模式、时间范围、按日/按月粒度及密文解密后的省市区域与关键词组合筛选（`POST /api/v1/analytics/summary`、`POST /api/v1/analytics/orgs/query`），自动生成 KPI、多维占比、运营趋势、续期预警漏斗与动态小计；通过 **EasyExcel 4.0** 流式导出 3 Sheet 正式 `.xlsx` 报表（`GET /api/v1/analytics/export-xlsx`）及 CSV 报表（`GET /api/v1/analytics/export`）。
+   - **ShedLock 分布式任务锁 + 优雅停机 + 持久化 Outbox 重试队列**：Flyway `V3` 新增 `shedlock` 与 `hq_async_outbox`（内容全密文落库）；定时告警与 Outbox 重试 Worker 受 Redis/JDBC ShedLock 互斥保护，推送失败自动按 `1m -> 5m -> 15m -> 60m` 退避重试并支持死信手动重放（`POST /api/v1/monitor/outbox/{eventId}/retry`）；开启 `server.shutdown=graceful`（25s 优雅排空）。
+   - **TOTP 双因素认证（MFA）与防篡改审计哈希链**：内置 RFC 6238 TOTP（6 位动态口令，兼容 Google / 微软 / 钉钉认证器，密钥密文存库，接口 `/api/v1/auth/mfa/setup|enable|disable`）；`hq_audit_logs` 逐条生成递增序号与 SHA-256 链式摘要，支持 `GET /api/v1/audit-logs/verify-chain` 一键校验历史审计完整性。
+
 ## 构建与部署（Gradle + Docker）
 
 ### 1. 启动隔离的 PostgreSQL 16 与 Redis 7 容器

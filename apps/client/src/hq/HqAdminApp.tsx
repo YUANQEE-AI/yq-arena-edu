@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Building2,
   CheckCircle2,
   Coins,
@@ -17,6 +18,7 @@ import {
   Package,
   Radio,
   ShieldCheck,
+  Smartphone,
   User,
   Users,
   X,
@@ -30,6 +32,7 @@ import { HqTabsPrimary } from './HqTabsPrimary';
 import { HqTabsSecondary } from './HqTabsSecondary';
 import { HqCloudControlVaultTab } from './HqCloudControlVaultTab';
 import { HqMonitorDashboardTab } from './HqMonitorDashboardTab';
+import { HqAnalyticsTab } from './HqAnalyticsTab';
 import type {
   HqAuditLog,
   HqControlOverviewResp,
@@ -64,6 +67,8 @@ export const HqAdminApp: React.FC = () => {
   );
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
+  const [loginTotp, setLoginTotp] = useState('');
+  const [mfaChallenge, setMfaChallenge] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
@@ -76,6 +81,7 @@ export const HqAdminApp: React.FC = () => {
     if (typeof window !== 'undefined') {
       const qTab = new URLSearchParams(window.location.search).get('tab');
       if (qTab === 'monitor') return 'monitor';
+      if (qTab === 'analytics') return 'analytics';
     }
     return 'overview';
   });
@@ -95,6 +101,14 @@ export const HqAdminApp: React.FC = () => {
   const [vaultData, setVaultData] = useState<HqVaultStatusResp | null>(null);
   const [pubKeyPem, setPubKeyPem] = useState<string>('');
   const [showKeyModal, setShowKeyModal] = useState(false);
+  const [mfaModal, setMfaModal] = useState<{
+    mfaEnabled: boolean;
+    secret?: string;
+    otpauthUri?: string;
+    code: string;
+    password: string;
+    busy: boolean;
+  } | null>(null);
 
   // Filters
   const [orgSearch, setOrgSearch] = useState('');
@@ -234,12 +248,21 @@ export const HqAdminApp: React.FC = () => {
       }>('/auth/login', {
         method: 'POST',
         auth: false,
-        body: { username: loginUser.trim(), password: loginPass },
+        body: {
+          username: loginUser.trim(),
+          password: loginPass,
+          ...(loginTotp.trim() ? { totp_code: loginTotp.trim() } : {}),
+        },
       });
       setHqSession(resp.token, resp.user, resp.refresh_token ?? null);
       setAdminUser(resp.user);
+      setMfaChallenge(false);
+      setLoginTotp('');
       setAuthed(true);
     } catch (err) {
+      if (err instanceof HqApiError && err.code === 'MFA_REQUIRED') {
+        setMfaChallenge(true);
+      }
       setLoginErr(err instanceof Error ? err.message : '登录失败');
     } finally {
       setLoggingIn(false);
@@ -353,6 +376,24 @@ export const HqAdminApp: React.FC = () => {
                     </div>
                   </div>
 
+                  {mfaChallenge && (
+                    <div>
+                      <label className="mb-1.5 block text-xs font-bold text-[#0E3386]">双因素动态口令（6 位数字）</label>
+                      <div className="relative">
+                        <Smartphone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#0E3386]" />
+                        <input
+                          value={loginTotp}
+                          onChange={(e) => setLoginTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="请输入认证器中的 6 位数字"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          className="h-11 w-full rounded-xl border border-[#0E3386]/50 bg-[#F8FAFC] pl-10 pr-3.5 font-mono text-base tracking-[0.28em] font-bold text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/15"
+                          required
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {loginErr && (
                     <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-sm font-semibold text-[#B91C1C]">
                       {loginErr}
@@ -378,6 +419,7 @@ export const HqAdminApp: React.FC = () => {
   const navItems: Array<{ id: HqTab; label: string; Icon: React.ElementType; badge?: number }> = [
     { id: 'overview', label: '授权总览', Icon: LayoutDashboard },
     { id: 'monitor', label: '监控大屏', Icon: Monitor },
+    { id: 'analytics', label: '统计报表', Icon: BarChart3 },
     { id: 'orgs', label: '单位管理', Icon: Building2, badge: orgs.length || undefined },
     { id: 'licenses', label: '授权管理', Icon: KeyRound },
     { id: 'control', label: '远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
@@ -416,6 +458,31 @@ export const HqAdminApp: React.FC = () => {
             >
               <Monitor className="h-3.5 w-3.5" />
               监控大屏
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const me = await hqRequest<{ user: HqStoredUser }>('/auth/me');
+                  setAdminUser(me.user);
+                  setMfaModal({
+                    mfaEnabled: Boolean(me.user.mfa_enabled),
+                    code: '',
+                    password: '',
+                    busy: false,
+                  });
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : '加载安全状态失败', 'warn');
+                }
+              }}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ring-1 transition cursor-pointer ${
+                adminUser.mfa_enabled
+                  ? 'bg-[#E9F5EE] text-[#1D5C3B] ring-[#B6DFC7] hover:bg-[#d8efe1]'
+                  : 'bg-[#FEF6E7] text-[#9A5B13] ring-[#F4D9A6] hover:bg-[#fdecc9]'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              {adminUser.mfa_enabled ? 'MFA 已保护' : '双因素认证'}
             </button>
             <button
               type="button"
@@ -719,6 +786,11 @@ export const HqAdminApp: React.FC = () => {
               active={tab === 'monitor'}
               initialFullscreen={initialMonitorFullscreen}
               onSwitchTab={setTab}
+            />
+
+            <HqAnalyticsTab
+              active={tab === 'analytics'}
+              onNotify={notify}
             />
           </div>
         </main>
@@ -1336,6 +1408,149 @@ export const HqAdminApp: React.FC = () => {
                 发布课程包
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= 弹窗：TOTP 双因素认证设置 ================= */}
+      {mfaModal && (
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-black text-[#0F172A]">账号安全 · TOTP 双因素认证</h3>
+              <button type="button" onClick={() => setMfaModal(null)} className="rounded-lg p-1 text-[#64748B] hover:bg-[#EFF3F8] cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs">
+              <span className="font-bold text-[#475569]">当前状态：</span>
+              <span className={mfaModal.mfaEnabled ? 'font-black text-[#1D5C3B]' : 'font-black text-[#9A5B13]'}>
+                {mfaModal.mfaEnabled ? '已启用双因素动态口令保护' : '未启用（建议超级管理员开启）'}
+              </span>
+            </div>
+
+            {!mfaModal.mfaEnabled ? (
+              <div className="mt-4 space-y-3 text-xs">
+                {!mfaModal.secret ? (
+                  <button
+                    type="button"
+                    disabled={mfaModal.busy}
+                    onClick={async () => {
+                      setMfaModal((s) => (s ? { ...s, busy: true } : s));
+                      try {
+                        const res = await hqRequest<{ secret: string; otpauth_uri: string }>('/auth/mfa/setup', { method: 'POST' });
+                        setMfaModal((s) => (s ? { ...s, secret: res.secret, otpauthUri: res.otpauth_uri, busy: false } : s));
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : '初始化密钥失败', 'warn');
+                        setMfaModal((s) => (s ? { ...s, busy: false } : s));
+                      }
+                    }}
+                    className="yq-btn-primary w-full"
+                  >
+                    生成绑定密钥（兼容 Google / 微软 / 钉钉认证器）
+                  </button>
+                ) : (
+                  <>
+                    <div className="rounded-xl border border-[#C5D6F5] bg-[#EAEFFA]/60 p-3">
+                      <div className="font-bold text-[#0E3386]">1. 在手机认证器中手动添加以下 Base32 密钥</div>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-2 font-mono text-xs font-black text-[#0F172A] ring-1 ring-[#E2E8F0]">
+                        <span className="break-all select-all">{mfaModal.secret}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(mfaModal.secret ?? '');
+                            notify('已复制 MFA 绑定密钥');
+                          }}
+                          className="shrink-0 rounded-md p-1 text-[#0E3386] hover:bg-[#EAEFFA] cursor-pointer"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="font-bold text-[#334155]">2. 输入认证器显示的 6 位动态口令确认绑定</label>
+                      <input
+                        value={mfaModal.code}
+                        onChange={(e) => setMfaModal((s) => (s ? { ...s, code: e.target.value.replace(/\D/g, '').slice(0, 6) } : s))}
+                        placeholder="请输入 6 位数字"
+                        inputMode="numeric"
+                        className="mt-1.5 h-10 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 font-mono text-base tracking-[0.25em] font-bold outline-none focus:border-[#0E3386] focus:bg-white"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={mfaModal.busy || mfaModal.code.length !== 6}
+                      onClick={async () => {
+                        setMfaModal((s) => (s ? { ...s, busy: true } : s));
+                        try {
+                          await hqRequest('/auth/mfa/enable', {
+                            method: 'POST',
+                            body: { secret: mfaModal.secret, code: mfaModal.code },
+                          });
+                          setAdminUser((u) => ({ ...u, mfa_enabled: true }));
+                          setMfaModal(null);
+                          notify('双因素认证已正式开启');
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : '口令核验失败', 'warn');
+                          setMfaModal((s) => (s ? { ...s, busy: false } : s));
+                        }
+                      }}
+                      className="yq-btn-primary w-full disabled:opacity-50"
+                    >
+                      校验并开启双因素认证
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3 text-xs">
+                <div>
+                  <label className="font-bold text-[#334155]">当前登录密码</label>
+                  <input
+                    type="password"
+                    value={mfaModal.password}
+                    onChange={(e) => setMfaModal((s) => (s ? { ...s, password: e.target.value } : s))}
+                    placeholder="请输入当前账号密码"
+                    className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 outline-none focus:border-[#0E3386] focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-[#334155]">6 位动态口令</label>
+                  <input
+                    value={mfaModal.code}
+                    onChange={(e) => setMfaModal((s) => (s ? { ...s, code: e.target.value.replace(/\D/g, '').slice(0, 6) } : s))}
+                    placeholder="请输入认证器 6 位数字"
+                    inputMode="numeric"
+                    className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 font-mono text-base tracking-[0.25em] font-bold outline-none focus:border-[#0E3386] focus:bg-white"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={mfaModal.busy || !mfaModal.password || mfaModal.code.length !== 6}
+                  onClick={async () => {
+                    setMfaModal((s) => (s ? { ...s, busy: true } : s));
+                    try {
+                      await hqRequest('/auth/mfa/disable', {
+                        method: 'POST',
+                        body: { password: mfaModal.password, code: mfaModal.code },
+                      });
+                      setAdminUser((u) => ({ ...u, mfa_enabled: false }));
+                      setMfaModal(null);
+                      notify('已关闭当前账号双因素认证', 'info');
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : '关闭失败', 'warn');
+                      setMfaModal((s) => (s ? { ...s, busy: false } : s));
+                    }
+                  }}
+                  className="yq-btn-danger w-full disabled:opacity-50"
+                >
+                  验证并关闭双因素认证
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

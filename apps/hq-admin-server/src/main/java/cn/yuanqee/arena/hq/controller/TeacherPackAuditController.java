@@ -345,6 +345,13 @@ public class TeacherPackAuditController {
         );
     }
 
+    @GetMapping("/audit-logs/verify-chain")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
+    @Operation(summary = "校验安全审计日志 SHA-256 防篡改哈希链完整性")
+    public Map<String, Object> verifyAuditChain() {
+        return platformService.verifyAuditChain();
+    }
+
     @GetMapping("/audit-logs/export")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
     @Operation(summary = "导出全平台安全审计日志 CSV")

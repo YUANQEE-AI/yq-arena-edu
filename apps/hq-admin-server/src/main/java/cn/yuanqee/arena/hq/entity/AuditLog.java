@@ -35,6 +35,15 @@ public class AuditLog {
     @Column(name = "created_at", nullable = false, length = 40)
     private String createdAt;
 
+    @Column(name = "chain_seq")
+    private Long chainSeq;
+
+    @Column(name = "prev_hash", length = 64)
+    private String prevHash;
+
+    @Column(name = "entry_hash", length = 64)
+    private String entryHash;
+
     public String getLogId() { return logId; }
     public void setLogId(String logId) { this.logId = logId; }
     public String getOrgId() { return orgId; }
@@ -51,4 +60,10 @@ public class AuditLog {
     public void setDetail(String detail) { this.detail = detail; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
+    public Long getChainSeq() { return chainSeq; }
+    public void setChainSeq(Long chainSeq) { this.chainSeq = chainSeq; }
+    public String getPrevHash() { return prevHash; }
+    public void setPrevHash(String prevHash) { this.prevHash = prevHash; }
+    public String getEntryHash() { return entryHash; }
+    public void setEntryHash(String entryHash) { this.entryHash = entryHash; }
 }
