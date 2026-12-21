@@ -107,13 +107,32 @@ export function signUpdatePack(payload: UpdatePackPayload, privateKeyPem: string
   };
 }
 
+function verifyWithAnyKey(
+  rawPayload: unknown,
+  parsedPayload: unknown,
+  signatureB64: string,
+  publicKeys: string | string[],
+): boolean {
+  const keys = Array.isArray(publicKeys) ? publicKeys : [publicKeys];
+  for (const key of keys) {
+    if (!key || !key.includes('BEGIN PUBLIC KEY')) continue;
+    if (
+      verifyCanonical(rawPayload, signatureB64, key) ||
+      verifyCanonical(parsedPayload, signatureB64, key)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * SV-05：授权文件签名与服务器序列号校验
+ * SV-05：授权文件签名与服务器序列号校验（兼容厂商公钥与官网总部已固定公钥）
  */
 export function verifySignedLicenseFile(
   raw: unknown,
   expectedSerial: string,
-  publicKeyPem: string,
+  publicKeyPem: string | string[],
   expectedCountryCode?: string | null,
 ): { ok: true; license: SignedLicenseFile } | { ok: false; code: ErrorCode; reason: string } {
   const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
@@ -123,10 +142,7 @@ export function verifySignedLicenseFile(
   }
   const file = parsed.data;
   const rawPayload = rawObj?.payload ?? file.payload;
-  if (
-    !verifyCanonical(rawPayload, file.signature, publicKeyPem) &&
-    !verifyCanonical(file.payload, file.signature, publicKeyPem)
-  ) {
+  if (!verifyWithAnyKey(rawPayload, file.payload, file.signature, publicKeyPem)) {
     return { ok: false, code: 'E401', reason: '硬件绑定加密授权校验未通过，文件可能已损坏或被修改' };
   }
   if (file.payload.server_serial !== expectedSerial) {
@@ -156,7 +172,7 @@ export function verifySignedLicenseFile(
 export function verifySignedVoucherFile(
   raw: unknown,
   expectedSerial: string,
-  publicKeyPem: string,
+  publicKeyPem: string | string[],
 ): { ok: true; voucher: SignedVoucherFile } | { ok: false; code: ErrorCode; reason: string } {
   const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
   const parsed = SignedVoucherFileSchema.safeParse(raw);
@@ -165,10 +181,7 @@ export function verifySignedVoucherFile(
   }
   const file = parsed.data;
   const rawPayload = rawObj?.payload ?? file.payload;
-  if (
-    !verifyCanonical(rawPayload, file.signature, publicKeyPem) &&
-    !verifyCanonical(file.payload, file.signature, publicKeyPem)
-  ) {
+  if (!verifyWithAnyKey(rawPayload, file.payload, file.signature, publicKeyPem)) {
     return { ok: false, code: 'E407', reason: '离线点卡签名校验未通过，文件可能已损坏或被修改' };
   }
   if (file.payload.server_serial !== expectedSerial) {
@@ -311,7 +324,7 @@ export function signMeterGuardState(state: Record<string, unknown>, secretHex: s
 export function verifySignedCoursePackFile(
   raw: unknown,
   currentRuntimeVersion: string,
-  publicKeyPem: string,
+  publicKeyPem: string | string[],
 ): { ok: true; pack: SignedCoursePack } | { ok: false; code: ErrorCode; reason: string } {
   const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
   const parsed = SignedCoursePackSchema.safeParse(raw);
@@ -325,10 +338,7 @@ export function verifySignedCoursePackFile(
       ? { manifest: rawObj.manifest, units: rawObj.units }
       : { manifest: rawObj?.manifest };
   const parsedBody = file.units ? { manifest: file.manifest, units: file.units } : { manifest: file.manifest };
-  if (
-    !verifyCanonical(rawBody, file.signature, publicKeyPem) &&
-    !verifyCanonical(parsedBody, file.signature, publicKeyPem)
-  ) {
+  if (!verifyWithAnyKey(rawBody, parsedBody, file.signature, publicKeyPem)) {
     return { ok: false, code: 'E401', reason: '课程包签名校验失败' };
   }
   if (compareSemver(currentRuntimeVersion, file.manifest.min_runtime_version) < 0) {

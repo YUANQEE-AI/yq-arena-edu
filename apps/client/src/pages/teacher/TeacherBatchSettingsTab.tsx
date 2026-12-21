@@ -114,6 +114,16 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
     registered: boolean;
     synced_at: string;
     message: string;
+    license_updated?: boolean;
+    cloud_policy?: {
+      hq_connected: boolean;
+      registered: boolean;
+      locked: boolean;
+      lock_reason: string | null;
+      announcement: string | null;
+      synced_at: string | null;
+      last_command_ack: { command_id: string; command_type: string; acked_at: string; message: string } | null;
+    };
     hq_data: {
       org_code?: string;
       school_name?: string;
@@ -171,7 +181,7 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
       const st = await apiRequest<Record<string, unknown>>('/api/v1/license/status', { role: 'teacher' }).catch(() => null);
       if (st) setLicStatus(st);
       if (res.hq_connected && res.registered) {
-        notify('已联网刷新总部授权状态');
+        notify(res.license_updated ? '已同步总部并自动激活最新授权' : '已联网刷新总部授权状态');
       } else {
         notify(res.message, 'info');
       }
@@ -489,6 +499,43 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                     </div>
                   </div>
                 </div>
+
+                {(() => {
+                  const cp = (hqSync?.cloud_policy ?? licStatus?.cloud_policy) as
+                    | {
+                        hq_connected?: boolean;
+                        registered?: boolean;
+                        locked?: boolean;
+                        lock_reason?: string | null;
+                        announcement?: string | null;
+                        synced_at?: string | null;
+                        last_command_ack?: { command_type: string; acked_at: string; message: string } | null;
+                      }
+                    | undefined;
+                  if (!cp) return null;
+                  return (
+                    <div className="mt-3 space-y-2 text-xs">
+                      {cp.locked && (
+                        <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2 font-bold text-[#B91C1C]">
+                          总部远程锁定中：{cp.lock_reason || '本校新开课与学生接入已暂停，请联系管理员核实'}
+                        </div>
+                      )}
+                      {cp.announcement && (
+                        <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2 font-semibold text-[#1E3A8A]">
+                          总部公告：{cp.announcement}
+                        </div>
+                      )}
+                      {cp.last_command_ack && (
+                        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-[#475569]">
+                          最近云控指令：<strong className="text-[#0F172A]">{cp.last_command_ack.command_type}</strong> — {cp.last_command_ack.message}
+                          <span className="ml-2 font-mono text-[11px] opacity-75">
+                            {cp.last_command_ack.acked_at.replace('T', ' ').slice(0, 19)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {hqSync && (
                   <div

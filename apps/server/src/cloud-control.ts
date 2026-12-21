@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
+import { verifySignedLicenseFile } from './crypto.js';
 import type { ArenaDatabase } from './db.js';
+
+export const DEFAULT_OFFICIAL_HQ_API_URL = 'https://edu.arena.yuanqee.cn/master/api/v1';
 
 export interface CloudPolicyState {
   hq_connected: boolean;
@@ -16,6 +19,15 @@ export interface CloudPolicyState {
   } | null;
 }
 
+export interface CloudConfigSummary {
+  hq_api_url: string;
+  hq_sync_enabled: boolean;
+  has_device_secret: boolean;
+  device_secret_hint: string | null;
+  has_hq_public_key: boolean;
+  source: 'db' | 'env' | 'none';
+}
+
 export interface CloudSyncResult {
   ok: true;
   hq_connected: boolean;
@@ -23,30 +35,74 @@ export interface CloudSyncResult {
   synced_at: string;
   message: string;
   executed_commands: Array<{ command_id: string; command_type: string; status: string; message: string }>;
+  license_updated: boolean;
   cloud_policy: CloudPolicyState;
   hq_data: Record<string, unknown> | null;
+}
+
+export interface CloudControlHooks {
+  onLockdownActivated?: (reason: string) => void;
+  onPolicyChanged?: () => void;
 }
 
 export function createCloudControlClient(
   db: ArenaDatabase,
   getOnlineSeatsCount: () => number,
+  hooks?: CloudControlHooks,
 ) {
+  const persisted = db.getPersistedCloudPolicy();
   const state: CloudPolicyState = {
     hq_connected: false,
-    registered: false,
-    locked: false,
-    lock_reason: null,
-    announcement: null,
-    synced_at: null,
-    last_command_ack: null,
+    registered: persisted.registered,
+    locked: persisted.locked,
+    lock_reason: persisted.lock_reason,
+    announcement: persisted.announcement,
+    synced_at: persisted.synced_at,
+    last_command_ack: persisted.last_command_ack,
   };
 
-  const getHqBase = (): string =>
-    (process.env.YQ_HQ_API_URL || 'http://127.0.0.1:18790/master/api/v1').replace(/\/+$/, '');
+  const persistState = () => {
+    try {
+      db.savePersistedCloudPolicy({
+        registered: state.registered,
+        locked: state.locked,
+        lock_reason: state.lock_reason,
+        announcement: state.announcement,
+        synced_at: state.synced_at,
+        last_command_ack: state.last_command_ack,
+      });
+    } catch {
+      // ignore if db momentarily closed during backup restore
+    }
+  };
 
-  const buildSignedHeaders = (method: string, apiPath: string, serverSerial: string): Record<string, string> => {
+  const getEffectiveConnection = () => {
+    const cfg = db.getCloudConfig();
+    return {
+      ...cfg,
+      configured: Boolean(cfg.hq_sync_enabled && cfg.hq_api_url),
+    };
+  };
+
+  const getConfigSummary = (): CloudConfigSummary => {
+    const cfg = db.getCloudConfig();
+    return {
+      hq_api_url: cfg.hq_api_url,
+      hq_sync_enabled: cfg.hq_sync_enabled,
+      has_device_secret: cfg.has_device_secret,
+      device_secret_hint: cfg.device_secret_hint,
+      has_hq_public_key: cfg.has_hq_public_key,
+      source: cfg.source,
+    };
+  };
+
+  const buildSignedHeaders = (
+    method: string,
+    apiPath: string,
+    serverSerial: string,
+    secret: string | null,
+  ): Record<string, string> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const secret = process.env.YQ_HQ_DEVICE_SECRET?.trim();
     if (secret) {
       const ts = String(Math.floor(Date.now() / 1000));
       const nonce = crypto.randomBytes(12).toString('hex');
@@ -62,6 +118,7 @@ export function createCloudControlClient(
   const ackRemoteCommand = async (
     hqBase: string,
     serverSerial: string,
+    secret: string | null,
     commandId: string,
     status: 'acked' | 'failed',
     message: string,
@@ -70,7 +127,7 @@ export function createCloudControlClient(
       const apiPath = `/api/v1/online/commands/${encodeURIComponent(commandId)}/ack`;
       await fetch(`${hqBase}/online/commands/${encodeURIComponent(commandId)}/ack`, {
         method: 'POST',
-        headers: buildSignedHeaders('POST', apiPath, serverSerial),
+        headers: buildSignedHeaders('POST', apiPath, serverSerial, secret),
         body: JSON.stringify({ server_serial: serverSerial, status, message }),
         signal: AbortSignal.timeout(4000),
       });
@@ -84,15 +141,47 @@ export function createCloudControlClient(
     actor?: string;
     role?: 'teacher' | 'admin' | 'system';
   }): Promise<CloudSyncResult> => {
-    const cfg = db.getConfig();
-    const hqBase = getHqBase();
-    const onlineSeats = getOnlineSeatsCount();
+    const conn = getEffectiveConnection();
     const executed: Array<{ command_id: string; command_type: string; status: string; message: string }> = [];
+    if (!conn.hq_sync_enabled) {
+      state.hq_connected = false;
+      return {
+        ok: true,
+        hq_connected: false,
+        registered: state.registered,
+        synced_at: new Date().toISOString(),
+        message: '当前处于纯离线模式，已关闭联网同步总部（继续使用本机缓存授权）',
+        executed_commands: executed,
+        license_updated: false,
+        cloud_policy: { ...state },
+        hq_data: null,
+      };
+    }
+    if (!conn.hq_api_url) {
+      state.hq_connected = false;
+      return {
+        ok: true,
+        hq_connected: false,
+        registered: state.registered,
+        synced_at: new Date().toISOString(),
+        message: '尚未配置官网总部总控端地址，当前使用本机离线授权',
+        executed_commands: executed,
+        license_updated: false,
+        cloud_policy: { ...state },
+        hq_data: null,
+      };
+    }
+
+    const cfg = db.getConfig();
+    const hqBase = conn.hq_api_url;
+    const onlineSeats = getOnlineSeatsCount();
+    const wasLocked = state.locked;
+    let licenseUpdated = false;
 
     try {
       const resp = await fetch(`${hqBase}/online/heartbeat`, {
         method: 'POST',
-        headers: buildSignedHeaders('POST', '/api/v1/online/heartbeat', cfg.server_serial),
+        headers: buildSignedHeaders('POST', '/api/v1/online/heartbeat', cfg.server_serial, conn.device_secret_plain),
         body: JSON.stringify({
           server_serial: cfg.server_serial,
           client_version: cfg.client_version,
@@ -109,6 +198,7 @@ export function createCloudControlClient(
         state.hq_connected = true;
         state.registered = Boolean(data.registered);
         state.synced_at = now;
+        persistState();
         return {
           ok: true,
           hq_connected: true,
@@ -116,9 +206,15 @@ export function createCloudControlClient(
           synced_at: now,
           message: String(data.message ?? '总部授权中心未找到本机序列号档案'),
           executed_commands: executed,
+          license_updated: false,
           cloud_policy: { ...state },
           hq_data: data,
         };
+      }
+
+      // 固定经总部认证返回的验签公钥（使后续 PUSH_LICENSE 及从官网下载的离线授权文件均可被校端验签）
+      if (typeof data.hq_public_key_pem === 'string' && data.hq_public_key_pem.includes('BEGIN PUBLIC KEY')) {
+        db.updateCloudConfig({ hq_public_key_pem: data.hq_public_key_pem });
       }
 
       const policy = (data.cloud_policy ?? {}) as {
@@ -141,6 +237,8 @@ export function createCloudControlClient(
           }>)
         : [];
 
+      const expectedRegion = (process.env.YQ_REGION_CODE || 'CN').trim().toUpperCase();
+
       for (const cmd of pendingCommands) {
         let ackStatus: 'acked' | 'failed' = 'acked';
         let ackMsg = '校端节点已执行总部控制指令';
@@ -160,9 +258,31 @@ export function createCloudControlClient(
             state.announcement = null;
             ackMsg = '校端已清除总部公告横幅';
           } else if (cmd.command_type === 'PUSH_LICENSE') {
-            const licId = String(cmd.payload?.license_id ?? '');
-            const seats = cmd.payload?.student_seats ?? '';
-            ackMsg = `校端已核验并同步总部最新授权 ${licId}${seats ? `（${seats} 席）` : ''}`;
+            const rawSigned = cmd.payload?.signed_license_json;
+            let parsedLicense: unknown = rawSigned;
+            if (typeof rawSigned === 'string') {
+              parsedLicense = JSON.parse(rawSigned);
+            }
+            if (!parsedLicense || typeof parsedLicense !== 'object') {
+              ackStatus = 'failed';
+              ackMsg = '总部推发的授权数据缺少有效的 signed_license_json 内容';
+            } else {
+              const verified = verifySignedLicenseFile(
+                parsedLicense,
+                cfg.server_serial,
+                db.getTrustedPublicKeys(),
+                expectedRegion,
+              );
+              if (!verified.ok) {
+                ackStatus = 'failed';
+                ackMsg = `授权验签拒绝（${verified.code}）：${verified.reason}`;
+              } else {
+                db.applyVerifiedLicense(verified.license);
+                licenseUpdated = true;
+                const p = verified.license.payload;
+                ackMsg = `校端已验签并激活授权 ${p.license_id}（${p.student_seats} 席位，${p.packs.length} 个课程包）`;
+              }
+            }
           } else if (cmd.command_type === 'PUSH_PACK_SYNC') {
             ackMsg = '校端已完成课程包授权清单核对与刷新';
           } else if (cmd.command_type === 'FORCE_HEARTBEAT') {
@@ -173,7 +293,7 @@ export function createCloudControlClient(
           ackMsg = err instanceof Error ? err.message : '执行云控指令异常';
         }
 
-        await ackRemoteCommand(hqBase, cfg.server_serial, cmd.command_id, ackStatus, ackMsg);
+        await ackRemoteCommand(hqBase, cfg.server_serial, conn.device_secret_plain, cmd.command_id, ackStatus, ackMsg);
         const ackedAt = new Date().toISOString();
         state.last_command_ack = {
           command_id: cmd.command_id,
@@ -190,12 +310,19 @@ export function createCloudControlClient(
         db.logAudit('hq_cloud', 'system', `cloud_cmd_${cmd.command_type.toLowerCase()}`, `${cmd.command_id}: ${ackMsg}`);
       }
 
+      persistState();
+
+      if (state.locked && !wasLocked) {
+        hooks?.onLockdownActivated?.(state.lock_reason || '总部已远程暂停本校服务');
+      }
+      hooks?.onPolicyChanged?.();
+
       if (!opts?.silent && opts?.actor && opts?.role) {
         db.logAudit(
           opts.actor,
           opts.role,
           'sync_online_license',
-          `联网同步总部授权成功（序列号 ${cfg.server_serial}，状态 ${String((data.license_eval as Record<string, unknown> | undefined)?.effective_status ?? 'active')}${executed.length ? `，执行 ${executed.length} 条云控指令` : ''}）`,
+          `联网同步总部授权成功（序列号 ${cfg.server_serial}，状态 ${String((data.license_eval as Record<string, unknown> | undefined)?.effective_status ?? 'active')}${licenseUpdated ? '，已自动激活新授权' : ''}${executed.length ? `，执行 ${executed.length} 条云控指令` : ''}）`,
         );
       }
 
@@ -204,10 +331,13 @@ export function createCloudControlClient(
         hq_connected: true,
         registered: true,
         synced_at: now,
-        message: executed.length > 0
-          ? `已成功同步总部授权，并执行 ${executed.length} 条云端控制指令`
-          : '已成功联网同步总部授权状态',
+        message: licenseUpdated
+          ? `已成功同步总部并自动激活最新授权（共执行 ${executed.length} 条指令）`
+          : executed.length > 0
+            ? `已成功同步总部授权，并执行 ${executed.length} 条云端控制指令`
+            : '已成功联网同步总部授权状态',
         executed_commands: executed,
+        license_updated: licenseUpdated,
         cloud_policy: { ...state },
         hq_data: data,
       };
@@ -216,10 +346,11 @@ export function createCloudControlClient(
       return {
         ok: true,
         hq_connected: false,
-        registered: false,
+        registered: state.registered,
         synced_at: new Date().toISOString(),
         message: '暂未连接到总部授权中心，当前继续沿用本机缓存授权',
         executed_commands: executed,
+        license_updated: false,
         cloud_policy: { ...state },
         hq_data: null,
       };
@@ -228,6 +359,8 @@ export function createCloudControlClient(
 
   return {
     getState: (): CloudPolicyState => ({ ...state }),
+    getConfigSummary,
+    isConfigured: (): boolean => getEffectiveConnection().configured,
     syncWithHq,
   };
 }

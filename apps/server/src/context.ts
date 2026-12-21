@@ -258,7 +258,39 @@ export function createServerContext(db: ArenaDatabase) {
     return activeSes ? getOnlineSeatsMap(activeSes.session_id).size : 0;
   };
 
-  const cloudControl = createCloudControlClient(db, getTotalOnlineSeatsCount);
+  const cloudControl = createCloudControlClient(db, getTotalOnlineSeatsCount, {
+    onLockdownActivated: (reason) => {
+      try {
+        const activeRows = db.db
+          .prepare("SELECT session_id FROM sessions WHERE status = 'active'")
+          .all() as Array<{ session_id: string }>;
+        for (const row of activeRows) {
+          db.db.prepare('UPDATE sessions SET paused = 1 WHERE session_id = ?').run(row.session_id);
+          broadcastToStudents(row.session_id, {
+            event: 'pause_all',
+            session_id: row.session_id,
+            paused: true,
+          });
+          broadcastDashboard(row.session_id);
+        }
+        db.logAudit('hq_cloud', 'system', 'cloud_lockdown_broadcast', `总部远程锁定已立即暂停 ${activeRows.length} 个进行中课堂：${reason}`);
+      } catch {
+        // ignore transient db error during close/restore
+      }
+    },
+    onPolicyChanged: () => {
+      try {
+        const activeRows = db.db
+          .prepare("SELECT session_id FROM sessions WHERE status = 'active'")
+          .all() as Array<{ session_id: string }>;
+        for (const row of activeRows) {
+          broadcastDashboard(row.session_id);
+        }
+      } catch {
+        // ignore transient db error
+      }
+    },
+  });
 
   const buildDiscoveryPayload = () => {
     const cfg = db.getConfig();

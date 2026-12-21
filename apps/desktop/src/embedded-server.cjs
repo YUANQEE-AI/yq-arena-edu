@@ -185,6 +185,8 @@ function createEmbeddedServerManager({
       HOST: '0.0.0.0',
       YQ_MODE: demoFlag || process.env.YQ_MODE === 'demo' ? 'demo' : 'production',
       YQ_DATA_DIR: dataDir,
+      // 默认接入官网总部总控端；校方管理员可在界面一键切换为纯离线模式（SQLite 持久化覆盖）
+      YQ_HQ_API_URL: process.env.YQ_HQ_API_URL || 'https://edu.arena.yuanqee.cn/master/api/v1',
       ...(staticDir ? { YQ_STATIC_CLIENT_DIR: staticDir } : {}),
     };
 

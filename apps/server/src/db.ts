@@ -510,6 +510,16 @@ export class ArenaDatabase {
     addColIfMissing('server_config', 'meter_security_locked', 'meter_security_locked INTEGER NOT NULL DEFAULT 0');
     addColIfMissing('server_config', 'meter_security_reason', 'meter_security_reason TEXT');
     addColIfMissing('server_config', 'default_locale', "default_locale TEXT NOT NULL DEFAULT 'zh-CN'");
+    addColIfMissing('server_config', 'hq_api_url', 'hq_api_url TEXT');
+    addColIfMissing('server_config', 'hq_sync_enabled', 'hq_sync_enabled INTEGER NOT NULL DEFAULT 1');
+    addColIfMissing('server_config', 'hq_device_secret_enc', 'hq_device_secret_enc TEXT');
+    addColIfMissing('server_config', 'hq_public_key_pem', 'hq_public_key_pem TEXT');
+    addColIfMissing('server_config', 'cloud_locked', 'cloud_locked INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('server_config', 'cloud_lock_reason', 'cloud_lock_reason TEXT');
+    addColIfMissing('server_config', 'cloud_announcement', 'cloud_announcement TEXT');
+    addColIfMissing('server_config', 'cloud_synced_at', 'cloud_synced_at TEXT');
+    addColIfMissing('server_config', 'cloud_registered', 'cloud_registered INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('server_config', 'cloud_last_command_ack_json', 'cloud_last_command_ack_json TEXT');
     addColIfMissing('seat_registry', 'ip_address', 'ip_address TEXT');
     addColIfMissing('seat_registry', 'device_token', 'device_token TEXT');
     addColIfMissing('seat_registry', 'binding_source', "binding_source TEXT DEFAULT 'ip'");
@@ -562,6 +572,202 @@ export class ArenaDatabase {
       .get() as { signed_json: string } | undefined;
     if (!row) return null;
     return JSON.parse(row.signed_json) as SignedLicenseFile;
+  }
+
+  public getTrustedPublicKeys(): string[] {
+    const row = this.db
+      .prepare('SELECT hq_public_key_pem FROM server_config WHERE id = 1')
+      .get() as { hq_public_key_pem?: string | null } | undefined;
+    const keys = [this.publicKeyPem];
+    const hqPub = row?.hq_public_key_pem ? String(row.hq_public_key_pem).trim() : '';
+    if (hqPub && hqPub.includes('BEGIN PUBLIC KEY') && !keys.includes(hqPub)) {
+      keys.push(hqPub);
+    }
+    return keys;
+  }
+
+  public getCloudConfig(): {
+    hq_api_url: string;
+    hq_sync_enabled: boolean;
+    has_device_secret: boolean;
+    device_secret_plain: string | null;
+    device_secret_hint: string | null;
+    has_hq_public_key: boolean;
+    source: 'db' | 'env' | 'none';
+  } {
+    const r = this.db
+      .prepare(
+        'SELECT master_key_hex, hq_api_url, hq_sync_enabled, hq_device_secret_enc, hq_public_key_pem FROM server_config WHERE id = 1',
+      )
+      .get() as {
+      master_key_hex: string;
+      hq_api_url: string | null;
+      hq_sync_enabled: number;
+      hq_device_secret_enc: string | null;
+      hq_public_key_pem: string | null;
+    };
+    const dbUrl = r.hq_api_url !== null && r.hq_api_url !== undefined ? String(r.hq_api_url).trim() : null;
+    const envUrl = (process.env.YQ_HQ_API_URL ?? '').trim();
+    const effectiveUrl = (dbUrl !== null ? dbUrl : envUrl).replace(/\/+$/, '');
+    const source: 'db' | 'env' | 'none' = dbUrl !== null ? (dbUrl ? 'db' : 'none') : envUrl ? 'env' : 'none';
+
+    let secretPlain: string | null = null;
+    if (r.hq_device_secret_enc) {
+      try {
+        const dec = decryptString(String(r.hq_device_secret_enc), String(r.master_key_hex)).trim();
+        if (dec) secretPlain = dec;
+      } catch {
+        secretPlain = null;
+      }
+    }
+    if (!secretPlain && process.env.YQ_HQ_DEVICE_SECRET?.trim()) {
+      secretPlain = process.env.YQ_HQ_DEVICE_SECRET.trim();
+    }
+    const hint = secretPlain
+      ? secretPlain.length > 4
+        ? `****${secretPlain.slice(-4)}`
+        : '****'
+      : null;
+
+    return {
+      hq_api_url: effectiveUrl,
+      hq_sync_enabled: Boolean(r.hq_sync_enabled),
+      has_device_secret: Boolean(secretPlain),
+      device_secret_plain: secretPlain,
+      device_secret_hint: hint,
+      has_hq_public_key: Boolean(r.hq_public_key_pem && String(r.hq_public_key_pem).includes('BEGIN PUBLIC KEY')),
+      source,
+    };
+  }
+
+  public updateCloudConfig(patch: {
+    hq_api_url?: string | null;
+    hq_sync_enabled?: boolean;
+    hq_device_secret?: string | null;
+    clear_secret?: boolean;
+    hq_public_key_pem?: string | null;
+  }): void {
+    const sets: string[] = [];
+    const args: Array<string | number | null> = [];
+    if (patch.hq_api_url !== undefined) {
+      sets.push('hq_api_url = ?');
+      args.push(patch.hq_api_url === null ? null : String(patch.hq_api_url).trim().replace(/\/+$/, ''));
+    }
+    if (patch.hq_sync_enabled !== undefined) {
+      sets.push('hq_sync_enabled = ?');
+      args.push(patch.hq_sync_enabled ? 1 : 0);
+    }
+    if (patch.clear_secret) {
+      sets.push('hq_device_secret_enc = NULL');
+    } else if (patch.hq_device_secret !== undefined && patch.hq_device_secret !== null) {
+      const trimmed = patch.hq_device_secret.trim();
+      if (trimmed) {
+        const enc = encryptString(trimmed, this.getConfig().master_key_hex);
+        sets.push('hq_device_secret_enc = ?');
+        args.push(enc);
+      }
+    }
+    if (patch.hq_public_key_pem !== undefined) {
+      const pem = patch.hq_public_key_pem ? String(patch.hq_public_key_pem).trim() : null;
+      if (!pem || pem.includes('BEGIN PUBLIC KEY')) {
+        sets.push('hq_public_key_pem = ?');
+        args.push(pem);
+      }
+    }
+    if (sets.length === 0) return;
+    this.db.prepare(`UPDATE server_config SET ${sets.join(', ')} WHERE id = 1`).run(...args);
+  }
+
+  public getPersistedCloudPolicy(): {
+    registered: boolean;
+    locked: boolean;
+    lock_reason: string | null;
+    announcement: string | null;
+    synced_at: string | null;
+    last_command_ack: {
+      command_id: string;
+      command_type: string;
+      acked_at: string;
+      message: string;
+    } | null;
+  } {
+    const r = this.db
+      .prepare(
+        'SELECT cloud_registered, cloud_locked, cloud_lock_reason, cloud_announcement, cloud_synced_at, cloud_last_command_ack_json FROM server_config WHERE id = 1',
+      )
+      .get() as {
+      cloud_registered: number;
+      cloud_locked: number;
+      cloud_lock_reason: string | null;
+      cloud_announcement: string | null;
+      cloud_synced_at: string | null;
+      cloud_last_command_ack_json: string | null;
+    };
+    let lastAck: {
+      command_id: string;
+      command_type: string;
+      acked_at: string;
+      message: string;
+    } | null = null;
+    if (r.cloud_last_command_ack_json) {
+      try {
+        lastAck = JSON.parse(String(r.cloud_last_command_ack_json));
+      } catch {
+        lastAck = null;
+      }
+    }
+    return {
+      registered: Boolean(r.cloud_registered),
+      locked: Boolean(r.cloud_locked),
+      lock_reason: r.cloud_lock_reason ? String(r.cloud_lock_reason) : null,
+      announcement: r.cloud_announcement ? String(r.cloud_announcement) : null,
+      synced_at: r.cloud_synced_at ? String(r.cloud_synced_at) : null,
+      last_command_ack: lastAck,
+    };
+  }
+
+  public savePersistedCloudPolicy(policy: {
+    registered: boolean;
+    locked: boolean;
+    lock_reason: string | null;
+    announcement: string | null;
+    synced_at: string | null;
+    last_command_ack: {
+      command_id: string;
+      command_type: string;
+      acked_at: string;
+      message: string;
+    } | null;
+  }): void {
+    this.db
+      .prepare(
+        `UPDATE server_config
+         SET cloud_registered = ?,
+             cloud_locked = ?,
+             cloud_lock_reason = ?,
+             cloud_announcement = ?,
+             cloud_synced_at = ?,
+             cloud_last_command_ack_json = ?
+         WHERE id = 1`,
+      )
+      .run(
+        policy.registered ? 1 : 0,
+        policy.locked ? 1 : 0,
+        policy.lock_reason,
+        policy.announcement,
+        policy.synced_at,
+        policy.last_command_ack ? JSON.stringify(policy.last_command_ack) : null,
+      );
+  }
+
+  public applyVerifiedLicense(license: SignedLicenseFile): void {
+    this.db.prepare('UPDATE licenses SET is_current = 0').run();
+    this.db
+      .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
+      .run(license.payload.license_id, JSON.stringify(license), new Date().toISOString());
+    this.db
+      .prepare('UPDATE server_config SET school_name = ?, venue_name = ? WHERE id = 1')
+      .run(license.payload.school_name, license.payload.venue_name);
   }
 
   public getAuthorizedPackIds(): Set<string> {

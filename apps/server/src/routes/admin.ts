@@ -56,6 +56,7 @@ import {
   type GradeExportRow,
 } from '../exports.js';
 import { apiError, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
+import { DEFAULT_OFFICIAL_HQ_API_URL } from '../cloud-control.js';
 
 export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   const {
@@ -104,19 +105,13 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
 
     const cfg = db.getConfig();
     const expectedRegion = (process.env.YQ_REGION_CODE || 'CN').trim().toUpperCase();
-    const res = verifySignedLicenseFile(rawJson, cfg.server_serial, db.publicKeyPem, expectedRegion);
+    const res = verifySignedLicenseFile(rawJson, cfg.server_serial, db.getTrustedPublicKeys(), expectedRegion);
     if (!res.ok) {
       db.logAudit(req.authUser!.username, 'admin', 'import_license_failed', `${res.code}: ${res.reason}`);
       return apiError(reply, 400, res.code, 'staff', undefined, { detail: res.reason });
     }
 
-    db.db.prepare('UPDATE licenses SET is_current = 0').run();
-    db.db
-      .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
-      .run(res.license.payload.license_id, JSON.stringify(res.license), new Date().toISOString());
-    db.db
-      .prepare('UPDATE server_config SET school_name = ?, venue_name = ? WHERE id = 1')
-      .run(res.license.payload.school_name, res.license.payload.venue_name);
+    db.applyVerifiedLicense(res.license);
 
     db.logAudit(
       req.authUser!.username,
@@ -125,6 +120,62 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       `成功导入授权 ${res.license.payload.license_id}（${res.license.payload.student_seats} 席位，${res.license.payload.packs.length} 个课程包）`,
     );
     return { ok: true, license: res.license.payload };
+  });
+
+  app.get('/api/v1/admin/cloud-config', { preHandler: requireRole(['admin', 'teacher']) }, async () => {
+    const cfg = db.getConfig();
+    return {
+      ok: true,
+      default_hq_api_url: DEFAULT_OFFICIAL_HQ_API_URL,
+      server_serial: cfg.server_serial,
+      ...ctx.cloudControl.getConfigSummary(),
+      cloud_policy: ctx.cloudControl.getState(),
+    };
+  });
+
+  app.put('/api/v1/admin/cloud-config', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+    const body = (req.body ?? {}) as {
+      hq_api_url?: string | null;
+      hq_sync_enabled?: boolean;
+      hq_device_secret?: string | null;
+      clear_secret?: boolean;
+      sync_now?: boolean;
+    };
+    let normalizedUrl: string | null | undefined = undefined;
+    if (body.hq_api_url !== undefined) {
+      if (body.hq_api_url === null || String(body.hq_api_url).trim() === '') {
+        normalizedUrl = '';
+      } else {
+        const raw = String(body.hq_api_url).trim().replace(/\/+$/, '');
+        if (!/^https?:\/\/[^\s/]+/i.test(raw)) {
+          return reply.code(400).send({ ok: false, message: '官网总部总控地址格式不正确，请以 http:// 或 https:// 开头' });
+        }
+        normalizedUrl = raw;
+      }
+    }
+    db.updateCloudConfig({
+      hq_api_url: normalizedUrl,
+      hq_sync_enabled: body.hq_sync_enabled,
+      hq_device_secret: body.hq_device_secret,
+      clear_secret: Boolean(body.clear_secret),
+    });
+    const summary = ctx.cloudControl.getConfigSummary();
+    db.logAudit(
+      req.authUser!.username,
+      'admin',
+      'update_cloud_config',
+      `更新官网云控配置（启用：${summary.hq_sync_enabled ? '是' : '否'}，地址：${summary.hq_api_url || '未配置'}，密钥：${body.clear_secret ? '已清除' : body.hq_device_secret?.trim() ? '已更新' : summary.has_device_secret ? '保持' : '未配置'}）`,
+    );
+    const syncResult = body.sync_now
+      ? await ctx.cloudControl.syncWithHq({ silent: false, actor: req.authUser!.username, role: 'admin' })
+      : null;
+    return {
+      ok: true,
+      default_hq_api_url: DEFAULT_OFFICIAL_HQ_API_URL,
+      ...ctx.cloudControl.getConfigSummary(),
+      cloud_policy: ctx.cloudControl.getState(),
+      sync_result: syncResult,
+    };
   });
 
   app.post('/api/v1/admin/packs/import', { preHandler: requireRole(['admin']) }, async (req, reply) => {

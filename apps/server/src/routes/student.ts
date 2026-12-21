@@ -60,6 +60,7 @@ import { apiError, normalizeClientIp, type ServerContext, type WsClient } from '
 export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) {
   const {
     db,
+    cloudControl,
     wsClients,
     activeSeatClaims,
     runningSeatsBySession,
@@ -99,6 +100,14 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     const evalLic = db.evaluateCurrentLicense();
     if (evalLic.expired) {
       return apiError(reply, 403, 'E405', 'student');
+    }
+    const cloudPolicy = cloudControl.getState();
+    if (cloudPolicy.locked) {
+      return reply.code(403).send({
+        ok: false,
+        code: 'E410',
+        message: '学校服务已暂停，请联系老师',
+      });
     }
 
     const clientKey = body.client_id || req.ip || 'unknown';

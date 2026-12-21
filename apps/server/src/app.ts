@@ -60,12 +60,16 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
 
   const ctx = createServerContext(db);
 
-  // 校端联网时定期向 Spring Boot 总部云控中心拉取策略与待执行指令（仅生产/部署显式配置 YQ_HQ_API_URL 时开启）
+  // 校端联网时定期向 Spring Boot 总部云控中心拉取策略与待执行指令（支持后台配置动态生效，纯离线模式自动静默跳过）
   let cloudSyncTimer: ReturnType<typeof setInterval> | null = null;
-  if (process.env.YQ_HQ_API_URL && process.env.NODE_ENV !== 'test') {
-    void ctx.cloudControl.syncWithHq({ silent: true });
-    cloudSyncTimer = setInterval(() => {
+  if (process.env.NODE_ENV !== 'test') {
+    if (ctx.cloudControl.isConfigured()) {
       void ctx.cloudControl.syncWithHq({ silent: true });
+    }
+    cloudSyncTimer = setInterval(() => {
+      if (ctx.cloudControl.isConfigured()) {
+        void ctx.cloudControl.syncWithHq({ silent: true });
+      }
     }, 20_000);
     cloudSyncTimer.unref?.();
   }

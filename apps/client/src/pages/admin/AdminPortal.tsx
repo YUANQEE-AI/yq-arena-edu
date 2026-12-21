@@ -225,6 +225,29 @@ export const AdminPortal: React.FC<{
   const [remoteHours, setRemoteHours] = useState(2);
   const [logSearch, setLogSearch] = useState('');
   const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null>(null);
+  const [cloudCfg, setCloudCfg] = useState<{
+    default_hq_api_url: string;
+    hq_api_url: string;
+    hq_sync_enabled: boolean;
+    has_device_secret: boolean;
+    device_secret_hint: string | null;
+    has_hq_public_key: boolean;
+    source: 'db' | 'env' | 'none';
+    cloud_policy: {
+      hq_connected: boolean;
+      registered: boolean;
+      locked: boolean;
+      lock_reason: string | null;
+      announcement: string | null;
+      synced_at: string | null;
+      last_command_ack: { command_id: string; command_type: string; acked_at: string; message: string } | null;
+    };
+  } | null>(null);
+  const [cloudUrlInput, setCloudUrlInput] = useState('');
+  const [cloudSyncEnabled, setCloudSyncEnabled] = useState(true);
+  const [cloudSecretInput, setCloudSecretInput] = useState('');
+  const [cloudSaving, setCloudSaving] = useState(false);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
 
   const licFileRef = useRef<HTMLInputElement | null>(null);
   const voucherFileRef = useRef<HTMLInputElement | null>(null);
@@ -258,7 +281,7 @@ export const AdminPortal: React.FC<{
 
   const refreshAll = useCallback(async () => {
     try {
-      const [st, tResp, sResp, cResp, bResp, mResp, lResp, stSearch] = await Promise.all([
+      const [st, tResp, sResp, cResp, bResp, mResp, lResp, stSearch, ccResp] = await Promise.all([
         apiRequest<LicenseStatusResp>('/api/v1/license/status', { role: 'admin' }),
         apiRequest<{ teachers: typeof teachers; max_accounts: number }>('/api/v1/admin/teachers', { role: 'admin' }),
         apiRequest<{ seats: typeof seats; lab_seat_claim_mode?: boolean; online_agents_count?: number }>('/api/v1/admin/seats', { role: 'admin' }),
@@ -267,8 +290,12 @@ export const AdminPortal: React.FC<{
         apiRequest<{ metrics: Record<string, unknown> }>('/api/v1/admin/metrics', { role: 'admin' }),
         apiRequest<{ audit_logs: typeof auditLogs; remote_support_logs: typeof remoteLogs }>('/api/v1/admin/logs', { role: 'admin' }),
         apiRequest<{ students: typeof studentList }>(`/api/v1/admin/students/search?q=${encodeURIComponent(studentQuery)}`, { role: 'admin' }),
+        apiRequest<NonNullable<typeof cloudCfg>>('/api/v1/admin/cloud-config', { role: 'admin' }),
       ]);
       setStatus(st);
+      setCloudCfg(ccResp);
+      setCloudUrlInput(ccResp.hq_api_url || ccResp.default_hq_api_url);
+      setCloudSyncEnabled(ccResp.hq_sync_enabled);
       setTeachers(tResp.teachers);
       setMaxTeachers(tResp.max_accounts);
       setSeats(sResp.seats);
@@ -992,6 +1019,210 @@ export const AdminPortal: React.FC<{
                     导入课程包或更新包
                   </button>
                 </div>
+
+                {/* 官网总部云控与自动授权绑定（支持断网离线兜底与纯离线模式一键切换） */}
+                {cloudCfg && (
+                  <div className="yq-panel space-y-4 p-5" data-testid="admin-cloud-config-panel">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h2 className="flex items-center gap-2 text-base font-black text-[#0F172A]">
+                          <Globe className="h-4 w-4 text-[#0E3386]" />
+                          官网总部云控与自动授权绑定
+                        </h2>
+                        <p className="mt-0.5 text-xs text-[#475569]">
+                          仅校内主机与官网总部通信（学生端始终局域网直连）；断网时自动沿用本机缓存授权，不影响上课。
+                        </p>
+                      </div>
+                      <StatusPill
+                        tone={
+                          !cloudCfg.hq_sync_enabled
+                            ? 'neutral'
+                            : cloudCfg.cloud_policy.locked
+                              ? 'red'
+                              : cloudCfg.cloud_policy.hq_connected && cloudCfg.cloud_policy.registered
+                                ? 'green'
+                                : cloudCfg.cloud_policy.hq_connected
+                                  ? 'orange'
+                                  : 'neutral'
+                        }
+                      >
+                        {!cloudCfg.hq_sync_enabled
+                          ? '纯离线模式'
+                          : cloudCfg.cloud_policy.locked
+                            ? '总部已远程锁定'
+                            : cloudCfg.cloud_policy.hq_connected && cloudCfg.cloud_policy.registered
+                              ? '已连通总部 · 已建档'
+                              : cloudCfg.cloud_policy.hq_connected
+                                ? '已连通总部 · 待建档'
+                                : '未连通总部（离线兜底）'}
+                      </StatusPill>
+                    </div>
+
+                    {cloudCfg.cloud_policy.locked && (
+                      <div className="flex items-center gap-2 rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-xs font-bold text-[#B91C1C]">
+                        <Lock className="h-4 w-4 shrink-0" />
+                        <span>当前锁定原因：{cloudCfg.cloud_policy.lock_reason || '总部云控中心已暂停本校服务'}</span>
+                      </div>
+                    )}
+                    {cloudCfg.cloud_policy.announcement && (
+                      <div className="flex items-center gap-2 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-xs font-semibold text-[#1E3A8A]">
+                        <Wifi className="h-4 w-4 shrink-0" />
+                        <span>总部公告：{cloudCfg.cloud_policy.announcement}</span>
+                      </div>
+                    )}
+
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <label className="space-y-1 text-xs font-bold text-[#334155]">
+                        <span>官网总控地址</span>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={cloudUrlInput}
+                            onChange={(e) => setCloudUrlInput(e.target.value)}
+                            placeholder={cloudCfg.default_hq_api_url}
+                            className="flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-xs font-normal text-[#0F172A]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setCloudUrlInput(cloudCfg.default_hq_api_url)}
+                            className="yq-btn-secondary yq-btn-sm shrink-0 cursor-pointer"
+                          >
+                            填入官网
+                          </button>
+                        </div>
+                      </label>
+
+                      <label className="space-y-1 text-xs font-bold text-[#334155]">
+                        <span>
+                          设备防重放密钥（可选，严格模式必填）
+                          {cloudCfg.has_device_secret && (
+                            <span className="ml-1.5 font-mono text-[11px] font-normal text-[#1D5C3B]">
+                              已加密保存 {cloudCfg.device_secret_hint}
+                            </span>
+                          )}
+                        </span>
+                        <input
+                          type="password"
+                          value={cloudSecretInput}
+                          onChange={(e) => setCloudSecretInput(e.target.value)}
+                          placeholder={cloudCfg.has_device_secret ? '留空保持当前密钥不变' : '留空为兼容模式，或填入总部密钥'}
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-xs font-normal text-[#0F172A]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold text-[#334155] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={cloudSyncEnabled}
+                          onChange={(e) => setCloudSyncEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-[#0E3386]"
+                        />
+                        启用联网同步总部（关闭后为纯离线模式，不向公网发起请求）
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        {cloudCfg.has_device_secret && (
+                          <button
+                            type="button"
+                            disabled={cloudSaving}
+                            onClick={async () => {
+                              setCloudSaving(true);
+                              try {
+                                await apiRequest('/api/v1/admin/cloud-config', {
+                                  method: 'PUT',
+                                  role: 'admin',
+                                  body: { clear_secret: true },
+                                });
+                                setCloudSecretInput('');
+                                await refreshAll();
+                                flash('已清除设备防重放密钥', 'ok');
+                              } catch (err) {
+                                if (!handleAuthExpired(err)) flash(err instanceof Error ? err.message : '操作失败', 'err');
+                              } finally {
+                                setCloudSaving(false);
+                              }
+                            }}
+                            className="yq-btn-secondary yq-btn-sm cursor-pointer"
+                          >
+                            清除密钥
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={cloudSaving}
+                          onClick={async () => {
+                            setCloudSaving(true);
+                            try {
+                              const r = await apiRequest<{
+                                sync_result?: { hq_connected: boolean; registered: boolean; message: string } | null;
+                              }>('/api/v1/admin/cloud-config', {
+                                method: 'PUT',
+                                role: 'admin',
+                                body: {
+                                  hq_api_url: cloudUrlInput.trim(),
+                                  hq_sync_enabled: cloudSyncEnabled,
+                                  ...(cloudSecretInput.trim() ? { hq_device_secret: cloudSecretInput.trim() } : {}),
+                                  sync_now: cloudSyncEnabled,
+                                },
+                              });
+                              setCloudSecretInput('');
+                              await refreshAll();
+                              const msg = r.sync_result?.message ?? '云控配置已保存';
+                              flash(msg, r.sync_result?.hq_connected === false && cloudSyncEnabled ? 'warn' : 'ok');
+                            } catch (err) {
+                              if (!handleAuthExpired(err)) flash(err instanceof Error ? err.message : '保存失败', 'err');
+                            } finally {
+                              setCloudSaving(false);
+                            }
+                          }}
+                          className="yq-btn-primary yq-btn-sm inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${cloudSaving ? 'animate-spin' : ''}`} />
+                          {cloudSaving ? '正在保存与探测…' : '保存并测试连通'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cloudSyncing}
+                          onClick={async () => {
+                            setCloudSyncing(true);
+                            try {
+                              const res = await apiRequest<{
+                                hq_connected: boolean;
+                                registered: boolean;
+                                license_updated?: boolean;
+                                message: string;
+                              }>('/api/v1/license/sync-online', {
+                                method: 'POST',
+                                role: 'admin',
+                              });
+                              await refreshAll();
+                              flash(res.message, res.hq_connected ? 'ok' : 'warn');
+                            } catch (err) {
+                              if (!handleAuthExpired(err)) flash(err instanceof Error ? err.message : '同步失败', 'err');
+                            } finally {
+                              setCloudSyncing(false);
+                            }
+                          }}
+                          className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw className={`h-3.5 w-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                          {cloudSyncing ? '正在拉取…' : '立即拉取授权与指令'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[#EFF3F8] pt-3 text-[11px] text-[#64748B]">
+                      <span>上次同步：{cloudCfg.cloud_policy.synced_at ? cloudCfg.cloud_policy.synced_at.replace('T', ' ').slice(0, 19) : '尚未同步'}</span>
+                      <span>总部验签公钥：{cloudCfg.has_hq_public_key ? '已自动固定互信' : '待首次建档同步后固定'}</span>
+                      {cloudCfg.cloud_policy.last_command_ack && (
+                        <span>
+                          最近指令：{cloudCfg.cloud_policy.last_command_ack.command_type}（{cloudCfg.cloud_policy.last_command_ack.message}）
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* PRD V2.0 3.2：离线点卡充值与计次核销台账（EDU-Y1 模式或已有充值记录时展开） */}
                 {(status.license_eval?.meter_enabled || (status.metering?.total_recharged ?? 0) > 0) && status.metering && (

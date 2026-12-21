@@ -10,9 +10,9 @@ const isWin = process.platform === 'win32';
 const pnpmCmd = isWin ? 'pnpm.cmd' : 'pnpm';
 const npmCmd = isWin ? 'npm.cmd' : 'npm';
 
-function run(cmd) {
+function run(cmd, env) {
   console.log(`\n▶ ${cmd}`);
-  execSync(cmd, { cwd: rootDir, stdio: 'inherit' });
+  execSync(cmd, { cwd: rootDir, stdio: 'inherit', ...(env ? { env: { ...process.env, ...env } } : {}) });
 }
 
 function sha256File(filePath) {
@@ -40,8 +40,8 @@ console.log('══════════════════════�
 console.log('  YQ Arena OS 教育版 · Windows 正式商业版打包与安全审计流程');
 console.log('══════════════════════════════════════════════════════════════');
 
-// 1. 全量编译所有工作区包与前端
-run(`${pnpmCmd} build`);
+// 1. 全量编译所有工作区包与前端（强制相对路径构建，确保 Electron file:// 加载资源零白屏）
+run(`${pnpmCmd} build`, { VITE_ELECTRON_BUILD: '1' });
 
 // 2. 编译并冒烟自检 Windows 系统级守护助手
 run('node scripts/build-win-guard.mjs');
@@ -74,6 +74,10 @@ if (!fs.existsSync(serverBundleOut)) {
 }
 if (!fs.existsSync(clientIndexOut)) {
   throw new Error(`构建校验失败：缺少客户端静态资源 ${clientIndexOut}`);
+}
+const clientIndexHtml = fs.readFileSync(clientIndexOut, 'utf8');
+if (/(?:src|href)=["']\/assets\//i.test(clientIndexHtml)) {
+  throw new Error('构建校验失败：client-dist/index.html 含绝对根路径 /assets/，会导致 Electron file:// 模式白屏，请使用 VITE_ELECTRON_BUILD=1 重新构建');
 }
 if (!fs.existsSync(guardExeOut)) {
   throw new Error(`构建校验失败：缺少 Windows 系统守护助手 ${guardExeOut}`);

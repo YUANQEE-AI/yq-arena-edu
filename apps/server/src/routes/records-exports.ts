@@ -326,6 +326,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
         purpose: cfg.remote_support_purpose,
       },
       cloud_policy: ctx.cloudControl.getState(),
+      cloud_config: ctx.cloudControl.getConfigSummary(),
       sample_packages: sampleFiles,
     };
   });
