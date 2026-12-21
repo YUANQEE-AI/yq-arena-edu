@@ -2,7 +2,7 @@ package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.dto.HqDtos.CommandAckRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.SchoolHeartbeatRequest;
-import cn.yuanqee.arena.hq.service.HqPlatformService;
+import cn.yuanqee.arena.hq.service.DeviceHeartbeatService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,10 +21,10 @@ public class OnlineVerifyController {
     public static final String HDR_NONCE = "X-YQ-Nonce";
     public static final String HDR_SIGNATURE = "X-YQ-Signature";
 
-    private final HqPlatformService platformService;
+    private final DeviceHeartbeatService deviceHeartbeatService;
 
-    public OnlineVerifyController(HqPlatformService platformService) {
-        this.platformService = platformService;
+    public OnlineVerifyController(DeviceHeartbeatService deviceHeartbeatService) {
+        this.deviceHeartbeatService = deviceHeartbeatService;
     }
 
     @PostMapping({"/heartbeat", "/verify"})
@@ -34,13 +34,13 @@ public class OnlineVerifyController {
             @Valid @RequestBody SchoolHeartbeatRequest body
     ) {
         String serial = body.serverSerial().trim().toUpperCase();
-        Map<String, Object> result = platformService.handleSchoolHeartbeat(
+        Map<String, Object> result = deviceHeartbeatService.handleSchoolHeartbeat(
                 serial,
                 body.clientVersion(),
                 body.onlineSeats(),
                 body.schoolName(),
                 Boolean.TRUE.equals(body.silent()),
-                new HqPlatformService.DeviceAuthHeaders(
+                new DeviceHeartbeatService.DeviceAuthHeaders(
                         req.getMethod(),
                         "/api/v1/online/heartbeat",
                         req.getHeader(HDR_TIMESTAMP),
@@ -64,12 +64,12 @@ public class OnlineVerifyController {
         String serial = body.serverSerial().trim().toUpperCase();
         String status = body.status() != null && !body.status().isBlank() ? body.status().trim() : "acked";
         String message = body.message() != null && !body.message().isBlank() ? body.message().trim() : "校端已执行完成";
-        Map<String, Object> result = platformService.acknowledgeCommand(
+        Map<String, Object> result = deviceHeartbeatService.acknowledgeCommand(
                 commandId,
                 serial,
                 status,
                 message,
-                new HqPlatformService.DeviceAuthHeaders(
+                new DeviceHeartbeatService.DeviceAuthHeaders(
                         req.getMethod(),
                         "/api/v1/online/commands/" + commandId + "/ack",
                         req.getHeader(HDR_TIMESTAMP),

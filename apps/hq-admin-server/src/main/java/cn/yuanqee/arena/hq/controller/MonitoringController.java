@@ -2,8 +2,8 @@ package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.aop.AuditAction;
 import cn.yuanqee.arena.hq.aop.Idempotent;
-import cn.yuanqee.arena.hq.config.AuthInterceptor;
 import cn.yuanqee.arena.hq.config.ShedLockConfig;
+import cn.yuanqee.arena.hq.security.AuthRequestContext;
 import cn.yuanqee.arena.hq.security.RateLimitService;
 import cn.yuanqee.arena.hq.service.AlertDispatchService;
 import cn.yuanqee.arena.hq.service.CryptoService;
@@ -61,7 +61,7 @@ public class MonitoringController {
     @AuditAction(action = "test_alert_dispatch", summary = "触发监控告警推送通道测试", persistToDb = true)
     @Operation(summary = "测试异步告警推送通道（写入持久化 Outbox 队列并执行投递或演练）")
     public Map<String, Object> testAlertChannel(HttpServletRequest req) {
-        CryptoService.TokenClaims actor = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
+        CryptoService.TokenClaims actor = AuthRequestContext.currentClaims(req);
         Map<String, Object> record = alertDispatchService.dispatchManualTest(actor.username());
         return Map.of(
                 "ok", true,

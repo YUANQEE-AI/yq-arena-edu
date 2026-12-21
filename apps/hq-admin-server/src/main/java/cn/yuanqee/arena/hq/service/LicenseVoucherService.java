@@ -1,0 +1,548 @@
+package cn.yuanqee.arena.hq.service;
+
+import cn.yuanqee.arena.hq.dto.HqDtos.IssueLicenseRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.IssueVoucherRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
+import cn.yuanqee.arena.hq.dto.HqDtos.RevokeLicenseRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.UpdateLicenseRequest;
+import cn.yuanqee.arena.hq.entity.CoursePackRelease;
+import cn.yuanqee.arena.hq.entity.LicenseRecord;
+import cn.yuanqee.arena.hq.entity.MeterLedgerEntry;
+import cn.yuanqee.arena.hq.entity.Organization;
+import cn.yuanqee.arena.hq.entity.PointVoucher;
+import cn.yuanqee.arena.hq.exception.BusinessException;
+import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.repository.CoursePackRepository;
+import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
+import cn.yuanqee.arena.hq.repository.MeterLedgerRepository;
+import cn.yuanqee.arena.hq.repository.OrganizationRepository;
+import cn.yuanqee.arena.hq.repository.PointVoucherRepository;
+import cn.yuanqee.arena.hq.util.StringSupport;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
+
+/**
+ * License issuance, renewal, revocation, evaluation, and EDU-Y1 metered voucher/ledger management.
+ */
+@Service
+public class LicenseVoucherService {
+
+    private final OrganizationRepository orgRepo;
+    private final LicenseRecordRepository licenseRepo;
+    private final PointVoucherRepository voucherRepo;
+    private final MeterLedgerRepository ledgerRepo;
+    private final CoursePackRepository packRepo;
+    private final CryptoService cryptoService;
+    private final EncryptedFileVaultService fileVault;
+    private final RedisMiddlewareService redisMiddleware;
+    private final AuditChainService auditChainService;
+    private final ObjectMapper objectMapper;
+
+    public LicenseVoucherService(
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            PointVoucherRepository voucherRepo,
+            MeterLedgerRepository ledgerRepo,
+            CoursePackRepository packRepo,
+            CryptoService cryptoService,
+            EncryptedFileVaultService fileVault,
+            RedisMiddlewareService redisMiddleware,
+            AuditChainService auditChainService,
+            ObjectMapper objectMapper
+    ) {
+        this.orgRepo = orgRepo;
+        this.licenseRepo = licenseRepo;
+        this.voucherRepo = voucherRepo;
+        this.ledgerRepo = ledgerRepo;
+        this.packRepo = packRepo;
+        this.cryptoService = cryptoService;
+        this.fileVault = fileVault;
+        this.redisMiddleware = redisMiddleware;
+        this.auditChainService = auditChainService;
+        this.objectMapper = objectMapper;
+    }
+
+    public List<Map<String, String>> parsePacksJson(String json) {
+        try {
+            if (json == null || json.isBlank()) return List.of();
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    public String skuForLicenseType(String licenseType) {
+        return switch (licenseType) {
+            case "subscription" -> "EDU-S1";
+            case "metered" -> "EDU-Y1";
+            case "demo" -> "DEMO-KIT";
+            default -> "EDU-H1";
+        };
+    }
+
+    public Map<String, Object> evaluateLicense(LicenseRecord lic) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (lic == null) {
+            out.put("effective_status", "unlicensed");
+            out.put("expired", true);
+            out.put("expiring_soon", false);
+            out.put("days_until_expiry", null);
+            return out;
+        }
+        LocalDate today = LocalDate.now();
+        boolean revoked = "revoked".equalsIgnoreCase(lic.getStatus());
+        boolean expired = false;
+        boolean expiringSoon = false;
+        Long daysLeft = null;
+
+        if (lic.getExpireAt() != null && !lic.getExpireAt().isBlank()) {
+            try {
+                LocalDate exp = LocalDate.parse(lic.getExpireAt().substring(0, 10));
+                daysLeft = ChronoUnit.DAYS.between(today, exp);
+                if (daysLeft < 0) expired = true;
+                else if (daysLeft <= 30) expiringSoon = true;
+            } catch (Exception ignored) {}
+        }
+
+        boolean serviceExpired = false;
+        if (lic.getServiceEndDate() != null && !lic.getServiceEndDate().isBlank()) {
+            try {
+                LocalDate svcEnd = LocalDate.parse(lic.getServiceEndDate().substring(0, 10));
+                serviceExpired = svcEnd.isBefore(today);
+            } catch (Exception ignored) {}
+        }
+
+        String effectiveStatus = revoked ? "revoked"
+                : expired ? "expired"
+                : expiringSoon ? "expiring"
+                : "active";
+
+        out.put("effective_status", effectiveStatus);
+        out.put("license_type", lic.getLicenseType());
+        out.put("sku", lic.getSku());
+        out.put("expire_at", lic.getExpireAt());
+        out.put("expired", expired);
+        out.put("service_expired", serviceExpired);
+        out.put("days_until_expiry", daysLeft);
+        out.put("expiring_soon", expiringSoon);
+        out.put("watermark_text", lic.getWatermarkText());
+        out.put("meter_enabled", lic.isMeterEnabled());
+        out.put("country_code", lic.getCountryCode());
+        out.put("locale", lic.getLocale());
+        return out;
+    }
+
+    public Map<String, Object> listLicenses(String orgId, String licenseType, boolean includeHistory, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(300, size));
+        List<LicenseRecord> rows = (orgId != null && !orgId.isBlank())
+                ? licenseRepo.findByOrgIdOrderByIssuedAtDesc(orgId)
+                : licenseRepo.findAllByOrderByIssuedAtDesc();
+        List<Map<String, Object>> filtered = rows.stream()
+                .filter(l -> includeHistory || l.isCurrent())
+                .filter(l -> licenseType == null || licenseType.isBlank() || "all".equals(licenseType) || licenseType.equalsIgnoreCase(l.getLicenseType()))
+                .map(this::serializeLicense)
+                .toList();
+        int from = Math.min(safePage * safeSize, filtered.size());
+        int to = Math.min(from + safeSize, filtered.size());
+        int totalPages = (int) Math.ceil((double) filtered.size() / safeSize);
+        return Map.of(
+                "ok", true,
+                "licenses", filtered.subList(from, to),
+                "pagination", new PageMeta(safePage, safeSize, filtered.size(), totalPages)
+        );
+    }
+
+    @Transactional
+    public Map<String, Object> issueLicenseForRequest(IssueLicenseRequest body, CryptoService.TokenClaims actor) {
+        Organization org = orgRepo.findById(body.orgId().trim())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效的合作单位"));
+
+        String licenseType = StringSupport.trimToEmpty(body.licenseType()).isEmpty() ? "perpetual" : StringSupport.trimToEmpty(body.licenseType());
+        int studentSeats = body.studentSeats() != null ? body.studentSeats() : 45;
+        int teacherAccounts = body.teacherAccounts() != null ? body.teacherAccounts() : 5;
+        List<String> packIds = (body.packIds() != null && !body.packIds().isEmpty()) ? body.packIds() : List.of("base_v2");
+
+        LicenseRecord rec = issueLicense(
+                org, licenseType, studentSeats, teacherAccounts, packIds,
+                StringSupport.trimToEmpty(body.serviceStartDate()), StringSupport.trimToEmpty(body.serviceEndDate()), StringSupport.trimToEmpty(body.expireAt()),
+                StringSupport.trimToEmpty(body.watermarkText()), StringSupport.trimToEmpty(body.countryCode()), StringSupport.trimToEmpty(body.locale()), StringSupport.trimToEmpty(body.tierLabel()),
+                actor.username()
+        );
+        return Map.of("ok", true, "license", serializeLicense(rec));
+    }
+
+    @Transactional
+    public LicenseRecord issueLicense(
+            Organization org,
+            String licenseType,
+            int studentSeats,
+            int teacherAccounts,
+            List<String> packIds,
+            String serviceStartDate,
+            String serviceEndDate,
+            String expireAt,
+            String watermarkText,
+            String countryCode,
+            String locale,
+            String tierLabel,
+            String actor
+    ) {
+        String now = auditChainService.nowIso();
+        String normType = Set.of("perpetual", "subscription", "metered", "demo").contains(licenseType)
+                ? licenseType : "perpetual";
+        String sku = skuForLicenseType(normType);
+        boolean meterEnabled = "metered".equals(normType);
+        String resolvedWatermark = "demo".equals(normType)
+                ? (watermarkText != null && !watermarkText.isBlank() ? watermarkText.trim() : "元启具身 · 测试专用")
+                : (watermarkText != null && !watermarkText.isBlank() ? watermarkText.trim() : null);
+
+        List<CoursePackRelease> allPacks = packRepo.findAll();
+        Map<String, CoursePackRelease> packById = new HashMap<>();
+        for (CoursePackRelease p : allPacks) packById.put(p.getPackId(), p);
+
+        List<String> targetIds = (packIds == null || packIds.isEmpty()) ? List.of("base_v2") : packIds;
+        List<Map<String, String>> packObjs = new ArrayList<>();
+        for (String pid : targetIds) {
+            CoursePackRelease found = packById.get(pid);
+            Map<String, String> item = new LinkedHashMap<>();
+            item.put("pack_id", pid);
+            item.put("version", found != null ? found.getVersion() : "2.0.0");
+            item.put("name", found != null ? found.getName() : pid);
+            packObjs.add(item);
+        }
+
+        List<LicenseRecord> prevList = licenseRepo.findByOrgIdOrderByIssuedAtDesc(org.getOrgId());
+        for (LicenseRecord prev : prevList) {
+            if (prev.isCurrent()) {
+                prev.setCurrent(false);
+                prev.setUpdatedAt(now);
+                licenseRepo.save(prev);
+            }
+        }
+
+        String licId = "YQEDU-" + LocalDate.now().getYear() + "-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase();
+
+        LicenseRecord rec = new LicenseRecord();
+        rec.setLicenseId(licId);
+        rec.setOrgId(org.getOrgId());
+        rec.setSchoolName(org.getSchoolName());
+        rec.setVenueName(org.getVenueName());
+        rec.setServerSerial(org.getServerSerial());
+        rec.setLicenseType(normType);
+        rec.setSku(sku);
+        rec.setTier("maker_room");
+        rec.setTierLabel(tierLabel != null && !tierLabel.isBlank() ? tierLabel.trim() : "科创教室 · 引导模式");
+        rec.setStudentSeats(Math.max(10, Math.min(120, studentSeats)));
+        rec.setTeacherAccounts(Math.max(1, Math.min(50, teacherAccounts)));
+        rec.setServiceStartDate(serviceStartDate != null && !serviceStartDate.isBlank() ? serviceStartDate : LocalDate.now().toString());
+        rec.setServiceEndDate(serviceEndDate != null && !serviceEndDate.isBlank() ? serviceEndDate : LocalDate.now().plusYears(1).toString());
+        rec.setExpireAt(expireAt != null && !expireAt.isBlank() ? expireAt : ("perpetual".equals(normType) ? null : rec.getServiceEndDate()));
+        rec.setWatermarkText(resolvedWatermark);
+        rec.setMeterEnabled(meterEnabled);
+        rec.setCountryCode(countryCode != null && !countryCode.isBlank() ? countryCode.trim().toUpperCase() : org.getCountryCode());
+        rec.setLocale(locale != null && !locale.isBlank() ? locale : "zh-CN");
+        rec.setStatus("active");
+        rec.setCurrent(true);
+        rec.setIssuedBy(actor);
+        rec.setIssuedAt(now);
+        rec.setUpdatedAt(now);
+
+        try {
+            rec.setAuthorizedPacksJson(objectMapper.writeValueAsString(packObjs));
+            rec.setSignedJson(buildSignedLicenseJson(rec, packObjs));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to build signed license", e);
+        }
+
+        LicenseRecord saved = licenseRepo.save(rec);
+        fileVault.storeEncryptedFile(
+                "FILE-LIC-" + saved.getLicenseId(),
+                "license_bundle",
+                org.getOrgId(),
+                saved.getLicenseId(),
+                saved.getLicenseId() + "_" + saved.getServerSerial() + ".yqlic.json",
+                "application/json",
+                saved.getSignedJson().getBytes(StandardCharsets.UTF_8)
+        );
+        auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "issue_license",
+                "签发授权 " + licId + "（" + sku + " / " + rec.getStudentSeats() + " 席 / "
+                        + rec.getTeacherAccounts() + " 教师 / " + packObjs.size() + " 课程包，密文入库）");
+        redisMiddleware.evictBusinessCaches();
+        return saved;
+    }
+
+    @Transactional
+    public Map<String, Object> updateLicense(String licenseId, UpdateLicenseRequest body, CryptoService.TokenClaims actor) {
+        LicenseRecord rec = getLicenseRecord(licenseId);
+
+        if (body.studentSeats() != null) {
+            rec.setStudentSeats(Math.max(10, Math.min(500, body.studentSeats())));
+        }
+        if (body.teacherAccounts() != null) {
+            rec.setTeacherAccounts(Math.max(1, Math.min(100, body.teacherAccounts())));
+        }
+        if (!StringSupport.trimToEmpty(body.serviceEndDate()).isEmpty()) {
+            rec.setServiceEndDate(StringSupport.trimToEmpty(body.serviceEndDate()));
+        }
+        if (body.expireAt() != null) {
+            String exp = StringSupport.trimToEmpty(body.expireAt());
+            rec.setExpireAt(exp.isEmpty() ? null : exp);
+        }
+        if (body.packIds() != null) {
+            List<Map<String, String>> packObjs = body.packIds().stream().map(id -> {
+                Map<String, String> item = new LinkedHashMap<>();
+                item.put("pack_id", id);
+                item.put("version", "2.0.0");
+                return item;
+            }).toList();
+            try {
+                rec.setAuthorizedPacksJson(objectMapper.writeValueAsString(packObjs));
+            } catch (Exception ignored) {}
+        }
+
+        LicenseRecord saved = resignLicense(
+                rec, actor.username(), "renew_license",
+                "续期/调整授权 " + licenseId + "（" + rec.getStudentSeats() + " 席，服务期至 " + rec.getServiceEndDate() + "）"
+        );
+        return Map.of("ok", true, "license", serializeLicense(saved));
+    }
+
+    @Transactional
+    public LicenseRecord resignLicense(LicenseRecord rec, String actor, String action, String detail) {
+        List<Map<String, String>> packObjs = parsePacksJson(rec.getAuthorizedPacksJson());
+        try {
+            rec.setSignedJson(buildSignedLicenseJson(rec, packObjs));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to re-sign license", e);
+        }
+        rec.setUpdatedAt(auditChainService.nowIso());
+        LicenseRecord saved = licenseRepo.save(rec);
+        fileVault.storeEncryptedFile(
+                "FILE-LIC-" + saved.getLicenseId(),
+                "license_bundle",
+                saved.getOrgId(),
+                saved.getLicenseId(),
+                saved.getLicenseId() + "_" + saved.getServerSerial() + ".yqlic.json",
+                "application/json",
+                saved.getSignedJson().getBytes(StandardCharsets.UTF_8)
+        );
+        auditChainService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor, "hq_admin", action, detail);
+        redisMiddleware.evictBusinessCaches();
+        return saved;
+    }
+
+    @Transactional
+    public Map<String, Object> revokeLicense(String licenseId, RevokeLicenseRequest body, CryptoService.TokenClaims actor) {
+        LicenseRecord rec = getLicenseRecord(licenseId);
+        String reason = (body != null && !StringSupport.trimToEmpty(body.reason()).isEmpty())
+                ? StringSupport.trimToEmpty(body.reason())
+                : "总部管理员手动吊销";
+        rec.setStatus("revoked");
+        rec.setRevokedReason(reason);
+        rec.setUpdatedAt(auditChainService.nowIso());
+        licenseRepo.save(rec);
+        redisMiddleware.evictBusinessCaches();
+        auditChainService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor.username(), actor.role(),
+                "revoke_license", "吊销授权 " + licenseId + "（原因：" + reason + "）");
+        return Map.of("ok", true, "license", serializeLicense(rec));
+    }
+
+    @Transactional
+    public Map<String, Object> restoreLicense(String licenseId, CryptoService.TokenClaims actor) {
+        LicenseRecord rec = getLicenseRecord(licenseId);
+        rec.setStatus("active");
+        rec.setRevokedReason(null);
+        rec.setUpdatedAt(auditChainService.nowIso());
+        licenseRepo.save(rec);
+        redisMiddleware.evictBusinessCaches();
+        auditChainService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor.username(), actor.role(),
+                "restore_license", "恢复授权 " + licenseId + " 为生效状态");
+        return Map.of("ok", true, "license", serializeLicense(rec));
+    }
+
+    public LicenseRecord getLicenseRecord(String licenseId) {
+        return licenseRepo.findById(licenseId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "授权记录不存在"));
+    }
+
+    public Map<String, Object> listVouchers(String orgId) {
+        List<PointVoucher> vouchers = (orgId != null && !orgId.isBlank())
+                ? voucherRepo.findByOrgIdOrderByIssuedAtDesc(orgId)
+                : voucherRepo.findAllByOrderByIssuedAtDesc();
+        List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
+        List<Map<String, Object>> balances = orgs.stream().map(o -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("org_id", o.getOrgId());
+            m.put("school_name", o.getSchoolName());
+            m.put("server_serial", o.getServerSerial());
+            m.put("point_balance", o.getPointBalance());
+            m.put("total_recharged", o.getTotalRechargedPoints());
+            m.put("total_consumed", o.getTotalConsumedPoints());
+            return m;
+        }).toList();
+        return Map.of(
+                "ok", true,
+                "vouchers", vouchers,
+                "balances", balances,
+                "ledger", (orgId != null && !orgId.isBlank())
+                        ? ledgerRepo.findTop100ByOrgIdOrderByCreatedAtDesc(orgId)
+                        : ledgerRepo.findTop200ByOrderByCreatedAtDesc()
+        );
+    }
+
+    @Transactional
+    public Map<String, Object> issueVoucherForRequest(IssueVoucherRequest body, CryptoService.TokenClaims actor) {
+        Organization org = orgRepo.findById(body.orgId().trim())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效单位"));
+        PointVoucher v = issueVoucher(
+                org, body.points(), StringSupport.trimToEmpty(body.tierLabel()), StringSupport.trimToEmpty(body.note()), actor.username()
+        );
+        return Map.of("ok", true, "voucher", v, "point_balance", org.getPointBalance());
+    }
+
+    @Transactional
+    public PointVoucher issueVoucher(Organization org, int points, String tierLabel, String note, String actor) {
+        int safePoints = Math.max(1, Math.min(100_000, points));
+        String now = auditChainService.nowIso();
+        String voucherId = "YQVCH-" + LocalDate.now().getYear() + "-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("voucher_id", voucherId);
+        payload.put("server_serial", org.getServerSerial());
+        payload.put("school_name", org.getSchoolName());
+        payload.put("points", safePoints);
+        payload.put("tier_label", tierLabel != null && !tierLabel.isBlank() ? tierLabel.trim() : "EDU-Y1 计次点卡");
+        payload.put("issued_at", now);
+        payload.put("issued_by", actor);
+        payload.put("note", note != null ? note.trim() : "");
+
+        Map<String, Object> signedFile = new LinkedHashMap<>();
+        signedFile.put("format", "yq-voucher-v1");
+        signedFile.put("payload", payload);
+        signedFile.put("signature", cryptoService.signCanonical(payload));
+
+        PointVoucher v = new PointVoucher();
+        v.setVoucherId(voucherId);
+        v.setOrgId(org.getOrgId());
+        v.setSchoolName(org.getSchoolName());
+        v.setServerSerial(org.getServerSerial());
+        v.setPoints(safePoints);
+        v.setTierLabel((String) payload.get("tier_label"));
+        v.setNote(note);
+        v.setIssuedBy(actor);
+        v.setIssuedAt(now);
+        try {
+            v.setSignedJson(objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(signedFile));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to serialize voucher", e);
+        }
+        voucherRepo.save(v);
+        fileVault.storeEncryptedFile(
+                "FILE-VCH-" + v.getVoucherId(),
+                "voucher_bundle",
+                org.getOrgId(),
+                v.getVoucherId(),
+                v.getVoucherId() + "_" + v.getServerSerial() + ".yqvoucher.json",
+                "application/json",
+                v.getSignedJson().getBytes(StandardCharsets.UTF_8)
+        );
+
+        org.setPointBalance(org.getPointBalance() + safePoints);
+        org.setTotalRechargedPoints(org.getTotalRechargedPoints() + safePoints);
+        org.setUpdatedAt(now);
+        orgRepo.save(org);
+
+        MeterLedgerEntry entry = new MeterLedgerEntry();
+        entry.setEntryId("LED-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
+        entry.setOrgId(org.getOrgId());
+        entry.setSchoolName(org.getSchoolName());
+        entry.setEntryType("recharge");
+        entry.setDeltaPoints(safePoints);
+        entry.setBalanceAfter(org.getPointBalance());
+        entry.setBillingMode("voucher_recharge");
+        entry.setDetail("总部签发点卡 " + voucherId + "（+" + safePoints + " 点）" + (note != null && !note.isBlank() ? " · " + note : ""));
+        entry.setActor(actor);
+        entry.setCreatedAt(now);
+        ledgerRepo.save(entry);
+
+        auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "issue_voucher",
+                "为「" + org.getSchoolName() + "」签发点卡 " + voucherId + "（+" + safePoints + " 点，当前余额 " + org.getPointBalance() + " 点）");
+        redisMiddleware.evictBusinessCaches();
+        return v;
+    }
+
+    public PointVoucher getVoucherRecord(String voucherId) {
+        return voucherRepo.findById(voucherId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "点卡记录不存在"));
+    }
+
+    private String buildSignedLicenseJson(LicenseRecord rec, List<Map<String, String>> packObjs) throws Exception {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("license_id", rec.getLicenseId());
+        payload.put("school_name", rec.getSchoolName());
+        payload.put("venue_name", rec.getVenueName());
+        payload.put("server_serial", rec.getServerSerial());
+        payload.put("tier", rec.getTier());
+        payload.put("tier_label", rec.getTierLabel());
+        payload.put("license_type", rec.getLicenseType());
+        payload.put("sku", rec.getSku());
+        payload.put("modes", List.of("guided"));
+        payload.put("student_seats", rec.getStudentSeats());
+        payload.put("teacher_accounts", rec.getTeacherAccounts());
+        payload.put("packs", packObjs);
+        payload.put("service_start_date", rec.getServiceStartDate());
+        payload.put("service_end_date", rec.getServiceEndDate());
+        payload.put("expire_at", rec.getExpireAt());
+        payload.put("watermark_text", rec.getWatermarkText());
+        payload.put("meter_enabled", rec.isMeterEnabled());
+        payload.put("country_code", rec.getCountryCode());
+        payload.put("locale", rec.getLocale());
+        payload.put("issued_at", rec.getIssuedAt());
+
+        Map<String, Object> wrapper = new LinkedHashMap<>();
+        wrapper.put("format", "yq-license-v2");
+        wrapper.put("payload", payload);
+        wrapper.put("signature", cryptoService.signCanonical(payload));
+        return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(wrapper);
+    }
+
+    public Map<String, Object> serializeLicense(LicenseRecord lic) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("license_id", lic.getLicenseId());
+        m.put("org_id", lic.getOrgId());
+        m.put("school_name", lic.getSchoolName());
+        m.put("venue_name", lic.getVenueName());
+        m.put("server_serial", lic.getServerSerial());
+        m.put("license_type", lic.getLicenseType());
+        m.put("sku", lic.getSku());
+        m.put("tier_label", lic.getTierLabel());
+        m.put("student_seats", lic.getStudentSeats());
+        m.put("teacher_accounts", lic.getTeacherAccounts());
+        m.put("packs", parsePacksJson(lic.getAuthorizedPacksJson()));
+        m.put("service_start_date", lic.getServiceStartDate());
+        m.put("service_end_date", lic.getServiceEndDate());
+        m.put("expire_at", lic.getExpireAt());
+        m.put("watermark_text", lic.getWatermarkText());
+        m.put("meter_enabled", lic.isMeterEnabled());
+        m.put("country_code", lic.getCountryCode());
+        m.put("locale", lic.getLocale());
+        m.put("status", lic.getStatus());
+        m.put("is_current", lic.isCurrent());
+        m.put("revoked_reason", lic.getRevokedReason());
+        m.put("issued_by", lic.getIssuedBy());
+        m.put("issued_at", lic.getIssuedAt());
+        m.put("updated_at", lic.getUpdatedAt());
+        m.put("eval", evaluateLicense(lic));
+        return m;
+    }
+}

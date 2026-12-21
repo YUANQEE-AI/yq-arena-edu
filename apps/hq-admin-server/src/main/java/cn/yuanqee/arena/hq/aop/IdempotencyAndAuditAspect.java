@@ -1,12 +1,12 @@
 package cn.yuanqee.arena.hq.aop;
 
-import cn.yuanqee.arena.hq.config.AuthInterceptor;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.security.AuthRequestContext;
 import cn.yuanqee.arena.hq.security.TraceIdFilter;
+import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
-import cn.yuanqee.arena.hq.service.HqPlatformService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
@@ -40,16 +40,16 @@ public class IdempotencyAndAuditAspect {
     public static final String HEADER_IDEMPOTENCY_KEY = "Idempotency-Key";
 
     private final RedisMiddlewareService redisMiddleware;
-    private final HqPlatformService platformService;
+    private final AuditChainService auditChainService;
     private final ObjectMapper objectMapper;
 
     public IdempotencyAndAuditAspect(
             RedisMiddlewareService redisMiddleware,
-            HqPlatformService platformService,
+            AuditChainService auditChainService,
             ObjectMapper objectMapper
     ) {
         this.redisMiddleware = redisMiddleware;
-        this.platformService = platformService;
+        this.auditChainService = auditChainService;
         this.objectMapper = objectMapper;
     }
 
@@ -60,7 +60,7 @@ public class IdempotencyAndAuditAspect {
             return pjp.proceed();
         }
 
-        CryptoService.TokenClaims claims = (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS);
+        CryptoService.TokenClaims claims = AuthRequestContext.currentClaims(req);
         String actorKey = claims != null ? claims.uid() : resolveClientIp(req);
         String explicitKey = req.getHeader(HEADER_IDEMPOTENCY_KEY);
 
@@ -93,9 +93,7 @@ public class IdempotencyAndAuditAspect {
     @Around("@annotation(auditAction)")
     public Object auditOperation(ProceedingJoinPoint pjp, AuditAction auditAction) throws Throwable {
         HttpServletRequest req = currentRequest();
-        CryptoService.TokenClaims claims = req != null
-                ? (CryptoService.TokenClaims) req.getAttribute(AuthInterceptor.ATTR_CLAIMS)
-                : null;
+        CryptoService.TokenClaims claims = AuthRequestContext.currentClaims(req);
         String actor = claims != null ? claims.username() : "anonymous";
         String role = claims != null ? claims.role() : "unknown";
         String uri = req != null ? req.getRequestURI() : pjp.getSignature().toShortString();
@@ -121,7 +119,7 @@ public class IdempotencyAndAuditAspect {
                         ? auditAction.action() + " (" + uri + ", " + costMs + "ms)"
                         : auditAction.summary() + "（耗时 " + costMs + "ms）";
                 try {
-                    platformService.logAudit(null, "总部平台", actor, role, auditAction.action(), detail);
+                    auditChainService.logAudit(null, "总部平台", actor, role, auditAction.action(), detail);
                 } catch (Exception ignored) {
                 }
             }

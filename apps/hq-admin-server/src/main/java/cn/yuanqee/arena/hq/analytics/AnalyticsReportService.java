@@ -7,17 +7,12 @@ import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
-import cn.yuanqee.arena.hq.service.HqPlatformService;
-import com.alibaba.excel.EasyExcel;
-import com.alibaba.excel.ExcelWriter;
-import com.alibaba.excel.write.metadata.WriteSheet;
+import cn.yuanqee.arena.hq.service.LicenseVoucherService;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -26,11 +21,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Lightweight enterprise multi-dimensional analytics & dynamic reporting engine.
+ * Lightweight enterprise multi-dimensional analytics & dynamic query engine.
  * Combines:
  *  - Spring Data JPA Specification for dynamic multi-criteria filtering & transparent PII decryption
  *  - NamedParameterJdbcTemplate for parameterized ANSI SQL multi-table JOINs, GROUP BY rollups, and time-series trends
- *  - EasyExcel streaming multi-sheet .xlsx export & UTF-8 BOM CSV export
+ * Report serialization (EasyExcel .xlsx / UTF-8 BOM CSV) lives in AnalyticsExportService.
  */
 @Service
 public class AnalyticsReportService {
@@ -55,18 +50,18 @@ public class AnalyticsReportService {
     private final OrganizationRepository orgRepo;
     private final LicenseRecordRepository licenseRepo;
     private final NamedParameterJdbcTemplate namedJdbc;
-    private final HqPlatformService platformService;
+    private final LicenseVoucherService licenseVoucherService;
 
     public AnalyticsReportService(
             OrganizationRepository orgRepo,
             LicenseRecordRepository licenseRepo,
             NamedParameterJdbcTemplate namedJdbc,
-            HqPlatformService platformService
+            LicenseVoucherService licenseVoucherService
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
         this.namedJdbc = namedJdbc;
-        this.platformService = platformService;
+        this.licenseVoucherService = licenseVoucherService;
     }
 
     private record ScopedContext(
@@ -476,8 +471,7 @@ public class AnalyticsReportService {
         return out;
     }
 
-    public byte[] exportAnalyticsCsv(AnalyticsFilterRequest req) {
-        Map<String, Object> report = buildSummaryReport(req);
+    List<Map<String, Object>> loadEnrichedRowsForFilter(AnalyticsFilterRequest req) {
         ScopedContext scope = resolveScope(
                 req != null ? req.orgTypes() : null,
                 req != null ? req.statuses() : null,
@@ -494,128 +488,9 @@ public class AnalyticsReportService {
                 req != null ? req.minPointBalance() : null,
                 null, null
         );
-        List<Map<String, Object>> rows = scope.orgIds().isEmpty()
+        return scope.orgIds().isEmpty()
                 ? List.of()
                 : buildEnrichedSchoolRows(scope.orgs(), scope.currentLicenseByOrg(), scope.orgIds());
-
-        StringBuilder sb = new StringBuilder("\uFEFF");
-        sb.append("单位编号,学校名称,单位类型,所属地区,服务状态,联网状态,设备认证模式,授权SKU,授权模式,授权席位,在线席位,席位利用率(%),已启用教师,教师配额,点数余额,累计充值点数,累计消耗点数,到期日期,云控指令总数,指令回执率(%)\r\n");
-        for (Map<String, Object> r : rows) {
-            sb.append(csv(r.get("org_code"))).append(',')
-              .append(csv(r.get("school_name"))).append(',')
-              .append(csv(r.get("org_type_label"))).append(',')
-              .append(csv(r.get("region"))).append(',')
-              .append(csv(r.get("status"))).append(',')
-              .append(csv(r.get("network_status"))).append(',')
-              .append(csv(r.get("device_auth_mode"))).append(',')
-              .append(csv(r.get("sku"))).append(',')
-              .append(csv(r.get("license_type_label"))).append(',')
-              .append(r.get("student_seats")).append(',')
-              .append(r.get("online_seats")).append(',')
-              .append(r.get("seat_utilization_pct")).append(',')
-              .append(r.get("active_teachers")).append(',')
-              .append(r.get("teacher_accounts")).append(',')
-              .append(r.get("point_balance")).append(',')
-              .append(r.get("total_recharged_points")).append(',')
-              .append(r.get("total_consumed_points")).append(',')
-              .append(csv(r.get("expire_at"))).append(',')
-              .append(r.get("command_total")).append(',')
-              .append(r.get("command_ack_rate_pct")).append("\r\n");
-        }
-        return sb.toString().getBytes(StandardCharsets.UTF_8);
-    }
-
-    /**
-     * Generates a genuine multi-sheet Excel (.xlsx) workbook using Alibaba EasyExcel (streaming low-memory writer).
-     */
-    @SuppressWarnings("unchecked")
-    public byte[] exportAnalyticsExcel(AnalyticsFilterRequest req) {
-        Map<String, Object> report = buildSummaryReport(req);
-        ScopedContext scope = resolveScope(
-                req != null ? req.orgTypes() : null,
-                req != null ? req.statuses() : null,
-                req != null ? req.networkStatus() : null,
-                req != null ? req.deviceAuthMode() : null,
-                req != null ? req.licenseTypes() : null,
-                req != null ? req.skus() : null,
-                req != null ? req.countryCode() : null,
-                req != null ? req.cloudLocked() : null,
-                req != null ? req.regionKeyword() : null,
-                req != null ? req.keyword() : null,
-                req != null ? req.minSeats() : null,
-                req != null ? req.maxSeats() : null,
-                req != null ? req.minPointBalance() : null,
-                null, null
-        );
-        List<Map<String, Object>> allRows = scope.orgIds().isEmpty()
-                ? List.of()
-                : buildEnrichedSchoolRows(scope.orgs(), scope.currentLicenseByOrg(), scope.orgIds());
-
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (ExcelWriter writer = EasyExcel.write(baos).build()) {
-            // Sheet 1: Executive KPIs & SKU / Region Breakdown
-            Map<String, Object> kpis = (Map<String, Object>) report.get("kpis");
-            List<List<String>> s1Head = List.of(List.of("统计板块"), List.of("维度 / 指标名称"), List.of("数值"), List.of("补充说明"));
-            List<List<Object>> s1Data = new ArrayList<>();
-            s1Data.add(List.of("核心指标", "纳管单位总数", kpis.get("total_orgs"), "活跃单位 " + kpis.get("active_orgs") + " 所 / 在线 " + kpis.get("online_orgs") + " 所"));
-            s1Data.add(List.of("核心指标", "严格 HMAC 验签单位", kpis.get("strict_hmac_orgs"), "已锁机单位 " + kpis.get("locked_orgs") + " 所"));
-            s1Data.add(List.of("核心指标", "授权学生总席位", kpis.get("total_authorized_seats"), "实时在线 " + kpis.get("total_online_seats") + " 席（利用率 " + kpis.get("seat_utilization_pct") + "%）"));
-            s1Data.add(List.of("核心指标", "教师授权配额", kpis.get("total_teacher_quota"), "已启用 " + kpis.get("active_teachers") + " 人（使用率 " + kpis.get("teacher_utilization_pct") + "%）"));
-            s1Data.add(List.of("核心指标", "计次点数总结余", kpis.get("total_point_balance"), "累计充值 " + kpis.get("total_recharged_points") + " / 消耗 " + kpis.get("total_consumed_points")));
-            s1Data.add(List.of("核心指标", "90天内到期预警", kpis.get("expiring_in_90d"), "其中 30 天内紧急 " + kpis.get("expiring_in_30d") + " 所，已过期/吊销 " + kpis.get("expired_or_revoked") + " 所"));
-
-            for (Map<String, Object> sku : (List<Map<String, Object>>) report.get("by_sku")) {
-                s1Data.add(List.of("SKU分布", sku.get("sku") + " · " + sku.get("label"), sku.get("license_count") + " 所",
-                        "席位 " + sku.get("student_seats") + " / 教师配额 " + sku.get("teacher_accounts")));
-            }
-            for (Map<String, Object> reg : (List<Map<String, Object>>) report.get("by_region")) {
-                s1Data.add(List.of("区域分布", String.valueOf(reg.get("region_group")), reg.get("org_count") + " 所",
-                        "在线 " + reg.get("online_count") + " 所 / 席位 " + reg.get("authorized_seats")));
-            }
-            WriteSheet sheet1 = EasyExcel.writerSheet(0, "运营总览与维度汇总").head(s1Head).build();
-            writer.write(s1Data, sheet1);
-
-            // Sheet 2: Detailed School Operations & License Table
-            List<List<String>> s2Head = List.of(
-                    List.of("单位编号"), List.of("学校/单位名称"), List.of("单位类型"), List.of("所属地区"),
-                    List.of("服务状态"), List.of("联网状态"), List.of("设备认证"), List.of("授权SKU"),
-                    List.of("授权席位"), List.of("在线席位"), List.of("利用率(%)"), List.of("启用教师/配额"),
-                    List.of("点数余额"), List.of("累计消耗"), List.of("到期日期"), List.of("指令回执率(%)")
-            );
-            List<List<Object>> s2Data = new ArrayList<>();
-            for (Map<String, Object> r : allRows) {
-                s2Data.add(List.of(
-                        strVal(r.get("org_code")), strVal(r.get("school_name")), strVal(r.get("org_type_label")), strVal(r.get("region")),
-                        strVal(r.get("status")), strVal(r.get("network_status")), strVal(r.get("device_auth_mode")), strVal(r.get("sku")),
-                        r.get("student_seats"), r.get("online_seats"), r.get("seat_utilization_pct"),
-                        r.get("active_teachers") + "/" + r.get("teacher_accounts"),
-                        r.get("point_balance"), r.get("total_consumed_points"), strVal(r.get("expire_at")), r.get("command_ack_rate_pct")
-                ));
-            }
-            WriteSheet sheet2 = EasyExcel.writerSheet(1, "合作单位授权与点数明细").head(s2Head).build();
-            writer.write(s2Data, sheet2);
-
-            // Sheet 3: Renewal Watchlist & Point Flow Trend
-            Map<String, Object> renewal = (Map<String, Object>) report.get("renewal_pipeline");
-            Map<String, Object> trends = (Map<String, Object>) report.get("trends");
-            List<List<String>> s3Head = List.of(List.of("分类"), List.of("对象 / 时间段"), List.of("核心指标1"), List.of("核心指标2"), List.of("状态说明"));
-            List<List<Object>> s3Data = new ArrayList<>();
-            for (Map<String, Object> w : (List<Map<String, Object>>) renewal.get("watchlist")) {
-                s3Data.add(List.of("续期预警", strVal(w.get("school_name")), "SKU: " + w.get("sku"),
-                        "到期日: " + strVal(w.get("expire_at")), "剩余 " + w.get("days_until_expiry") + " 天（" + w.get("bucket") + "）"));
-            }
-            for (Map<String, Object> pt : (List<Map<String, Object>>) trends.get("points")) {
-                s3Data.add(List.of("点数趋势", strVal(pt.get("bucket")), "充值 +" + pt.get("recharged"),
-                        "消耗 -" + pt.get("consumed"), "净变动 " + pt.get("net_delta")));
-            }
-            for (Map<String, Object> lt : (List<Map<String, Object>>) trends.get("licenses")) {
-                s3Data.add(List.of("签发趋势", strVal(lt.get("bucket")), "签发 " + lt.get("issued_count") + " 份",
-                        "新增席位 " + lt.get("seats_granted"), "有效统计窗口"));
-            }
-            WriteSheet sheet3 = EasyExcel.writerSheet(2, "续期预警与趋势统计").head(s3Head).build();
-            writer.write(s3Data, sheet3);
-        }
-        return baos.toByteArray();
     }
 
     private Map<String, Object> buildTrends(
@@ -823,7 +698,7 @@ public class AnalyticsReportService {
             int teacherQuota = lic != null ? lic.getTeacherAccounts() : 0;
             long activeTeachers = teacherCountMap.getOrDefault(o.getOrgId(), 0L);
             long[] cmd = cmdCountMap.getOrDefault(o.getOrgId(), new long[]{0L, 0L});
-            Map<String, Object> eval = platformService.evaluateLicense(lic);
+            Map<String, Object> eval = licenseVoucherService.evaluateLicense(lic);
 
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("org_id", o.getOrgId());
@@ -901,14 +776,5 @@ public class AnalyticsReportService {
 
     private static String safeLower(String s) {
         return s == null ? "" : s.toLowerCase();
-    }
-
-    private static String strVal(Object o) {
-        return o == null ? "" : String.valueOf(o);
-    }
-
-    private static String csv(Object o) {
-        if (o == null) return "";
-        return "\"" + String.valueOf(o).replace("\"", "\"\"") + "\"";
     }
 }

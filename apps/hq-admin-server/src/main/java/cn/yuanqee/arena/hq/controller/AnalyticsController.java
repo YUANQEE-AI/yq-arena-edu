@@ -2,6 +2,7 @@ package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.analytics.AnalyticsDtos.AnalyticsFilterRequest;
 import cn.yuanqee.arena.hq.analytics.AnalyticsDtos.OrgDynamicQueryRequest;
+import cn.yuanqee.arena.hq.analytics.AnalyticsExportService;
 import cn.yuanqee.arena.hq.analytics.AnalyticsReportService;
 import cn.yuanqee.arena.hq.aop.AuditAction;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,9 +26,14 @@ public class AnalyticsController {
 
     private static final String XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private final AnalyticsReportService analyticsService;
+    private final AnalyticsExportService analyticsExportService;
 
-    public AnalyticsController(AnalyticsReportService analyticsService) {
+    public AnalyticsController(
+            AnalyticsReportService analyticsService,
+            AnalyticsExportService analyticsExportService
+    ) {
         this.analyticsService = analyticsService;
+        this.analyticsExportService = analyticsExportService;
     }
 
     @PostMapping("/summary")
@@ -63,7 +69,7 @@ public class AnalyticsController {
     ) {
         AnalyticsFilterRequest filter = fromQueryParams(dateFrom, dateTo, granularity, orgTypes, statuses,
                 networkStatus, deviceAuthMode, licenseTypes, skus, regionKeyword, keyword);
-        byte[] csv = analyticsService.exportAnalyticsCsv(filter);
+        byte[] csv = analyticsExportService.exportAnalyticsCsv(filter);
         String filename = "yq_arena_analytics_" + LocalDate.now() + ".csv";
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
@@ -90,7 +96,7 @@ public class AnalyticsController {
     ) {
         AnalyticsFilterRequest filter = fromQueryParams(dateFrom, dateTo, granularity, orgTypes, statuses,
                 networkStatus, deviceAuthMode, licenseTypes, skus, regionKeyword, keyword);
-        byte[] xlsx = analyticsService.exportAnalyticsExcel(filter);
+        byte[] xlsx = analyticsExportService.exportAnalyticsExcel(filter);
         String filename = "yq_arena_analytics_" + LocalDate.now() + ".xlsx";
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")

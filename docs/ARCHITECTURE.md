@@ -95,7 +95,12 @@ yq-arena-os-edu/
 │   │   └── src-tauri/            # Tauri 2 壳、IPC 命令、AssetResolver、NSIS hooks 与自启动/防强杀看门狗
 │   ├── server/                   # Node 22 + Fastify 5 校内/云端服务端
 │   │   └── src/db/               # SQLite 模块化（schema / seed / backup / classroom / metering；db.ts 为外观门面）
-│   ├── hq-admin-server/          # Java Spring Boot 总部多单位总控后端
+│   ├── hq-admin-server/          # Java Spring Boot 总部多单位总控后端（分层解耦）
+│   │   └── src/main/java/cn/yuanqee/arena/hq/
+│   │       ├── controller/       # 独立领域控制器（Auth / DashboardOrg / LicenseVoucher / Teacher / CoursePack / AuditLog / CloudControl / OnlineVerify / Analytics / Monitoring，零 Repository 耦合）
+│   │       ├── service/          # 分域服务（AuditChain / LicenseVoucher / DeviceHeartbeat / VaultMaintenance / Organization / TeacherAndPack / AdminAuth / SystemMonitoring / AlertDispatch / RedisMiddleware / Crypto + 兼容门面 HqPlatformService）
+│   │       ├── analytics/        # 多维统计查询引擎（AnalyticsReportService）与导出服务（AnalyticsExportService）分离
+│   │       └── security/crypto/aop/util/  # AuthRequestContext、RBAC、TOTP、字段加密、幂等审计切面与 StringSupport
 │   └── tools/                    # Ed25519 授权签发与课程单元一致性校验 CLI
 ├── packages/
 │   ├── shared/                   # Zod Schema、错误码目录 E101–E501、积木/机型定义

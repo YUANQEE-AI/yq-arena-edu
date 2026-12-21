@@ -1,6 +1,5 @@
 package cn.yuanqee.arena.hq.security;
 
-import cn.yuanqee.arena.hq.config.AuthInterceptor;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import jakarta.servlet.FilterChain;
@@ -50,8 +49,8 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
                         List.of(new SimpleGrantedAuthority(authority))
                 );
                 SecurityContextHolder.getContext().setAuthentication(auth);
-                request.setAttribute(AuthInterceptor.ATTR_CLAIMS, claims);
-                request.setAttribute(AuthInterceptor.ATTR_TOKEN, token);
+                request.setAttribute(AuthRequestContext.ATTR_CLAIMS, claims);
+                request.setAttribute(AuthRequestContext.ATTR_TOKEN, token);
             }
         }
         filterChain.doFilter(request, response);

@@ -1,0 +1,521 @@
+package cn.yuanqee.arena.hq.service;
+
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.dto.HqDtos.DispatchCommandRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
+import cn.yuanqee.arena.hq.entity.CloudControlCommand;
+import cn.yuanqee.arena.hq.entity.LicenseRecord;
+import cn.yuanqee.arena.hq.entity.Organization;
+import cn.yuanqee.arena.hq.exception.BusinessException;
+import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.repository.CloudControlCommandRepository;
+import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
+import cn.yuanqee.arena.hq.repository.OrganizationRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.*;
+
+/**
+ * School node heartbeat sync, anti-replay HMAC-SHA256 device authentication, and cloud control command lifecycle.
+ */
+@Service
+public class DeviceHeartbeatService {
+
+    private static final Set<String> ALLOWED_COMMANDS = Set.of(
+            "PUSH_LICENSE",
+            "PUSH_PACK_SYNC",
+            "SET_LOCKDOWN",
+            "RELEASE_LOCKDOWN",
+            "PUSH_ANNOUNCEMENT",
+            "CLEAR_ANNOUNCEMENT",
+            "FORCE_HEARTBEAT"
+    );
+
+    private final OrganizationRepository orgRepo;
+    private final LicenseRecordRepository licenseRepo;
+    private final CloudControlCommandRepository commandRepo;
+    private final CryptoService cryptoService;
+    private final DbEncryptionEngine encryptionEngine;
+    private final RedisMiddlewareService redisMiddleware;
+    private final AuditChainService auditChainService;
+    private final LicenseVoucherService licenseVoucherService;
+    private final ObjectMapper objectMapper;
+
+    public DeviceHeartbeatService(
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            CloudControlCommandRepository commandRepo,
+            CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
+            RedisMiddlewareService redisMiddleware,
+            AuditChainService auditChainService,
+            LicenseVoucherService licenseVoucherService,
+            ObjectMapper objectMapper
+    ) {
+        this.orgRepo = orgRepo;
+        this.licenseRepo = licenseRepo;
+        this.commandRepo = commandRepo;
+        this.cryptoService = cryptoService;
+        this.encryptionEngine = encryptionEngine;
+        this.redisMiddleware = redisMiddleware;
+        this.auditChainService = auditChainService;
+        this.licenseVoucherService = licenseVoucherService;
+        this.objectMapper = objectMapper;
+    }
+
+    public record DeviceAuthHeaders(
+            String method,
+            String path,
+            String timestamp,
+            String nonce,
+            String signature
+    ) {}
+
+    public Map<String, Object> parseJsonMap(String json) {
+        try {
+            if (json == null || json.isBlank()) return Map.of();
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
+
+    public Map<String, Object> buildControlOverview(int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(200, size));
+        List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
+        Map<String, LicenseRecord> currentByOrg = new HashMap<>();
+        for (LicenseRecord lic : licenseRepo.findAllByOrderByIssuedAtDesc()) {
+            if (lic.isCurrent() && !currentByOrg.containsKey(lic.getOrgId())) {
+                currentByOrg.put(lic.getOrgId(), lic);
+            }
+        }
+        Page<CloudControlCommand> cmdPage = commandRepo.findAllByOrderByIssuedAtDesc(PageRequest.of(safePage, safeSize));
+        List<CloudControlCommand> commands = cmdPage.getContent();
+
+        long pendingCount = commandRepo.countByStatusIn(List.of("pending", "delivered"));
+        long ackedCount = commandRepo.countByStatusIn(List.of("acked"));
+        long lockedOrgs = orgs.stream().filter(o -> o.isCloudLocked() || !"active".equalsIgnoreCase(o.getStatus())).count();
+        long onlineOrgs = orgs.stream().filter(o -> "online".equalsIgnoreCase(o.getNetworkStatus())).count();
+
+        List<Map<String, Object>> nodes = orgs.stream().map(o -> {
+            LicenseRecord lic = currentByOrg.get(o.getOrgId());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("org_id", o.getOrgId());
+            m.put("org_code", o.getOrgCode());
+            m.put("school_name", o.getSchoolName());
+            m.put("venue_name", o.getVenueName());
+            m.put("server_serial", o.getServerSerial());
+            m.put("device_auth_mode", o.getDeviceAuthMode());
+            m.put("network_status", o.getNetworkStatus());
+            m.put("client_version", o.getClientVersion());
+            m.put("online_seats", o.getOnlineSeats());
+            m.put("status", o.getStatus());
+            m.put("cloud_locked", o.isCloudLocked());
+            m.put("cloud_lock_reason", o.getCloudLockReason());
+            m.put("cloud_announcement", o.getCloudAnnouncement());
+            m.put("last_heartbeat_at", o.getLastHeartbeatAt());
+            m.put("last_control_sync_at", o.getLastControlSyncAt());
+            m.put("sku", lic != null ? lic.getSku() : "—");
+            m.put("student_seats", lic != null ? lic.getStudentSeats() : 0);
+            m.put("license_status", lic != null ? String.valueOf(licenseVoucherService.evaluateLicense(lic).get("effective_status")) : "unlicensed");
+            return m;
+        }).toList();
+
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("total_nodes", orgs.size());
+        stats.put("online_nodes", onlineOrgs);
+        stats.put("locked_nodes", lockedOrgs);
+        stats.put("pending_commands", pendingCount);
+        stats.put("acked_commands", ackedCount);
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("stats", stats);
+        resp.put("nodes", nodes);
+        resp.put("commands", commands.stream().map(this::serializeCommand).toList());
+        resp.put("pagination", new PageMeta(cmdPage.getNumber(), cmdPage.getSize(), cmdPage.getTotalElements(), cmdPage.getTotalPages()));
+        return resp;
+    }
+
+    // Intentionally NOT @Transactional: partial per-org errors are collected without rolling back valid dispatches.
+    public Map<String, Object> dispatchControlCommandsBatch(DispatchCommandRequest body, CryptoService.TokenClaims actor) {
+        String commandType = body.commandType().trim();
+        Map<String, Object> payload = body.payload() != null ? body.payload() : Map.of();
+
+        List<String> targetOrgIds = new ArrayList<>();
+        if (body.orgIds() != null && !body.orgIds().isEmpty()) {
+            for (String item : body.orgIds()) {
+                if (item != null && !item.isBlank()) targetOrgIds.add(item.trim());
+            }
+        } else if (body.orgId() != null && !body.orgId().isBlank()) {
+            targetOrgIds.add(body.orgId().trim());
+        } else if (Boolean.TRUE.equals(body.allOrgs())) {
+            orgRepo.findAll().forEach(o -> targetOrgIds.add(o.getOrgId()));
+        }
+
+        if (targetOrgIds.isEmpty()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "请选择至少一所目标学校");
+        }
+
+        List<Map<String, Object>> dispatched = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        for (String orgId : targetOrgIds) {
+            Organization org = orgRepo.findById(orgId).orElse(null);
+            if (org == null) {
+                errors.add("单位不存在：" + orgId);
+                continue;
+            }
+            try {
+                CloudControlCommand cmd = dispatchControlCommand(org, commandType, payload, actor.username());
+                dispatched.add(serializeCommand(cmd));
+            } catch (IllegalArgumentException ex) {
+                errors.add(org.getSchoolName() + "：" + ex.getMessage());
+            }
+        }
+
+        if (dispatched.isEmpty() && !errors.isEmpty()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, String.join("；", errors));
+        }
+        return Map.of(
+                "ok", true,
+                "dispatched_count", dispatched.size(),
+                "commands", dispatched,
+                "errors", errors,
+                "message", "已成功下发 " + dispatched.size() + " 条云端控制指令"
+        );
+    }
+
+    @Transactional
+    public Map<String, Object> cancelCommand(String commandId, CryptoService.TokenClaims actor) {
+        CloudControlCommand cmd = commandRepo.findById(commandId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "控制指令不存在"));
+        if ("acked".equals(cmd.getStatus())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "该指令已被校端执行完成，无法撤销");
+        }
+        cmd.setStatus("cancelled");
+        cmd.setAckedAt(auditChainService.nowIso());
+        cmd.setAckMessage("由总部管理员 " + actor.username() + " 撤销");
+        commandRepo.save(cmd);
+        auditChainService.logAudit(cmd.getOrgId(), cmd.getSchoolName(), actor.username(), actor.role(),
+                "cancel_control_command", "撤销待执行云控指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + "）");
+        redisMiddleware.evictBusinessCaches();
+        redisMiddleware.publishControlEvent("COMMAND_CANCELLED", cmd.getOrgId(), cmd.getCommandId(), cmd.getSchoolName() + " · 撤销指令");
+        return Map.of("ok", true, "command", serializeCommand(cmd));
+    }
+
+    @Transactional
+    public CloudControlCommand dispatchControlCommand(
+            Organization org,
+            String commandType,
+            Map<String, Object> payload,
+            String actor
+    ) {
+        String normType = commandType != null ? commandType.trim().toUpperCase() : "";
+        if (!ALLOWED_COMMANDS.contains(normType)) {
+            throw new IllegalArgumentException("不支持的云端控制指令类型：" + commandType);
+        }
+
+        String now = auditChainService.nowIso();
+        Map<String, Object> safePayload = new LinkedHashMap<>(payload != null ? payload : Map.of());
+
+        if ("SET_LOCKDOWN".equals(normType)) {
+            String reason = String.valueOf(safePayload.getOrDefault("reason", "总部已远程暂停本校服务，请联系元企科技客服核实")).trim();
+            if (reason.isEmpty()) reason = "总部已远程暂停本校服务";
+            safePayload.put("reason", reason);
+            org.setCloudLocked(true);
+            org.setCloudLockReason(reason);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        } else if ("RELEASE_LOCKDOWN".equals(normType)) {
+            org.setCloudLocked(false);
+            org.setCloudLockReason(null);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        } else if ("PUSH_ANNOUNCEMENT".equals(normType)) {
+            String msg = String.valueOf(safePayload.getOrDefault("message", "")).trim();
+            if (msg.isEmpty()) {
+                throw new IllegalArgumentException("下发公告内容不能为空");
+            }
+            org.setCloudAnnouncement(msg);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        } else if ("CLEAR_ANNOUNCEMENT".equals(normType)) {
+            org.setCloudAnnouncement(null);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        } else if ("PUSH_LICENSE".equals(normType)) {
+            LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId()).orElse(null);
+            if (lic == null) {
+                throw new IllegalArgumentException("该单位尚未签发有效授权，无法远程推送");
+            }
+            safePayload.put("license_id", lic.getLicenseId());
+            safePayload.put("sku", lic.getSku());
+            safePayload.put("student_seats", lic.getStudentSeats());
+        }
+
+        CloudControlCommand cmd = new CloudControlCommand();
+        cmd.setCommandId("CMD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10).toUpperCase());
+        cmd.setOrgId(org.getOrgId());
+        cmd.setSchoolName(org.getSchoolName());
+        cmd.setServerSerial(org.getServerSerial());
+        cmd.setCommandType(normType);
+        try {
+            cmd.setPayloadJson(objectMapper.writeValueAsString(safePayload));
+        } catch (Exception e) {
+            cmd.setPayloadJson("{}");
+        }
+        cmd.setStatus("pending");
+        cmd.setIssuedBy(actor);
+        cmd.setIssuedAt(now);
+        CloudControlCommand saved = commandRepo.save(cmd);
+
+        auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "cloud_control_" + normType.toLowerCase(),
+                "向「" + org.getSchoolName() + "」（" + org.getServerSerial() + "）派发云端控制指令 "
+                        + normType + "（" + saved.getCommandId() + "）");
+        redisMiddleware.evictBusinessCaches();
+        redisMiddleware.publishControlEvent(
+                "COMMAND_DISPATCHED",
+                org.getOrgId(),
+                saved.getCommandId(),
+                org.getSchoolName() + " · " + normType
+        );
+        return saved;
+    }
+
+    @Transactional
+    public Map<String, Object> acknowledgeCommand(
+            String commandId,
+            String serverSerial,
+            String status,
+            String message,
+            DeviceAuthHeaders authHeaders
+    ) {
+        CloudControlCommand cmd = commandRepo.findById(commandId).orElse(null);
+        if (cmd == null) {
+            return Map.of("ok", false, "message", "控制指令不存在");
+        }
+        String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
+        if (!serialHash.equals(cmd.getServerSerialHash())) {
+            return Map.of("ok", false, "message", "设备序列号不匹配，拒绝回执");
+        }
+        Organization org = orgRepo.findById(cmd.getOrgId()).orElse(null);
+        boolean hmacVerified = org != null && verifyDeviceAuth(org, serialHash, authHeaders);
+
+        String now = auditChainService.nowIso();
+        String normStatus = "failed".equalsIgnoreCase(status) ? "failed" : "acked";
+        cmd.setStatus(normStatus);
+        cmd.setAckedAt(now);
+        cmd.setAckMessage(message != null && !message.isBlank() ? message.trim() : "校端已执行完成");
+        commandRepo.save(cmd);
+
+        if (org != null) {
+            org.setLastControlSyncAt(now);
+            org.setUpdatedAt(now);
+            orgRepo.save(org);
+        }
+
+        auditChainService.logAudit(cmd.getOrgId(), cmd.getSchoolName(), "school_node", "system", "cloud_control_ack",
+                "校端回执指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + " → " + normStatus
+                        + (hmacVerified ? "，HMAC验签通过" : "") + "）：" + cmd.getAckMessage());
+        redisMiddleware.evictBusinessCaches();
+        redisMiddleware.publishControlEvent(
+                "COMMAND_ACKED",
+                cmd.getOrgId(),
+                cmd.getCommandId(),
+                cmd.getSchoolName() + " · " + cmd.getCommandType() + " (" + normStatus + ")"
+        );
+        return Map.of("ok", true, "command_id", cmd.getCommandId(), "status", cmd.getStatus(), "device_auth_verified", hmacVerified);
+    }
+
+    @Transactional
+    public Map<String, Object> handleSchoolHeartbeat(
+            String serverSerial,
+            String clientVersion,
+            Integer onlineSeats,
+            String schoolNameHint,
+            boolean silentPoll,
+            DeviceAuthHeaders authHeaders
+    ) {
+        String now = auditChainService.nowIso();
+        String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
+        if (!redisMiddleware.allowSchoolHeartbeat(serialHash)) {
+            Map<String, Object> rateLimited = new LinkedHashMap<>();
+            rateLimited.put("ok", false);
+            rateLimited.put("rate_limited", true);
+            rateLimited.put("message", "校端心跳请求过于频繁，请稍后再试");
+            return rateLimited;
+        }
+        Optional<Organization> optOrg = orgRepo.findByServerSerialHash(serialHash);
+        if (optOrg.isEmpty()) {
+            Map<String, Object> notFound = new LinkedHashMap<>();
+            notFound.put("ok", false);
+            notFound.put("registered", false);
+            notFound.put("server_serial", serverSerial);
+            notFound.put("message", "该设备序列号尚未在总部多单位管理平台登记，请联系元企科技客服建档授权");
+            return notFound;
+        }
+
+        Organization org = optOrg.get();
+        boolean hmacVerified = verifyDeviceAuth(org, serialHash, authHeaders);
+        org.setNetworkStatus("online");
+        if (clientVersion != null && !clientVersion.isBlank()) {
+            org.setClientVersion(clientVersion.trim());
+        }
+        if (onlineSeats != null && onlineSeats >= 0) {
+            org.setOnlineSeats(onlineSeats);
+        }
+        org.setLastHeartbeatAt(now);
+        org.setLastControlSyncAt(now);
+        org.setUpdatedAt(now);
+        orgRepo.save(org);
+        redisMiddleware.touchNodeOnline(org.getOrgId(), org.getClientVersion(), org.getOnlineSeats());
+
+        Optional<LicenseRecord> optLic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId());
+        LicenseRecord lic = optLic.orElse(null);
+        Map<String, Object> eval = licenseVoucherService.evaluateLicense(lic);
+        boolean orgSuspended = !"active".equalsIgnoreCase(org.getStatus()) || org.isCloudLocked();
+
+        List<CloudControlCommand> waiting = commandRepo.findByServerSerialHashAndStatusInOrderByIssuedAtAsc(
+                serialHash, List.of("pending", "delivered")
+        );
+        List<Map<String, Object>> pendingCmds = new ArrayList<>();
+        for (CloudControlCommand cmd : waiting) {
+            if ("pending".equals(cmd.getStatus())) {
+                cmd.setStatus("delivered");
+                cmd.setDeliveredAt(now);
+                commandRepo.save(cmd);
+            }
+            Map<String, Object> cMap = new LinkedHashMap<>();
+            cMap.put("command_id", cmd.getCommandId());
+            cMap.put("command_type", cmd.getCommandType());
+            Map<String, Object> cmdPayload = new LinkedHashMap<>(parseJsonMap(cmd.getPayloadJson()));
+            if ("PUSH_LICENSE".equals(cmd.getCommandType()) && lic != null) {
+                cmdPayload.put("signed_license_json", lic.getSignedJson());
+            }
+            cMap.put("payload", cmdPayload);
+            cMap.put("issued_at", cmd.getIssuedAt());
+            cMap.put("issued_by", cmd.getIssuedBy());
+            pendingCmds.add(cMap);
+        }
+
+        Map<String, Object> cloudPolicy = new LinkedHashMap<>();
+        cloudPolicy.put("locked", orgSuspended);
+        cloudPolicy.put("lock_reason", org.isCloudLocked()
+                ? org.getCloudLockReason()
+                : (!"active".equalsIgnoreCase(org.getStatus()) ? "单位服务已被总部暂停" : null));
+        cloudPolicy.put("announcement", org.getCloudAnnouncement());
+        cloudPolicy.put("synced_at", now);
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("registered", true);
+        resp.put("device_auth_verified", hmacVerified);
+        resp.put("device_auth_mode", org.getDeviceAuthMode());
+        resp.put("synced_at", now);
+        resp.put("org_id", org.getOrgId());
+        resp.put("org_code", org.getOrgCode());
+        resp.put("school_name", org.getSchoolName());
+        resp.put("venue_name", org.getVenueName());
+        resp.put("org_status", org.getStatus());
+        resp.put("org_suspended", orgSuspended);
+        resp.put("cloud_policy", cloudPolicy);
+        resp.put("pending_commands", pendingCmds);
+        resp.put("server_serial", org.getServerSerial());
+        resp.put("point_balance", org.getPointBalance());
+        resp.put("total_recharged_points", org.getTotalRechargedPoints());
+        resp.put("total_consumed_points", org.getTotalConsumedPoints());
+        resp.put("hq_public_key_pem", cryptoService.getPublicKeyPem());
+        resp.put("license_eval", eval);
+
+        if (lic != null) {
+            Map<String, Object> licSummary = new LinkedHashMap<>();
+            licSummary.put("license_id", lic.getLicenseId());
+            licSummary.put("license_type", lic.getLicenseType());
+            licSummary.put("sku", lic.getSku());
+            licSummary.put("tier_label", lic.getTierLabel());
+            licSummary.put("student_seats", lic.getStudentSeats());
+            licSummary.put("teacher_accounts", lic.getTeacherAccounts());
+            licSummary.put("packs", licenseVoucherService.parsePacksJson(lic.getAuthorizedPacksJson()));
+            licSummary.put("service_start_date", lic.getServiceStartDate());
+            licSummary.put("service_end_date", lic.getServiceEndDate());
+            licSummary.put("expire_at", lic.getExpireAt());
+            licSummary.put("watermark_text", lic.getWatermarkText());
+            licSummary.put("meter_enabled", lic.isMeterEnabled());
+            licSummary.put("country_code", lic.getCountryCode());
+            licSummary.put("locale", lic.getLocale());
+            licSummary.put("status", lic.getStatus());
+            licSummary.put("revoked_reason", lic.getRevokedReason());
+            licSummary.put("issued_at", lic.getIssuedAt());
+            resp.put("license", licSummary);
+        } else {
+            resp.put("license", null);
+        }
+
+        if (!silentPoll || !pendingCmds.isEmpty()) {
+            auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), "school_node", "system", "online_heartbeat",
+                    "校端节点在线同步授权（序列号 " + serverSerial + "，在线席位 " + org.getOnlineSeats()
+                            + "，状态 " + eval.get("effective_status")
+                            + (pendingCmds.isEmpty() ? "" : "，下发 " + pendingCmds.size() + " 条云控指令") + "）");
+        }
+        return resp;
+    }
+
+    private boolean verifyDeviceAuth(Organization org, String serialHash, DeviceAuthHeaders h) {
+        boolean strict = "strict_hmac".equalsIgnoreCase(org.getDeviceAuthMode());
+        boolean hasSig = h != null && h.signature() != null && !h.signature().isBlank();
+        if (!hasSig) {
+            if (strict) {
+                throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "该学校已启用严格 HMAC 设备认证，缺少防重放签名头");
+            }
+            return false;
+        }
+        if (org.getDeviceSecret() == null || org.getDeviceSecret().isBlank()) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "该学校尚未初始化设备认证密钥");
+        }
+        long tsSec;
+        try {
+            tsSec = Long.parseLong(h.timestamp() != null ? h.timestamp().trim() : "");
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "设备请求时间戳格式无效");
+        }
+        long drift = Math.abs(Instant.now().getEpochSecond() - tsSec);
+        if (drift > 300) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "设备请求时间偏移超过 5 分钟，已拒绝防重放");
+        }
+        if (h.nonce() == null || h.nonce().trim().length() < 8) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "缺少有效的防重放 Nonce");
+        }
+        String canonical = h.method().toUpperCase() + "\n" + h.path() + "\n" + tsSec + "\n" + h.nonce().trim() + "\n" + org.getServerSerial().toUpperCase();
+        if (!encryptionEngine.verifyDeviceHmac(org.getDeviceSecret(), canonical, h.signature())) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "校端设备 HMAC 签名校验失败");
+        }
+        if (!redisMiddleware.consumeDeviceNonce(serialHash, h.nonce())) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "检测到重放请求 Nonce，已拦截");
+        }
+        return true;
+    }
+
+    public Map<String, Object> serializeCommand(CloudControlCommand cmd) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("command_id", cmd.getCommandId());
+        m.put("org_id", cmd.getOrgId());
+        m.put("school_name", cmd.getSchoolName());
+        m.put("server_serial", cmd.getServerSerial());
+        m.put("command_type", cmd.getCommandType());
+        m.put("payload", parseJsonMap(cmd.getPayloadJson()));
+        m.put("status", cmd.getStatus());
+        m.put("issued_by", cmd.getIssuedBy());
+        m.put("issued_at", cmd.getIssuedAt());
+        m.put("delivered_at", cmd.getDeliveredAt());
+        m.put("acked_at", cmd.getAckedAt());
+        m.put("ack_message", cmd.getAckMessage());
+        return m;
+    }
+}
