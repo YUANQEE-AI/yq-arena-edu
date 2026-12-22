@@ -155,7 +155,7 @@ export const HqAdminApp: React.FC = () => {
     return false;
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (opts?: { silent?: boolean }) => {
     try {
       const [ov, oRes, lRes, appRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
         hqRequest<HqOverviewResp>('/dashboard/overview'),
@@ -183,7 +183,7 @@ export const HqAdminApp: React.FC = () => {
       setVaultData(vaultRes);
       setPubKeyPem(kRes.public_key_pem);
     } catch (err) {
-      if (!handleAuthErr(err)) {
+      if (!handleAuthErr(err) && !opts?.silent) {
         notify(err instanceof Error ? err.message : '加载平台数据失败', 'warn');
       }
     }
@@ -194,6 +194,17 @@ export const HqAdminApp: React.FC = () => {
       void refreshAll();
     }
   }, [authed, refreshAll]);
+
+  useEffect(() => {
+    if (!authed) return;
+    if (tab !== 'overview' && tab !== 'orgs' && tab !== 'control' && tab !== 'licenses') return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshAll({ silent: true });
+      }
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [authed, tab, refreshAll]);
 
   if (desktopBlockReason) {
     return <DesktopOnlyGate reason={desktopBlockReason} />;
@@ -526,6 +537,8 @@ export const HqAdminApp: React.FC = () => {
                       setConfirmState(null);
                       await refreshAll();
                       notify(res.message || `已批准申请 ${app.application_id} 并推送授权`);
+                      // Follow-up refresh after the school desktop's 5s poll checks in and activates
+                      window.setTimeout(() => void refreshAll({ silent: true }), 6000);
                     } catch (err) {
                       notify(err instanceof Error ? err.message : '审批失败', 'warn');
                     }

@@ -151,7 +151,11 @@ public class OrganizationService {
                 ));
             }
 
-            orgSummaries.add(serializeOrg(org, lic, activeTeachersByOrg.getOrDefault(org.getOrgId(), 0L), false));
+            Map<String, Object> serialized = serializeOrg(org, lic, activeTeachersByOrg.getOrDefault(org.getOrgId(), 0L), false);
+            if (redisOnlineIds.contains(org.getOrgId())) {
+                serialized.put("network_status", "online");
+            }
+            orgSummaries.add(serialized);
         }
 
         Map<String, Object> kpis = new LinkedHashMap<>();

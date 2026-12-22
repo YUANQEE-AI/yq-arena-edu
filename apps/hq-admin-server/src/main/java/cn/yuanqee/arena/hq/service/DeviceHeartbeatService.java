@@ -426,6 +426,9 @@ public class DeviceHeartbeatService {
         if (needsDbWrite) {
             orgRepo.save(org);
         }
+        if (!wasOnline || seatsChanged || versionChanged) {
+            redisMiddleware.evictBusinessCaches();
+        }
 
         Map<String, Object> cloudPolicy = new LinkedHashMap<>();
         cloudPolicy.put("locked", orgSuspended);
