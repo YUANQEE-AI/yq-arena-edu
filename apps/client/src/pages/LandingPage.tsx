@@ -181,6 +181,17 @@ export const LandingPage: React.FC<{
       });
       setRuntimeMode(res.runtime_mode === 'demo' ? 'demo' : 'production');
       setInfo(res);
+      if (desktop && res.runtime_mode === 'production' && !res.setup_completed) {
+        let dismissed = false;
+        try {
+          dismissed = sessionStorage.getItem('yq_wizard_dismissed') === '1';
+        } catch {
+          dismissed = false;
+        }
+        if (!dismissed) {
+          onSelectRole('wizard', res);
+        }
+      }
     } catch {
       // 若保存的旧局域网地址已失效，桌面端自动触发一次局域网重探测
       if (desktop && !forceRediscover && getRawConfiguredServerUrl()) {
@@ -382,16 +393,28 @@ export const LandingPage: React.FC<{
 
             {/* 首次设置向导提示（SV-02 / E109） */}
             {needsSetup && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC]/92 px-5 py-3 backdrop-blur-xs">
-                <div className="flex items-center gap-3">
-                  <AlertTriangle className="size-5 shrink-0 text-[#EA5B18]" />
-                  <div>
-                    <div className="text-sm font-bold text-[#9A3412]">
-                      服务器尚未完成出厂初始化与正版授权激活（序列号：{info.server_serial}）
-                    </div>
-                    <div className="text-xs text-[#7C2D12]">
-                      请点击右侧按钮启动首次设置向导完成校内初始化，或联系总部授权中心为本机序列号签发授权。
-                    </div>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#F4C4AC] bg-[#FFF6F0]/95 px-5 py-3.5 shadow-xs backdrop-blur-xs">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <AlertTriangle className="size-4.5 shrink-0 text-[#EA5B18]" />
+                    <span className="text-sm font-black text-[#9A3412]">
+                      {info.setup_completed
+                        ? `机房已建档，尚待填写序列号激活授权（${info.server_serial}）`
+                        : `全新教师主机尚未初始化（本机序列号：${info.server_serial}）`}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${info.setup_completed ? 'bg-[#E9F5EE] text-[#1D5C3B]' : 'bg-[#EA5B18] text-white'}`}>
+                      {info.setup_completed ? <CheckCircle2 className="size-3" /> : '1'} 机房建档
+                    </span>
+                    <span className="text-[#CBD5E1]">→</span>
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${info.has_valid_license ? 'bg-[#E9F5EE] text-[#1D5C3B]' : info.setup_completed ? 'bg-[#EA5B18] text-white' : 'bg-white text-[#64748B] ring-1 ring-[#E2E8F0]'}`}>
+                      {info.has_valid_license ? <CheckCircle2 className="size-3" /> : '2'} 填写序列号申请与激活
+                    </span>
+                    <span className="text-[#CBD5E1]">→</span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[#64748B] ring-1 ring-[#E2E8F0]">
+                      3 教师开课
+                    </span>
                   </div>
                 </div>
                 <button
@@ -399,7 +422,7 @@ export const LandingPage: React.FC<{
                   onClick={() => onSelectRole('wizard', info)}
                   className="yq-btn-action rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
                 >
-                  启动首次设置向导
+                  {info.setup_completed ? '继续填写序列号申请授权 →' : '开始 4 步初始化引导 →'}
                 </button>
               </div>
             )}

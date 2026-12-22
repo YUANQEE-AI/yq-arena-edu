@@ -160,9 +160,9 @@ export const App: React.FC = () => {
   } else if (route === 'teacher') {
     page = <TeacherPortal onGoHome={() => navigate('landing')} />;
   } else if (route === 'admin') {
-    page = <AdminPortal onGoHome={() => navigate('landing')} />;
+    page = <AdminPortal onGoHome={() => navigate('landing')} onGoTeacher={() => navigate('teacher')} />;
   } else if (route === 'wizard') {
-    page = <AdminPortal startInWizard onGoHome={() => navigate('landing')} />;
+    page = <AdminPortal startInWizard onGoHome={() => navigate('landing')} onGoTeacher={() => navigate('teacher')} />;
   } else if (route === 'showcase') {
     page = <ShowcaseDashboard onGoHome={() => navigate('landing')} />;
   } else {

@@ -24,7 +24,7 @@ import {
 } from '../../api/client';
 import { AdminLicenseCloudTab } from './AdminLicenseCloudTab';
 import { AdminOpsTabs } from './AdminOpsTabs';
-import { AdminSetupWizard } from './AdminSetupWizard';
+import { AdminSetupWizard, type WizardStep } from './AdminSetupWizard';
 import { AdminTeachersSeatsTab } from './AdminTeachersSeatsTab';
 import type {
   AdminBanner,
@@ -42,15 +42,20 @@ import type {
 
 export const AdminPortal: React.FC<{
   onGoHome: () => void;
+  onGoTeacher?: () => void;
   startInWizard?: boolean;
-}> = ({ onGoHome, startInWizard = false }) => {
+}> = ({ onGoHome, onGoTeacher, startInWizard = false }) => {
   const [wizardMode, setWizardMode] = useState(startInWizard);
+  const [wizardInitialStep, setWizardInitialStep] = useState<WizardStep | undefined>(undefined);
   useEffect(() => {
     setWizardMode(startInWizard);
   }, [startInWizard]);
   const [authed, setAuthed] = useState(Boolean(getAuthToken('admin')));
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
   const [discoveredSerial, setDiscoveredSerial] = useState<string>('');
+  const [lanIps, setLanIps] = useState<string[]>([]);
+  const [setupCompleted, setSetupCompleted] = useState<boolean>(false);
+  const [hasValidLicense, setHasValidLicense] = useState<boolean>(false);
   const [localFirstRunOtp, setLocalFirstRunOtp] = useState<string | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -71,13 +76,28 @@ export const AdminPortal: React.FC<{
       runtime_mode?: 'production' | 'demo';
       server_serial?: string;
       lan_ips?: string[];
+      setup_completed?: boolean;
+      has_valid_license?: boolean;
+      school_name?: string;
+      venue_name?: string;
     }>('/api/v1/discovery', { allowWhenSimOffline: true })
       .then((d) => {
         const isD = d.runtime_mode === 'demo';
         setRuntimeMode(isD ? 'demo' : 'production');
         setDemoMode(isD);
         if (d.server_serial) setDiscoveredSerial(d.server_serial);
-        if (d.lan_ips && d.lan_ips[0]) setWizNet(`http://${d.lan_ips[0]}:8780`);
+        if (Array.isArray(d.lan_ips)) {
+          setLanIps(d.lan_ips);
+          if (d.lan_ips[0]) setWizNet(`http://${d.lan_ips[0]}:8780`);
+        }
+        setSetupCompleted(Boolean(d.setup_completed));
+        setHasValidLicense(Boolean(d.has_valid_license));
+        if (d.school_name && d.school_name !== '未设置学校') {
+          setWizSchool((prev) => prev || d.school_name!);
+        }
+        if (d.venue_name && d.venue_name !== '未设置场地') {
+          setWizVenue(d.venue_name);
+        }
       })
       .catch(() => {});
 
@@ -225,13 +245,21 @@ export const AdminPortal: React.FC<{
     e.preventDefault();
     setLoginErr(null);
     try {
-      const r = await apiRequest<{ token: string; setup_completed: boolean }>('/api/v1/auth/login', {
+      const r = await apiRequest<{ token: string; setup_completed: boolean; has_valid_license?: boolean }>('/api/v1/auth/login', {
         method: 'POST',
         body: { username, password, role: 'admin' },
       });
       setAuthToken('admin', r.token);
       setAuthed(true);
-      if (!r.setup_completed) setWizardMode(true);
+      setSetupCompleted(Boolean(r.setup_completed));
+      setHasValidLicense(Boolean(r.has_valid_license));
+      if (!r.setup_completed) {
+        setWizardInitialStep(1);
+        setWizardMode(true);
+      } else if (!r.has_valid_license) {
+        setWizardInitialStep(3);
+        setWizardMode(true);
+      }
     } catch (err) {
       setLoginErr(err instanceof ApiError ? `${err.code ?? ''} ${err.message}` : '登录失败');
     }
@@ -335,8 +363,14 @@ export const AdminPortal: React.FC<{
     return (
       <AdminSetupWizard
         onGoHome={onGoHome}
+        onGoTeacher={onGoTeacher}
         demoMode={demoMode}
         discoveredSerial={discoveredSerial}
+        lanIps={lanIps}
+        setupCompleted={setupCompleted}
+        hasValidLicense={hasValidLicense}
+        authed={authed}
+        initialStep={wizardInitialStep}
         localFirstRunOtp={localFirstRunOtp}
         wizOtp={wizOtp}
         setWizOtp={setWizOtp}
@@ -354,6 +388,10 @@ export const AdminPortal: React.FC<{
         flash={flash}
         setWizardMode={setWizardMode}
         setAuthed={setAuthed}
+        onSetupStateChange={(patch) => {
+          if (patch.setupCompleted !== undefined) setSetupCompleted(patch.setupCompleted);
+          if (patch.hasValidLicense !== undefined) setHasValidLicense(patch.hasValidLicense);
+        }}
       />
     );
   }

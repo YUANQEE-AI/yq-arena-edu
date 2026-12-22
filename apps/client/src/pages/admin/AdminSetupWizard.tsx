@@ -1,13 +1,35 @@
-import React, { useRef } from 'react';
-import { Copy, Upload } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Network,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import { AppTopBar } from '../../components/AppChrome';
 import { apiRequest, setAuthToken } from '../../api/client';
 import type { AdminBanner } from './admin-types';
+import { SetupWizardLicenseStep } from './SetupWizardLicenseStep';
+import { SetupWizardCompleteStep } from './SetupWizardCompleteStep';
+
+export type WizardStep = 1 | 2 | 3 | 4;
 
 export interface AdminSetupWizardProps {
   onGoHome: () => void;
+  onGoTeacher?: () => void;
   demoMode: boolean;
   discoveredSerial: string;
+  lanIps?: string[];
+  setupCompleted?: boolean;
+  hasValidLicense?: boolean;
+  authed?: boolean;
+  initialStep?: WizardStep;
   localFirstRunOtp: string | null;
   wizOtp: string;
   setWizOtp: (v: string) => void;
@@ -25,12 +47,61 @@ export interface AdminSetupWizardProps {
   flash: (text: string, tone?: 'ok' | 'err' | 'warn') => void;
   setWizardMode: (v: boolean) => void;
   setAuthed: (v: boolean) => void;
+  onSetupStateChange?: (patch: { setupCompleted?: boolean; hasValidLicense?: boolean }) => void;
 }
+
+const STEPS: Array<{
+  num: WizardStep;
+  title: string;
+  shortDesc: string;
+  guideTitle: string;
+  guideBody: string;
+  tip: string;
+}> = [
+  {
+    num: 1,
+    title: '身份校验与密码',
+    shortDesc: '核验出厂初始口令并重设管理员密码',
+    guideTitle: '先完成管理员安全交接',
+    guideBody: '为保护机房数据与学生作品安全，首次初始化必须验证一次性出厂密码，并设置专属管理员新密码。',
+    tip: '完成建档后，硬盘上的 FIRST_RUN_SETUP_PASSWORD.txt 明文凭据文件将自动销毁，请妥善记住新密码。',
+  },
+  {
+    num: 2,
+    title: '学校与机房建档',
+    shortDesc: '登记学校名称、机房场地与局域网地址',
+    guideTitle: '告诉平台这台主机部署在哪里',
+    guideBody: '填写的信息会同步带入后续的许可申请单与授权证书，局域网地址用于同机房学生端快速连接。',
+    tip: '教师主机默认监听 8780 端口，并通过 UDP 41234 广播，同网段学生端桌面版可免配置自动发现。',
+  },
+  {
+    num: 3,
+    title: '序列号申请授权',
+    shortDesc: '填写设备序列号，向总部申请或离线导入',
+    guideTitle: '亲自核对序列号并完成正版激活',
+    guideBody: '正式授权与本机硬件唯一绑定。提交序列号后，总管理后台批准即可自动推送并完成验签，无需人工搬运文件。',
+    tip: '等待总部审批期间页面每 5 秒自动检测，批准后自动跳转完成页；无外网机房可切换至离线文件导入模式。',
+  },
+  {
+    num: 4,
+    title: '激活完成与启航',
+    shortDesc: '查看授权证书并创建首位任课教师',
+    guideTitle: '机房主机已就绪，可以开课了',
+    guideBody: '确认授权席位与已解锁课程包，顺手创建首位任课教师账号后即可前往教师控制台组织 45 席课堂实训。',
+    tip: '后续如需扩容席位、追加课程包或管理机位绑定，可随时从主页右上角进入「学校管理端」操作。',
+  },
+];
 
 export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
   onGoHome,
+  onGoTeacher,
   demoMode,
   discoveredSerial,
+  lanIps = [],
+  setupCompleted = false,
+  hasValidLicense = false,
+  authed = false,
+  initialStep,
   localFirstRunOtp,
   wizOtp,
   setWizOtp,
@@ -42,211 +113,476 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
   setWizVenue,
   wizNet,
   setWizNet,
-  wizLicText,
-  setWizLicText,
   banner,
   flash,
   setWizardMode,
   setAuthed,
+  onSetupStateChange,
 }) => {
-  const wizLicFileRef = useRef<HTMLInputElement | null>(null);
-    return (
-      <div className="flex min-h-screen flex-col yq-page-canvas">
-        <AppTopBar roleLabel="管理员 · 首次设置向导" onGoHome={onGoHome} />
-        <div className="flex flex-1 items-center justify-center px-5 py-8 sm:px-8">
-          <div className="grid w-full max-w-5xl overflow-hidden rounded-[34px] border border-[#E2E8F0] bg-white yq-auth-shell md:min-h-[560px] md:grid-cols-[0.92fr_1.15fr]">
-            {/* 左：品牌语境区（与登录页同源天光 + 网格大气层） */}
-            <div className="yq-login-vista relative hidden flex-col overflow-hidden p-10 md:flex md:border-r md:border-[#E2E8F0]/50 lg:p-12">
+  const resolveStartStep = (): WizardStep => {
+    if (initialStep) return initialStep;
+    if (setupCompleted && authed && !hasValidLicense) return 3;
+    if (setupCompleted && authed && hasValidLicense) return 4;
+    return 1;
+  };
+
+  const [step, setStep] = useState<WizardStep>(resolveStartStep);
+  const [confirmPass, setConfirmPass] = useState(() => (demoMode ? wizNewPass : ''));
+  const [showPass, setShowPass] = useState(false);
+  const [region, setRegion] = useState('广东省 · 深圳市');
+  const [orgType, setOrgType] = useState('primary_school');
+  const [savingSetup, setSavingSetup] = useState(false);
+  const [localDoneSetup, setLocalDoneSetup] = useState(setupCompleted);
+
+  useEffect(() => {
+    setLocalDoneSetup(setupCompleted);
+  }, [setupCompleted]);
+
+  useEffect(() => {
+    if (initialStep) setStep(initialStep);
+  }, [initialStep]);
+
+  const minLen = demoMode ? 6 : 8;
+  const checkLen = wizNewPass.length >= minLen;
+  const checkDiff = Boolean(wizNewPass) && wizNewPass !== wizOtp;
+  const checkMatch = Boolean(wizNewPass) && wizNewPass === confirmPass;
+  const step1Valid = Boolean(wizOtp.trim()) && checkLen && (demoMode || checkDiff) && checkMatch;
+
+  const activeMeta = STEPS[step - 1];
+
+  const handleDismissToHome = () => {
+    try {
+      sessionStorage.setItem('yq_wizard_dismissed', '1');
+    } catch {
+      // ignore storage errors
+    }
+    onGoHome();
+  };
+
+  const handleStep2Submit = async () => {
+    if (!wizSchool.trim() || !wizVenue.trim()) {
+      flash('请填写学校名称和教学场地名称', 'warn');
+      return;
+    }
+    // If setup already completed & admin already authenticated, skip re-calling setup-wizard and proceed directly to Step 3
+    if (localDoneSetup && authed) {
+      setStep(3);
+      return;
+    }
+    if (!step1Valid) {
+      flash('请先完成第 1 步的初始密码与新密码设置', 'warn');
+      setStep(1);
+      return;
+    }
+    setSavingSetup(true);
+    try {
+      const r = await apiRequest<{ token: string; master_key_fingerprint: string }>('/api/v1/admin/setup-wizard', {
+        method: 'POST',
+        body: {
+          initial_password: wizOtp.trim(),
+          new_admin_password: wizNewPass,
+          school_name: wizSchool.trim(),
+          venue_name: wizVenue.trim(),
+          network_address: wizNet.trim() || 'http://127.0.0.1:8780',
+        },
+      });
+      setAuthToken('admin', r.token);
+      setAuthed(true);
+      setLocalDoneSetup(true);
+      onSetupStateChange?.({ setupCompleted: true });
+      flash('机房基础建档已完成，一次性初始密码文件已自动销毁。请在第 3 步填写序列号申请授权！', 'ok');
+      setStep(3);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : '保存初始化配置失败，请检查初始密码是否正确', 'err');
+    } finally {
+      setSavingSetup(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-screen flex-col yq-page-canvas">
+      <AppTopBar roleLabel={`学校管理端 · 初始化引导（第 ${step}/4 步）`} onGoHome={handleDismissToHome} />
+      <div className="flex flex-1 items-center justify-center px-4 py-6 sm:px-8">
+        <div className="grid w-full max-w-6xl overflow-hidden rounded-[32px] border border-[#E2E8F0] bg-white yq-auth-shell lg:min-h-[640px] lg:grid-cols-[0.82fr_1.35fr]">
+          {/* 左侧：品牌 + 4 步进度条 + 当前步骤引导与贴士 */}
+          <div className="yq-login-vista relative flex flex-col justify-between overflow-hidden border-b border-[#E2E8F0]/60 p-7 lg:border-r lg:border-b-0 lg:p-9">
+            <div>
               <img
                 src={`${import.meta.env.BASE_URL}logo.png`}
                 alt="元企科技"
-                className="relative z-10 h-8 w-fit object-contain"
+                className="h-7 w-fit object-contain"
               />
-              <div className="relative z-10 my-auto py-8">
-                <h1 className="text-[32px] font-black leading-[1.18] tracking-tight text-[#0F172A] lg:text-[36px]">
-                  校内服务器
-                  <br />
-                  首次设置向导
-                </h1>
-                <p className="mt-3.5 max-w-[34ch] text-[13px] leading-relaxed text-[#475569]">
-                  新机通电接网后，请输入随箱初始密码（或当前管理员密码），填好学校场地信息并导入授权文件，三分钟即可开机上课。
-                </p>
-              </div>
-            </div>
 
-            {/* 右：设置表单区 */}
-            <div className="flex flex-col justify-center p-7 sm:p-10">
-              <div className="mb-5 md:hidden">
-                <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-7 object-contain" />
-                <h1 className="mt-3 text-2xl font-black text-[#0F172A]">校内服务器首次设置向导</h1>
-                <p className="mt-1 text-sm text-[#475569]">
-                  请输入随箱初始密码，设置学校场地信息并导入授权文件。
-                </p>
-              </div>
-              <div className="space-y-3 text-sm">
-                {discoveredSerial && (
-                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5">
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-[#64748B]">本机设备序列号（用于向元企科技申请专属授权）</div>
-                      <div className="font-mono text-sm font-black tracking-wide text-[#0F172A] select-all">
-                        {discoveredSerial}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(discoveredSerial);
-                        flash(`已复制设备序列号：${discoveredSerial}`, 'ok');
-                      }}
-                      className="yq-btn-secondary yq-btn-sm shrink-0 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      复制
-                    </button>
-                  </div>
-                )}
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="font-bold text-[#334155]">初始密码（或当前管理员密码）</label>
-                    {localFirstRunOtp && (
+              <h1 className="mt-5 text-2xl font-black leading-tight text-[#0F172A]">
+                教师主机初始化引导
+              </h1>
+              <p className="mt-1 text-xs text-[#475569]">
+                跟着 4 个清晰步骤，完成机房安全建档与序列号正版激活。
+              </p>
+
+              {/* 4 步进度指示器 */}
+              <ol className="mt-6 space-y-2.5">
+                {STEPS.map((s) => {
+                  const done = s.num < step || (s.num === 4 && step === 4);
+                  const current = s.num === step && step !== 4;
+                  const clickable =
+                    (s.num === 1 && !localDoneSetup) ||
+                    (s.num === 2 && (localDoneSetup || step1Valid)) ||
+                    (s.num === 3 && localDoneSetup && authed);
+                  return (
+                    <li key={s.num}>
                       <button
                         type="button"
-                        onClick={() => {
-                          setWizOtp(localFirstRunOtp);
-                          flash('已读取本机一次性初始化密码，激活完成后该凭据文件将自动销毁', 'ok');
-                        }}
-                        className="text-xs font-bold text-[#0E3386] hover:text-[#EA5B18] cursor-pointer"
+                        disabled={!clickable}
+                        onClick={() => clickable && setStep(s.num)}
+                        className={`flex w-full items-start gap-3 rounded-2xl border p-2.5 text-left transition ${
+                          current
+                            ? 'border-[#0E3386]/30 bg-white/95 shadow-xs'
+                            : done
+                              ? 'border-[#B6DFC7]/70 bg-[#E9F5EE]/55'
+                              : 'border-transparent bg-white/40 opacity-75'
+                        } ${clickable ? 'cursor-pointer hover:bg-white' : 'cursor-default'}`}
                       >
-                        读取本机初始密码
+                        <span
+                          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-xs font-black ${
+                            done
+                              ? 'bg-[#1D5C3B] text-white'
+                              : current
+                                ? 'bg-[#0E3386] text-white ring-4 ring-[#EAEFFA]'
+                                : 'bg-[#E2E8F0] text-[#64748B]'
+                          }`}
+                        >
+                          {done ? <CheckCircle2 className="h-3.5 w-3.5" /> : s.num}
+                        </span>
+                        <div className="min-w-0">
+                          <div className={`text-xs font-black ${current ? 'text-[#0E3386]' : done ? 'text-[#1D5C3B]' : 'text-[#334155]'}`}>
+                            {s.title}
+                          </div>
+                          <div className="mt-0.5 text-[11px] leading-snug text-[#64748B]">{s.shortDesc}</div>
+                        </div>
                       </button>
-                    )}
-                  </div>
-                  <input
-                    value={wizOtp}
-                    onChange={(e) => setWizOtp(e.target.value)}
-                    placeholder="请输入一次性初始密码（例如 YQ-XXXX-XXXX）"
-                    className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 font-mono outline-none focus:border-[#0E3386] focus:bg-white"
-                  />
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+
+            {/* 当前步骤贴士卡 */}
+            <div className="mt-6 space-y-2 rounded-2xl border border-white/80 bg-white/75 p-4 backdrop-blur-md">
+              <div className="flex items-center gap-1.5 text-xs font-black text-[#0E3386]">
+                <Sparkles className="h-3.5 w-3.5 text-[#EA5B18]" />
+                <span>{activeMeta.guideTitle}</span>
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-[#334155]">{activeMeta.guideBody}</p>
+              <div className="rounded-xl bg-[#F8FAFC] px-3 py-2 text-[11px] leading-relaxed text-[#475569] ring-1 ring-[#E2E8F0]">
+                <span className="font-bold text-[#EA5B18]">提示：</span>
+                {activeMeta.tip}
+              </div>
+            </div>
+          </div>
+
+          {/* 右侧：当前步骤交互区 */}
+          <div className="flex flex-col justify-between p-6 sm:p-8 lg:p-10">
+            <div className="space-y-4">
+              {banner && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
+                    banner.tone === 'err'
+                      ? 'border-[#F5BDBD] bg-[#FEECEB] text-[#B91C1C]'
+                      : banner.tone === 'warn'
+                        ? 'border-[#F4C4AC] bg-[#FFF3EC] text-[#9A3412]'
+                        : 'border-[#B6DFC7] bg-[#E9F5EE] text-[#1D5C3B]'
+                  }`}
+                >
+                  {banner.text}
                 </div>
-                <div>
-                  <label className="font-bold text-[#334155]">
-                    设置新管理员密码（{demoMode ? '至少 6 位' : '至少 8 位，且不能与初始密码相同'}）
-                  </label>
-                  <input
-                    type="password"
-                    value={wizNewPass}
-                    onChange={(e) => setWizNewPass(e.target.value)}
-                    placeholder="请输入新的管理员登录密码"
-                    className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
+              )}
+
+              {/* ==================== STEP 1 ==================== */}
+              {step === 1 && (
+                <div className="space-y-4">
                   <div>
-                    <label className="font-bold text-[#334155]">学校名称</label>
-                    <input
-                      value={wizSchool}
-                      onChange={(e) => setWizSchool(e.target.value)}
-                      placeholder="例如 某某实验小学"
-                      className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white"
-                    />
+                    <h2 className="text-xl font-black text-[#0F172A]">第 1 步 · 身份校验与管理员安全密码</h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[#475569]">
+                      先输入出厂生成的一次性初始密码证明本机控制权，再为管理员账号 <span className="font-mono font-bold text-[#0F172A]">admin</span> 设置新的安全密码。
+                    </p>
                   </div>
-                  <div>
-                    <label className="font-bold text-[#334155]">教学场地</label>
-                    <input
-                      value={wizVenue}
-                      onChange={(e) => setWizVenue(e.target.value)}
-                      placeholder="例如 信息科技教室 1"
-                      className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white"
-                    />
+
+                  {/* 本机凭据检测卡 */}
+                  <div className={`rounded-2xl border p-4 ${localFirstRunOtp ? 'border-[#C5D6F5] bg-[#F5F8FF]' : 'border-[#E2E8F0] bg-[#F8FAFC]'}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Lock className={`h-4 w-4 ${localFirstRunOtp ? 'text-[#0E3386]' : 'text-[#64748B]'}`} />
+                        <span className="text-xs font-black text-[#0F172A]">
+                          {localFirstRunOtp ? '已检测到本机一次性初始化密码文件' : '请从本机凭据文件获取一次性初始密码'}
+                        </span>
+                      </div>
+                      {localFirstRunOtp && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWizOtp(localFirstRunOtp);
+                            flash('已填入本机一次性初始化密码，完成建档后该文件将自动销毁', 'ok');
+                          }}
+                          className="yq-btn-primary yq-btn-sm cursor-pointer"
+                        >
+                          一键读取本机初始密码
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-[#475569]">
+                      {localFirstRunOtp
+                        ? '本机已自动定位到首次初始化凭据，可点击右上角按钮直接填入，或手动查看下方路径核对。'
+                        : '路径：%APPDATA%\\ai.yuanqee.arena.edu\\server-data\\FIRST_RUN_SETUP_PASSWORD.txt（若已完成首次初始化，请输入当前管理员密码）。'}
+                    </p>
                   </div>
-                </div>
-                <div>
-                  <label className="font-bold text-[#334155]">局域网访问地址</label>
-                  <input value={wizNet} onChange={(e) => setWizNet(e.target.value)} className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 outline-none focus:border-[#0E3386] focus:bg-white" />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="font-bold text-[#334155]">离线授权文件（可选，留空可先进入管理台凭本机序列号在线申请许可）</label>
-                    <input
-                      ref={wizLicFileRef}
-                      type="file"
-                      accept=".json,.yqlic"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        void f.text().then((txt) => {
-                          setWizLicText(txt);
-                          try {
-                            const parsed = JSON.parse(txt) as { payload?: { school_name?: string; venue_name?: string } };
-                            if (parsed.payload?.school_name && !wizSchool.trim()) {
-                              setWizSchool(parsed.payload.school_name);
-                            }
-                            if (parsed.payload?.venue_name) {
-                              setWizVenue(parsed.payload.venue_name);
-                            }
-                          } catch {
-                            // let server validate JSON
-                          }
-                          flash(`已加载授权文件：${f.name}`, 'ok');
-                        });
-                        e.target.value = '';
-                      }}
-                    />
+
+                  <div className="space-y-3 text-sm">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-bold text-[#334155]">一次性初始密码（或当前管理员密码）</span>
+                      <input
+                        value={wizOtp}
+                        onChange={(e) => setWizOtp(e.target.value)}
+                        placeholder="请输入例如 YQ-XXXX-XXXX"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 font-mono text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                      />
+                    </label>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold text-[#334155]">设置新管理员密码</span>
+                        <div className="relative">
+                          <input
+                            type={showPass ? 'text' : 'password'}
+                            value={wizNewPass}
+                            onChange={(e) => setWizNewPass(e.target.value)}
+                            placeholder={`至少 ${minLen} 位字符`}
+                            className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 pr-9 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPass((v) => !v)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                            title={showPass ? '隐藏密码' : '显示密码'}
+                          >
+                            {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      </label>
+
+                      <label className="block space-y-1">
+                        <span className="text-xs font-bold text-[#334155]">再次确认新密码</span>
+                        <input
+                          type={showPass ? 'text' : 'password'}
+                          value={confirmPass}
+                          onChange={(e) => setConfirmPass(e.target.value)}
+                          placeholder="请再输入一次新密码"
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                        />
+                      </label>
+                    </div>
+
+                    {/* 实时校验清单 */}
+                    <div className="grid gap-1.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs sm:grid-cols-3">
+                      <div className={`flex items-center gap-1.5 font-semibold ${checkLen ? 'text-[#1D5C3B]' : 'text-[#64748B]'}`}>
+                        <CheckCircle2 className={`h-3.5 w-3.5 ${checkLen ? 'text-[#16A34A]' : 'text-[#CBD5E1]'}`} />
+                        至少 {minLen} 位长度
+                      </div>
+                      <div className={`flex items-center gap-1.5 font-semibold ${demoMode || checkDiff ? 'text-[#1D5C3B]' : 'text-[#64748B]'}`}>
+                        <CheckCircle2 className={`h-3.5 w-3.5 ${demoMode || checkDiff ? 'text-[#16A34A]' : 'text-[#CBD5E1]'}`} />
+                        不同于初始密码
+                      </div>
+                      <div className={`flex items-center gap-1.5 font-semibold ${checkMatch ? 'text-[#1D5C3B]' : 'text-[#64748B]'}`}>
+                        <CheckCircle2 className={`h-3.5 w-3.5 ${checkMatch ? 'text-[#16A34A]' : 'text-[#CBD5E1]'}`} />
+                        两次输入一致
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <button
                       type="button"
-                      onClick={() => wizLicFileRef.current?.click()}
-                      className="inline-flex items-center gap-1 text-xs font-bold text-[#0E3386] hover:text-[#EA5B18] cursor-pointer"
+                      onClick={handleDismissToHome}
+                      className="yq-btn-secondary rounded-xl px-4 py-2.5 text-xs font-semibold cursor-pointer"
                     >
-                      <Upload className="h-3.5 w-3.5" />
-                      选择本地授权文件
+                      稍后再说，先看主页
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!step1Valid}
+                      onClick={() => setStep(2)}
+                      className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      下一步：配置学校与机房信息
+                      <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
-                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="可选：留空直接完成设置，随后在管理台「授权」页凭本机序列号在线向总管理后台申请许可；也可在此选择离线授权文件" className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
-                {banner && (
-                  <div className={`rounded-xl px-3.5 py-2 text-xs font-bold ${banner.tone === 'err' ? 'bg-[#FEECEB] text-[#B91C1C]' : 'bg-[#E9F5EE] text-[#1D5C3B]'}`}>
-                    {banner.text}
+              )}
+
+              {/* ==================== STEP 2 ==================== */}
+              {step === 2 && (
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-xl font-black text-[#0F172A]">第 2 步 · 学校档案与局域网机房配置</h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[#475569]">
+                      保存后将正式完成本机安全建档（销毁一次性初始密码），并自动带入下一步的序列号许可申请单。
+                    </p>
                   </div>
-                )}
-                <div className="yq-btn-group flex gap-2 pt-2">
-                  <button type="button" onClick={() => setWizardMode(false)} className="yq-btn-secondary rounded-xl px-4 py-2.5 font-semibold cursor-pointer">
-                    返回
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const license_json = wizLicText.trim() ? JSON.parse(wizLicText) : undefined;
-                        const r = await apiRequest<{ token: string; master_key_fingerprint: string }>('/api/v1/admin/setup-wizard', {
-                          method: 'POST',
-                          body: {
-                            initial_password: wizOtp,
-                            new_admin_password: wizNewPass,
-                            school_name: wizSchool,
-                            venue_name: wizVenue,
-                            network_address: wizNet,
-                            license_json,
-                          },
-                        });
-                        setAuthToken('admin', r.token);
-                        setAuthed(true);
-                        setWizardMode(false);
-                        window.dispatchEvent(new Event('yq:license-updated'));
-                        flash('首次设置已完成！建议立即前往「备份与恢复」导出主密钥备份并妥善保管。', 'ok');
-                      } catch (err) {
-                        flash(err instanceof Error ? err.message : '设置失败', 'err');
-                      }
-                    }}
-                    className="yq-btn-primary flex-1 rounded-xl py-2.5 font-bold cursor-pointer"
-                  >
-                    完成首次设置并进入管理台
-                  </button>
+
+                  <div className="space-y-3 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                    <div className="flex items-center gap-1.5 text-xs font-black text-[#0F172A]">
+                      <Building2 className="h-4 w-4 text-[#0E3386]" />
+                      <span>学校与机房信息</span>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="space-y-1 text-xs font-bold text-[#334155]">
+                        <span>学校 / 单位全称 *</span>
+                        <input
+                          value={wizSchool}
+                          onChange={(e) => setWizSchool(e.target.value)}
+                          placeholder="例如：珠海市香洲区实验小学"
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm font-normal outline-none focus:border-[#0E3386]"
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs font-bold text-[#334155]">
+                        <span>教学场地 / 机房名称 *</span>
+                        <input
+                          value={wizVenue}
+                          onChange={(e) => setWizVenue(e.target.value)}
+                          placeholder="例如：信息科技 1 号机房"
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm font-normal outline-none focus:border-[#0E3386]"
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs font-bold text-[#334155]">
+                        <span>所属地区</span>
+                        <input
+                          value={region}
+                          onChange={(e) => setRegion(e.target.value)}
+                          placeholder="例如：广东省 · 深圳市"
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm font-normal outline-none focus:border-[#0E3386]"
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs font-bold text-[#334155]">
+                        <span>单位类型</span>
+                        <select
+                          value={orgType}
+                          onChange={(e) => setOrgType(e.target.value)}
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm font-semibold text-[#0F172A] outline-none focus:border-[#0E3386]"
+                        >
+                          <option value="primary_school">小学</option>
+                          <option value="secondary_school">初高中</option>
+                          <option value="vocational">职教 / 技校</option>
+                          <option value="study_center">研学 / 科创中心</option>
+                          <option value="bureau">区县教育局</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 rounded-2xl border border-[#C5D6F5] bg-[#F5F8FF] p-4">
+                    <div className="flex items-center gap-1.5 text-xs font-black text-[#0E3386]">
+                      <Network className="h-4 w-4" />
+                      <span>局域网访问地址（供同机房学生端连接）</span>
+                    </div>
+                    <input
+                      value={wizNet}
+                      onChange={(e) => setWizNet(e.target.value)}
+                      className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 font-mono text-sm outline-none focus:border-[#0E3386]"
+                    />
+                    {lanIps.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="font-semibold text-[#475569]">检测到本机网卡地址：</span>
+                        {lanIps.slice(0, 4).map((ip) => {
+                          const candidate = `http://${ip}:8780`;
+                          const active = wizNet === candidate;
+                          return (
+                            <button
+                              key={ip}
+                              type="button"
+                              onClick={() => setWizNet(candidate)}
+                              className={`rounded-lg border px-2 py-0.5 font-mono font-semibold transition cursor-pointer ${
+                                active
+                                  ? 'border-[#0E3386] bg-[#0E3386] text-white'
+                                  : 'border-[#C5D6F5] bg-white text-[#0E3386] hover:bg-[#EAEFFA]'
+                              }`}
+                            >
+                              {ip}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="text-[11px] text-[#475569]">
+                      教师主机（端口 <span className="font-mono font-bold">8780</span>）⇄ 局域网学生端自动发现（UDP <span className="font-mono font-bold">41234</span>）
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setStep(1)}
+                      className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl px-4 py-2.5 text-xs font-semibold cursor-pointer"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      上一步
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingSetup || !wizSchool.trim() || !wizVenue.trim()}
+                      onClick={() => void handleStep2Submit()}
+                      className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      {savingSetup ? '正在保存机房建档…' : '保存机房配置，前往序列号授权'}
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {/* ==================== STEP 3 ==================== */}
+              {step === 3 && (
+                <SetupWizardLicenseStep
+                  discoveredSerial={discoveredSerial}
+                  schoolName={wizSchool}
+                  venueName={wizVenue}
+                  region={region}
+                  orgType={orgType}
+                  onBack={() => setStep(2)}
+                  onSkipToAdmin={() => setWizardMode(false)}
+                  onActivated={() => {
+                    onSetupStateChange?.({ hasValidLicense: true });
+                    setStep(4);
+                  }}
+                  flash={flash}
+                />
+              )}
+
+              {/* ==================== STEP 4 ==================== */}
+              {step === 4 && (
+                <SetupWizardCompleteStep
+                  lanAddress={wizNet || 'http://127.0.0.1:8780'}
+                  onGoTeacher={onGoTeacher}
+                  onGoAdmin={() => setWizardMode(false)}
+                  onGoHome={onGoHome}
+                  flash={flash}
+                />
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-between border-t border-[#EFF3F8] pt-3 text-[11px] text-[#64748B]">
+              <span>
+                本机硬件序列号：<span className="font-mono font-bold text-[#0F172A]">{discoveredSerial || '检测中…'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#1D5C3B]" />
+                {demoMode ? '演示体验模式' : '正式商业授权通道'}
+              </span>
             </div>
           </div>
         </div>
       </div>
-    );
+    </div>
+  );
 };
