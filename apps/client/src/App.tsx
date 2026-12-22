@@ -2,7 +2,7 @@ import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { LandingPage } from './pages/LandingPage';
 import { DesktopOnlyGate } from './components/DesktopOnlyGate';
 import { DemoWatermarkOverlay } from './components/DemoWatermarkOverlay';
-import { DesktopStatusBar, DesktopTitleBar } from './components/DesktopShell';
+import { DesktopDownloadToast, DesktopStatusBar, DesktopTitleBar } from './components/DesktopShell';
 import { apiRequest, getDesktopBridge, isDesktopClient } from './api/client';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from './utils/device-guard';
 
@@ -199,6 +199,7 @@ export const App: React.FC = () => {
           <Suspense fallback={<RouteFallback dark={route === 'showcase'} />}>{page}</Suspense>
         </div>
         <DesktopStatusBar route={route} hidden={studentLocked} />
+        <DesktopDownloadToast hidden={studentLocked} />
         <DemoWatermarkOverlay text={watermarkText} dark={route === 'showcase'} />
       </div>
     );

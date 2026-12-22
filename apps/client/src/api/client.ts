@@ -76,6 +76,13 @@ export interface DesktopSystemGuardStatus {
   };
 }
 
+export interface DesktopDownloadEvent {
+  phase: 'started' | 'finished';
+  success?: boolean;
+  fileName: string;
+  path: string | null;
+}
+
 export interface DesktopBridge {
   isTauri: boolean;
   isDesktop?: boolean;
@@ -101,6 +108,8 @@ export interface DesktopBridge {
   isWindowMaximized?: () => Promise<boolean>;
   closeWindow?: () => Promise<{ ok: boolean; blocked?: boolean }>;
   startWindowDragging?: () => Promise<{ ok: boolean }>;
+  revealInFolder?: (path: string) => Promise<{ ok: boolean; message?: string }>;
+  onDownloadEvent?: (cb: (ev: DesktopDownloadEvent) => void) => () => void;
   onWindowMaximizedChange?: (cb: (maximized: boolean) => void) => () => void;
   onWindowFocusChange?: (cb: (focused: boolean) => void) => () => void;
   onClassroomLockChanged?: (cb: (locked: boolean) => void) => () => void;

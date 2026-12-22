@@ -11,12 +11,14 @@ use net_utils::{
     select_primary_mac_address,
 };
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::net::UdpSocket;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use system_guard::{SystemGuardController, SystemGuardStatus};
+use tauri::webview::DownloadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub fn run_watchdog_cli(args: &[String]) {
@@ -43,6 +45,7 @@ struct DesktopState {
     embedded_server: Arc<EmbeddedServerManager>,
     system_guard: Arc<SystemGuardController>,
     locks: Mutex<LockFlags>,
+    recent_downloads: Mutex<HashSet<PathBuf>>,
 }
 
 impl DesktopState {
@@ -382,6 +385,87 @@ fn yq_window_close(app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Value
     json!({ "ok": true })
 }
 
+fn is_safe_reveal_path(
+    candidate: &Path,
+    download_dir: Option<&Path>,
+    allowed: &HashSet<PathBuf>,
+) -> bool {
+    let raw = candidate.to_string_lossy();
+    if raw.trim().is_empty()
+        || raw.contains('"')
+        || raw.contains('\r')
+        || raw.contains('\n')
+        || raw.contains('\0')
+    {
+        return false;
+    }
+    if !candidate.is_absolute() {
+        return false;
+    }
+    if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
+        return false;
+    }
+    allowed.contains(candidate) || download_dir.is_some_and(|dl| candidate.starts_with(dl))
+}
+
+#[tauri::command]
+fn yq_reveal_in_folder(
+    app: AppHandle,
+    state: State<'_, Arc<DesktopState>>,
+    path: String,
+) -> Value {
+    let raw = path.trim();
+    if raw.is_empty() {
+        return json!({ "ok": false, "message": "路径为空" });
+    }
+    let candidate = PathBuf::from(raw);
+    let dl_dir = app.path().download_dir().ok();
+    let target = {
+        let allowed = state.recent_downloads.lock().unwrap();
+        if !is_safe_reveal_path(&candidate, dl_dir.as_deref(), &allowed) {
+            return json!({ "ok": false, "message": "不允许访问该路径" });
+        }
+        if candidate.exists() {
+            candidate
+        } else if let Some(parent) = candidate.parent() {
+            if parent.exists() && is_safe_reveal_path(parent, dl_dir.as_deref(), &allowed) {
+                parent.to_path_buf()
+            } else {
+                return json!({ "ok": false, "message": "文件不存在或已被移动" });
+            }
+        } else {
+            return json!({ "ok": false, "message": "文件不存在或已被移动" });
+        }
+    };
+
+    #[cfg(windows)]
+    let ok = {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("explorer.exe");
+        if target.is_file() {
+            cmd.raw_arg(format!("/select,\"{}\"", target.to_string_lossy()));
+        } else {
+            cmd.arg(&target);
+        }
+        cmd.spawn().is_ok()
+    };
+
+    #[cfg(target_os = "macos")]
+    let ok = Command::new("open").arg("-R").arg(&target).spawn().is_ok();
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let ok = {
+        let dir = if target.is_file() {
+            target.parent().unwrap_or(&target)
+        } else {
+            &target
+        };
+        Command::new("xdg-open").arg(dir).spawn().is_ok()
+    };
+
+    json!({ "ok": ok })
+}
+
 #[tauri::command]
 fn yq_window_start_dragging(app: AppHandle) -> Value {
     if let Some(win) = app.get_webview_window("main") {
@@ -492,6 +576,7 @@ pub fn run(args: Vec<String>) {
                     embedded_server,
                     system_guard,
                     locks: Mutex::new(LockFlags::default()),
+                    recent_downloads: Mutex::new(HashSet::new()),
                 });
                 *st_holder.lock().unwrap() = Some(desktop_state.clone());
                 app.manage(desktop_state.clone());
@@ -510,6 +595,8 @@ pub fn run(args: Vec<String>) {
                     WebviewUrl::App("index.html".into())
                 };
 
+                let dl_handle = handle.clone();
+                let dl_state = desktop_state.clone();
                 let win = WebviewWindowBuilder::new(app, "main", url)
                     .title("YQ Arena 具身智能教育实训平台")
                     .inner_size(1366.0, 820.0)
@@ -519,6 +606,54 @@ pub fn run(args: Vec<String>) {
                     .center()
                     .background_color(tauri::window::Color(243, 246, 250, 255))
                     .initialization_script(&init_js)
+                    .on_download(move |_webview, event| {
+                        match event {
+                            DownloadEvent::Requested { destination, .. } => {
+                                let file_name = destination
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("下载文件")
+                                    .to_string();
+                                let _ = dl_handle.emit(
+                                    "yq:download-event",
+                                    json!({
+                                        "phase": "started",
+                                        "fileName": file_name,
+                                        "path": destination.to_string_lossy().to_string(),
+                                    }),
+                                );
+                            }
+                            DownloadEvent::Finished { path, success, .. } => {
+                                let path_str = path.as_ref().map(|p| p.to_string_lossy().to_string());
+                                let file_name = path
+                                    .as_ref()
+                                    .and_then(|p| p.file_name())
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("文件")
+                                    .to_string();
+                                if success {
+                                    if let Some(ref p) = path {
+                                        let mut set = dl_state.recent_downloads.lock().unwrap();
+                                        if set.len() > 200 {
+                                            set.clear();
+                                        }
+                                        set.insert(p.clone());
+                                    }
+                                }
+                                let _ = dl_handle.emit(
+                                    "yq:download-event",
+                                    json!({
+                                        "phase": "finished",
+                                        "success": success,
+                                        "fileName": file_name,
+                                        "path": path_str,
+                                    }),
+                                );
+                            }
+                            _ => {}
+                        }
+                        true
+                    })
                     .build()?;
 
                 let win_handle = handle.clone();
@@ -585,6 +720,7 @@ pub fn run(args: Vec<String>) {
             yq_window_is_maximized,
             yq_window_close,
             yq_window_start_dragging,
+            yq_reveal_in_folder,
         ]);
 
     let app = builder
@@ -608,4 +744,48 @@ pub fn run(args: Vec<String>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_safe_reveal_path;
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn reveal_path_validation() {
+        let dl_dir = std::env::temp_dir().join("yq-reveal-dl");
+        let allowed_file = std::env::temp_dir().join("yq-reveal-other").join("kit.zip");
+        let mut allowed = HashSet::new();
+        allowed.insert(allowed_file.clone());
+
+        assert!(is_safe_reveal_path(&allowed_file, Some(&dl_dir), &allowed));
+        assert!(is_safe_reveal_path(
+            &dl_dir.join("YQ-Arena-OS-Windows-Lab-Policy-Kit.zip"),
+            Some(&dl_dir),
+            &allowed
+        ));
+        assert!(!is_safe_reveal_path(Path::new("relative/kit.zip"), Some(&dl_dir), &allowed));
+        assert!(!is_safe_reveal_path(
+            &dl_dir.join("..").join("escape.zip"),
+            Some(&dl_dir),
+            &allowed
+        ));
+        assert!(!is_safe_reveal_path(
+            &PathBuf::from(format!("{}bad\"name.zip", dl_dir.to_string_lossy())),
+            Some(&dl_dir),
+            &allowed
+        ));
+        assert!(!is_safe_reveal_path(
+            &PathBuf::from(format!("{}bad\nname.zip", dl_dir.to_string_lossy())),
+            Some(&dl_dir),
+            &allowed
+        ));
+        let sys_path = if cfg!(windows) {
+            Path::new(r"C:\Windows\System32\cmd.exe")
+        } else {
+            Path::new("/etc/passwd")
+        };
+        assert!(!is_safe_reveal_path(sys_path, Some(&dl_dir), &allowed));
+    }
 }

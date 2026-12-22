@@ -1,4 +1,4 @@
-import type { DesktopBridge } from './client';
+import type { DesktopBridge, DesktopDownloadEvent } from './client';
 
 interface TauriBootMeta {
   isPackaged?: boolean;
@@ -107,6 +107,10 @@ export function initTauriDesktopBridge(): void {
     isWindowMaximized: () => invoke<boolean>('yq_window_is_maximized'),
     closeWindow: () => invoke('yq_window_close'),
     startWindowDragging: () => invoke('yq_window_start_dragging'),
+    revealInFolder: (filePath) => invoke('yq_reveal_in_folder', { path: String(filePath || '') }),
+    onDownloadEvent: eventApi
+      ? (cb) => createEventSubscriber<DesktopDownloadEvent>(eventApi, 'yq:download-event', cb)
+      : undefined,
     onWindowMaximizedChange: eventApi
       ? (cb) => createEventSubscriber<boolean>(eventApi, 'yq:window-maximized', (m) => cb(Boolean(m)))
       : undefined,

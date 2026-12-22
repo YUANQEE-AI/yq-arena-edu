@@ -100,12 +100,13 @@ describe('Tauri 2 desktop bridge & Windows multi-NIC ranking', () => {
       if (cmd === 'yq_get_mac') return '6C:1F:F7:F3:DD:E9';
       if (cmd === 'yq_get_host_status') return { mode: 'host', running: true, port: 8780 };
       if (cmd === 'yq_set_classroom_lock') return { locked: true };
+      if (cmd === 'yq_reveal_in_folder') return { ok: true };
       return null;
     });
     const unlisten = vi.fn();
-    let capturedHandler: ((ev: { payload: boolean }) => void) | null = null;
-    const listen = vi.fn(async (_event: string, handler: (ev: { payload: boolean }) => void) => {
-      capturedHandler = handler;
+    const handlers = new Map<string, (ev: { payload: unknown }) => void>();
+    const listen = vi.fn(async (event: string, handler: (ev: { payload: unknown }) => void) => {
+      handlers.set(event, handler);
       return unlisten;
     });
 
@@ -143,13 +144,33 @@ describe('Tauri 2 desktop bridge & Windows multi-NIC ranking', () => {
     const unsubscribe = bridge?.onWindowFocusChange?.(focusSpy);
     await Promise.resolve();
     expect(listen).toHaveBeenCalledWith('yq:window-focus', expect.any(Function));
-    capturedHandler?.({ payload: false });
+    handlers.get('yq:window-focus')?.({ payload: false });
     expect(focusSpy).toHaveBeenCalledWith(false);
 
     unsubscribe?.();
     expect(unlisten).toHaveBeenCalledTimes(1);
-    capturedHandler?.({ payload: true });
+    handlers.get('yq:window-focus')?.({ payload: true });
     expect(focusSpy).toHaveBeenCalledTimes(1);
+
+    expect(await bridge?.revealInFolder?.('C:\\Users\\test\\Downloads\\kit.zip')).toEqual({ ok: true });
+    expect(invoke).toHaveBeenCalledWith('yq_reveal_in_folder', { path: 'C:\\Users\\test\\Downloads\\kit.zip' });
+
+    const dlSpy = vi.fn();
+    const unsubDl = bridge?.onDownloadEvent?.(dlSpy);
+    await Promise.resolve();
+    expect(listen).toHaveBeenCalledWith('yq:download-event', expect.any(Function));
+    const dlPayload = {
+      phase: 'finished' as const,
+      success: true,
+      fileName: 'YQ-Arena-OS-Windows-Lab-Policy-Kit.zip',
+      path: 'C:\\Users\\test\\Downloads\\YQ-Arena-OS-Windows-Lab-Policy-Kit.zip',
+    };
+    handlers.get('yq:download-event')?.({ payload: dlPayload });
+    expect(dlSpy).toHaveBeenCalledWith(dlPayload);
+    unsubDl?.();
+    expect(unlisten).toHaveBeenCalledTimes(2);
+    handlers.get('yq:download-event')?.({ payload: dlPayload });
+    expect(dlSpy).toHaveBeenCalledTimes(1);
   });
 
   it('ranks physical LAN IP ahead of virtual TUN/WSL adapters', () => {

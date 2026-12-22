@@ -1,7 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Minus, Server, Square, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Check, CheckCircle2, Copy, FolderOpen, Loader2, Minus, Server, Square, X } from 'lucide-react';
 import { APP_VERSION } from '@yq-edu/shared';
-import { apiRequest, getDesktopBridge, type DesktopHostStatus } from '../api/client';
+import {
+  apiRequest,
+  getDesktopBridge,
+  type DesktopDownloadEvent,
+  type DesktopHostStatus,
+} from '../api/client';
 
 const ROUTE_TITLES: Record<string, string> = {
   landing: '工作台首页',
@@ -128,6 +133,7 @@ export const DesktopStatusBar: React.FC<{
   const [host, setHost] = useState<DesktopHostStatus | null>(null);
   const [disc, setDisc] = useState<StatusBarDiscovery | null>(null);
   const [copiedKey, setCopiedKey] = useState<'lan' | 'serial' | null>(null);
+  const [lastDownload, setLastDownload] = useState<{ fileName: string; path: string } | null>(null);
 
   const refresh = useCallback(async () => {
     if (!desktop) return;
@@ -157,6 +163,15 @@ export const DesktopStatusBar: React.FC<{
       window.removeEventListener('yq:license-updated', onLic);
     };
   }, [desktop, hidden, route, refresh]);
+
+  useEffect(() => {
+    if (!desktop?.onDownloadEvent) return;
+    return desktop.onDownloadEvent((ev) => {
+      if (ev.phase === 'finished' && ev.success !== false && ev.path) {
+        setLastDownload({ fileName: ev.fileName, path: ev.path });
+      }
+    });
+  }, [desktop]);
 
   if (!desktop || hidden || route === 'showcase') return null;
 
@@ -213,6 +228,17 @@ export const DesktopStatusBar: React.FC<{
       </div>
 
       <div className="flex shrink-0 items-center gap-3">
+        {lastDownload && (
+          <button
+            type="button"
+            onClick={() => void desktop.revealInFolder?.(lastDownload.path)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold text-[#0E3386] transition hover:bg-[#DCE7FA] cursor-pointer"
+            title="点击打开下载文件所在文件夹"
+          >
+            <FolderOpen className="h-3 w-3 shrink-0" />
+            <span className="max-w-[160px] truncate">{lastDownload.fileName}</span>
+          </button>
+        )}
         {disc?.server_serial && (
           <button
             type="button"
@@ -228,5 +254,112 @@ export const DesktopStatusBar: React.FC<{
         <span className="font-mono text-[10.5px] text-[#64748B]">v{APP_VERSION}</span>
       </div>
     </footer>
+  );
+};
+
+function getParentFolder(filePath: string | null): string {
+  if (!filePath) return '';
+  const idx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'));
+  return idx > 0 ? filePath.slice(0, idx) : filePath;
+}
+
+export const DesktopDownloadToast: React.FC<{
+  hidden?: boolean;
+}> = ({ hidden = false }) => {
+  const desktop = getDesktopBridge();
+  const [downloadState, setDownloadState] = useState<DesktopDownloadEvent | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!desktop?.onDownloadEvent) return;
+    const clearHideTimer = () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+    const off = desktop.onDownloadEvent((ev) => {
+      clearHideTimer();
+      setDownloadState(ev);
+      if (ev.phase === 'finished') {
+        timerRef.current = window.setTimeout(() => {
+          setDownloadState(null);
+          timerRef.current = null;
+        }, 15_000);
+      }
+    });
+    return () => {
+      clearHideTimer();
+      off();
+    };
+  }, [desktop]);
+
+  if (!desktop || hidden || !downloadState) return null;
+
+  const isStarted = downloadState.phase === 'started';
+  const isSuccess = downloadState.phase === 'finished' && downloadState.success !== false;
+  const folder = getParentFolder(downloadState.path);
+
+  const dismiss = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setDownloadState(null);
+  };
+
+  return (
+    <div
+      className="no-print fixed bottom-9 right-4 z-[95] w-[360px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[#CBD5E1] bg-white/98 p-3.5 shadow-[0_18px_42px_-16px_rgba(15,23,42,0.28)] backdrop-blur-md"
+      role="status"
+      aria-live="polite"
+      data-testid="desktop-download-toast"
+    >
+      <div className="flex items-start gap-3">
+        <div className="mt-0.5 shrink-0">
+          {isStarted ? (
+            <Loader2 className="h-5 w-5 animate-spin text-[#0E3386]" />
+          ) : isSuccess ? (
+            <CheckCircle2 className="h-5 w-5 text-[#16A34A]" />
+          ) : (
+            <AlertTriangle className="h-5 w-5 text-[#D97706]" />
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[12.5px] font-black text-[#0F172A]">
+            {isStarted ? '正在下载文件' : isSuccess ? '已保存至下载目录' : '下载未完成或已取消'}
+          </div>
+          <div className="mt-0.5 truncate text-[12px] font-semibold text-[#334155]" title={downloadState.fileName}>
+            {downloadState.fileName}
+          </div>
+          {isSuccess && folder && (
+            <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#64748B]" title={folder}>
+              {folder}
+            </div>
+          )}
+          {isSuccess && downloadState.path && (
+            <div className="mt-2.5 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void desktop.revealInFolder?.(downloadState.path!)}
+                className="yq-btn-primary yq-btn-sm inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                打开所在文件夹
+              </button>
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label="关闭下载提示"
+          title="关闭"
+          className="shrink-0 rounded-lg p-1 text-[#94A3B8] transition hover:bg-[#EFF3F8] hover:text-[#475569] cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
   );
 };
