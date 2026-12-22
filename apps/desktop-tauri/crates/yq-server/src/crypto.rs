@@ -479,6 +479,9 @@ pub fn hash_password(password: &str) -> String {
 
 pub fn verify_password(password: &str, stored: &str) -> bool {
     let parts: Vec<&str> = stored.split('$').collect();
+    if parts.len() == 4 && parts[0] == "pbkdf2" {
+        return verify_pbkdf2_sha256(password, parts[1], parts[2], parts[3]);
+    }
     if parts.len() != 6 || parts[0] != "scrypt" {
         return false;
     }
@@ -507,6 +510,79 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
         return false;
     }
     derived.ct_eq(&expected).into()
+}
+
+fn verify_pbkdf2_sha256(password: &str, iter_str: &str, salt_b64: &str, hash_b64: &str) -> bool {
+    let Ok(iterations) = iter_str.parse::<u32>() else {
+        return false;
+    };
+    if iterations == 0 || iterations > 1_000_000 {
+        return false;
+    }
+    let Ok(salt) = B64.decode(salt_b64.trim()) else {
+        return false;
+    };
+    let Ok(expected) = B64.decode(hash_b64.trim()) else {
+        return false;
+    };
+    if salt.is_empty() || expected.is_empty() {
+        return false;
+    }
+    let dk = pbkdf2_hmac_sha256(password.as_bytes(), &salt, iterations, expected.len());
+    dk.ct_eq(&expected).into()
+}
+
+fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
+    let h_len = 32usize;
+    let blocks = dk_len.div_ceil(h_len);
+    let base_mac = <HmacSha256 as Mac>::new_from_slice(password).expect("valid hmac key");
+    let mut out = Vec::with_capacity(blocks * h_len);
+    for block_idx in 1..=(blocks as u32) {
+        let mut mac = base_mac.clone();
+        mac.update(salt);
+        mac.update(&block_idx.to_be_bytes());
+        let mut u: [u8; 32] = mac.finalize().into_bytes().into();
+        let mut t = u;
+        for _ in 1..iterations {
+            let mut m = base_mac.clone();
+            m.update(&u);
+            u = m.finalize().into_bytes().into();
+            for i in 0..32 {
+                t[i] ^= u[i];
+            }
+        }
+        out.extend_from_slice(&t);
+    }
+    out.truncate(dk_len);
+    out
+}
+
+pub fn verify_signed_teacher_roster(
+    raw: &Value,
+    expected_serial: &str,
+    public_keys: &[String],
+) -> Result<Value, (&'static str, String)> {
+    let fmt = raw.get("format").and_then(|v| v.as_str()).unwrap_or("");
+    if fmt != "yq-teacher-roster-v1" {
+        return Err(("E401", "教师同步清单格式无效".to_string()));
+    }
+    let Some(payload) = raw.get("payload").filter(|v| v.is_object()) else {
+        return Err(("E401", "教师同步清单缺少 payload".to_string()));
+    };
+    let sig = raw.get("signature").and_then(|v| v.as_str()).unwrap_or("");
+    if sig.is_empty() || !verify_with_any_key(payload, sig, public_keys) {
+        return Err(("E401", "教师同步清单数字签名校验失败".to_string()));
+    }
+    let target_serial = payload
+        .get("server_serial")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_uppercase();
+    if target_serial.is_empty() || target_serial != expected_serial.trim().to_uppercase() {
+        return Err(("E401", format!("教师同步清单序列号不匹配（期望 {expected_serial}，实际 {target_serial}）")));
+    }
+    Ok(payload.clone())
 }
 
 pub fn generate_master_key_hex() -> String {
@@ -681,5 +757,32 @@ mod tests {
         let parsed = verify_auth_token(&tok, &secret).unwrap();
         assert_eq!(parsed.username, "teacher");
         assert!(verify_auth_token(&tok, &generate_master_key_hex()).is_none());
+    }
+
+    #[test]
+    fn pbkdf2_sha256_verify_and_signed_teacher_roster() {
+        // RFC 7914 / standard PBKDF2-HMAC-SHA256 vector ("password", "salt", iter=2)
+        let salt = b"salt";
+        let dk = pbkdf2_hmac_sha256(b"password", salt, 2, 32);
+        let stored = format!("pbkdf2$2${}${}", B64.encode(salt), B64.encode(&dk));
+        assert!(verify_password("password", &stored));
+        assert!(!verify_password("wrong", &stored));
+        assert!(!verify_password("password", "pbkdf2$0$c2FsdA==$AAAA"));
+
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let pem = sk
+            .verifying_key()
+            .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+            .unwrap();
+        let payload = json!({
+            "org_id": "org_1",
+            "server_serial": "YQSRV-6460-2450",
+            "synced_at": "2026-12-22T00:00:00Z",
+            "teachers": [{ "uid": "t_1", "username": "teacher", "display_name": "陈老师", "password_hash": stored, "active": true }]
+        });
+        let sig = B64.encode(sk.sign(canonical_json(&payload).as_bytes()).to_bytes());
+        let roster = json!({ "format": "yq-teacher-roster-v1", "payload": payload, "signature": sig });
+        assert!(verify_signed_teacher_roster(&roster, "YQSRV-6460-2450", std::slice::from_ref(&pem)).is_ok());
+        assert!(verify_signed_teacher_roster(&roster, "YQSRV-OTHER-0001", &[pem]).is_err());
     }
 }

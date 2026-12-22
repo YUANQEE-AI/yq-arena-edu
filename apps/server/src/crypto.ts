@@ -405,6 +405,19 @@ export function hashPassword(password: string): string {
 
 export function verifyPassword(password: string, stored: string): boolean {
   const parts = stored.split('$');
+  if (parts.length === 4 && parts[0] === 'pbkdf2') {
+    const iterations = Number(parts[1]);
+    if (!Number.isInteger(iterations) || iterations <= 0 || iterations > 1_000_000) return false;
+    try {
+      const salt = Buffer.from(parts[2], 'base64');
+      const expected = Buffer.from(parts[3], 'base64');
+      if (salt.length === 0 || expected.length === 0) return false;
+      const derived = crypto.pbkdf2Sync(password, salt, iterations, expected.length, 'sha256');
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
   if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
   const [, nStr, rStr, pStr, salt, expectedHex] = parts;
   const N = Number(nStr);
@@ -421,6 +434,40 @@ export function verifyPassword(password: string, stored: string): boolean {
   } catch {
     return false;
   }
+}
+
+export interface SyncedTeacherItem {
+  uid: string;
+  username: string;
+  display_name: string;
+  password_hash: string;
+  active: boolean;
+  updated_at?: string;
+}
+
+export function verifySignedTeacherRoster(
+  raw: unknown,
+  expectedSerial: string,
+  publicKeys: string | string[],
+): { ok: true; teachers: SyncedTeacherItem[] } | { ok: false; code: 'E401'; reason: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, code: 'E401', reason: '教师同步清单格式无效' };
+  }
+  const obj = raw as { format?: unknown; payload?: Record<string, unknown>; signature?: unknown };
+  if (obj.format !== 'yq-teacher-roster-v1' || !obj.payload || typeof obj.payload !== 'object' || typeof obj.signature !== 'string') {
+    return { ok: false, code: 'E401', reason: '教师同步清单缺少必要字段' };
+  }
+  const keys = Array.isArray(publicKeys) ? publicKeys : [publicKeys];
+  const validSig = keys.some((k) => k && k.includes('BEGIN PUBLIC KEY') && verifyCanonical(obj.payload, obj.signature as string, k));
+  if (!validSig) {
+    return { ok: false, code: 'E401', reason: '教师同步清单数字签名校验失败' };
+  }
+  const targetSerial = String(obj.payload.server_serial ?? '').trim().toUpperCase();
+  if (!targetSerial || targetSerial !== expectedSerial.trim().toUpperCase()) {
+    return { ok: false, code: 'E401', reason: `教师同步清单序列号不匹配（期望 ${expectedSerial}，实际 ${targetSerial}）` };
+  }
+  const list = Array.isArray(obj.payload.teachers) ? (obj.payload.teachers as SyncedTeacherItem[]) : [];
+  return { ok: true, teachers: list };
 }
 
 /**

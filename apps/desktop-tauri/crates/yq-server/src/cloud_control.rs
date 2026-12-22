@@ -1,4 +1,4 @@
-use crate::crypto::verify_signed_license_file;
+use crate::crypto::{verify_signed_license_file, verify_signed_teacher_roster};
 use crate::db::{CommandAck, PersistedCloudPolicy};
 use crate::db::ArenaDb;
 use chrono::Utc;
@@ -214,6 +214,7 @@ impl CloudControlClient {
         let online_seats = (self.get_online_seats)();
         let was_locked = self.state.lock().unwrap().locked;
         let mut license_updated = false;
+        let mut teachers_synced_by_cmd = false;
 
         let mut req = self
             .client
@@ -424,6 +425,34 @@ impl CloudControlClient {
                 "PUSH_PACK_SYNC" => {
                     ack_msg = "校端已完成课程包授权清单核对与刷新".to_string();
                 }
+                "SYNC_TEACHERS" => {
+                    let raw_roster = payload.and_then(|p| p.get("signed_teacher_roster"));
+                    match raw_roster {
+                        None => {
+                            ack_status = "failed";
+                            ack_msg = "总部教师同步指令缺少 signed_teacher_roster".to_string();
+                        }
+                        Some(roster) => {
+                            let keys = self.db.get_trusted_public_keys();
+                            match verify_signed_teacher_roster(roster, &cfg.server_serial, &keys) {
+                                Err((code, reason)) => {
+                                    ack_status = "failed";
+                                    ack_msg = format!("教师名单验签拒绝（{code}）：{reason}");
+                                }
+                                Ok(valid_payload) => {
+                                    let list = valid_payload
+                                        .get("teachers")
+                                        .and_then(|v| v.as_array())
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    let (changed, total) = self.db.sync_hq_teachers(&list);
+                                    teachers_synced_by_cmd = true;
+                                    ack_msg = format!("校端已同步总部教师账号（共 {total} 位，变更 {changed} 位）");
+                                }
+                            }
+                        }
+                    }
+                }
                 "FORCE_HEARTBEAT" => {
                     ack_msg = format!("校端健康巡检回执：版本 v{}，当前在线 {online_seats} 席", cfg.server_version);
                 }
@@ -512,6 +541,28 @@ impl CloudControlClient {
                                 &format!("联网同步自动验签并激活授权 {lid}（{seats} 席位，{pack_len} 个课程包）"),
                             );
                         }
+                    }
+                }
+            }
+        }
+
+        if !teachers_synced_by_cmd {
+            if let Some(roster) = data.get("signed_teacher_roster") {
+                let keys = self.db.get_trusted_public_keys();
+                if let Ok(valid_payload) = verify_signed_teacher_roster(roster, &cfg.server_serial, &keys) {
+                    let list = valid_payload
+                        .get("teachers")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let (changed, total) = self.db.sync_hq_teachers(&list);
+                    if changed > 0 {
+                        self.db.log_audit(
+                            "hq_cloud",
+                            "system",
+                            "cloud_sync_teachers",
+                            &format!("自动同步总部教师账号（共 {total} 位，变更 {changed} 位）"),
+                        );
                     }
                 }
             }

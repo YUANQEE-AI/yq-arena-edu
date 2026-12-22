@@ -894,4 +894,51 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.pending_commands[0].payload.signed_license_json").isNotEmpty())
                 .andExpect(jsonPath("$.current_signed_license_json").isNotEmpty());
     }
+
+    @Test
+    void hqTeacherSyncDispatchesSignedRosterWithPbkdf2Hash() throws Exception {
+        String superToken = login("admin", "admin123").path("token").asText();
+        Organization org = organizationRepository.findAllByOrderByCreatedAtDesc().get(0);
+
+        mockMvc.perform(post("/api/v1/teachers")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "org_id": "%s",
+                                  "username": "sync_t_01",
+                                  "display_name": "同步测试教师",
+                                  "password": "SyncPass#2027"
+                                }
+                                """.formatted(org.getOrgId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true));
+
+        MvcResult hbRes = mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "server_serial": "%s",
+                                  "client_version": "2.0.0",
+                                  "online_seats": 0,
+                                  "silent": false
+                                }
+                                """.formatted(org.getServerSerial())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.signed_teacher_roster.format").value("yq-teacher-roster-v1"))
+                .andExpect(jsonPath("$.signed_teacher_roster.signature").isNotEmpty())
+                .andReturn();
+
+        JsonNode hbJson = objectMapper.readTree(hbRes.getResponse().getContentAsString());
+        JsonNode teachers = hbJson.path("signed_teacher_roster").path("payload").path("teachers");
+        boolean foundSynced = false;
+        for (JsonNode t : teachers) {
+            if ("sync_t_01".equals(t.path("username").asText())) {
+                assertThat(t.path("password_hash").asText()).startsWith("pbkdf2$120000$");
+                assertThat(t.path("active").asBoolean()).isTrue();
+                foundSynced = true;
+            }
+        }
+        assertThat(foundSynced).isTrue();
+    }
 }

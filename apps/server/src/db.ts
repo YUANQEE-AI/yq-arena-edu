@@ -468,6 +468,61 @@ export class ArenaDatabase {
       .run(actor, role, action, detail, new Date().toISOString());
   }
 
+  public syncHqTeachers(
+    teachers: Array<{ uid?: string; username?: string; display_name?: string; password_hash?: string; active?: boolean }>,
+  ): { changed: number; total: number } {
+    const now = new Date().toISOString();
+    const seenUids = new Set<string>();
+    let changed = 0;
+
+    for (const t of teachers) {
+      const rawUid = String(t.uid ?? '').trim();
+      const username = String(t.username ?? '').trim();
+      const displayName = String(t.display_name ?? username).trim();
+      const pwHash = String(t.password_hash ?? '').trim();
+      const active = t.active === false ? 0 : 1;
+      if (!rawUid || !username || !pwHash) continue;
+
+      const localUid = rawUid.startsWith('hq_') ? rawUid : `hq_${rawUid}`;
+      seenUids.add(localUid);
+
+      const existing = this.db
+        .prepare('SELECT uid, role, display_name, password_hash, active FROM users WHERE username = ?')
+        .get(username) as { uid: string; role: string; display_name: string; password_hash: string; active: number } | undefined;
+
+      if (existing) {
+        if (existing.role !== 'teacher') continue; // Never overwrite local admin account
+        if (existing.display_name !== displayName || existing.password_hash !== pwHash || existing.active !== active) {
+          this.db
+            .prepare(
+              "UPDATE users SET display_name = ?, password_hash = ?, active = ?, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE username = ? AND role = 'teacher'",
+            )
+            .run(displayName, pwHash, active, now, username);
+          changed += 1;
+        }
+      } else {
+        this.db
+          .prepare(
+            "INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?, ?, ?, 'teacher', ?, ?, ?, ?)",
+          )
+          .run(localUid, username, displayName, pwHash, active, now, now);
+        changed += 1;
+      }
+    }
+
+    const syncedActive = this.db
+      .prepare("SELECT uid FROM users WHERE role = 'teacher' AND uid LIKE 'hq_%' AND active = 1")
+      .all() as Array<{ uid: string }>;
+    for (const row of syncedActive) {
+      if (!seenUids.has(row.uid)) {
+        this.db.prepare('UPDATE users SET active = 0, updated_at = ? WHERE uid = ?').run(now, row.uid);
+        changed += 1;
+      }
+    }
+
+    return { changed, total: seenUids.size };
+  }
+
   public encryptStudentName(name: string): string {
     return encryptString(name, this.getConfig().master_key_hex);
   }

@@ -27,6 +27,7 @@ import {
   verifySignedCoursePackFile,
   verifySignedLicenseFile,
   verifySignedUpdatePackFile,
+  verifyPassword,
 } from '../src/crypto.js';
 
 function makeTmpDir(prefix: string): string {
@@ -1165,5 +1166,14 @@ describe('Commercial Production Mode Security & Activation Lifecycle', () => {
       prodSrv.db.db.close();
       fs.rmSync(prodDir, { recursive: true, force: true });
     }
+  });
+
+  it('verifies HQ Java PBKDF2-HMAC-SHA256 teacher hashes cleanly alongside scrypt', () => {
+    const salt = Buffer.from('0123456789abcdef');
+    const dk = crypto.pbkdf2Sync('TeacherPass@2027', salt, 120000, 32, 'sha256');
+    const stored = `pbkdf2$120000$${salt.toString('base64')}$${dk.toString('base64')}`;
+    expect(verifyPassword('TeacherPass@2027', stored)).toBe(true);
+    expect(verifyPassword('WrongPass', stored)).toBe(false);
+    expect(verifyPassword('TeacherPass@2027', 'pbkdf2$0$AAAA$BBBB')).toBe(false);
   });
 });

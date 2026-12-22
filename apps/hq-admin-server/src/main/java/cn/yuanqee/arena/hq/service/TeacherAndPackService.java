@@ -35,6 +35,7 @@ public class TeacherAndPackService {
     private final RedisMiddlewareService redisMiddleware;
     private final AuditChainService auditChainService;
     private final LicenseVoucherService licenseVoucherService;
+    private final DeviceHeartbeatService deviceHeartbeatService;
     private final LocalL1CacheService localL1Cache;
     private final ObjectMapper objectMapper;
 
@@ -47,6 +48,7 @@ public class TeacherAndPackService {
             RedisMiddlewareService redisMiddleware,
             AuditChainService auditChainService,
             LicenseVoucherService licenseVoucherService,
+            DeviceHeartbeatService deviceHeartbeatService,
             LocalL1CacheService localL1Cache,
             ObjectMapper objectMapper
     ) {
@@ -58,6 +60,7 @@ public class TeacherAndPackService {
         this.redisMiddleware = redisMiddleware;
         this.auditChainService = auditChainService;
         this.licenseVoucherService = licenseVoucherService;
+        this.deviceHeartbeatService = deviceHeartbeatService;
         this.localL1Cache = localL1Cache;
         this.objectMapper = objectMapper;
     }
@@ -124,7 +127,8 @@ public class TeacherAndPackService {
         t.setActive(true);
         t.setCreatedAt(now);
         t.setUpdatedAt(now);
-        teacherRepo.save(t);
+        teacherRepo.saveAndFlush(t);
+        deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "create_teacher", "username", username), actor.username());
         redisMiddleware.evictBusinessCaches();
 
         auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
@@ -156,7 +160,9 @@ public class TeacherAndPackService {
             t.setPasswordHash(cryptoService.hashPassword(body.resetPassword()));
         }
         t.setUpdatedAt(auditChainService.nowIso());
-        teacherRepo.save(t);
+        teacherRepo.saveAndFlush(t);
+        orgRepo.findById(t.getOrgId()).ifPresent(org ->
+                deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "update_teacher", "username", t.getUsername()), actor.username()));
         redisMiddleware.evictBusinessCaches();
 
         auditChainService.logAudit(t.getOrgId(), t.getSchoolName(), actor.username(), actor.role(),
@@ -170,6 +176,9 @@ public class TeacherAndPackService {
         SchoolTeacher t = teacherRepo.findById(uid)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "教师账号不存在"));
         teacherRepo.delete(t);
+        teacherRepo.flush();
+        orgRepo.findById(t.getOrgId()).ifPresent(org ->
+                deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "delete_teacher", "username", t.getUsername()), actor.username()));
         redisMiddleware.evictBusinessCaches();
         auditChainService.logAudit(t.getOrgId(), t.getSchoolName(), actor.username(), actor.role(),
                 "delete_teacher", "删除单位「" + t.getSchoolName() + "」教师账号：" + t.getUsername());

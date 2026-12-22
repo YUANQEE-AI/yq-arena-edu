@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { verifySignedLicenseFile } from './crypto.js';
+import { verifySignedLicenseFile, verifySignedTeacherRoster } from './crypto.js';
 import type { ArenaDatabase } from './db.js';
 
 export const DEFAULT_OFFICIAL_HQ_API_URL = 'https://edu.arena.yuanqee.cn/master/api/v1';
@@ -177,6 +177,7 @@ export function createCloudControlClient(
     const onlineSeats = getOnlineSeatsCount();
     const wasLocked = state.locked;
     let licenseUpdated = false;
+    let teachersSyncedByCmd = false;
 
     try {
       const resp = await fetch(`${hqBase}/online/heartbeat`, {
@@ -285,6 +286,22 @@ export function createCloudControlClient(
             }
           } else if (cmd.command_type === 'PUSH_PACK_SYNC') {
             ackMsg = '校端已完成课程包授权清单核对与刷新';
+          } else if (cmd.command_type === 'SYNC_TEACHERS') {
+            const rawRoster = cmd.payload?.signed_teacher_roster;
+            if (!rawRoster) {
+              ackStatus = 'failed';
+              ackMsg = '总部教师同步指令缺少 signed_teacher_roster';
+            } else {
+              const verified = verifySignedTeacherRoster(rawRoster, cfg.server_serial, db.getTrustedPublicKeys());
+              if (!verified.ok) {
+                ackStatus = 'failed';
+                ackMsg = `教师名单验签拒绝（${verified.code}）：${verified.reason}`;
+              } else {
+                const { changed, total } = db.syncHqTeachers(verified.teachers);
+                teachersSyncedByCmd = true;
+                ackMsg = `校端已同步总部教师账号（共 ${total} 位，变更 ${changed} 位）`;
+              }
+            }
           } else if (cmd.command_type === 'FORCE_HEARTBEAT') {
             ackMsg = `校端健康巡检回执：版本 v${cfg.server_version}，当前在线 ${onlineSeats} 席`;
           }
@@ -342,6 +359,16 @@ export function createCloudControlClient(
           }
         } catch {
           // ignore malformed fallback payload
+        }
+      }
+
+      if (!teachersSyncedByCmd && data.signed_teacher_roster) {
+        const verified = verifySignedTeacherRoster(data.signed_teacher_roster, cfg.server_serial, db.getTrustedPublicKeys());
+        if (verified.ok) {
+          const { changed, total } = db.syncHqTeachers(verified.teachers);
+          if (changed > 0) {
+            db.logAudit('hq_cloud', 'system', 'cloud_sync_teachers', `自动同步总部教师账号（共 ${total} 位，变更 ${changed} 位）`);
+          }
         }
       }
 

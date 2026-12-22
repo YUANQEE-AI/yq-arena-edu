@@ -6,11 +6,13 @@ import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
 import cn.yuanqee.arena.hq.entity.CloudControlCommand;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
+import cn.yuanqee.arena.hq.entity.SchoolTeacher;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.CloudControlCommandRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
+import cn.yuanqee.arena.hq.repository.SchoolTeacherRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,6 +34,7 @@ public class DeviceHeartbeatService {
     private static final Set<String> ALLOWED_COMMANDS = Set.of(
             "PUSH_LICENSE",
             "PUSH_PACK_SYNC",
+            "SYNC_TEACHERS",
             "SET_LOCKDOWN",
             "RELEASE_LOCKDOWN",
             "PUSH_ANNOUNCEMENT",
@@ -41,6 +44,7 @@ public class DeviceHeartbeatService {
 
     private final OrganizationRepository orgRepo;
     private final LicenseRecordRepository licenseRepo;
+    private final SchoolTeacherRepository teacherRepo;
     private final CloudControlCommandRepository commandRepo;
     private final CryptoService cryptoService;
     private final DbEncryptionEngine encryptionEngine;
@@ -53,6 +57,7 @@ public class DeviceHeartbeatService {
     public DeviceHeartbeatService(
             OrganizationRepository orgRepo,
             LicenseRecordRepository licenseRepo,
+            SchoolTeacherRepository teacherRepo,
             CloudControlCommandRepository commandRepo,
             CryptoService cryptoService,
             DbEncryptionEngine encryptionEngine,
@@ -64,6 +69,7 @@ public class DeviceHeartbeatService {
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
+        this.teacherRepo = teacherRepo;
         this.commandRepo = commandRepo;
         this.cryptoService = cryptoService;
         this.encryptionEngine = encryptionEngine;
@@ -392,6 +398,8 @@ public class DeviceHeartbeatService {
         Map<String, Object> eval = licenseVoucherService.evaluateLicense(lic);
         boolean orgSuspended = !"active".equalsIgnoreCase(org.getStatus()) || org.isCloudLocked();
 
+        Map<String, Object> signedTeacherRoster = orgSuspended ? null : buildSignedTeacherRoster(org, now);
+
         List<CloudControlCommand> waiting = commandRepo.findByServerSerialHashAndStatusInOrderByIssuedAtAsc(
                 serialHash, List.of("pending", "delivered")
         );
@@ -408,6 +416,8 @@ public class DeviceHeartbeatService {
             Map<String, Object> cmdPayload = new LinkedHashMap<>(parseJsonMap(cmd.getPayloadJson()));
             if ("PUSH_LICENSE".equals(cmd.getCommandType()) && lic != null) {
                 cmdPayload.put("signed_license_json", lic.getSignedJson());
+            } else if ("SYNC_TEACHERS".equals(cmd.getCommandType()) && signedTeacherRoster != null) {
+                cmdPayload.put("signed_teacher_roster", signedTeacherRoster);
             }
             cMap.put("payload", cmdPayload);
             cMap.put("issued_at", cmd.getIssuedAt());
@@ -458,6 +468,9 @@ public class DeviceHeartbeatService {
         resp.put("total_consumed_points", org.getTotalConsumedPoints());
         resp.put("hq_public_key_pem", cryptoService.getPublicKeyPem());
         resp.put("license_eval", eval);
+        if (signedTeacherRoster != null) {
+            resp.put("signed_teacher_roster", signedTeacherRoster);
+        }
 
         if (lic != null) {
             Map<String, Object> licSummary = new LinkedHashMap<>();
@@ -538,6 +551,32 @@ public class DeviceHeartbeatService {
             throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "检测到重放请求 Nonce，已拦截");
         }
         return true;
+    }
+
+    private Map<String, Object> buildSignedTeacherRoster(Organization org, String now) {
+        List<SchoolTeacher> rows = teacherRepo.findByOrgIdOrderByCreatedAtAsc(org.getOrgId());
+        List<Map<String, Object>> list = new ArrayList<>(rows.size());
+        for (SchoolTeacher t : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("uid", t.getUid());
+            item.put("username", t.getUsername());
+            item.put("display_name", t.getDisplayName());
+            item.put("password_hash", t.getPasswordHash());
+            item.put("active", t.isActive());
+            item.put("updated_at", t.getUpdatedAt());
+            list.add(item);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("org_id", org.getOrgId());
+        payload.put("server_serial", org.getServerSerial());
+        payload.put("synced_at", now);
+        payload.put("teachers", list);
+
+        Map<String, Object> wrapper = new LinkedHashMap<>();
+        wrapper.put("format", "yq-teacher-roster-v1");
+        wrapper.put("payload", payload);
+        wrapper.put("signature", cryptoService.signCanonical(payload));
+        return wrapper;
     }
 
     public Map<String, Object> serializeCommand(CloudControlCommand cmd) {

@@ -423,6 +423,91 @@ impl ArenaDb {
         );
     }
 
+    pub fn sync_hq_teachers(&self, teachers: &[Value]) -> (usize, usize) {
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let conn = self.conn.lock().unwrap();
+        let mut seen_uids: HashSet<String> = HashSet::new();
+        let mut changed = 0usize;
+
+        for t in teachers {
+            let raw_uid = t.get("uid").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let username = t.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let display_name = t
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(username)
+                .trim();
+            let pw_hash = t.get("password_hash").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let active = if t.get("active").and_then(|v| v.as_bool()).unwrap_or(true) {
+                1i64
+            } else {
+                0i64
+            };
+            if raw_uid.is_empty() || username.is_empty() || pw_hash.is_empty() {
+                continue;
+            }
+            let local_uid = if raw_uid.starts_with("hq_") {
+                raw_uid.to_string()
+            } else {
+                format!("hq_{raw_uid}")
+            };
+            seen_uids.insert(local_uid.clone());
+
+            let existing: Option<(String, String, String, String, i64)> = conn
+                .query_row(
+                    "SELECT uid, role, display_name, password_hash, active FROM users WHERE username = ?1",
+                    params![username],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+
+            match existing {
+                Some((_uid, role, cur_name, cur_hash, cur_active)) => {
+                    if role != "teacher" {
+                        continue; // Never overwrite local admin account
+                    }
+                    if cur_name != display_name || cur_hash != pw_hash || cur_active != active {
+                        let _ = conn.execute(
+                            "UPDATE users SET display_name = ?1, password_hash = ?2, active = ?3, failed_attempts = 0, locked_until = NULL, updated_at = ?4 WHERE username = ?5 AND role = 'teacher'",
+                            params![display_name, pw_hash, active, &now, username],
+                        );
+                        changed += 1;
+                    }
+                }
+                None => {
+                    let _ = conn.execute(
+                        "INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?1, ?2, ?3, 'teacher', ?4, ?5, ?6, ?6)",
+                        params![&local_uid, username, display_name, pw_hash, active, &now],
+                    );
+                    changed += 1;
+                }
+            }
+        }
+
+        // Soft-disable previously HQ-synced teachers removed from HQ roster (preserves class history FKs)
+        let synced_active: Vec<String> = conn
+            .prepare("SELECT uid FROM users WHERE role = 'teacher' AND uid LIKE 'hq_%' AND active = 1")
+            .and_then(|mut s| {
+                s.query_map([], |r| r.get::<_, String>(0))
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+
+        for uid in synced_active {
+            if !seen_uids.contains(&uid) {
+                let _ = conn.execute(
+                    "UPDATE users SET active = 0, updated_at = ?1 WHERE uid = ?2",
+                    params![&now, &uid],
+                );
+                changed += 1;
+            }
+        }
+
+        (changed, seen_uids.len())
+    }
+
     pub fn encrypt_student_name(&self, name: &str) -> String {
         let key = self.get_config().master_key_hex;
         encrypt_string(name, &key).unwrap_or_default()
