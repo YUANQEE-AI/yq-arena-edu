@@ -141,6 +141,7 @@ function useTeacherPortalState(onGoHome: () => void) {
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
 
   useEffect(() => {
     void apiRequest<{ runtime_mode?: 'production' | 'demo' }>('/api/v1/discovery', {
@@ -327,7 +328,9 @@ function useTeacherPortalState(onGoHome: () => void) {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loggingIn) return;
     setLoginErr(null);
+    setLoggingIn(true);
     try {
       const resp = await apiRequest<{ ok: true; token: string; user: { display_name: string } }>('/api/v1/auth/login', {
         method: 'POST',
@@ -339,6 +342,8 @@ function useTeacherPortalState(onGoHome: () => void) {
       setAuthed(true);
     } catch (err) {
       setLoginErr(err instanceof ApiError ? `${err.code ?? ''} ${err.message}` : '登录失败');
+    } finally {
+      setLoggingIn(false);
     }
   };
 
@@ -1018,6 +1023,7 @@ function useTeacherPortalState(onGoHome: () => void) {
     setLoginPass,
     loginErr,
     setLoginErr,
+    loggingIn,
     handleLogin,
     teacherName,
     wsConnected,
@@ -1046,6 +1052,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
     setLoginPass,
     loginErr,
     setLoginErr,
+    loggingIn,
     handleLogin,
     teacherName,
     wsConnected,
@@ -1092,6 +1099,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         password={loginPass}
         onPasswordChange={setLoginPass}
         submitLabel="登录教师端"
+        submitting={loggingIn}
         errorMsg={loginErr}
         onSubmit={(e) => void handleLogin(e)}
       />

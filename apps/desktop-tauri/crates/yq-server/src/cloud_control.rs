@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -41,6 +41,8 @@ pub struct CloudControlClient {
     db: Arc<ArenaDb>,
     client: Client,
     state: Arc<Mutex<CloudPolicyState>>,
+    login_sync_cooldown_until: Arc<Mutex<Option<Instant>>>,
+    login_sync_lock: Arc<tokio::sync::Mutex<()>>,
     get_online_seats: Arc<dyn Fn() -> usize + Send + Sync>,
     on_lockdown_activated: Arc<dyn Fn(String) + Send + Sync>,
     on_policy_changed: Arc<dyn Fn() + Send + Sync>,
@@ -71,6 +73,8 @@ impl CloudControlClient {
             db,
             client,
             state: Arc::new(Mutex::new(initial)),
+            login_sync_cooldown_until: Arc::new(Mutex::new(None)),
+            login_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             get_online_seats,
             on_lockdown_activated,
             on_policy_changed,
@@ -141,33 +145,87 @@ impl CloudControlClient {
         headers
     }
 
-    async fn ack_remote_command(
-        &self,
-        hq_base: &str,
-        server_serial: &str,
-        secret: Option<&str>,
-        command_id: &str,
-        status: &str,
-        message: &str,
-    ) {
-        let encoded_id = url_encode_segment(command_id);
+    async fn ack_remote_command(&self, ack: RemoteCommandAck<'_>) {
+        let encoded_id = url_encode_segment(ack.command_id);
         let api_path = format!("/api/v1/online/commands/{encoded_id}/ack");
-        let url = format!("{hq_base}/online/commands/{encoded_id}/ack");
-        let mut req = self.client.post(&url).timeout(Duration::from_secs(4));
-        for (k, v) in Self::build_signed_headers("POST", &api_path, server_serial, secret) {
+        let url = format!("{}/online/commands/{encoded_id}/ack", ack.hq_base);
+        let mut req = self.client.post(&url).timeout(ack.timeout);
+        for (k, v) in Self::build_signed_headers("POST", &api_path, ack.server_serial, ack.secret) {
             req = req.header(&k, &v);
         }
         let _ = req
             .json(&json!({
-                "server_serial": server_serial,
-                "status": status,
-                "message": message,
+                "server_serial": ack.server_serial,
+                "status": ack.status,
+                "message": ack.message,
             }))
             .send()
             .await;
     }
 
     pub async fn sync_with_hq(&self, silent: bool, actor: Option<&str>, role: Option<&str>) -> Value {
+        self.sync_with_hq_timeout(silent, actor, role, Duration::from_secs(5))
+            .await
+    }
+
+    pub async fn sync_for_teacher_login(&self) -> bool {
+        if !self.is_configured() {
+            return false;
+        }
+        {
+            let cd = self.login_sync_cooldown_until.lock().unwrap();
+            if cd.is_some_and(|until| Instant::now() < until) {
+                return false;
+            }
+        }
+        let timed = tokio::time::timeout(Duration::from_secs(3), async {
+            let _guard = self.login_sync_lock.lock().await;
+            {
+                let cd = self.login_sync_cooldown_until.lock().unwrap();
+                if cd.is_some_and(|until| Instant::now() < until) {
+                    return false;
+                }
+            }
+            let res = self
+                .sync_with_hq_timeout(true, None, None, Duration::from_secs(3))
+                .await;
+            let connected = res
+                .get("hq_connected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let changed = res
+                .get("teachers_changed")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let mut cd = self.login_sync_cooldown_until.lock().unwrap();
+            *cd = if !connected {
+                Some(Instant::now() + Duration::from_secs(10))
+            } else if changed == 0 {
+                Some(Instant::now() + Duration::from_secs(3))
+            } else {
+                None
+            };
+            true
+        })
+        .await;
+
+        match timed {
+            Ok(ran) => ran,
+            Err(_) => {
+                let mut cd = self.login_sync_cooldown_until.lock().unwrap();
+                *cd = Some(Instant::now() + Duration::from_secs(10));
+                true
+            }
+        }
+    }
+
+    async fn sync_with_hq_timeout(
+        &self,
+        silent: bool,
+        actor: Option<&str>,
+        role: Option<&str>,
+        timeout: Duration,
+    ) -> Value {
         let conn = self.db.get_cloud_config();
         let mut executed: Vec<Value> = Vec::new();
         let now_fallback = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -186,6 +244,7 @@ impl CloudControlClient {
                 "message": "当前处于纯离线模式，已关闭联网同步总部（继续使用本机缓存授权）",
                 "executed_commands": executed,
                 "license_updated": false,
+                "teachers_changed": 0,
                 "cloud_policy": snapshot,
                 "hq_data": null,
             });
@@ -204,6 +263,7 @@ impl CloudControlClient {
                 "message": "尚未配置官网总部总控端地址，当前使用本机离线授权",
                 "executed_commands": executed,
                 "license_updated": false,
+                "teachers_changed": 0,
                 "cloud_policy": snapshot,
                 "hq_data": null,
             });
@@ -215,11 +275,12 @@ impl CloudControlClient {
         let was_locked = self.state.lock().unwrap().locked;
         let mut license_updated = false;
         let mut teachers_synced_by_cmd = false;
+        let mut teachers_changed: usize = 0;
 
         let mut req = self
             .client
             .post(format!("{hq_base}/online/heartbeat"))
-            .timeout(Duration::from_secs(5));
+            .timeout(timeout);
         for (k, v) in Self::build_signed_headers(
             "POST",
             "/api/v1/online/heartbeat",
@@ -254,6 +315,7 @@ impl CloudControlClient {
                 "message": "暂未连接到总部授权中心，当前继续沿用本机缓存授权",
                 "executed_commands": executed,
                 "license_updated": false,
+                "teachers_changed": 0,
                 "cloud_policy": snapshot,
                 "hq_data": null,
             });
@@ -274,6 +336,7 @@ impl CloudControlClient {
                 "message": "暂未连接到总部授权中心，当前继续沿用本机缓存授权",
                 "executed_commands": executed,
                 "license_updated": false,
+                "teachers_changed": 0,
                 "cloud_policy": snapshot,
                 "hq_data": null,
             });
@@ -306,6 +369,7 @@ impl CloudControlClient {
                 "message": msg,
                 "executed_commands": executed,
                 "license_updated": false,
+                "teachers_changed": 0,
                 "cloud_policy": snapshot,
                 "hq_data": data,
             });
@@ -446,6 +510,7 @@ impl CloudControlClient {
                                         .cloned()
                                         .unwrap_or_default();
                                     let (changed, total) = self.db.sync_hq_teachers(&list);
+                                    teachers_changed += changed;
                                     teachers_synced_by_cmd = true;
                                     ack_msg = format!("校端已同步总部教师账号（共 {total} 位，变更 {changed} 位）");
                                 }
@@ -459,14 +524,15 @@ impl CloudControlClient {
                 _ => {}
             }
 
-            self.ack_remote_command(
-                &hq_base,
-                &cfg.server_serial,
-                conn.device_secret_plain.as_deref(),
-                &cmd_id,
-                ack_status,
-                &ack_msg,
-            )
+            self.ack_remote_command(RemoteCommandAck {
+                hq_base: &hq_base,
+                server_serial: &cfg.server_serial,
+                secret: conn.device_secret_plain.as_deref(),
+                command_id: &cmd_id,
+                status: ack_status,
+                message: &ack_msg,
+                timeout: timeout.min(Duration::from_secs(4)),
+            })
             .await;
 
             let acked_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -556,6 +622,7 @@ impl CloudControlClient {
                         .cloned()
                         .unwrap_or_default();
                     let (changed, total) = self.db.sync_hq_teachers(&list);
+                    teachers_changed += changed;
                     if changed > 0 {
                         self.db.log_audit(
                             "hq_cloud",
@@ -615,6 +682,7 @@ impl CloudControlClient {
             "message": summary_msg,
             "executed_commands": executed,
             "license_updated": license_updated,
+            "teachers_changed": teachers_changed,
             "cloud_policy": snapshot,
             "hq_data": data,
         })
@@ -764,6 +832,16 @@ impl CloudControlClient {
         }
         (axum::http::StatusCode::OK, data)
     }
+}
+
+struct RemoteCommandAck<'a> {
+    hq_base: &'a str,
+    server_serial: &'a str,
+    secret: Option<&'a str>,
+    command_id: &'a str,
+    status: &'a str,
+    message: &'a str,
+    timeout: Duration,
 }
 
 fn url_encode_segment(s: &str) -> String {

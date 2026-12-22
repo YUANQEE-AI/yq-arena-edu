@@ -60,6 +60,7 @@ import { apiError, normalizeClientIp, type ServerContext, type WsClient } from '
 export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
   const {
     db,
+    cloudControl,
     wsClients,
     activeSeatClaims,
     runningSeatsBySession,
@@ -86,57 +87,92 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
     const body = (req.body ?? {}) as { username?: string; password?: string; role?: 'teacher' | 'admin' };
     const username = (body.username ?? '').trim();
     const password = body.password ?? '';
-    const user = db.db
-      .prepare('SELECT * FROM users WHERE username = ?')
-      .get(username) as Record<string, unknown> | undefined;
+
+    const fetchUser = (uname: string) =>
+      db.db
+        .prepare('SELECT * FROM users WHERE username = ?')
+        .get(uname) as Record<string, unknown> | undefined;
+
+    const getRemainLockSec = (u: Record<string, unknown>, nowMs: number): number | null => {
+      if (!u.locked_until) return null;
+      const dtMs = new Date(String(u.locked_until)).getTime();
+      if (Number.isFinite(dtMs) && dtMs > nowMs) {
+        return Math.ceil((dtMs - nowMs) / 1000);
+      }
+      return null;
+    };
+
+    const canAuthLocally = (u: Record<string, unknown>, nowMs: number): boolean => {
+      if (!u.active || (body.role && u.role !== body.role)) return false;
+      if (getRemainLockSec(u, nowMs) !== null) return false;
+      return verifyPassword(password, String(u.password_hash));
+    };
+
+    const issueLoginSuccess = (u: Record<string, unknown>) => {
+      db.db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?').run(String(u.uid));
+      const cfg = db.getConfig();
+      const token = createAuthToken(
+        {
+          uid: String(u.uid),
+          username: String(u.username),
+          role: String(u.role) as 'teacher' | 'admin',
+          displayName: String(u.display_name),
+        },
+        cfg.token_secret_hex,
+      );
+      db.logAudit(String(u.username), String(u.role), 'login_success', `${u.display_name} 登录成功`);
+      return {
+        ok: true,
+        token,
+        user: {
+          uid: u.uid,
+          username: u.username,
+          role: u.role,
+          display_name: u.display_name,
+        },
+        setup_completed: cfg.setup_completed,
+        has_valid_license: Boolean(db.getCurrentLicense()),
+      };
+    };
+
+    let user = fetchUser(username);
+    if (user && canAuthLocally(user, Date.now())) {
+      return issueLoginSuccess(user);
+    }
+
+    const canSyncHqTeacher =
+      Boolean(username) &&
+      Boolean(password) &&
+      body.role !== 'admin' &&
+      (!user || user.role === 'teacher') &&
+      cloudControl.isConfigured();
+    if (canSyncHqTeacher && (await cloudControl.syncForTeacherLogin())) {
+      user = fetchUser(username);
+      if (user && canAuthLocally(user, Date.now())) {
+        return issueLoginSuccess(user);
+      }
+    }
 
     if (!user || !user.active || (body.role && user.role !== body.role)) {
       return apiError(reply, 401, 'E107', 'staff');
     }
 
     const nowMs = Date.now();
-    if (user.locked_until && new Date(String(user.locked_until)).getTime() > nowMs) {
-      const remainSec = Math.ceil((new Date(String(user.locked_until)).getTime() - nowMs) / 1000);
+    const remainSec = getRemainLockSec(user, nowMs);
+    if (remainSec !== null) {
       return apiError(reply, 423, 'E107', 'staff', undefined, { locked: true, retry_after_s: remainSec });
     }
 
-    if (!verifyPassword(password, String(user.password_hash))) {
-      const fails = Number(user.failed_attempts) + 1;
-      const lockedUntil = fails >= 5 ? new Date(nowMs + 5 * 60 * 1000).toISOString() : null;
-      db.db
-        .prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE uid = ?')
-        .run(fails >= 5 ? 0 : fails, lockedUntil, String(user.uid));
-      db.logAudit(username, String(user.role), 'login_failed', fails >= 5 ? '连续输错 5 次锁定 5 分钟' : `密码错误（第 ${fails} 次）`);
-      return apiError(reply, lockedUntil ? 423 : 401, 'E107', 'staff', undefined, {
-        locked: Boolean(lockedUntil),
-        remaining_attempts: Math.max(0, 5 - fails),
-      });
-    }
-
-    db.db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?').run(String(user.uid));
-    const cfg = db.getConfig();
-    const token = createAuthToken(
-      {
-        uid: String(user.uid),
-        username: String(user.username),
-        role: String(user.role) as 'teacher' | 'admin',
-        displayName: String(user.display_name),
-      },
-      cfg.token_secret_hex,
-    );
-    db.logAudit(String(user.username), String(user.role), 'login_success', `${user.display_name} 登录成功`);
-    return {
-      ok: true,
-      token,
-      user: {
-        uid: user.uid,
-        username: user.username,
-        role: user.role,
-        display_name: user.display_name,
-      },
-      setup_completed: cfg.setup_completed,
-      has_valid_license: Boolean(db.getCurrentLicense()),
-    };
+    const fails = Number(user.failed_attempts) + 1;
+    const lockedUntil = fails >= 5 ? new Date(nowMs + 5 * 60 * 1000).toISOString() : null;
+    db.db
+      .prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE uid = ?')
+      .run(fails >= 5 ? 0 : fails, lockedUntil, String(user.uid));
+    db.logAudit(username, String(user.role), 'login_failed', fails >= 5 ? '连续输错 5 次锁定 5 分钟' : `密码错误（第 ${fails} 次）`);
+    return apiError(reply, lockedUntil ? 423 : 401, 'E107', 'staff', undefined, {
+      locked: Boolean(lockedUntil),
+      remaining_attempts: Math.max(0, 5 - fails),
+    });
   });
 
   app.post('/api/v1/auth/change-password', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {

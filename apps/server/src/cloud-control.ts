@@ -36,6 +36,7 @@ export interface CloudSyncResult {
   message: string;
   executed_commands: Array<{ command_id: string; command_type: string; status: string; message: string }>;
   license_updated: boolean;
+  teachers_changed: number;
   cloud_policy: CloudPolicyState;
   hq_data: Record<string, unknown> | null;
 }
@@ -60,6 +61,8 @@ export function createCloudControlClient(
     synced_at: persisted.synced_at,
     last_command_ack: persisted.last_command_ack,
   };
+  let loginSyncCooldownUntil = 0;
+  let inflightLoginSync: Promise<boolean> | null = null;
 
   const persistState = () => {
     try {
@@ -122,6 +125,7 @@ export function createCloudControlClient(
     commandId: string,
     status: 'acked' | 'failed',
     message: string,
+    timeoutMs = 4000,
   ) => {
     try {
       const apiPath = `/api/v1/online/commands/${encodeURIComponent(commandId)}/ack`;
@@ -129,7 +133,7 @@ export function createCloudControlClient(
         method: 'POST',
         headers: buildSignedHeaders('POST', apiPath, serverSerial, secret),
         body: JSON.stringify({ server_serial: serverSerial, status, message }),
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
       // Ignore transient network errors; next heartbeat will retry if needed
@@ -140,9 +144,11 @@ export function createCloudControlClient(
     silent?: boolean;
     actor?: string;
     role?: 'teacher' | 'admin' | 'system';
+    timeoutMs?: number;
   }): Promise<CloudSyncResult> => {
     const conn = getEffectiveConnection();
     const executed: Array<{ command_id: string; command_type: string; status: string; message: string }> = [];
+    const timeoutMs = opts?.timeoutMs ?? 5000;
     if (!conn.hq_sync_enabled) {
       state.hq_connected = false;
       return {
@@ -153,6 +159,7 @@ export function createCloudControlClient(
         message: '当前处于纯离线模式，已关闭联网同步总部（继续使用本机缓存授权）',
         executed_commands: executed,
         license_updated: false,
+        teachers_changed: 0,
         cloud_policy: { ...state },
         hq_data: null,
       };
@@ -167,6 +174,7 @@ export function createCloudControlClient(
         message: '尚未配置官网总部总控端地址，当前使用本机离线授权',
         executed_commands: executed,
         license_updated: false,
+        teachers_changed: 0,
         cloud_policy: { ...state },
         hq_data: null,
       };
@@ -178,6 +186,7 @@ export function createCloudControlClient(
     const wasLocked = state.locked;
     let licenseUpdated = false;
     let teachersSyncedByCmd = false;
+    let teachersChanged = 0;
 
     try {
       const resp = await fetch(`${hqBase}/online/heartbeat`, {
@@ -190,7 +199,7 @@ export function createCloudControlClient(
           school_name: cfg.school_name,
           silent: Boolean(opts?.silent),
         }),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const data = (await resp.json()) as Record<string, unknown>;
       const now = String(data.synced_at ?? new Date().toISOString());
@@ -208,6 +217,7 @@ export function createCloudControlClient(
           message: String(data.message ?? '总部授权中心未找到本机序列号档案'),
           executed_commands: executed,
           license_updated: false,
+          teachers_changed: 0,
           cloud_policy: { ...state },
           hq_data: data,
         };
@@ -298,6 +308,7 @@ export function createCloudControlClient(
                 ackMsg = `教师名单验签拒绝（${verified.code}）：${verified.reason}`;
               } else {
                 const { changed, total } = db.syncHqTeachers(verified.teachers);
+                teachersChanged += changed;
                 teachersSyncedByCmd = true;
                 ackMsg = `校端已同步总部教师账号（共 ${total} 位，变更 ${changed} 位）`;
               }
@@ -310,7 +321,7 @@ export function createCloudControlClient(
           ackMsg = err instanceof Error ? err.message : '执行云控指令异常';
         }
 
-        await ackRemoteCommand(hqBase, cfg.server_serial, conn.device_secret_plain, cmd.command_id, ackStatus, ackMsg);
+        await ackRemoteCommand(hqBase, cfg.server_serial, conn.device_secret_plain, cmd.command_id, ackStatus, ackMsg, Math.min(4000, timeoutMs));
         const ackedAt = new Date().toISOString();
         state.last_command_ack = {
           command_id: cmd.command_id,
@@ -366,6 +377,7 @@ export function createCloudControlClient(
         const verified = verifySignedTeacherRoster(data.signed_teacher_roster, cfg.server_serial, db.getTrustedPublicKeys());
         if (verified.ok) {
           const { changed, total } = db.syncHqTeachers(verified.teachers);
+          teachersChanged += changed;
           if (changed > 0) {
             db.logAudit('hq_cloud', 'system', 'cloud_sync_teachers', `自动同步总部教师账号（共 ${total} 位，变更 ${changed} 位）`);
           }
@@ -400,6 +412,7 @@ export function createCloudControlClient(
             : '已成功联网同步总部授权状态',
         executed_commands: executed,
         license_updated: licenseUpdated,
+        teachers_changed: teachersChanged,
         cloud_policy: { ...state },
         hq_data: data,
       };
@@ -413,10 +426,50 @@ export function createCloudControlClient(
         message: '暂未连接到总部授权中心，当前继续沿用本机缓存授权',
         executed_commands: executed,
         license_updated: false,
+        teachers_changed: 0,
         cloud_policy: { ...state },
         hq_data: null,
       };
     }
+  };
+
+  const syncForTeacherLogin = async (): Promise<boolean> => {
+    if (!getEffectiveConnection().configured) {
+      return false;
+    }
+    if (inflightLoginSync) {
+      return inflightLoginSync;
+    }
+    if (Date.now() < loginSyncCooldownUntil) {
+      return false;
+    }
+    inflightLoginSync = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeoutSymbol = Symbol('timeout');
+        const timeoutPromise = new Promise<typeof timeoutSymbol>((resolve) => {
+          timer = setTimeout(() => resolve(timeoutSymbol), 3000);
+        });
+        const res = await Promise.race([
+          syncWithHq({ silent: true, timeoutMs: 3000 }),
+          timeoutPromise,
+        ]);
+        if (res === timeoutSymbol || !res.hq_connected) {
+          loginSyncCooldownUntil = Date.now() + 10_000;
+          return true;
+        }
+        if (res.teachers_changed === 0) {
+          loginSyncCooldownUntil = Date.now() + 3_000;
+          return true;
+        }
+        loginSyncCooldownUntil = 0;
+        return true;
+      } finally {
+        if (timer) clearTimeout(timer);
+        inflightLoginSync = null;
+      }
+    })();
+    return inflightLoginSync;
   };
 
   const effectiveHqBaseUrl = () => {
@@ -513,6 +566,7 @@ export function createCloudControlClient(
     getConfigSummary,
     isConfigured: (): boolean => getEffectiveConnection().configured,
     syncWithHq,
+    syncForTeacherLogin,
     submitLicenseApplication,
     getLicenseApplicationStatus,
   };

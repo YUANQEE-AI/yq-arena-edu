@@ -26,6 +26,7 @@ export interface AuthLoginPageProps {
   password: string;
   onPasswordChange: (v: string) => void;
   submitLabel: string;
+  submitting?: boolean;
   errorMsg: string | null;
   onSubmit: (e: React.FormEvent) => void;
   demoUser?: string;
@@ -48,6 +49,7 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
   password,
   onPasswordChange,
   submitLabel,
+  submitting = false,
   errorMsg,
   onSubmit,
   demoUser,
@@ -193,9 +195,10 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
 
                 <button
                   type="submit"
-                  className="yq-btn-primary !mt-6 h-11 w-full text-[15px] font-bold cursor-pointer"
+                  disabled={submitting}
+                  className="yq-btn-primary !mt-6 h-11 w-full text-[15px] font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-65"
                 >
-                  {submitLabel}
+                  {submitting ? '登录验证中…' : submitLabel}
                 </button>
               </div>
 

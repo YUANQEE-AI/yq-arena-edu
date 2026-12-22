@@ -532,7 +532,7 @@ fn verify_pbkdf2_sha256(password: &str, iter_str: &str, salt_b64: &str, hash_b64
     dk.ct_eq(&expected).into()
 }
 
-fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
+pub(crate) fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
     let h_len = 32usize;
     let blocks = dk_len.div_ceil(h_len);
     let base_mac = <HmacSha256 as Mac>::new_from_slice(password).expect("valid hmac key");

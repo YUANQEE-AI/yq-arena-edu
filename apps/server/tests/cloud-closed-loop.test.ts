@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createArenaServer, type ServerBundle } from '../src/app.js';
-import { signLicensePayload } from '../src/crypto.js';
+import { signCanonical, signLicensePayload } from '../src/crypto.js';
 
 function makeHqKeyPair() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -26,6 +26,8 @@ describe('Commercial Cloud Closed-Loop (HQ ⇄ School Host ⇄ Student)', () => 
   let hqLockReason: string | null = null;
   let hqAnnouncement: string | null = null;
   let hqPendingCommands: Array<{ command_id: string; command_type: string; payload: Record<string, unknown> }> = [];
+  let hqSignedTeacherRoster: Record<string, unknown> | null = null;
+  let heartbeatCount = 0;
   const hqAcked: Array<{ command_id: string; status: string; message: string; hmacVerified: boolean }> = [];
   const seenNonces = new Set<string>();
   let lastHeartbeatHmacOk = false;
@@ -70,6 +72,7 @@ describe('Commercial Cloud Closed-Loop (HQ ⇄ School Host ⇄ Student)', () => 
             return;
           }
           lastHeartbeatHmacOk = true;
+          heartbeatCount += 1;
           const cmds = hqPendingCommands;
           hqPendingCommands = [];
           res.end(
@@ -88,6 +91,7 @@ describe('Commercial Cloud Closed-Loop (HQ ⇄ School Host ⇄ Student)', () => 
                 synced_at: new Date().toISOString(),
               },
               pending_commands: cmds,
+              signed_teacher_roster: hqSignedTeacherRoster,
               license_eval: { effective_status: 'active' },
             }),
           );
@@ -397,5 +401,112 @@ describe('Commercial Cloud Closed-Loop (HQ ⇄ School Host ⇄ Student)', () => 
     });
     expect(pureOffSync.json().hq_connected).toBe(false);
     expect(pureOffSync.json().message).toContain('纯离线模式');
+  });
+
+  it('5. triggers on-demand HQ sync on teacher login miss (new teacher, immediate password reset, cooldown, admin skip, offline fallback)', async () => {
+    const makePbkdf2Hash = (password: string, saltStr: string) => {
+      const salt = Buffer.from(saltStr, 'utf8');
+      const dk = crypto.pbkdf2Sync(password, salt, 120_000, 32, 'sha256');
+      return `pbkdf2$120000$${salt.toString('base64')}$${dk.toString('base64')}`;
+    };
+    const signRoster = (passwordHash: string) => {
+      const payload = {
+        org_id: 'org_loop_test',
+        server_serial: TEST_SERIAL,
+        synced_at: new Date().toISOString(),
+        teachers: [
+          {
+            uid: 't_instant_1',
+            username: 'instant_teacher',
+            display_name: '即时同步教师',
+            password_hash: passwordHash,
+            active: true,
+          },
+        ],
+      };
+      return {
+        format: 'yq-teacher-roster-v1',
+        payload,
+        signature: signCanonical(payload, hqKeys.privateKeyPem),
+      };
+    };
+
+    // Re-enable HQ sync without triggering an immediate manual sync
+    const reEnable = await srv.app.inject({
+      method: 'PUT',
+      url: '/api/v1/admin/cloud-config',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { hq_sync_enabled: true, sync_now: false },
+    });
+    expect(reEnable.statusCode).toBe(200);
+    hqOnline = true;
+
+    const hbBefore = heartbeatCount;
+
+    // 1. Admin wrong password must never trigger HQ sync
+    const adminWrong = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'admin', password: 'wrong', role: 'admin' },
+    });
+    expect(adminWrong.statusCode).toBe(401);
+    expect(heartbeatCount).toBe(hbBefore);
+
+    // 2. Brand-new HQ teacher logs in on first try without waiting for heartbeat interval
+    hqSignedTeacherRoster = signRoster(makePbkdf2Hash('pass_v1', 'salt_node_v1_1234'));
+    const loginV1 = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'instant_teacher', password: 'pass_v1', role: 'teacher' },
+    });
+    expect(loginV1.statusCode).toBe(200);
+    expect(heartbeatCount).toBe(hbBefore + 1);
+
+    // 3. Immediate password rotation on HQ succeeds on first login attempt with zero login_failed audits
+    hqSignedTeacherRoster = signRoster(makePbkdf2Hash('pass_v2', 'salt_node_v2_5678'));
+    const loginV2 = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'instant_teacher', password: 'pass_v2', role: 'teacher' },
+    });
+    expect(loginV2.statusCode).toBe(200);
+    expect(heartbeatCount).toBe(hbBefore + 2);
+    const failRow = srv.db.db
+      .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE actor = 'instant_teacher' AND action = 'login_failed'")
+      .get() as { cnt: number };
+    expect(failRow.cnt).toBe(0);
+
+    // 4. Two rapid wrong passwords trigger HQ sync only once (3s cooldown)
+    const wrong1 = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'instant_teacher', password: 'wrong_1', role: 'teacher' },
+    });
+    expect(wrong1.statusCode).toBe(401);
+    expect(heartbeatCount).toBe(hbBefore + 3);
+
+    const wrong2 = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'instant_teacher', password: 'wrong_2', role: 'teacher' },
+    });
+    expect(wrong2.statusCode).toBe(401);
+    expect(heartbeatCount).toBe(hbBefore + 3);
+
+    // 5. Offline fallback: cached valid teacher still logs in immediately; wrong password fails cleanly
+    hqOnline = false;
+    const cachedOk = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'instant_teacher', password: 'pass_v2', role: 'teacher' },
+    });
+    expect(cachedOk.statusCode).toBe(200);
+
+    const offlineWrong = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'instant_teacher', password: 'wrong_offline', role: 'teacher' },
+    });
+    expect(offlineWrong.statusCode).toBe(401);
   });
 });
