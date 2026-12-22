@@ -96,6 +96,12 @@ export interface DesktopBridge {
   executePowerAction?: (mode: 'reboot' | 'shutdown' | 'cancel', delayS?: number) => Promise<{ ok: boolean }>;
   getSystemGuardStatus?: () => Promise<DesktopSystemGuardStatus>;
   recallWindow?: () => Promise<{ ok: boolean }>;
+  minimizeWindow?: () => Promise<{ ok: boolean; blocked?: boolean }>;
+  toggleMaximizeWindow?: () => Promise<boolean>;
+  isWindowMaximized?: () => Promise<boolean>;
+  closeWindow?: () => Promise<{ ok: boolean; blocked?: boolean }>;
+  startWindowDragging?: () => Promise<{ ok: boolean }>;
+  onWindowMaximizedChange?: (cb: (maximized: boolean) => void) => () => void;
   onWindowFocusChange?: (cb: (focused: boolean) => void) => () => void;
   onClassroomLockChanged?: (cb: (locked: boolean) => void) => () => void;
   onSystemGuardEvent?: (cb: (payload: Record<string, unknown>) => void) => () => void;

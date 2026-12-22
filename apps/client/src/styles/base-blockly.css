@@ -63,6 +63,57 @@ html, body, #root {
   color: #FFFFFF;
 }
 
+/* ---------- 原生桌面端应用外壳规则（消除框中放网页感） ---------- */
+html.yq-desktop-app,
+html.yq-desktop-app body,
+html.yq-desktop-app #root {
+  overflow: hidden;
+  background-color: #F3F6FA;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html.yq-desktop-app input,
+html.yq-desktop-app textarea,
+html.yq-desktop-app select,
+html.yq-desktop-app code,
+html.yq-desktop-app pre,
+html.yq-desktop-app .select-all,
+html.yq-desktop-app .select-text {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+html.yq-desktop-app img {
+  -webkit-user-drag: none;
+}
+
+html.yq-desktop-app .yq-desktop-viewport .h-screen {
+  height: 100% !important;
+}
+
+html.yq-desktop-app .yq-desktop-viewport .min-h-screen {
+  min-height: 100% !important;
+}
+
+html.yq-desktop-app ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+html.yq-desktop-app ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html.yq-desktop-app ::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 999px;
+}
+
+html.yq-desktop-app ::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.48);
+}
+
 button, input[type="range"] {
   user-select: none;
 }

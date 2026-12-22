@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Square, Volume2, Wifi, WifiOff, ArrowLeft } from 'lucide-react';
+import { isDesktopClient } from '../api/client';
 import { speakOffline, stopSpeaking } from '../utils/tts';
 
 const LOGO_URL = `${import.meta.env.BASE_URL}logo.png`;
@@ -21,8 +22,15 @@ export const AppTopBar: React.FC<{
   onGoHome,
   rightSlot,
 }) => {
+  const desktopMode = isDesktopClient();
   return (
-    <header className="no-print relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-white/82 px-4 text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:px-5">
+    <header
+      className={`no-print relative z-20 flex shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] text-[#0F172A] ${
+        desktopMode
+          ? 'h-11 bg-[#F8FAFC] px-4'
+          : 'h-14 bg-white/82 px-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:px-5'
+      }`}
+    >
       <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3">
         {onGoHome && (
           <button
@@ -35,12 +43,16 @@ export const AppTopBar: React.FC<{
           </button>
         )}
         <div className="flex min-w-0 items-center gap-2.5">
-          <img src={LOGO_URL} alt="元企科技 | 机器人学校" className="h-7 w-auto shrink-0 object-contain" />
+          {!desktopMode && (
+            <img src={LOGO_URL} alt="元企科技 | 机器人学校" className="h-7 w-auto shrink-0 object-contain" />
+          )}
           <span
             title={`YQ Arena 具身智能教育实训平台 · ${roleLabel}`}
-            className="min-w-0 truncate lg:shrink-0 text-[14.5px] font-bold tracking-tight text-[#0F172A]"
+            className={`min-w-0 truncate lg:shrink-0 font-bold tracking-tight text-[#0F172A] ${
+              desktopMode ? 'text-[13.5px]' : 'text-[14.5px]'
+            }`}
           >
-            <span className="hidden xl:inline">YQ Arena 具身智能教育实训平台 · </span>
+            {!desktopMode && <span className="hidden xl:inline">YQ Arena 具身智能教育实训平台 · </span>}
             {roleLabel}
           </span>
           {subtitle && (

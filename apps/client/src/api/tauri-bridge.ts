@@ -24,6 +24,7 @@ type TauriWindow = Window & {
   __TAURI_INTERNALS__?: unknown;
   __TAURI__?: TauriGlobal;
   __YQ_TAURI_BOOT__?: TauriBootMeta;
+  datasetBound?: boolean;
 };
 
 function createEventSubscriber<T>(
@@ -101,6 +102,14 @@ export function initTauriDesktopBridge(): void {
       invoke('yq_execute_power_action', { mode: String(mode || ''), delayS: Number(delayS || 10) }),
     getSystemGuardStatus: () => invoke('yq_get_system_guard_status'),
     recallWindow: () => invoke('yq_recall_window'),
+    minimizeWindow: () => invoke('yq_window_minimize'),
+    toggleMaximizeWindow: () => invoke<boolean>('yq_window_toggle_maximize'),
+    isWindowMaximized: () => invoke<boolean>('yq_window_is_maximized'),
+    closeWindow: () => invoke('yq_window_close'),
+    startWindowDragging: () => invoke('yq_window_start_dragging'),
+    onWindowMaximizedChange: eventApi
+      ? (cb) => createEventSubscriber<boolean>(eventApi, 'yq:window-maximized', (m) => cb(Boolean(m)))
+      : undefined,
     onWindowFocusChange: eventApi
       ? (cb) => createEventSubscriber<boolean>(eventApi, 'yq:window-focus', (focused) => cb(Boolean(focused)))
       : undefined,
@@ -116,4 +125,34 @@ export function initTauriDesktopBridge(): void {
   };
 
   win.yqDesktop = bridge;
+
+  // Mark document as running inside the native desktop shell and guard browser-like behaviors
+  if (typeof document !== 'undefined') {
+    document.documentElement?.classList?.add('yq-desktop-app');
+    if (!win.datasetBound) {
+      document.addEventListener('contextmenu', (ev) => {
+        const target = ev.target as HTMLElement | null;
+        if (!target) return;
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable) return;
+        ev.preventDefault();
+      });
+      document.addEventListener('keydown', (ev) => {
+        const key = ev.key;
+        const ctrl = ev.ctrlKey || ev.metaKey;
+        if (
+          key === 'F5' ||
+          (ctrl && (key === 'r' || key === 'R' || key === 'p' || key === 'P')) ||
+          (ev.altKey && (key === 'ArrowLeft' || key === 'ArrowRight'))
+        ) {
+          ev.preventDefault();
+        }
+      });
+      document.addEventListener('dragstart', (ev) => {
+        const target = ev.target as HTMLElement | null;
+        if (target?.tagName === 'IMG') ev.preventDefault();
+      });
+      win.datasetBound = true;
+    }
+  }
 }

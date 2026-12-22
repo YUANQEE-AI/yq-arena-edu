@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronRight, Cpu, Eye, EyeOff, Lock, User, Zap } from 'lucide-react';
 import { getSceneDefinition } from '@yq-edu/curriculum';
 import type { RobotModelId } from '@yq-edu/shared';
+import { isDesktopClient } from '../api/client';
 import { AppTopBar } from './AppChrome';
 import { SceneIllustration } from './SceneIllustration';
 
@@ -54,6 +55,7 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
   onFillDemo,
 }) => {
   const [showPass, setShowPass] = useState(false);
+  const desktopMode = isDesktopClient();
 
   const previewScene = useMemo(() => {
     const cfg = LOGIN_SCENES[variant];
@@ -63,16 +65,36 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
   }, [variant]);
 
   return (
-    <div className="relative flex min-h-screen flex-col overflow-hidden yq-page-canvas">
+    <div
+      className={
+        desktopMode
+          ? 'relative flex h-full flex-col overflow-hidden bg-white'
+          : 'relative flex min-h-screen flex-col overflow-hidden yq-page-canvas'
+      }
+    >
       <AppTopBar roleLabel={topBarRoleLabel} onGoHome={onGoHome} />
 
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-        <div className="absolute -left-24 bottom-[-80px] h-[440px] w-[440px] rounded-full bg-[radial-gradient(circle,rgba(96,165,250,0.12)_0%,transparent_72%)] blur-3xl" />
-        <div className="absolute -right-24 top-8 h-[420px] w-[420px] rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.1)_0%,transparent_72%)] blur-3xl" />
-      </div>
+      {!desktopMode && (
+        <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+          <div className="absolute -left-24 bottom-[-80px] h-[440px] w-[440px] rounded-full bg-[radial-gradient(circle,rgba(96,165,250,0.12)_0%,transparent_72%)] blur-3xl" />
+          <div className="absolute -right-24 top-8 h-[420px] w-[420px] rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.1)_0%,transparent_72%)] blur-3xl" />
+        </div>
+      )}
 
-      <div className="relative z-10 flex flex-1 items-center justify-center px-5 py-8 sm:px-8">
-        <div className="yq-auth-shell grid w-full max-w-[960px] overflow-hidden rounded-[28px] border border-[#E2E8F0] bg-white md:min-h-[540px] md:grid-cols-[1.2fr_1fr]">
+      <div
+        className={
+          desktopMode
+            ? 'relative z-10 flex min-h-0 flex-1 overflow-hidden'
+            : 'relative z-10 flex flex-1 items-center justify-center px-5 py-8 sm:px-8'
+        }
+      >
+        <div
+          className={
+            desktopMode
+              ? 'grid h-full w-full overflow-hidden bg-white md:grid-cols-[1.18fr_1fr]'
+              : 'yq-auth-shell grid w-full max-w-[960px] overflow-hidden rounded-[28px] border border-[#E2E8F0] bg-white md:min-h-[540px] md:grid-cols-[1.2fr_1fr]'
+          }
+        >
           <div className="yq-login-vista relative hidden flex-col justify-between gap-4 overflow-hidden bg-gradient-to-br from-[#F4F8FF] via-[#F8FAFC] to-[#FFF7F2] p-6 md:flex md:border-r md:border-[#E2E8F0]/80 lg:p-7">
             <div className="relative z-10 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-[11px] font-extrabold text-[#0E3386]">

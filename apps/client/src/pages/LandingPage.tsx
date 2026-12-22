@@ -257,20 +257,38 @@ export const LandingPage: React.FC<{
   const needsSetup = info && (!info.setup_completed || !info.has_valid_license);
 
   return (
-    <div className="yq-landing-atmosphere relative flex min-h-screen flex-col overflow-x-hidden text-[#0F172A]">
-      {/* 顶部通透液态玻璃导航条：全幅自适应间距并在 2xl 大屏下严格居中对齐主标题 */}
-      <header className="yq-reveal-1 relative z-20 flex h-14 w-full shrink-0 items-center justify-between gap-3 px-5 sm:px-8 xl:px-10 2xl:grid 2xl:grid-cols-[1fr_auto_1fr] 2xl:px-12">
+    <div
+      className={
+        desktopMode
+          ? 'yq-landing-atmosphere relative flex h-full flex-col overflow-y-auto overflow-x-hidden text-[#0F172A]'
+          : 'yq-landing-atmosphere relative flex min-h-screen flex-col overflow-x-hidden text-[#0F172A]'
+      }
+    >
+      {/* 顶部通透液态玻璃导航条：桌面端隐去重复品牌标志，只保留紧凑工具栏 */}
+      <header
+        className={`yq-reveal-1 relative z-20 flex w-full shrink-0 items-center justify-between gap-3 px-5 sm:px-8 xl:px-10 ${
+          desktopMode ? 'h-11' : 'h-14 2xl:grid 2xl:grid-cols-[1fr_auto_1fr] 2xl:px-12'
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-3 2xl:justify-self-start">
-          <img
-            src={`${import.meta.env.BASE_URL}logo-school.png`}
-            alt="YuanQee.AI 元企科技 | 机器人学校"
-            className="h-6 w-auto shrink-0 object-contain sm:h-7"
-          />
-          <span className="hidden h-3.5 w-px shrink-0 bg-[#0F172A]/18 sm:inline-block" />
-          <span className="truncate text-xs font-semibold text-[#475569] sm:text-[13px]">
-            {messages.brand.name} · {desktopMode ? (locale === 'en-US' ? 'Desktop' : '桌面端') : (locale === 'en-US' ? 'Web' : '网页版')}{' '}
-            <span className="yq-font-archivo font-bold tabular-nums text-[#0F172A]">v{APP_VERSION}</span>
-          </span>
+          {desktopMode ? (
+            <span className="truncate text-xs font-semibold text-[#475569]">
+              {info?.setup_completed ? `${info.school_name} · ${info.venue_name}` : '欢迎使用 · 请选择工作区或完成初始化'}
+            </span>
+          ) : (
+            <>
+              <img
+                src={`${import.meta.env.BASE_URL}logo-school.png`}
+                alt="YuanQee.AI 元企科技 | 机器人学校"
+                className="h-6 w-auto shrink-0 object-contain sm:h-7"
+              />
+              <span className="hidden h-3.5 w-px shrink-0 bg-[#0F172A]/18 sm:inline-block" />
+              <span className="truncate text-xs font-semibold text-[#475569] sm:text-[13px]">
+                {messages.brand.name} · {locale === 'en-US' ? 'Web' : '网页版'}{' '}
+                <span className="yq-font-archivo font-bold tabular-nums text-[#0F172A]">v{APP_VERSION}</span>
+              </span>
+            </>
+          )}
         </div>
 
         {/* 中央磨砂胶囊能力摘要栏 */}
@@ -323,7 +341,9 @@ export const LandingPage: React.FC<{
           ref={heroStageRef}
           onPointerMove={handleHeroPointerMove}
           onPointerLeave={handleHeroPointerLeave}
-          className="relative flex flex-col md:min-h-[calc(100dvh-3.5rem)] md:justify-evenly md:pb-2"
+          className={`relative flex flex-col ${
+            desktopMode ? 'min-h-0 flex-1 justify-center pb-2' : 'md:min-h-[calc(100dvh-3.5rem)] md:justify-evenly md:pb-2'
+          }`}
         >
           {/* z-0 底层柔和天光玻璃球视差场 */}
           <div

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { tLicenseType } from '@yq-edu/shared';
 import { StatusPill } from '../../components/AppChrome';
+import { ChinaRegionSelect } from '../../components/ChinaRegionSelect';
 import { apiRequest, buildDownloadUrl } from '../../api/client';
 import type { CloudConfigSummary, LicenseStatusResp } from './admin-types';
 
@@ -94,7 +95,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
   } | null>(null);
   const [applySchool, setApplySchool] = useState(() => (status.school_name && status.school_name !== '未设置学校' ? status.school_name : ''));
   const [applyVenue, setApplyVenue] = useState(() => (status.venue_name && status.venue_name !== '未设置场地' ? status.venue_name : '信息科技教室 1'));
-  const [applyRegion, setApplyRegion] = useState('广东省 · 深圳市');
+  const [applyRegion, setApplyRegion] = useState('广东省 · 深圳市 · 南山区');
   const [applyContactName, setApplyContactName] = useState('');
   const [applyContactPhone, setApplyContactPhone] = useState('');
   const [applyLicType, setApplyLicType] = useState<'perpetual' | 'subscription' | 'metered' | 'demo'>('perpetual');
@@ -472,15 +473,10 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                         className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
                       />
                     </label>
-                    <label className="space-y-1 text-xs font-bold text-[#334155]">
-                      <span>所属地区</span>
-                      <input
-                        value={applyRegion}
-                        onChange={(e) => setApplyRegion(e.target.value)}
-                        placeholder="例如：广东省 · 深圳市"
-                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
-                      />
-                    </label>
+                    <div className="space-y-1 text-xs font-bold text-[#334155] md:col-span-2">
+                      <span>所属地区（省 / 市 / 区县）</span>
+                      <ChinaRegionSelect value={applyRegion} onChange={setApplyRegion} size="sm" />
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
                       <label className="space-y-1 text-xs font-bold text-[#334155]">
                         <span>学生席位数</span>

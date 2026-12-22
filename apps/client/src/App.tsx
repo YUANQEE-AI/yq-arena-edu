@@ -2,7 +2,8 @@ import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { LandingPage } from './pages/LandingPage';
 import { DesktopOnlyGate } from './components/DesktopOnlyGate';
 import { DemoWatermarkOverlay } from './components/DemoWatermarkOverlay';
-import { apiRequest } from './api/client';
+import { DesktopStatusBar, DesktopTitleBar } from './components/DesktopShell';
+import { apiRequest, getDesktopBridge, isDesktopClient } from './api/client';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from './utils/device-guard';
 
 const StudentFlow = React.lazy(() =>
@@ -80,9 +81,21 @@ export const App: React.FC = () => {
   const [route, setRoute] = useState<AppRoute>(readCurrentRoute);
   const [studentLocked, setStudentLocked] = useState(false);
   const [watermarkText, setWatermarkText] = useState<string | null>(null);
+  const [winMaximized, setWinMaximized] = useState(false);
+  const desktopMode = isDesktopClient();
   const [desktopBlockReason, setDesktopBlockReason] = useState<DesktopGuardReason>(() =>
     checkCurrentDesktopAccess(),
   );
+
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (!desktop) return;
+    void desktop.isWindowMaximized?.().then((m) => setWinMaximized(Boolean(m))).catch(() => {});
+    const offMax = desktop.onWindowMaximizedChange?.((m) => setWinMaximized(m));
+    return () => {
+      offMax?.();
+    };
+  }, []);
 
   const refreshWatermark = useCallback(async () => {
     try {
@@ -167,6 +180,28 @@ export const App: React.FC = () => {
     page = <ShowcaseDashboard onGoHome={() => navigate('landing')} />;
   } else {
     page = <LandingPage onSelectRole={(r) => navigate(r)} />;
+  }
+
+  if (desktopMode) {
+    return (
+      <div
+        className={`flex h-screen flex-col overflow-hidden bg-[#F3F6FA] ${
+          winMaximized || studentLocked ? '' : 'border border-[#CBD5E1]'
+        }`}
+      >
+        <DesktopTitleBar
+          route={route}
+          maximized={winMaximized}
+          onMaximizedChange={setWinMaximized}
+          hidden={studentLocked}
+        />
+        <div className="yq-desktop-viewport relative min-h-0 flex-1 overflow-hidden">
+          <Suspense fallback={<RouteFallback dark={route === 'showcase'} />}>{page}</Suspense>
+        </div>
+        <DesktopStatusBar route={route} hidden={studentLocked} />
+        <DemoWatermarkOverlay text={watermarkText} dark={route === 'showcase'} />
+      </div>
+    );
   }
 
   return (

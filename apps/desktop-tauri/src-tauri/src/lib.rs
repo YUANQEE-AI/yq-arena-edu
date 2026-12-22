@@ -331,6 +331,65 @@ fn yq_recall_window(app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Valu
     json!({ "ok": true })
 }
 
+#[tauri::command]
+fn yq_window_minimize(app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Value {
+    let locked = {
+        let lf = state.locks.lock().unwrap();
+        (lf.classroom_locked || lf.black_screen_active || lf.input_locked_active) && !lf.is_quitting
+    };
+    if locked {
+        return json!({ "ok": false, "blocked": true });
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.minimize();
+    }
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+fn yq_window_toggle_maximize(app: AppHandle) -> bool {
+    let Some(win) = app.get_webview_window("main") else {
+        return false;
+    };
+    let currently_max = win.is_maximized().unwrap_or(false);
+    if currently_max {
+        let _ = win.unmaximize();
+    } else {
+        let _ = win.maximize();
+    }
+    win.is_maximized().unwrap_or(!currently_max)
+}
+
+#[tauri::command]
+fn yq_window_is_maximized(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_maximized().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn yq_window_close(app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Value {
+    let locked = {
+        let lf = state.locks.lock().unwrap();
+        (lf.classroom_locked || lf.black_screen_active || lf.input_locked_active) && !lf.is_quitting
+    };
+    if locked {
+        return json!({ "ok": false, "blocked": true });
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.close();
+    }
+    json!({ "ok": true })
+}
+
+#[tauri::command]
+fn yq_window_start_dragging(app: AppHandle) -> Value {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.start_dragging();
+    }
+    json!({ "ok": true })
+}
+
 pub fn run(args: Vec<String>) {
     let configured_server_url = normalize_http_url(&{
         let a = get_cli_arg_value(&args, "--server-url=");
@@ -455,6 +514,10 @@ pub fn run(args: Vec<String>) {
                     .title("YQ Arena 具身智能教育实训平台")
                     .inner_size(1366.0, 820.0)
                     .min_inner_size(1024.0, 680.0)
+                    .decorations(false)
+                    .shadow(true)
+                    .center()
+                    .background_color(tauri::window::Color(243, 246, 250, 255))
                     .initialization_script(&init_js)
                     .build()?;
 
@@ -491,6 +554,12 @@ pub fn run(args: Vec<String>) {
                             }
                         }
                     }
+                    WindowEvent::Resized(_) => {
+                        if let Some(w) = win_handle.get_webview_window("main") {
+                            let is_max = w.is_maximized().unwrap_or(false);
+                            let _ = win_handle.emit("yq:window-maximized", is_max);
+                        }
+                    }
                     _ => {}
                 });
 
@@ -511,6 +580,11 @@ pub fn run(args: Vec<String>) {
             yq_execute_power_action,
             yq_get_system_guard_status,
             yq_recall_window,
+            yq_window_minimize,
+            yq_window_toggle_maximize,
+            yq_window_is_maximized,
+            yq_window_close,
+            yq_window_start_dragging,
         ]);
 
     let app = builder

@@ -2,6 +2,7 @@ import React from 'react';
 import { Copy, KeyRound, ShieldCheck, X } from 'lucide-react';
 import type { HqCoursePack, HqOrganization } from './hq-types';
 import { hqRequest, type HqStoredUser } from './hq-api';
+import { ChinaRegionSelect } from '../components/ChinaRegionSelect';
 
 export interface HqOrgModalState {
   mode: 'create' | 'edit';
@@ -156,12 +157,11 @@ export const HqModals: React.FC<HqModalsProps> = ({
                   <option value="bureau">区县教育局</option>
                 </select>
               </div>
-              <div>
-                <label className="font-bold text-[#334155]">所属地区 *</label>
-                <input
+              <div className="sm:col-span-2">
+                <label className="mb-1 block font-bold text-[#334155]">所属地区（省 / 市 / 区县）*</label>
+                <ChinaRegionSelect
                   value={orgModal.region}
-                  onChange={(e) => setOrgModal({ ...orgModal, region: e.target.value })}
-                  className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 outline-none focus:border-[#0E3386] focus:bg-white"
+                  onChange={(r) => setOrgModal({ ...orgModal, region: r })}
                 />
               </div>
               <div>

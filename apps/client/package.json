@@ -16,6 +16,7 @@
     "@yq-edu/shared": "workspace:*",
     "@yq-edu/sim-engine": "workspace:*",
     "blockly": "^11.2.2",
+    "element-china-area-data": "^6.1.0",
     "idb": "^8.0.2",
     "lucide-react": "^0.487.0",
     "react": "^19.0.0",

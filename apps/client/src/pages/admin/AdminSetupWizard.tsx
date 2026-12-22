@@ -13,7 +13,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AppTopBar } from '../../components/AppChrome';
-import { apiRequest, setAuthToken } from '../../api/client';
+import { ChinaRegionSelect } from '../../components/ChinaRegionSelect';
+import { apiRequest, isDesktopClient, setAuthToken } from '../../api/client';
 import type { AdminBanner } from './admin-types';
 import { SetupWizardLicenseStep } from './SetupWizardLicenseStep';
 import { SetupWizardCompleteStep } from './SetupWizardCompleteStep';
@@ -129,10 +130,11 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
   const [step, setStep] = useState<WizardStep>(resolveStartStep);
   const [confirmPass, setConfirmPass] = useState(() => (demoMode ? wizNewPass : ''));
   const [showPass, setShowPass] = useState(false);
-  const [region, setRegion] = useState('广东省 · 深圳市');
+  const [region, setRegion] = useState('广东省 · 深圳市 · 南山区');
   const [orgType, setOrgType] = useState('primary_school');
   const [savingSetup, setSavingSetup] = useState(false);
   const [localDoneSetup, setLocalDoneSetup] = useState(setupCompleted);
+  const desktopMode = isDesktopClient();
 
   useEffect(() => {
     setLocalDoneSetup(setupCompleted);
@@ -200,12 +202,38 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
   };
 
   return (
-    <div className="flex min-h-screen flex-col yq-page-canvas">
-      <AppTopBar roleLabel={`学校管理端 · 初始化引导（第 ${step}/4 步）`} onGoHome={handleDismissToHome} />
-      <div className="flex flex-1 items-center justify-center px-4 py-6 sm:px-8">
-        <div className="grid w-full max-w-6xl overflow-hidden rounded-[32px] border border-[#E2E8F0] bg-white yq-auth-shell lg:min-h-[640px] lg:grid-cols-[0.82fr_1.35fr]">
+    <div
+      className={
+        desktopMode
+          ? 'flex h-full flex-col overflow-hidden bg-white'
+          : 'flex min-h-screen flex-col yq-page-canvas'
+      }
+    >
+      {!desktopMode && (
+        <AppTopBar roleLabel={`学校管理端 · 初始化引导（第 ${step}/4 步）`} onGoHome={handleDismissToHome} />
+      )}
+      <div
+        className={
+          desktopMode
+            ? 'flex min-h-0 flex-1 overflow-hidden'
+            : 'flex flex-1 items-center justify-center px-4 py-6 sm:px-8'
+        }
+      >
+        <div
+          className={
+            desktopMode
+              ? 'grid h-full w-full min-h-0 overflow-hidden bg-white lg:grid-cols-[310px_1fr]'
+              : 'grid w-full max-w-6xl overflow-hidden rounded-[32px] border border-[#E2E8F0] bg-white yq-auth-shell lg:min-h-[640px] lg:grid-cols-[0.82fr_1.35fr]'
+          }
+        >
           {/* 左侧：品牌 + 4 步进度条 + 当前步骤引导与贴士 */}
-          <div className="yq-login-vista relative flex flex-col justify-between overflow-hidden border-b border-[#E2E8F0]/60 p-7 lg:border-r lg:border-b-0 lg:p-9">
+          <div
+            className={
+              desktopMode
+                ? 'flex h-full flex-col justify-between overflow-y-auto border-r border-[#E2E8F0] bg-[#F5F8FC] p-6'
+                : 'yq-login-vista relative flex flex-col justify-between overflow-hidden border-b border-[#E2E8F0]/60 p-7 lg:border-r lg:border-b-0 lg:p-9'
+            }
+          >
             <div>
               <img
                 src={`${import.meta.env.BASE_URL}logo.png`}
@@ -282,8 +310,14 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
           </div>
 
           {/* 右侧：当前步骤交互区 */}
-          <div className="flex flex-col justify-between p-6 sm:p-8 lg:p-10">
-            <div className="space-y-4">
+          <div
+            className={
+              desktopMode
+                ? 'flex h-full flex-col justify-between overflow-y-auto bg-white px-8 py-6 xl:px-12'
+                : 'flex flex-col justify-between p-6 sm:p-8 lg:p-10'
+            }
+          >
+            <div className={desktopMode ? 'mx-auto w-full max-w-3xl space-y-4' : 'space-y-4'}>
               {banner && (
                 <div
                   className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
@@ -455,15 +489,6 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                         />
                       </label>
                       <label className="space-y-1 text-xs font-bold text-[#334155]">
-                        <span>所属地区</span>
-                        <input
-                          value={region}
-                          onChange={(e) => setRegion(e.target.value)}
-                          placeholder="例如：广东省 · 深圳市"
-                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm font-normal outline-none focus:border-[#0E3386]"
-                        />
-                      </label>
-                      <label className="space-y-1 text-xs font-bold text-[#334155]">
                         <span>单位类型</span>
                         <select
                           value={orgType}
@@ -477,6 +502,10 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                           <option value="bureau">区县教育局</option>
                         </select>
                       </label>
+                      <div className="space-y-1 text-xs font-bold text-[#334155] sm:col-span-2">
+                        <span>所属地区（省 / 市 / 区县）</span>
+                        <ChinaRegionSelect value={region} onChange={setRegion} />
+                      </div>
                     </div>
                   </div>
 
