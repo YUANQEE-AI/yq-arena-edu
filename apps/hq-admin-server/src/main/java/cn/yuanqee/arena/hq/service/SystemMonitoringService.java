@@ -1,11 +1,10 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceTopologyHolder;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.repository.*;
 import cn.yuanqee.arena.hq.security.TraceIdFilter;
-import com.zaxxer.hikari.HikariDataSource;
-import com.zaxxer.hikari.HikariPoolMXBean;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
@@ -15,7 +14,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import javax.sql.DataSource;
 import java.io.File;
 import java.lang.management.*;
 import java.nio.file.Files;
@@ -40,7 +38,7 @@ public class SystemMonitoringService {
     private static final ZoneId CN_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter LABEL_FMT = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(CN_ZONE);
 
-    private final DataSource dataSource;
+    private final DataSourceTopologyHolder topologyHolder;
     private final JdbcTemplate jdbcTemplate;
     private final RedisMiddlewareService redisMiddleware;
     private final EncryptedFileVaultService fileVault;
@@ -61,7 +59,7 @@ public class SystemMonitoringService {
     private final AtomicReference<Double> lastDbPingMs = new AtomicReference<>(0.0);
 
     public SystemMonitoringService(
-            DataSource dataSource,
+            DataSourceTopologyHolder topologyHolder,
             JdbcTemplate jdbcTemplate,
             RedisMiddlewareService redisMiddleware,
             EncryptedFileVaultService fileVault,
@@ -77,7 +75,7 @@ public class SystemMonitoringService {
             @Value("${yq.hq.version:3.0.0}") String appVersion,
             @Value("${yq.hq.pg-backup-dir:/opt/yq-hq-admin/pg-backups}") String backupDir
     ) {
-        this.dataSource = dataSource;
+        this.topologyHolder = topologyHolder;
         this.jdbcTemplate = jdbcTemplate;
         this.redisMiddleware = redisMiddleware;
         this.fileVault = fileVault;
@@ -430,21 +428,7 @@ public class SystemMonitoringService {
         } catch (Exception ignored) {
         }
 
-        Map<String, Object> hikari = new LinkedHashMap<>();
-        if (dataSource instanceof HikariDataSource hds) {
-            HikariPoolMXBean pool = hds.getHikariPoolMXBean();
-            hikari.put("active", pool != null ? pool.getActiveConnections() : 0);
-            hikari.put("idle", pool != null ? pool.getIdleConnections() : 0);
-            hikari.put("total", pool != null ? pool.getTotalConnections() : 0);
-            hikari.put("pending", pool != null ? pool.getThreadsAwaitingConnection() : 0);
-            hikari.put("max_pool_size", hds.getMaximumPoolSize());
-        } else {
-            hikari.put("active", 0);
-            hikari.put("idle", 0);
-            hikari.put("total", 0);
-            hikari.put("pending", 0);
-            hikari.put("max_pool_size", 16);
-        }
+        Map<String, Object> hikari = topologyHolder.extractHikariMetrics(topologyHolder.getPrimaryDataSource());
 
         long vaultFiles = fileRepo.count();
         long vaultBytes = fileVault.listFileSummaries().stream()
@@ -462,6 +446,7 @@ public class SystemMonitoringService {
         m.put("active_pg_connections", activePgConn);
         m.put("max_pg_connections", maxPgConn);
         m.put("hikari", hikari);
+        m.put("read_write_split", topologyHolder.getReadWriteSplitTelemetry());
         m.put("encrypted_tables", 10);
         m.put("disk_plaintext_files", 0);
         m.put("vault_files", vaultFiles);

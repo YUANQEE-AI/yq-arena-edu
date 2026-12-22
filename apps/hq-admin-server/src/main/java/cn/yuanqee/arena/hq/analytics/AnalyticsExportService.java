@@ -6,6 +6,7 @@ import com.alibaba.excel.EasyExcel;
 import com.alibaba.excel.ExcelWriter;
 import com.alibaba.excel.write.metadata.WriteSheet;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +27,7 @@ public class AnalyticsExportService {
         this.analyticsReportService = analyticsReportService;
     }
 
+    @Transactional(readOnly = true)
     public byte[] exportAnalyticsCsv(AnalyticsFilterRequest req) {
         List<Map<String, Object>> rows = analyticsReportService.loadEnrichedRowsForFilter(req);
 
@@ -60,6 +62,7 @@ public class AnalyticsExportService {
      * Generates a genuine multi-sheet Excel (.xlsx) workbook using Alibaba EasyExcel (streaming low-memory writer).
      */
     @SuppressWarnings("unchecked")
+    @Transactional(readOnly = true)
     public byte[] exportAnalyticsExcel(AnalyticsFilterRequest req) {
         Map<String, Object> report = analyticsReportService.buildSummaryReport(req);
         List<Map<String, Object>> allRows = analyticsReportService.loadEnrichedRowsForFilter(req);

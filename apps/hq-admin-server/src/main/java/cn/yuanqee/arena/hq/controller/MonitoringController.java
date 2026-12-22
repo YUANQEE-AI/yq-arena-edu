@@ -6,8 +6,10 @@ import cn.yuanqee.arena.hq.config.ResilienceConfig;
 import cn.yuanqee.arena.hq.config.ShedLockConfig;
 import cn.yuanqee.arena.hq.security.AuthRequestContext;
 import cn.yuanqee.arena.hq.security.RateLimitService;
+import cn.yuanqee.arena.hq.security.TraceIdFilter;
 import cn.yuanqee.arena.hq.service.AlertDispatchService;
 import cn.yuanqee.arena.hq.service.CryptoService;
+import cn.yuanqee.arena.hq.service.EncryptedFileVaultService;
 import cn.yuanqee.arena.hq.service.LocalL1CacheService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import cn.yuanqee.arena.hq.service.SystemMonitoringService;
@@ -36,6 +38,8 @@ public class MonitoringController {
     private final CircuitBreakerRegistry circuitBreakerRegistry;
     private final BulkheadRegistry bulkheadRegistry;
     private final LocalL1CacheService localL1Cache;
+    private final TraceIdFilter traceIdFilter;
+    private final EncryptedFileVaultService fileVault;
 
     public MonitoringController(
             SystemMonitoringService monitoringService,
@@ -46,7 +50,9 @@ public class MonitoringController {
             ResilienceConfig resilienceConfig,
             CircuitBreakerRegistry circuitBreakerRegistry,
             BulkheadRegistry bulkheadRegistry,
-            LocalL1CacheService localL1Cache
+            LocalL1CacheService localL1Cache,
+            TraceIdFilter traceIdFilter,
+            EncryptedFileVaultService fileVault
     ) {
         this.monitoringService = monitoringService;
         this.alertDispatchService = alertDispatchService;
@@ -57,6 +63,8 @@ public class MonitoringController {
         this.circuitBreakerRegistry = circuitBreakerRegistry;
         this.bulkheadRegistry = bulkheadRegistry;
         this.localL1Cache = localL1Cache;
+        this.traceIdFilter = traceIdFilter;
+        this.fileVault = fileVault;
     }
 
     @GetMapping("/snapshot")
@@ -70,6 +78,8 @@ public class MonitoringController {
         out.put("alert_dispatch", alertDispatchService.getStatus());
         out.put("resilience", resilienceConfig.getTelemetry(circuitBreakerRegistry, bulkheadRegistry));
         out.put("l1_cache", localL1Cache.getTelemetry());
+        out.put("tracing", traceIdFilter.getTracingTelemetry());
+        out.put("vault_storage", fileVault.getStorageTelemetry());
         return out;
     }
 

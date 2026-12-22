@@ -16,6 +16,12 @@ management:
   health:
     redis:
       enabled: false
+  tracing:
+    enabled: true
+    sampling:
+      probability: 1.0
+    export:
+      enabled: false
 
 yq:
   hq:
@@ -32,3 +38,5 @@ yq:
     alert:
       enabled: true
       cooldown-minutes: 5
+    vault:
+      storage-type: postgres

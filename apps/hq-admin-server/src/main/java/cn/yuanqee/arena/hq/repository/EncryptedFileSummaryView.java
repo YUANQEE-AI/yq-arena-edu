@@ -16,6 +16,8 @@ public record EncryptedFileSummaryView(
         String sha256Hex,
         String cipherAlgo,
         String keyVersion,
+        String storageBackend,
+        String storageObjectKey,
         String createdAt,
         String updatedAt
 ) {}

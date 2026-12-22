@@ -45,6 +45,13 @@
    - **ShedLock 分布式任务锁 + 优雅停机 + 持久化 Outbox 重试队列**：Flyway `V3` 新增 `shedlock` 与 `hq_async_outbox`（内容全密文落库）；定时告警与 Outbox 重试 Worker 受 Redis/JDBC ShedLock 互斥保护，推送失败自动按 `1m -> 5m -> 15m -> 60m` 退避重试并支持死信手动重放（`POST /api/v1/monitor/outbox/{eventId}/retry`）；开启 `server.shutdown=graceful`（25s 优雅排空）。
    - **TOTP 双因素认证（MFA）与防篡改审计哈希链**：内置 RFC 6238 TOTP（6 位动态口令，兼容 Google / 微软 / 钉钉认证器，密钥密文存库，接口 `/api/v1/auth/mfa/setup|enable|disable`）；`hq_audit_logs` 逐条生成递增序号与 SHA-256 链式摘要，支持 `GET /api/v1/audit-logs/verify-chain` 一键校验历史审计完整性。
 
+8. **弹性架构、密文外置对象存储与分布式链路追踪（P2）**
+   - **PostgreSQL 读写分离路由（`AbstractRoutingDataSource` + `LazyConnectionDataSourceProxy`）**：Flyway 迁移固定走主库（`@FlywayDataSource`）；配置 `YQ_PG_REPLICA_URL` 后，`@Transactional(readOnly = true)` 的统计报表、EasyExcel/CSV 导出、单位分页及控制面查询自动路由至只读从库池（亦可通过 `DataSourceRoutingContext.executeOnPrimary(...)` 强制回主库强一致读）。
+   - **Redis 高可用拓扑自适应**：自动识别 `standalone` / `sentinel` / `cluster` 三种模式，Bucket4j 限流器复用对应连接并上报当前拓扑。
+   - **S3 / MinIO 密文文件外置存储（Flyway `V5`）**：支持 `YQ_VAULT_STORAGE_TYPE=s3`，通过 AWS SDK v2（轻量 `UrlConnectionHttpClient`）+ Resilience4j `s3Vault` 熔断/舱壁将非密钥密文文件（授权包/点卡包）以 AES-256-GCM 密文存入 MinIO/OSS/S3（签名私钥始终留在 PG `BYTEA`）；故障时自动平滑降级写 PG；提供 `POST /api/v1/vault/migrate-storage` 一键批量外置迁移。
+   - **Micrometer Tracing + OpenTelemetry**：升级 `TraceIdFilter` 支持 W3C `traceparent`、`X-Trace-Id`、`X-Span-Id` 全链路透传与按需 OTLP 导出（`YQ_OTLP_EXPORT_ENABLED=true` + `MANAGEMENT_OTLP_TRACING_ENDPOINT`），默认不向未配置收集器发起网络请求。
+   - **多副本 HA 部署蓝图**：提供 `Dockerfile`、`deploy/ha/nginx-hq-lb.conf` 与 `deploy/ha/docker-compose.ha.yml`（Nginx 负载均衡 + 双无状态副本 + PgBouncer + Redis Sentinel + MinIO + 可选 OTel Collector）。
+
 ## 构建与部署（Gradle + Docker）
 
 ### 1. 启动隔离的 PostgreSQL 16 与 Redis 7 容器

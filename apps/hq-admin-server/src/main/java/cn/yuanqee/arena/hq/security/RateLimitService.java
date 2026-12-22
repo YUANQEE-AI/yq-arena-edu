@@ -10,6 +10,7 @@ import io.github.bucket4j.distributed.proxy.ProxyManager;
 import io.github.bucket4j.redis.lettuce.Bucket4jLettuce;
 import io.lettuce.core.AbstractRedisClient;
 import io.lettuce.core.RedisClient;
+import io.lettuce.core.RedisURI;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.cluster.RedisClusterClient;
 import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
@@ -21,6 +22,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisNode;
+import org.springframework.data.redis.connection.RedisSentinelConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.stereotype.Service;
 
@@ -59,6 +62,7 @@ public class RateLimitService {
     private StatefulRedisConnection<byte[], byte[]> standaloneConn;
     private StatefulRedisClusterConnection<byte[], byte[]> clusterConn;
     private ProxyManager<byte[]> redisProxyManager;
+    private volatile String activeBackend = "bucket4j-local";
 
     private final ConcurrentHashMap<String, Bucket> localBuckets = new ConcurrentHashMap<>();
     private final AtomicLong blockedTotal = new AtomicLong();
@@ -102,18 +106,61 @@ public class RateLimitService {
                 this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.clusterConn)
                         .expirationAfterWrite(expiration)
                         .build();
+                this.activeBackend = "bucket4j-redis-cluster";
                 log.info("Bucket4j distributed Redis rate limiter initialized (cluster topology)");
             } else if (nativeClient instanceof RedisClient rc) {
-                this.standaloneConn = rc.connect(ByteArrayCodec.INSTANCE);
-                this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.standaloneConn)
-                        .expirationAfterWrite(expiration)
-                        .build();
-                log.info("Bucket4j distributed Redis rate limiter initialized (reusing Spring Lettuce client)");
+                RedisSentinelConfiguration sentinelCfg = lcf.getSentinelConfiguration();
+                if (sentinelCfg != null && sentinelCfg.getMaster() != null && !sentinelCfg.getSentinels().isEmpty()) {
+                    String fallbackPwd = lcf.getStandaloneConfiguration() != null
+                            && lcf.getStandaloneConfiguration().getPassword().isPresent()
+                            ? new String(lcf.getStandaloneConfiguration().getPassword().get())
+                            : null;
+                    RedisURI sentinelUri = buildSentinelUri(sentinelCfg, sentinelCfg.getDatabase(), fallbackPwd);
+                    this.standaloneConn = rc.connect(ByteArrayCodec.INSTANCE, sentinelUri);
+                    this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.standaloneConn)
+                            .expirationAfterWrite(expiration)
+                            .build();
+                    this.activeBackend = "bucket4j-redis-sentinel";
+                    log.info("Bucket4j distributed Redis rate limiter initialized (sentinel topology, master={})",
+                            sentinelCfg.getMaster().getName());
+                } else {
+                    this.standaloneConn = rc.connect(ByteArrayCodec.INSTANCE);
+                    this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.standaloneConn)
+                            .expirationAfterWrite(expiration)
+                            .build();
+                    this.activeBackend = "bucket4j-redis-lettuce-shared";
+                    log.info("Bucket4j distributed Redis rate limiter initialized (reusing Spring Lettuce client)");
+                }
             }
         } catch (Exception e) {
             log.warn("Bucket4j Redis init failed, using local memory fallback: {}", e.getMessage());
             this.redisProxyManager = null;
+            this.activeBackend = "bucket4j-local";
         }
+    }
+
+    private RedisURI buildSentinelUri(RedisSentinelConfiguration cfg, int database, String fallbackPassword) {
+        RedisURI.Builder builder = RedisURI.builder()
+                .withSentinelMasterId(cfg.getMaster().getName())
+                .withDatabase(Math.max(0, database));
+        char[] sentinelPwd = (cfg.getSentinelPassword() != null && cfg.getSentinelPassword().isPresent())
+                ? cfg.getSentinelPassword().get()
+                : null;
+        for (RedisNode node : cfg.getSentinels()) {
+            String host = node.getHost() != null ? node.getHost() : "127.0.0.1";
+            int port = node.getPort() != null ? node.getPort() : 26379;
+            RedisURI.Builder nodeBuilder = RedisURI.Builder.redis(host, port);
+            if (sentinelPwd != null && sentinelPwd.length > 0) {
+                nodeBuilder.withPassword(sentinelPwd);
+            }
+            builder.withSentinel(nodeBuilder.build());
+        }
+        if (cfg.getPassword() != null && cfg.getPassword().isPresent()) {
+            builder.withPassword(cfg.getPassword().get());
+        } else if (fallbackPassword != null && !fallbackPassword.isEmpty()) {
+            builder.withPassword(fallbackPassword.toCharArray());
+        }
+        return builder.build();
     }
 
     @PreDestroy
@@ -186,7 +233,7 @@ public class RateLimitService {
     public Map<String, Object> getTelemetry() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", enabled);
-        m.put("backend", redisProxyManager != null ? "bucket4j-redis-lettuce-shared" : "bucket4j-local");
+        m.put("backend", redisProxyManager != null ? activeBackend : "bucket4j-local");
         m.put("blocked_total", blockedTotal.get());
         m.put("policies", Map.of(
                 "auth_per_min", authPerMin,

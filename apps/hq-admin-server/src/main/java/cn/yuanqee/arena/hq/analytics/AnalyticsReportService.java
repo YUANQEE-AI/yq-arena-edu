@@ -12,6 +12,7 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -147,6 +148,7 @@ public class AnalyticsReportService {
         return new ScopedContext(finalOrgs, licByOrg, finalIds, orgFilterApplied);
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> buildSummaryReport(AnalyticsFilterRequest req) {
         AnalyticsFilterRequest f = req != null ? req : new AnalyticsFilterRequest(
                 null, null, "day", null, null, null, null, null, null, null, null, null, null, null, null, null
@@ -411,6 +413,7 @@ public class AnalyticsReportService {
         return resp;
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> queryOrganizationsDynamic(OrgDynamicQueryRequest req) {
         OrgDynamicQueryRequest q = req != null ? req : new OrgDynamicQueryRequest(
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, "created_at", "desc", 0, 20
@@ -471,6 +474,7 @@ public class AnalyticsReportService {
         return out;
     }
 
+    @Transactional(readOnly = true)
     List<Map<String, Object>> loadEnrichedRowsForFilter(AnalyticsFilterRequest req) {
         ScopedContext scope = resolveScope(
                 req != null ? req.orgTypes() : null,

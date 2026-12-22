@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
@@ -42,6 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@AutoConfigureObservability(metrics = false, tracing = true)
 @ActiveProfiles("test")
 class HqAdminApplicationTests {
 
@@ -711,5 +713,55 @@ class HqAdminApplicationTests {
         int recovered = alertDispatchService.recoverStaleProcessingEvents(Duration.ofMinutes(5));
         assertThat(recovered).isGreaterThanOrEqualTo(1);
         assertThat(asyncOutboxRepository.findById(staleId).orElseThrow().getStatus()).isEqualTo("retry_wait");
+    }
+
+    @Test
+    void p2DistributedTracingAndTopologyTelemetryWorkCleanly() throws Exception {
+        // 1. Incoming W3C traceparent propagates into X-Trace-Id, X-Span-Id, and traceparent response header
+        String superToken = login("admin", "admin123").path("token").asText();
+
+        String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        String incomingTp = "00-" + traceId + "-00f067aa0ba902b7-01";
+        MvcResult tracedRes = mockMvc.perform(get("/api/v1/health")
+                        .header("traceparent", incomingTp))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Trace-Id", traceId))
+                .andExpect(header().exists("X-Span-Id"))
+                .andExpect(header().exists("traceparent"))
+                .andReturn();
+        assertThat(tracedRes.getResponse().getHeader("X-Span-Id")).matches("[0-9a-f]{16}");
+        assertThat(tracedRes.getResponse().getHeader("traceparent")).contains(traceId);
+
+        // 2. Request without traceparent automatically gets a valid W3C 32-hex traceId + 16-hex spanId
+        MvcResult freshRes = mockMvc.perform(get("/api/v1/health"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists("X-Trace-Id"))
+                .andExpect(header().exists("X-Span-Id"))
+                .andReturn();
+        assertThat(freshRes.getResponse().getHeader("X-Trace-Id")).matches("[0-9a-f]{32}");
+        assertThat(freshRes.getResponse().getHeader("X-Span-Id")).matches("[0-9a-f]{16}");
+
+        // 3. Monitoring snapshot exposes tracing, read/write routing, s3Vault resilience, and vault storage telemetry
+        mockMvc.perform(get("/api/v1/monitor/snapshot")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tracing.engine").value("Micrometer Tracing + OpenTelemetry"))
+                .andExpect(jsonPath("$.tracing.w3c_traceparent").value(true))
+                .andExpect(jsonPath("$.database.read_write_split.mode").value("SINGLE_PRIMARY"))
+                .andExpect(jsonPath("$.database.hikari.max_pool_size").isNumber())
+                .andExpect(jsonPath("$.vault_storage.configured_storage_type").value("postgres"))
+                .andExpect(jsonPath("$.resilience.circuit_breakers.s3Vault.state").value("CLOSED"));
+
+        // 4. Vault status exposes storage telemetry and per-file storage_backend metadata
+        MvcResult vaultRes = mockMvc.perform(get("/api/v1/vault/status")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode vaultJson = objectMapper.readTree(vaultRes.getResponse().getContentAsString());
+        assertThat(vaultJson.path("vault_storage").path("postgres_file_count").asLong()).isGreaterThanOrEqualTo(1L);
+        assertThat(vaultJson.path("files").isArray() && !vaultJson.path("files").isEmpty()).isTrue();
+        for (JsonNode f : vaultJson.path("files")) {
+            assertThat(f.path("storage_backend").asText()).isEqualTo("postgres");
+        }
     }
 }

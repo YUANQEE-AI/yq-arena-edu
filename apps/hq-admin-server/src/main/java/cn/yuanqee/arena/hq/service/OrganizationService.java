@@ -177,6 +177,7 @@ public class OrganizationService {
         return resp;
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> listOrgs(String q, String status, int page, int size, boolean canSeeSecretPreview) {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(200, size));

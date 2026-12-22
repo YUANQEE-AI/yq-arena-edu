@@ -1,0 +1,244 @@
+# Production Multi-Replica HA Blueprint for yq-hq-admin-server (P2)
+# Usage:
+#   1. Build JAR first: ./gradlew clean test bootJar
+#   2. Prepare .env with strong secrets (never commit .env!)
+#   3. Launch core HA stack:
+#        docker compose -f deploy/ha/docker-compose.ha.yml --env-file .env up -d --build
+#   4. Optional OpenTelemetry Collector:
+#        docker compose -f deploy/ha/docker-compose.ha.yml --env-file .env --profile observability up -d
+
+services:
+  nginx-lb:
+    image: nginx:1.27-alpine
+    container_name: yq-hq-nginx-lb
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${YQ_HA_LB_PORT:-18790}:80"
+    volumes:
+      - ./nginx-hq-lb.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      hq-app-1:
+        condition: service_healthy
+      hq-app-2:
+        condition: service_healthy
+
+  hq-app-1: &hq-app-common
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: yq-hq-app-1
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      YQ_HQ_HOST: 0.0.0.0
+      YQ_HQ_PORT: 18790
+      YQ_PG_HOST: pgbouncer
+      YQ_PG_PORT: 5432
+      YQ_PG_DB: ${YQ_PG_DB:-yq_hq_admin}
+      YQ_PG_USER: ${YQ_PG_USER:-yq_hq_user}
+      YQ_PG_PASSWORD: ${YQ_PG_PASSWORD:?Set YQ_PG_PASSWORD}
+      # Optional PostgreSQL read replica (leave blank for single-primary routing)
+      YQ_PG_REPLICA_URL: ${YQ_PG_REPLICA_URL:-}
+      YQ_PG_REPLICA_USER: ${YQ_PG_REPLICA_USER:-}
+      YQ_PG_REPLICA_PASSWORD: ${YQ_PG_REPLICA_PASSWORD:-}
+      YQ_DB_ENCRYPTION_KEY: ${YQ_DB_ENCRYPTION_KEY:?Set YQ_DB_ENCRYPTION_KEY}
+      YQ_DB_ENCRYPTION_KEY_PREV: ${YQ_DB_ENCRYPTION_KEY_PREV:-}
+      YQ_DB_ENCRYPTION_KEY_VERSION: ${YQ_DB_ENCRYPTION_KEY_VERSION:-v1}
+      # Redis Sentinel HA (Spring Boot auto-switches to Sentinel topology when SPRING_DATA_REDIS_SENTINEL_* is set)
+      YQ_REDIS_ENABLED: "true"
+      SPRING_DATA_REDIS_SENTINEL_MASTER: yqmaster
+      SPRING_DATA_REDIS_SENTINEL_NODES: redis-sentinel-1:26379,redis-sentinel-2:26379,redis-sentinel-3:26379
+      YQ_REDIS_PASSWORD: ${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}
+      # Externalized Encrypted Vault Storage (MinIO / OSS / S3)
+      YQ_VAULT_STORAGE_TYPE: ${YQ_VAULT_STORAGE_TYPE:-s3}
+      YQ_VAULT_S3_ENDPOINT: ${YQ_VAULT_S3_ENDPOINT:-http://minio:9000}
+      YQ_VAULT_S3_REGION: ${YQ_VAULT_S3_REGION:-us-east-1}
+      YQ_VAULT_S3_BUCKET: ${YQ_VAULT_S3_BUCKET:-yq-hq-vault}
+      YQ_VAULT_S3_ACCESS_KEY: ${YQ_VAULT_S3_ACCESS_KEY:?Set YQ_VAULT_S3_ACCESS_KEY}
+      YQ_VAULT_S3_SECRET_KEY: ${YQ_VAULT_S3_SECRET_KEY:?Set YQ_VAULT_S3_SECRET_KEY}
+      YQ_VAULT_S3_PATH_STYLE: "true"
+      YQ_VAULT_S3_AUTO_CREATE_BUCKET: "true"
+      YQ_VAULT_S3_FALLBACK_PG: "true"
+      # Distributed Tracing (enable with --profile observability and MANAGEMENT_OTLP_TRACING_ENDPOINT)
+      YQ_TRACING_ENABLED: "true"
+      YQ_TRACING_SAMPLING_PROBABILITY: ${YQ_TRACING_SAMPLING_PROBABILITY:-1.0}
+      YQ_OTLP_EXPORT_ENABLED: ${YQ_OTLP_EXPORT_ENABLED:-false}
+    depends_on:
+      pgbouncer:
+        condition: service_started
+      redis-sentinel-1:
+        condition: service_started
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:18790/master/actuator/health/readiness | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    mem_limit: 1g
+
+  hq-app-2:
+    <<: *hq-app-common
+    container_name: yq-hq-app-2
+
+  postgres-primary:
+    image: postgres:16-alpine
+    container_name: yq-hq-pg-primary
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${YQ_PG_DB:-yq_hq_admin}
+      POSTGRES_USER: ${YQ_PG_USER:-yq_hq_user}
+      POSTGRES_PASSWORD: ${YQ_PG_PASSWORD:?Set YQ_PG_PASSWORD}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pgdata_ha:/var/lib/postgresql/data
+      - ../../pg-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${YQ_PG_USER:-yq_hq_user} -d ${YQ_PG_DB:-yq_hq_admin}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 2g
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: yq-hq-pgbouncer
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres-primary
+      DB_PORT: 5432
+      DB_USER: ${YQ_PG_USER:-yq_hq_user}
+      DB_PASSWORD: ${YQ_PG_PASSWORD:?Set YQ_PG_PASSWORD}
+      DB_NAME: ${YQ_PG_DB:-yq_hq_admin}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 500
+      DEFAULT_POOL_SIZE: 30
+      ADMIN_USERS: ${YQ_PG_USER:-yq_hq_user}
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    mem_limit: 256m
+
+  redis-master:
+    image: redis:7-alpine
+    container_name: yq-hq-redis-master
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "512mb"
+      - --maxmemory-policy
+      - "noeviction"
+      - --requirepass
+      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
+      - --masterauth
+      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
+    volumes:
+      - redis_master_ha:/data
+    environment:
+      REDISCLI_AUTH: ${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 768m
+
+  redis-replica:
+    image: redis:7-alpine
+    container_name: yq-hq-redis-replica
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --replicaof
+      - "redis-master"
+      - "6379"
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "512mb"
+      - --maxmemory-policy
+      - "noeviction"
+      - --requirepass
+      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
+      - --masterauth
+      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
+    volumes:
+      - redis_replica_ha:/data
+    depends_on:
+      redis-master:
+        condition: service_healthy
+    mem_limit: 768m
+
+  redis-sentinel-1: &redis-sentinel-common
+    image: redis:7-alpine
+    container_name: yq-hq-redis-sentinel-1
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - |
+        cat <<EOF > /tmp/sentinel.conf
+        port 26379
+        sentinel resolve-hostnames yes
+        sentinel announce-hostnames yes
+        sentinel monitor yqmaster redis-master 6379 2
+        sentinel auth-pass yqmaster ${YQ_REDIS_PASSWORD}
+        sentinel down-after-milliseconds yqmaster 5000
+        sentinel failover-timeout yqmaster 10000
+        sentinel parallel-syncs yqmaster 1
+        EOF
+        exec redis-sentinel /tmp/sentinel.conf
+    depends_on:
+      redis-master:
+        condition: service_healthy
+      redis-replica:
+        condition: service_started
+    mem_limit: 128m
+
+  redis-sentinel-2:
+    <<: *redis-sentinel-common
+    container_name: yq-hq-redis-sentinel-2
+
+  redis-sentinel-3:
+    <<: *redis-sentinel-common
+    container_name: yq-hq-redis-sentinel-3
+
+  minio:
+    image: minio/minio:latest
+    container_name: yq-hq-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${YQ_VAULT_S3_ACCESS_KEY:?Set YQ_VAULT_S3_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${YQ_VAULT_S3_SECRET_KEY:?Set YQ_VAULT_S3_SECRET_KEY}
+    volumes:
+      - minio_ha:/data
+    ports:
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:19001:9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 1g
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: yq-hq-otel-collector
+    profiles: ["observability"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:4317:4317"
+    mem_limit: 512m
+
+volumes:
+  pgdata_ha:
+  redis_master_ha:
+  redis_replica_ha:
+  minio_ha:

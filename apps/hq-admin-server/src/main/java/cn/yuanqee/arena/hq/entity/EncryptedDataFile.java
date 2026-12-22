@@ -42,6 +42,12 @@ public class EncryptedDataFile {
     @Column(name = "key_version", nullable = false, length = 16)
     private String keyVersion = "v1";
 
+    @Column(name = "storage_backend", nullable = false, length = 24)
+    private String storageBackend = "postgres";
+
+    @Column(name = "storage_object_key", length = 256)
+    private String storageObjectKey;
+
     @Basic(fetch = FetchType.LAZY)
     @Column(name = "encrypted_blob", nullable = false, columnDefinition = "BYTEA")
     private byte[] encryptedBlob;
@@ -74,6 +80,10 @@ public class EncryptedDataFile {
     public void setCipherAlgo(String cipherAlgo) { this.cipherAlgo = cipherAlgo; }
     public String getKeyVersion() { return keyVersion; }
     public void setKeyVersion(String keyVersion) { this.keyVersion = keyVersion; }
+    public String getStorageBackend() { return storageBackend; }
+    public void setStorageBackend(String storageBackend) { this.storageBackend = storageBackend; }
+    public String getStorageObjectKey() { return storageObjectKey; }
+    public void setStorageObjectKey(String storageObjectKey) { this.storageObjectKey = storageObjectKey; }
     public byte[] getEncryptedBlob() { return encryptedBlob; }
     public void setEncryptedBlob(byte[] encryptedBlob) { this.encryptedBlob = encryptedBlob; }
     public String getCreatedAt() { return createdAt; }

@@ -91,6 +91,7 @@ public class DeviceHeartbeatService {
         }
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> buildControlOverview(int page, int size) {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(200, size));

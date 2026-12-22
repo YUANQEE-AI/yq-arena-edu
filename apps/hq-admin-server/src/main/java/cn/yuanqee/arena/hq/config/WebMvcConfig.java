@@ -13,7 +13,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns("*")
                 .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
-                .exposedHeaders("X-Trace-Id")
+                .exposedHeaders("X-Trace-Id", "X-Span-Id", "traceparent")
                 .maxAge(3600);
     }
 }

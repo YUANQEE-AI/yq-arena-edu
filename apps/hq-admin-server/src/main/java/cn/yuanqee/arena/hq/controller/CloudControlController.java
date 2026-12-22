@@ -89,6 +89,15 @@ public class CloudControlController {
         return vaultMaintenanceService.rotateAllEncryptedData(AuthRequestContext.currentClaims(req).username());
     }
 
+    @PostMapping("/vault/migrate-storage")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @Idempotent(prefix = "migrate_vault", ttlSeconds = 15, message = "密文文件迁移正在执行，请勿重复触发")
+    @AuditAction(action = "migrate_vault_storage")
+    @Operation(summary = "将 PostgreSQL BYTEA 中的非密钥密文文件批量迁移至外部 S3/MinIO 对象存储（仅超级管理员）")
+    public Map<String, Object> migrateVaultStorage(HttpServletRequest req) {
+        return vaultMaintenanceService.migrateVaultBlobsToExternal(AuthRequestContext.currentClaims(req).username());
+    }
+
     @GetMapping("/vault/files/{fileId}/download")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR')")
     @Operation(summary = "解密下载密文文件库中的授权/点卡凭证（严格禁止下载签名私钥）")

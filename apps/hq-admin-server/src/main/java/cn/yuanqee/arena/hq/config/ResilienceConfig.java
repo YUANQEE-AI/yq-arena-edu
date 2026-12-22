@@ -41,10 +41,19 @@ public class ResilienceConfig {
                 .permittedNumberOfCallsInHalfOpenState(2)
                 .build();
 
+        CircuitBreakerConfig s3VaultCfg = CircuitBreakerConfig.custom()
+                .failureRateThreshold(50f)
+                .slidingWindowSize(10)
+                .minimumNumberOfCalls(4)
+                .waitDurationInOpenState(Duration.ofSeconds(20))
+                .permittedNumberOfCallsInHalfOpenState(2)
+                .build();
+
         CircuitBreakerRegistry registry = CircuitBreakerRegistry.ofDefaults();
         registry.circuitBreaker("redis", redisCfg);
         registry.circuitBreaker("alertWebhook", externalChannelCfg);
         registry.circuitBreaker("alertMail", externalChannelCfg);
+        registry.circuitBreaker("s3Vault", s3VaultCfg);
         TaggedCircuitBreakerMetrics.ofCircuitBreakerRegistry(registry).bindTo(meterRegistry);
         return registry;
     }
@@ -61,9 +70,15 @@ public class ResilienceConfig {
                 .maxWaitDuration(Duration.ofMillis(200))
                 .build();
 
+        BulkheadConfig s3VaultBh = BulkheadConfig.custom()
+                .maxConcurrentCalls(12)
+                .maxWaitDuration(Duration.ofMillis(300))
+                .build();
+
         BulkheadRegistry registry = BulkheadRegistry.ofDefaults();
         registry.bulkhead("alertWebhook", webhookBh);
         registry.bulkhead("alertMail", mailBh);
+        registry.bulkhead("s3Vault", s3VaultBh);
         TaggedBulkheadMetrics.ofBulkheadRegistry(registry).bindTo(meterRegistry);
         return registry;
     }

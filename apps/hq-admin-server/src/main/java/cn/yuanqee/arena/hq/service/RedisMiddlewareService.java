@@ -11,6 +11,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -584,6 +586,7 @@ public class RedisMiddlewareService {
     public Map<String, Object> getTelemetry() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", redisEnabled);
+        m.put("topology", detectTopology());
         m.put("channel", CONTROL_CHANNEL);
         m.put("scan_mode", "ZSET_INDEXED_O_LOG_N");
         m.put("encrypted_values", true);
@@ -651,6 +654,19 @@ public class RedisMiddlewareService {
             m.put("cached_keys", 0);
         }
         return m;
+    }
+
+    private String detectTopology() {
+        if (!redisEnabled || redis == null) {
+            return "disabled";
+        }
+        RedisConnectionFactory factory = redis.getConnectionFactory();
+        if (factory instanceof LettuceConnectionFactory lcf) {
+            if (lcf.getClusterConfiguration() != null) return "cluster";
+            if (lcf.getSentinelConfiguration() != null) return "sentinel";
+            return "standalone";
+        }
+        return "standalone";
     }
 
     private String tokenHash(String token) {

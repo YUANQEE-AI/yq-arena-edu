@@ -10,12 +10,14 @@ public interface EncryptedDataFileRepository extends JpaRepository<EncryptedData
     List<EncryptedDataFile> findAllByOrderByUpdatedAtDesc();
     List<EncryptedDataFile> findByFileCategoryOrderByUpdatedAtDesc(String fileCategory);
     long countByFileCategory(String fileCategory);
+    long countByStorageBackend(String storageBackend);
+    List<EncryptedDataFile> findByStorageBackendAndFileCategoryNot(String storageBackend, String excludedCategory);
 
     @Query("""
             SELECT new cn.yuanqee.arena.hq.repository.EncryptedFileSummaryView(
                 f.fileId, f.fileCategory, f.orgId, f.refId, f.fileName, f.mimeType,
                 f.plaintextBytes, f.encryptedBytes, f.sha256Hex, f.cipherAlgo,
-                f.keyVersion, f.createdAt, f.updatedAt
+                f.keyVersion, f.storageBackend, f.storageObjectKey, f.createdAt, f.updatedAt
             )
             FROM EncryptedDataFile f
             ORDER BY f.updatedAt DESC
