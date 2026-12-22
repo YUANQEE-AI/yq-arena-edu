@@ -89,6 +89,13 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (apiIdx < 0) return null;
         String apiPath = uri.substring(apiIdx);
 
+        // Apply tiered limits to public self-service license application endpoints before online exemption
+        if (apiPath.equals("/api/v1/online/license-apply")) {
+            return RateLimitService.Tier.AUTH;
+        }
+        if (apiPath.equals("/api/v1/online/license-apply/status")) {
+            return RateLimitService.Tier.API_GENERAL;
+        }
         // Exempt lightweight health probes, monitor polling & school online channel (uses dedicated serial limiter)
         if (apiPath.equals("/api/v1/health")
                 || apiPath.equals("/api/v1/public-key")

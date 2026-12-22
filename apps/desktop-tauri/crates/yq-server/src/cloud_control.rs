@@ -467,6 +467,56 @@ impl CloudControlClient {
         let snapshot = self.get_state();
         self.persist_state(&snapshot);
 
+        // Fallback: if HQ returned current_signed_license_json and local host lacks it or differs, verify & activate automatically
+        if !license_updated {
+            if let Some(raw_current) = data.get("current_signed_license_json") {
+                let parsed_opt: Option<Value> = match raw_current {
+                    Value::String(s) => serde_json::from_str(s).ok(),
+                    v if v.is_object() => Some(v.clone()),
+                    _ => None,
+                };
+                if let Some(parsed_lic) = parsed_opt {
+                    let incoming_id = parsed_lic
+                        .pointer("/payload/license_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let local_lic = self.db.get_current_license();
+                    let local_id = local_lic
+                        .as_ref()
+                        .and_then(|l| l.pointer("/payload/license_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let local_is_demo_seed = local_lic
+                        .as_ref()
+                        .and_then(|l| l.get("signature"))
+                        .and_then(|v| v.as_str())
+                        == Some("DEMO_LOCAL_SEED");
+                    if !incoming_id.is_empty() && (local_lic.is_none() || local_is_demo_seed || local_id != incoming_id) {
+                        let keys = self.db.get_trusted_public_keys();
+                        if let Ok(valid) = verify_signed_license_file(
+                            &parsed_lic,
+                            &cfg.server_serial,
+                            &keys,
+                            Some(&expected_region),
+                        ) {
+                            self.db.apply_verified_license(&valid);
+                            license_updated = true;
+                            let p = &valid["payload"];
+                            let lid = p["license_id"].as_str().unwrap_or("");
+                            let seats = p["student_seats"].as_i64().unwrap_or(0);
+                            let pack_len = p["packs"].as_array().map(|a| a.len()).unwrap_or(0);
+                            self.db.log_audit(
+                                "hq_cloud",
+                                "system",
+                                "cloud_sync_auto_license",
+                                &format!("联网同步自动验签并激活授权 {lid}（{seats} 席位，{pack_len} 个课程包）"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         if snapshot.locked && !was_locked {
             (self.on_lockdown_activated)(
                 snapshot
@@ -517,6 +567,151 @@ impl CloudControlClient {
             "cloud_policy": snapshot,
             "hq_data": data,
         })
+    }
+
+    fn effective_hq_base_url(&self) -> String {
+        let cfg = self.db.get_cloud_config();
+        if cfg.hq_api_url.trim().is_empty() {
+            DEFAULT_OFFICIAL_HQ_API_URL.to_string()
+        } else {
+            cfg.hq_api_url.trim().trim_end_matches('/').to_string()
+        }
+    }
+
+    pub async fn submit_license_application(
+        &self,
+        body: Value,
+        actor: &str,
+    ) -> (axum::http::StatusCode, Value) {
+        let cfg = self.db.get_config();
+        let hq_base = self.effective_hq_base_url();
+        let pick_str = |k: &str, fallback: &str| -> String {
+            body.get(k)
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback)
+                .to_string()
+        };
+        let school_name = pick_str("school_name", &cfg.school_name);
+        if school_name.is_empty() || school_name == "未设置学校" {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                json!({ "ok": false, "message": "请填写有效的学校或单位名称" }),
+            );
+        }
+        let venue_name = pick_str("venue_name", &cfg.venue_name);
+        let region = pick_str("region", "中国大陆");
+        let org_type = pick_str("org_type", "primary_school");
+        let country_code = std::env::var("YQ_REGION_CODE")
+            .unwrap_or_else(|_| "CN".to_string())
+            .trim()
+            .to_uppercase();
+        let req_packs = body
+            .get("requested_packs")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .filter(|a| !a.is_empty())
+            .unwrap_or_else(|| vec![json!("base_v2")]);
+
+        let payload = json!({
+            "server_serial": cfg.server_serial,
+            "school_name": school_name,
+            "venue_name": if venue_name == "未设置场地" { "信息科技教室 1".to_string() } else { venue_name },
+            "org_type": org_type,
+            "region": region,
+            "country_code": country_code,
+            "contact_name": pick_str("contact_name", ""),
+            "contact_phone": pick_str("contact_phone", ""),
+            "requested_license_type": pick_str("requested_license_type", "perpetual"),
+            "requested_seats": body.get("requested_seats").and_then(|v| v.as_i64()).unwrap_or(45).clamp(10, 500),
+            "requested_teachers": body.get("requested_teachers").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 100),
+            "requested_packs": req_packs,
+            "client_version": cfg.client_version,
+            "note": pick_str("note", ""),
+        });
+
+        let url = format!("{hq_base}/online/license-apply");
+        let resp_res = self
+            .client
+            .post(&url)
+            .timeout(Duration::from_secs(8))
+            .json(&payload)
+            .send()
+            .await;
+
+        let resp = match resp_res {
+            Ok(r) => r,
+            Err(err) => {
+                return (
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    json!({ "ok": false, "message": format!("无法连接总管理后台（{hq_base}）：{err}") }),
+                );
+            }
+        };
+        let status_code = resp.status();
+        let data = resp.json::<Value>().await.unwrap_or_else(|_| json!({ "ok": false, "message": "总管理后台返回格式异常" }));
+        if !status_code.is_success() || data.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+            let msg = data.get("message").and_then(|v| v.as_str()).unwrap_or("提交许可申请失败");
+            let axum_status = axum::http::StatusCode::from_u16(status_code.as_u16())
+                .unwrap_or(axum::http::StatusCode::BAD_GATEWAY);
+            return (axum_status, json!({ "ok": false, "message": msg, "hq_data": data }));
+        }
+        let app_id = data.get("application_id").and_then(|v| v.as_str()).unwrap_or("");
+        self.db.log_audit(
+            actor,
+            "admin",
+            "apply_license_online",
+            &format!("凭序列号 {} 向总管理后台提交许可申请 {app_id}", cfg.server_serial),
+        );
+        (axum::http::StatusCode::OK, data)
+    }
+
+    pub async fn get_license_application_status(&self) -> (axum::http::StatusCode, Value) {
+        let cfg = self.db.get_config();
+        let hq_base = self.effective_hq_base_url();
+        let encoded_serial = url_encode_segment(&cfg.server_serial);
+        let url = format!("{hq_base}/online/license-apply/status?server_serial={encoded_serial}");
+        let resp_res = self
+            .client
+            .get(&url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await;
+
+        let resp = match resp_res {
+            Ok(r) => r,
+            Err(_) => {
+                return (
+                    axum::http::StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "hq_reachable": false,
+                        "server_serial": cfg.server_serial,
+                        "status": "unknown",
+                        "message": "暂未连接到总管理后台，请确认网络或地址配置",
+                    }),
+                );
+            }
+        };
+        let status_ok = resp.status().is_success();
+        let mut data = resp.json::<Value>().await.unwrap_or_else(|_| json!({ "ok": false, "status": "unknown" }));
+        if !status_ok {
+            return (
+                axum::http::StatusCode::OK,
+                json!({
+                    "ok": true,
+                    "hq_reachable": false,
+                    "server_serial": cfg.server_serial,
+                    "status": "unknown",
+                    "message": data.get("message").and_then(|v| v.as_str()).unwrap_or("查询总管理后台申请状态失败"),
+                }),
+            );
+        }
+        if let Some(m) = data.as_object_mut() {
+            m.insert("hq_reachable".to_string(), json!(true));
+        }
+        (axum::http::StatusCode::OK, data)
     }
 }
 

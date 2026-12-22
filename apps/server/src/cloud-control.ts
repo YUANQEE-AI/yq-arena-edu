@@ -310,6 +310,41 @@ export function createCloudControlClient(
         db.logAudit('hq_cloud', 'system', `cloud_cmd_${cmd.command_type.toLowerCase()}`, `${cmd.command_id}: ${ackMsg}`);
       }
 
+      // 兜底：若总部随心跳返回了 current_signed_license_json 且本机尚未激活或 license_id 不同，自动验签激活
+      if (!licenseUpdated && data.current_signed_license_json) {
+        try {
+          const rawCurrent = data.current_signed_license_json;
+          const parsedCurrent =
+            typeof rawCurrent === 'string' ? (JSON.parse(rawCurrent) as Record<string, unknown>) : (rawCurrent as Record<string, unknown>);
+          const incomingPayload = parsedCurrent?.payload as { license_id?: string } | undefined;
+          const incomingId = incomingPayload?.license_id ?? '';
+          const localLic = db.getCurrentLicense();
+          const localId = localLic?.payload?.license_id ?? '';
+          const localIsDemo = localLic?.signature === 'DEMO_LOCAL_SEED';
+          if (incomingId && (!localLic || localIsDemo || localId !== incomingId)) {
+            const verified = verifySignedLicenseFile(
+              parsedCurrent,
+              cfg.server_serial,
+              db.getTrustedPublicKeys(),
+              expectedRegion,
+            );
+            if (verified.ok) {
+              db.applyVerifiedLicense(verified.license);
+              licenseUpdated = true;
+              const p = verified.license.payload;
+              db.logAudit(
+                'hq_cloud',
+                'system',
+                'cloud_sync_auto_license',
+                `联网同步自动验签并激活授权 ${p.license_id}（${p.student_seats} 席位，${p.packs.length} 个课程包）`,
+              );
+            }
+          }
+        } catch {
+          // ignore malformed fallback payload
+        }
+      }
+
       persistState();
 
       if (state.locked && !wasLocked) {
@@ -357,10 +392,101 @@ export function createCloudControlClient(
     }
   };
 
+  const effectiveHqBaseUrl = () => {
+    const cfg = db.getCloudConfig();
+    return (cfg.hq_api_url || DEFAULT_OFFICIAL_HQ_API_URL).replace(/\/+$/, '');
+  };
+
+  const submitLicenseApplication = async (body: Record<string, unknown>, actor: string) => {
+    const cfg = db.getConfig();
+    const hqBase = effectiveHqBaseUrl();
+    const pickStr = (k: string, fallback: string) => {
+      const v = typeof body[k] === 'string' ? String(body[k]).trim() : '';
+      return v || fallback;
+    };
+    const schoolName = pickStr('school_name', cfg.school_name);
+    if (!schoolName || schoolName === '未设置学校') {
+      return { status: 400, data: { ok: false, message: '请填写有效的学校或单位名称' } };
+    }
+    const venueRaw = pickStr('venue_name', cfg.venue_name);
+    const reqPacks = Array.isArray(body.requested_packs) && body.requested_packs.length > 0
+      ? body.requested_packs
+      : ['base_v2'];
+    const payload = {
+      server_serial: cfg.server_serial,
+      school_name: schoolName,
+      venue_name: venueRaw === '未设置场地' ? '信息科技教室 1' : venueRaw,
+      org_type: pickStr('org_type', 'primary_school'),
+      region: pickStr('region', '中国大陆'),
+      country_code: (process.env.YQ_REGION_CODE || 'CN').trim().toUpperCase(),
+      contact_name: pickStr('contact_name', ''),
+      contact_phone: pickStr('contact_phone', ''),
+      requested_license_type: pickStr('requested_license_type', 'perpetual'),
+      requested_seats: Math.max(10, Math.min(500, Number(body.requested_seats ?? 45) || 45)),
+      requested_teachers: Math.max(1, Math.min(100, Number(body.requested_teachers ?? 5) || 5)),
+      requested_packs: reqPacks,
+      client_version: cfg.client_version,
+      note: pickStr('note', ''),
+    };
+    try {
+      const resp = await fetch(`${hqBase}/online/license-apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(8000),
+      });
+      const data = (await resp.json()) as Record<string, unknown>;
+      if (!resp.ok || data.ok === false) {
+        return {
+          status: resp.status || 502,
+          data: { ok: false, message: String(data.message ?? '提交许可申请失败'), hq_data: data },
+        };
+      }
+      db.logAudit(actor, 'admin', 'apply_license_online', `凭序列号 ${cfg.server_serial} 向总管理后台提交许可申请 ${String(data.application_id ?? '')}`);
+      return { status: 200, data };
+    } catch (err) {
+      return {
+        status: 502,
+        data: { ok: false, message: `无法连接总管理后台（${hqBase}）：${err instanceof Error ? err.message : String(err)}` },
+      };
+    }
+  };
+
+  const getLicenseApplicationStatus = async () => {
+    const cfg = db.getConfig();
+    const hqBase = effectiveHqBaseUrl();
+    try {
+      const resp = await fetch(`${hqBase}/online/license-apply/status?server_serial=${encodeURIComponent(cfg.server_serial)}`, {
+        signal: AbortSignal.timeout(6000),
+      });
+      const data = (await resp.json()) as Record<string, unknown>;
+      if (!resp.ok) {
+        return {
+          ok: true,
+          hq_reachable: false,
+          server_serial: cfg.server_serial,
+          status: 'unknown',
+          message: String(data.message ?? '查询总管理后台申请状态失败'),
+        };
+      }
+      return { ...data, hq_reachable: true };
+    } catch {
+      return {
+        ok: true,
+        hq_reachable: false,
+        server_serial: cfg.server_serial,
+        status: 'unknown',
+        message: '暂未连接到总管理后台，请确认网络或地址配置',
+      };
+    }
+  };
+
   return {
     getState: (): CloudPolicyState => ({ ...state }),
     getConfigSummary,
     isConfigured: (): boolean => getEffectiveConnection().configured,
     syncWithHq,
+    submitLicenseApplication,
+    getLicenseApplicationStatus,
   };
 }

@@ -122,6 +122,18 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return { ok: true, license: res.license.payload };
   });
 
+  app.post('/api/v1/admin/license/apply-online', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+    const res = await ctx.cloudControl.submitLicenseApplication(
+      (req.body ?? {}) as Record<string, unknown>,
+      req.authUser!.username,
+    );
+    return reply.code(res.status).send(res.data);
+  });
+
+  app.get('/api/v1/admin/license/apply-status', { preHandler: requireRole(['admin', 'teacher']) }, async () => {
+    return ctx.cloudControl.getLicenseApplicationStatus();
+  });
+
   app.get('/api/v1/admin/cloud-config', { preHandler: requireRole(['admin', 'teacher']) }, async () => {
     const cfg = db.getConfig();
     return {

@@ -166,7 +166,7 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                 </div>
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <label className="font-bold text-[#334155]">离线授权文件（硬件绑定加密授权）</label>
+                    <label className="font-bold text-[#334155]">离线授权文件（可选，留空可先进入管理台凭本机序列号在线申请许可）</label>
                     <input
                       ref={wizLicFileRef}
                       type="file"
@@ -202,7 +202,7 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                       选择本地授权文件
                     </button>
                   </div>
-                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="点击右上角选择本地离线授权文件，或直接粘贴授权内容" className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
+                  <textarea rows={3} value={wizLicText} onChange={(e) => setWizLicText(e.target.value)} placeholder="可选：留空直接完成设置，随后在管理台「授权」页凭本机序列号在线向总管理后台申请许可；也可在此选择离线授权文件" className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 font-mono text-xs outline-none focus:border-[#0E3386] focus:bg-white" />
                 </div>
                 {banner && (
                   <div className={`rounded-xl px-3.5 py-2 text-xs font-bold ${banner.tone === 'err' ? 'bg-[#FEECEB] text-[#B91C1C]' : 'bg-[#E9F5EE] text-[#1D5C3B]'}`}>

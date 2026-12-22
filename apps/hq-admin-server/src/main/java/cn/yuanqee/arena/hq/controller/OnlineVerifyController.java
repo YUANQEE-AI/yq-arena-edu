@@ -1,8 +1,10 @@
 package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.dto.HqDtos.CommandAckRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.LicenseApplyRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.SchoolHeartbeatRequest;
 import cn.yuanqee.arena.hq.service.DeviceHeartbeatService;
+import cn.yuanqee.arena.hq.service.LicenseApplicationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -14,7 +16,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/online")
-@Tag(name = "校端联网心跳与云控回执", description = "支持设备专属 HMAC-SHA256 防重放签名校验的校端双向同步通道")
+@Tag(name = "校端联网心跳与云控回执", description = "支持设备专属 HMAC-SHA256 防重放签名校验的校端双向同步通道与自助许可申请")
 public class OnlineVerifyController {
 
     public static final String HDR_TIMESTAMP = "X-YQ-Timestamp";
@@ -22,9 +24,26 @@ public class OnlineVerifyController {
     public static final String HDR_SIGNATURE = "X-YQ-Signature";
 
     private final DeviceHeartbeatService deviceHeartbeatService;
+    private final LicenseApplicationService licenseApplicationService;
 
-    public OnlineVerifyController(DeviceHeartbeatService deviceHeartbeatService) {
+    public OnlineVerifyController(
+            DeviceHeartbeatService deviceHeartbeatService,
+            LicenseApplicationService licenseApplicationService
+    ) {
         this.deviceHeartbeatService = deviceHeartbeatService;
+        this.licenseApplicationService = licenseApplicationService;
+    }
+
+    @PostMapping("/license-apply")
+    @Operation(summary = "校端凭本机设备序列号在线提交许可申请（幂等更新待审核记录）")
+    public ResponseEntity<Map<String, Object>> applyLicense(@Valid @RequestBody LicenseApplyRequest body) {
+        return ResponseEntity.ok(licenseApplicationService.submitApplication(body));
+    }
+
+    @GetMapping("/license-apply/status")
+    @Operation(summary = "校端查询本机序列号许可申请审批状态")
+    public ResponseEntity<Map<String, Object>> applyStatus(@RequestParam("server_serial") String serverSerial) {
+        return ResponseEntity.ok(licenseApplicationService.queryStatusBySerial(serverSerial));
     }
 
     @PostMapping({"/heartbeat", "/verify"})

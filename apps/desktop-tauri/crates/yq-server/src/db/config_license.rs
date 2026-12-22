@@ -388,17 +388,17 @@ impl ArenaDb {
     }
 
     pub fn get_authorized_pack_ids(&self) -> HashSet<String> {
-        let mut out = HashSet::new();
+        let mut raw_ids = Vec::new();
         if let Some(lic) = self.get_current_license() {
             if let Some(arr) = lic.pointer("/payload/packs").and_then(|v| v.as_array()) {
                 for p in arr {
                     if let Some(id) = p.get("pack_id").and_then(|v| v.as_str()) {
-                        out.insert(id.to_string());
+                        raw_ids.push(id.to_string());
                     }
                 }
             }
         }
-        out
+        expand_authorized_pack_ids(raw_ids)
     }
 
     pub fn get_installed_pack_ids(&self) -> HashSet<String> {
@@ -460,4 +460,53 @@ impl ArenaDb {
         out
     }
 
+}
+
+pub fn expand_authorized_pack_ids<I: IntoIterator<Item = String>>(ids: I) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for id in ids {
+        if id.is_empty() {
+            continue;
+        }
+        match id.as_str() {
+            "base_v2" => {
+                out.insert("PACK-BASE-1.0".to_string());
+            }
+            "arm_expansion" | "secondary_virtual_lab" => {
+                out.insert("PACK-BASE-1.0".to_string());
+                out.insert("PACK-BOT-MICRODUCK-1.0".to_string());
+            }
+            "park_expansion" => {
+                out.insert("PACK-SCN-PARK-1.0".to_string());
+                out.insert("PACK-BOT-FENGHUOLUN-1.0".to_string());
+            }
+            "campus_custom" => {
+                out.insert("PACK-CAMPUS-CUSTOM-1.0".to_string());
+            }
+            _ => {}
+        }
+        out.insert(id);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_authorized_pack_ids;
+
+    #[test]
+    fn expands_hq_pack_ids_to_school_catalog_packs() {
+        let expanded = expand_authorized_pack_ids(vec![
+            "base_v2".to_string(),
+            "park_expansion".to_string(),
+            "secondary_virtual_lab".to_string(),
+            "campus_custom".to_string(),
+        ]);
+        assert!(expanded.contains("base_v2"));
+        assert!(expanded.contains("PACK-BASE-1.0"));
+        assert!(expanded.contains("PACK-SCN-PARK-1.0"));
+        assert!(expanded.contains("PACK-BOT-FENGHUOLUN-1.0"));
+        assert!(expanded.contains("PACK-BOT-MICRODUCK-1.0"));
+        assert!(expanded.contains("PACK-CAMPUS-CUSTOM-1.0"));
+    }
 }

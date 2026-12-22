@@ -476,6 +476,9 @@ public class DeviceHeartbeatService {
             licSummary.put("revoked_reason", lic.getRevokedReason());
             licSummary.put("issued_at", lic.getIssuedAt());
             resp.put("license", licSummary);
+            if ("active".equalsIgnoreCase(lic.getStatus()) && (!silentPoll || !pendingCmds.isEmpty())) {
+                resp.put("current_signed_license_json", lic.getSignedJson());
+            }
         } else {
             resp.put("license", null);
         }

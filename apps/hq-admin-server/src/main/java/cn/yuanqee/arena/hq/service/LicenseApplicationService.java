@@ -1,0 +1,430 @@
+package cn.yuanqee.arena.hq.service;
+
+import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.dto.HqDtos.ApproveLicenseApplicationRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.LicenseApplyRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.RejectLicenseApplicationRequest;
+import cn.yuanqee.arena.hq.entity.CloudControlCommand;
+import cn.yuanqee.arena.hq.entity.LicenseApplication;
+import cn.yuanqee.arena.hq.entity.LicenseRecord;
+import cn.yuanqee.arena.hq.entity.Organization;
+import cn.yuanqee.arena.hq.exception.BusinessException;
+import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.repository.LicenseApplicationRepository;
+import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
+import cn.yuanqee.arena.hq.repository.OrganizationRepository;
+import cn.yuanqee.arena.hq.util.StringSupport;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.util.*;
+
+/**
+ * Self-service serial-number license applications submitted by school host desktops,
+ * with HQ approval creating/binding the organization, issuing a signed license,
+ * and dispatching a PUSH_LICENSE cloud control command.
+ */
+@Service
+public class LicenseApplicationService {
+
+    private static final Set<String> ALLOWED_LIC_TYPES = Set.of("perpetual", "subscription", "metered", "demo");
+
+    private final LicenseApplicationRepository appRepo;
+    private final OrganizationRepository orgRepo;
+    private final LicenseRecordRepository licenseRepo;
+    private final CryptoService cryptoService;
+    private final DbEncryptionEngine encryptionEngine;
+    private final LicenseVoucherService licenseVoucherService;
+    private final DeviceHeartbeatService deviceHeartbeatService;
+    private final OrganizationService organizationService;
+    private final AuditChainService auditChainService;
+    private final RedisMiddlewareService redisMiddleware;
+    private final ObjectMapper objectMapper;
+
+    public LicenseApplicationService(
+            LicenseApplicationRepository appRepo,
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
+            LicenseVoucherService licenseVoucherService,
+            DeviceHeartbeatService deviceHeartbeatService,
+            OrganizationService organizationService,
+            AuditChainService auditChainService,
+            RedisMiddlewareService redisMiddleware,
+            ObjectMapper objectMapper
+    ) {
+        this.appRepo = appRepo;
+        this.orgRepo = orgRepo;
+        this.licenseRepo = licenseRepo;
+        this.cryptoService = cryptoService;
+        this.encryptionEngine = encryptionEngine;
+        this.licenseVoucherService = licenseVoucherService;
+        this.deviceHeartbeatService = deviceHeartbeatService;
+        this.organizationService = organizationService;
+        this.auditChainService = auditChainService;
+        this.redisMiddleware = redisMiddleware;
+        this.objectMapper = objectMapper;
+    }
+
+    @Transactional
+    public Map<String, Object> submitApplication(LicenseApplyRequest body) {
+        String serial = body.serverSerial().trim().toUpperCase();
+        String serialHash = cryptoService.blindIndex("server_serial", serial);
+        String now = auditChainService.nowIso();
+
+        String reqType = normalizeLicenseType(body.requestedLicenseType());
+        int reqSeats = body.requestedSeats() != null ? body.requestedSeats() : 45;
+        int reqTeachers = body.requestedTeachers() != null ? body.requestedTeachers() : 5;
+        List<String> reqPacks = normalizePacks(body.requestedPacks());
+        String venue = StringSupport.trimToEmpty(body.venueName()).isEmpty()
+                ? "信息科技教室 1"
+                : StringSupport.trimToEmpty(body.venueName());
+        String region = StringSupport.trimToEmpty(body.region()).isEmpty()
+                ? "中国大陆"
+                : StringSupport.trimToEmpty(body.region());
+        String countryCode = StringSupport.trimToEmpty(body.countryCode()).isEmpty()
+                ? "CN"
+                : StringSupport.trimToEmpty(body.countryCode()).toUpperCase();
+        String orgType = StringSupport.trimToEmpty(body.orgType()).isEmpty()
+                ? "primary_school"
+                : StringSupport.trimToEmpty(body.orgType());
+
+        LicenseApplication app = appRepo
+                .findFirstByServerSerialHashAndStatusOrderByCreatedAtDesc(serialHash, "pending")
+                .orElseGet(() -> {
+                    LicenseApplication fresh = new LicenseApplication();
+                    fresh.setApplicationId("APP-" + LocalDate.now().getYear() + "-"
+                            + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase());
+                    fresh.setServerSerial(serial);
+                    fresh.setServerSerialHash(serialHash);
+                    fresh.setStatus("pending");
+                    fresh.setCreatedAt(now);
+                    return fresh;
+                });
+
+        app.setSchoolName(body.schoolName().trim());
+        app.setVenueName(venue);
+        app.setOrgType(orgType);
+        app.setRegion(region);
+        app.setCountryCode(countryCode);
+        app.setContactName(StringSupport.trimToEmpty(body.contactName()));
+        app.setContactPhone(StringSupport.trimToEmpty(body.contactPhone()));
+        app.setRequestedLicenseType(reqType);
+        app.setRequestedSeats(Math.max(10, Math.min(500, reqSeats)));
+        app.setRequestedTeachers(Math.max(1, Math.min(100, reqTeachers)));
+        app.setRequestedPacksJson(writePacksJson(reqPacks));
+        app.setClientVersion(StringSupport.trimToEmpty(body.clientVersion()));
+        app.setNote(StringSupport.trimToEmpty(body.note()));
+        app.setUpdatedAt(now);
+
+        LicenseApplication saved = appRepo.saveAndFlush(app);
+        auditChainService.logAudit(
+                saved.getOrgId(),
+                saved.getSchoolName(),
+                "school_node",
+                "system",
+                "license_application_submit",
+                "校端主机提交序列号许可申请 " + saved.getApplicationId()
+                        + "（序列号 " + serial + "，" + reqType + " / " + saved.getRequestedSeats() + " 席）"
+        );
+        redisMiddleware.evictBusinessCaches();
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("application_id", saved.getApplicationId());
+        resp.put("server_serial", saved.getServerSerial());
+        resp.put("status", saved.getStatus());
+        resp.put("application", serializeApplication(saved));
+        resp.put("message", "已提交序列号许可申请（单号 " + saved.getApplicationId() + "），等待总管理后台审批签发");
+        return resp;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> queryStatusBySerial(String serverSerial) {
+        String serial = serverSerial == null ? "" : serverSerial.trim().toUpperCase();
+        if (serial.isEmpty()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "缺少 server_serial 参数");
+        }
+        String serialHash = cryptoService.blindIndex("server_serial", serial);
+        Optional<Organization> optOrg = orgRepo.findByServerSerialHash(serialHash);
+        boolean registered = optOrg.isPresent();
+        boolean hasActiveLicense = false;
+        String activeLicenseId = null;
+        if (optOrg.isPresent()) {
+            LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(optOrg.get().getOrgId()).orElse(null);
+            if (lic != null && "active".equalsIgnoreCase(lic.getStatus())) {
+                hasActiveLicense = true;
+                activeLicenseId = lic.getLicenseId();
+            }
+        }
+
+        Optional<LicenseApplication> latest = appRepo.findFirstByServerSerialHashOrderByCreatedAtDesc(serialHash);
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("server_serial", serial);
+        resp.put("registered", registered);
+        resp.put("has_active_license", hasActiveLicense);
+        resp.put("active_license_id", activeLicenseId);
+        if (latest.isEmpty()) {
+            resp.put("status", "none");
+            resp.put("application", null);
+        } else {
+            LicenseApplication app = latest.get();
+            resp.put("status", app.getStatus());
+            resp.put("application_id", app.getApplicationId());
+            resp.put("issued_license_id", app.getIssuedLicenseId());
+            resp.put("review_note", app.getReviewNote());
+            resp.put("updated_at", app.getUpdatedAt());
+            resp.put("application", serializeApplication(app));
+        }
+        return resp;
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> listApplications(String status) {
+        String filter = status == null ? "" : status.trim().toLowerCase();
+        List<LicenseApplication> rows;
+        if (!filter.isEmpty() && !"all".equals(filter)) {
+            rows = appRepo.findByStatusOrderByCreatedAtDesc(filter);
+        } else {
+            rows = appRepo.findAllByOrderByCreatedAtDesc();
+        }
+        // Sort pending first while preserving descending created_at within each bucket
+        List<LicenseApplication> ordered = new ArrayList<>(rows);
+        ordered.sort(Comparator
+                .comparing((LicenseApplication a) -> !"pending".equalsIgnoreCase(a.getStatus()))
+                .thenComparing(LicenseApplication::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())));
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("pending_count", appRepo.countByStatus("pending"));
+        resp.put("applications", ordered.stream().map(this::serializeApplication).toList());
+        return resp;
+    }
+
+    @Transactional
+    public Map<String, Object> approveApplication(
+            String applicationId,
+            ApproveLicenseApplicationRequest body,
+            CryptoService.TokenClaims actor
+    ) {
+        LicenseApplication app = appRepo.findById(applicationId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "许可申请记录不存在"));
+        if (!"pending".equalsIgnoreCase(app.getStatus())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "该申请已处理（当前状态：" + app.getStatus() + "）");
+        }
+
+        String now = auditChainService.nowIso();
+        String serial = app.getServerSerial().trim().toUpperCase();
+        String serialHash = cryptoService.blindIndex("server_serial", serial);
+
+        Organization org = orgRepo.findByServerSerialHash(serialHash).orElse(null);
+        if (org == null) {
+            org = new Organization();
+            org.setOrgId("org_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
+            org.setOrgCode("ORG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase());
+            org.setSchoolName(app.getSchoolName());
+            org.setOrgType(StringSupport.trimToEmpty(app.getOrgType()).isEmpty() ? "primary_school" : app.getOrgType());
+            org.setRegion(StringSupport.trimToEmpty(app.getRegion()).isEmpty() ? "中国大陆" : app.getRegion());
+            org.setCountryCode(StringSupport.trimToEmpty(app.getCountryCode()).isEmpty() ? "CN" : app.getCountryCode().toUpperCase());
+            org.setVenueName(StringSupport.trimToEmpty(app.getVenueName()).isEmpty() ? "信息科技教室 1" : app.getVenueName());
+            org.setServerSerial(serial);
+            org.setServerSerialHash(serialHash);
+            org.setDeviceSecret(encryptionEngine.generateDeviceSecret());
+            org.setDeviceAuthMode("hybrid");
+            org.setContactName(StringSupport.trimToEmpty(app.getContactName()));
+            org.setContactPhone(StringSupport.trimToEmpty(app.getContactPhone()));
+            org.setNotes("源自序列号在线申请 " + app.getApplicationId());
+            org.setNetworkStatus("offline");
+            org.setClientVersion(StringSupport.trimToEmpty(app.getClientVersion()).isEmpty() ? "2.0.0" : app.getClientVersion());
+            org.setStatus("active");
+            org.setCreatedAt(now);
+            org.setUpdatedAt(now);
+        } else {
+            org.setSchoolName(app.getSchoolName());
+            org.setVenueName(app.getVenueName());
+            if (!StringSupport.trimToEmpty(app.getRegion()).isEmpty()) org.setRegion(app.getRegion());
+            if (!StringSupport.trimToEmpty(app.getContactName()).isEmpty()) org.setContactName(app.getContactName());
+            if (!StringSupport.trimToEmpty(app.getContactPhone()).isEmpty()) org.setContactPhone(app.getContactPhone());
+            org.setUpdatedAt(now);
+        }
+        // Flush before issueLicense() executes pessimistic findByIdForUpdate
+        org = orgRepo.saveAndFlush(org);
+
+        String licType = (body != null && !StringSupport.trimToEmpty(body.licenseType()).isEmpty())
+                ? normalizeLicenseType(body.licenseType())
+                : normalizeLicenseType(app.getRequestedLicenseType());
+        int seats = (body != null && body.studentSeats() != null) ? body.studentSeats() : app.getRequestedSeats();
+        int teachers = (body != null && body.teacherAccounts() != null) ? body.teacherAccounts() : app.getRequestedTeachers();
+        List<String> packIds = (body != null && body.packIds() != null && !body.packIds().isEmpty())
+                ? normalizePacks(body.packIds())
+                : normalizePacks(parsePacksJson(app.getRequestedPacksJson()));
+
+        LicenseRecord lic = licenseVoucherService.issueLicense(
+                org,
+                licType,
+                seats,
+                teachers,
+                packIds,
+                body != null ? StringSupport.trimToEmpty(body.serviceStartDate()) : "",
+                body != null ? StringSupport.trimToEmpty(body.serviceEndDate()) : "",
+                body != null ? StringSupport.trimToEmpty(body.expireAt()) : "",
+                body != null ? StringSupport.trimToEmpty(body.watermarkText()) : "",
+                org.getCountryCode(),
+                "zh-CN",
+                body != null ? StringSupport.trimToEmpty(body.tierLabel()) : "",
+                actor.username()
+        );
+
+        boolean autoPush = body == null || !Boolean.FALSE.equals(body.autoPush());
+        CloudControlCommand cmd = null;
+        if (autoPush) {
+            cmd = deviceHeartbeatService.dispatchControlCommand(
+                    org,
+                    "PUSH_LICENSE",
+                    Map.of("application_id", app.getApplicationId()),
+                    actor.username()
+            );
+        }
+
+        String reviewNote = (body != null && !StringSupport.trimToEmpty(body.reviewNote()).isEmpty())
+                ? StringSupport.trimToEmpty(body.reviewNote())
+                : ("已审批建档并签发 " + lic.getSku() + " 授权" + (autoPush ? "，已入队自动推送" : ""));
+
+        app.setStatus("approved");
+        app.setOrgId(org.getOrgId());
+        app.setIssuedLicenseId(lic.getLicenseId());
+        app.setReviewedBy(actor.username());
+        app.setReviewedAt(now);
+        app.setReviewNote(reviewNote);
+        app.setUpdatedAt(now);
+        LicenseApplication savedApp = appRepo.saveAndFlush(app);
+
+        auditChainService.logAudit(
+                org.getOrgId(),
+                org.getSchoolName(),
+                actor.username(),
+                actor.role(),
+                "approve_license_application",
+                "审批通过许可申请 " + savedApp.getApplicationId()
+                        + "（序列号 " + serial + "，签发 " + lic.getLicenseId() + " / " + lic.getSku() + "）"
+        );
+        redisMiddleware.evictBusinessCaches();
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("application", serializeApplication(savedApp));
+        resp.put("organization", organizationService.serializeOrg(org, lic, true));
+        resp.put("license", licenseVoucherService.serializeLicense(lic));
+        resp.put("command", cmd != null ? deviceHeartbeatService.serializeCommand(cmd) : null);
+        resp.put("device_secret", org.getDeviceSecret());
+        resp.put("message", "已审批通过并签发授权 " + lic.getLicenseId() + (cmd != null ? "，已自动推送至校端待拉取队列" : ""));
+        return resp;
+    }
+
+    @Transactional
+    public Map<String, Object> rejectApplication(
+            String applicationId,
+            RejectLicenseApplicationRequest body,
+            CryptoService.TokenClaims actor
+    ) {
+        LicenseApplication app = appRepo.findById(applicationId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "许可申请记录不存在"));
+        if (!"pending".equalsIgnoreCase(app.getStatus())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "该申请已处理（当前状态：" + app.getStatus() + "）");
+        }
+        String now = auditChainService.nowIso();
+        String reason = (body != null && !StringSupport.trimToEmpty(body.reviewNote()).isEmpty())
+                ? StringSupport.trimToEmpty(body.reviewNote())
+                : "资料待补充或序列号核验未通过，请联系元企科技客服";
+        app.setStatus("rejected");
+        app.setReviewNote(reason);
+        app.setReviewedBy(actor.username());
+        app.setReviewedAt(now);
+        app.setUpdatedAt(now);
+        LicenseApplication saved = appRepo.saveAndFlush(app);
+
+        auditChainService.logAudit(
+                saved.getOrgId(),
+                saved.getSchoolName(),
+                actor.username(),
+                actor.role(),
+                "reject_license_application",
+                "驳回许可申请 " + saved.getApplicationId() + "（序列号 " + saved.getServerSerial() + "）：" + reason
+        );
+        redisMiddleware.evictBusinessCaches();
+
+        return Map.of(
+                "ok", true,
+                "application", serializeApplication(saved),
+                "message", "已驳回申请 " + saved.getApplicationId()
+        );
+    }
+
+    public Map<String, Object> serializeApplication(LicenseApplication app) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("application_id", app.getApplicationId());
+        m.put("server_serial", app.getServerSerial());
+        m.put("school_name", app.getSchoolName());
+        m.put("venue_name", app.getVenueName());
+        m.put("org_type", app.getOrgType());
+        m.put("region", app.getRegion());
+        m.put("country_code", app.getCountryCode());
+        m.put("contact_name", app.getContactName());
+        m.put("contact_phone", app.getContactPhone());
+        m.put("requested_license_type", app.getRequestedLicenseType());
+        m.put("requested_sku", licenseVoucherService.skuForLicenseType(app.getRequestedLicenseType()));
+        m.put("requested_seats", app.getRequestedSeats());
+        m.put("requested_teachers", app.getRequestedTeachers());
+        m.put("requested_packs", parsePacksJson(app.getRequestedPacksJson()));
+        m.put("client_version", app.getClientVersion());
+        m.put("note", app.getNote());
+        m.put("status", app.getStatus());
+        m.put("org_id", app.getOrgId());
+        m.put("issued_license_id", app.getIssuedLicenseId());
+        m.put("review_note", app.getReviewNote());
+        m.put("reviewed_by", app.getReviewedBy());
+        m.put("reviewed_at", app.getReviewedAt());
+        m.put("created_at", app.getCreatedAt());
+        m.put("updated_at", app.getUpdatedAt());
+        return m;
+    }
+
+    private String normalizeLicenseType(String raw) {
+        String s = StringSupport.trimToEmpty(raw).toLowerCase();
+        return ALLOWED_LIC_TYPES.contains(s) ? s : "perpetual";
+    }
+
+    private List<String> normalizePacks(List<String> raw) {
+        if (raw == null || raw.isEmpty()) return List.of("base_v2");
+        List<String> cleaned = new ArrayList<>();
+        for (String p : raw) {
+            if (p != null && !p.isBlank()) {
+                String t = p.trim();
+                if (!cleaned.contains(t)) cleaned.add(t);
+            }
+        }
+        return cleaned.isEmpty() ? List.of("base_v2") : cleaned;
+    }
+
+    private String writePacksJson(List<String> packs) {
+        try {
+            return objectMapper.writeValueAsString(packs);
+        } catch (Exception e) {
+            return "[\"base_v2\"]";
+        }
+    }
+
+    private List<String> parsePacksJson(String json) {
+        try {
+            if (json == null || json.isBlank()) return List.of("base_v2");
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of("base_v2");
+        }
+    }
+}

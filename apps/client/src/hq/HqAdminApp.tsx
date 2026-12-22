@@ -39,6 +39,7 @@ import type {
   HqCoursePack,
   HqLedgerEntry,
   HqLicense,
+  HqLicenseApplication,
   HqOrganization,
   HqOverviewResp,
   HqSchoolTeacher,
@@ -104,6 +105,7 @@ export const HqAdminApp: React.FC = () => {
   const [overview, setOverview] = useState<HqOverviewResp | null>(null);
   const [orgs, setOrgs] = useState<HqOrganization[]>([]);
   const [licenses, setLicenses] = useState<HqLicense[]>([]);
+  const [licenseApplications, setLicenseApplications] = useState<HqLicenseApplication[]>([]);
   const [vouchers, setVouchers] = useState<HqVoucher[]>([]);
   const [ledger, setLedger] = useState<HqLedgerEntry[]>([]);
   const [teachers, setTeachers] = useState<HqSchoolTeacher[]>([]);
@@ -155,10 +157,11 @@ export const HqAdminApp: React.FC = () => {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [ov, oRes, lRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
+      const [ov, oRes, lRes, appRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
         hqRequest<HqOverviewResp>('/dashboard/overview'),
         hqRequest<{ organizations: HqOrganization[] }>('/orgs'),
         hqRequest<{ licenses: HqLicense[] }>('/licenses?includeHistory=true'),
+        hqRequest<{ applications: HqLicenseApplication[] }>('/license-applications'),
         hqRequest<{ vouchers: HqVoucher[]; ledger: HqLedgerEntry[] }>('/vouchers'),
         hqRequest<{ teachers: HqSchoolTeacher[] }>('/teachers'),
         hqRequest<{ packs: HqCoursePack[] }>('/packs'),
@@ -170,6 +173,7 @@ export const HqAdminApp: React.FC = () => {
       setOverview(ov);
       setOrgs(oRes.organizations);
       setLicenses(lRes.licenses);
+      setLicenseApplications(appRes.applications ?? []);
       setVouchers(vRes.vouchers);
       setLedger(vRes.ledger);
       setTeachers(tRes.teachers);
@@ -247,12 +251,13 @@ export const HqAdminApp: React.FC = () => {
     );
   }
 
+  const pendingAppCount = licenseApplications.filter((a) => a.status === 'pending').length;
   const navItems: Array<{ id: HqTab; label: string; Icon: React.ElementType; badge?: number }> = [
     { id: 'overview', label: '授权总览', Icon: LayoutDashboard },
     { id: 'monitor', label: '监控大屏', Icon: Monitor },
     { id: 'analytics', label: '统计报表', Icon: BarChart3 },
     { id: 'orgs', label: '单位管理', Icon: Building2, badge: orgs.length || undefined },
-    { id: 'licenses', label: '授权管理', Icon: KeyRound },
+    { id: 'licenses', label: '授权管理', Icon: KeyRound, badge: pendingAppCount || undefined },
     { id: 'control', label: '远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
     { id: 'vouchers', label: '点卡计次', Icon: Coins },
     { id: 'teachers', label: '教师账号', Icon: Users },
@@ -388,6 +393,7 @@ export const HqAdminApp: React.FC = () => {
               overview={overview}
               orgs={orgs}
               licenses={licenses}
+              licenseApplications={licenseApplications}
               orgSearch={orgSearch}
               setOrgSearch={setOrgSearch}
               orgStatusFilter={orgStatusFilter}
@@ -496,6 +502,58 @@ export const HqAdminApp: React.FC = () => {
                 await refreshAll();
                 notify(`已恢复授权 ${lic.license_id}`);
               }}
+              onApproveApplication={(app) =>
+                setConfirmState({
+                  title: `批准「${app.school_name}」的序列号许可申请？`,
+                  description: `序列号 ${app.server_serial} · 申请 ${app.requested_sku} / ${app.requested_seats} 席 / ${app.requested_teachers} 教师号。批准后将自动建档、签发授权并入队自动推送至校端。`,
+                  confirmLabel: '批准签发并推送',
+                  tone: 'primary',
+                  onConfirm: async () => {
+                    try {
+                      const res = await hqRequest<{ message?: string }>(
+                        `/license-applications/${app.application_id}/approve`,
+                        {
+                          method: 'POST',
+                          body: {
+                            license_type: app.requested_license_type,
+                            student_seats: app.requested_seats,
+                            teacher_accounts: app.requested_teachers,
+                            pack_ids: app.requested_packs?.length ? app.requested_packs : ['base_v2'],
+                            auto_push: true,
+                          },
+                        },
+                      );
+                      setConfirmState(null);
+                      await refreshAll();
+                      notify(res.message || `已批准申请 ${app.application_id} 并推送授权`);
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : '审批失败', 'warn');
+                    }
+                  },
+                })
+              }
+              onRejectApplication={(app) =>
+                setConfirmState({
+                  title: `驳回「${app.school_name}」的许可申请？`,
+                  description: `单号 ${app.application_id}（序列号 ${app.server_serial}）`,
+                  confirmLabel: '确认驳回',
+                  tone: 'danger',
+                  inputConfig: { label: '驳回原因备注', placeholder: '例如：请核对学校名称或联系销售确认席位数' },
+                  onConfirm: async (val) => {
+                    try {
+                      await hqRequest(`/license-applications/${app.application_id}/reject`, {
+                        method: 'POST',
+                        body: { review_note: val || '资料待补充，请联系元企科技客服' },
+                      });
+                      setConfirmState(null);
+                      await refreshAll();
+                      notify(`已驳回申请 ${app.application_id}`, 'warn');
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : '驳回失败', 'warn');
+                    }
+                  },
+                })
+              }
               onJumpTeachers={(orgId) => {
                 setTeacherOrgFilter(orgId);
                 setTab('teachers');

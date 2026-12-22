@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Coins,
@@ -6,9 +6,11 @@ import {
   Download,
   Globe,
   Headphones,
+  KeyRound,
   Lock,
   Package,
   RefreshCw,
+  Send,
   ShieldAlert,
   Sparkles,
   Upload,
@@ -79,6 +81,88 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
   flash,
 }) => {
   const lic = status.license;
+  const [applyStatusLoading, setApplyStatusLoading] = useState(false);
+  const [applySubmitting, setApplySubmitting] = useState(false);
+  const [applyInfo, setApplyInfo] = useState<{
+    status: 'none' | 'pending' | 'approved' | 'rejected' | 'unknown';
+    hq_reachable?: boolean;
+    application_id?: string | null;
+    issued_license_id?: string | null;
+    review_note?: string | null;
+    updated_at?: string | null;
+    message?: string | null;
+  } | null>(null);
+  const [applySchool, setApplySchool] = useState(() => (status.school_name && status.school_name !== '未设置学校' ? status.school_name : ''));
+  const [applyVenue, setApplyVenue] = useState(() => (status.venue_name && status.venue_name !== '未设置场地' ? status.venue_name : '信息科技教室 1'));
+  const [applyRegion, setApplyRegion] = useState('广东省 · 深圳市');
+  const [applyContactName, setApplyContactName] = useState('');
+  const [applyContactPhone, setApplyContactPhone] = useState('');
+  const [applyLicType, setApplyLicType] = useState<'perpetual' | 'subscription' | 'metered' | 'demo'>('perpetual');
+  const [applySeats, setApplySeats] = useState(45);
+  const [applyTeachers, setApplyTeachers] = useState(5);
+  const [applyPacks, setApplyPacks] = useState<string[]>(['base_v2', 'park_expansion', 'secondary_virtual_lab']);
+  const [applyNote, setApplyNote] = useState('');
+
+  useEffect(() => {
+    if (!applySchool && status.school_name && status.school_name !== '未设置学校') {
+      setApplySchool(status.school_name);
+    }
+    if ((!applyVenue || applyVenue === '信息科技教室 1') && status.venue_name && status.venue_name !== '未设置场地') {
+      setApplyVenue(status.venue_name);
+    }
+  }, [status.school_name, status.venue_name]);
+
+  const fetchApplyStatus = useCallback(async (syncAfterIfApproved = false) => {
+    setApplyStatusLoading(true);
+    try {
+      const r = await apiRequest<{
+        status: 'none' | 'pending' | 'approved' | 'rejected' | 'unknown';
+        hq_reachable?: boolean;
+        application_id?: string | null;
+        issued_license_id?: string | null;
+        review_note?: string | null;
+        updated_at?: string | null;
+        message?: string | null;
+      }>('/api/v1/admin/license/apply-status', { role: 'admin' });
+      setApplyInfo(r);
+      if (syncAfterIfApproved && (r.status === 'approved' || !lic)) {
+        const syncRes = await apiRequest<{
+          hq_connected: boolean;
+          registered: boolean;
+          license_updated?: boolean;
+          message: string;
+        }>('/api/v1/license/sync-online', { method: 'POST', role: 'admin' });
+        await refreshAll();
+        if (syncRes.license_updated) {
+          window.dispatchEvent(new Event('yq:license-updated'));
+        }
+        flash(syncRes.message, syncRes.hq_connected ? 'ok' : 'warn');
+      } else if (syncAfterIfApproved) {
+        const label =
+          r.status === 'pending'
+            ? `申请单 ${r.application_id ?? ''} 仍在审批中`
+            : r.status === 'rejected'
+              ? `申请已被驳回：${r.review_note ?? ''}`
+              : r.message || '尚未提交许可申请';
+        flash(label, r.status === 'rejected' ? 'warn' : 'ok');
+      }
+    } catch (err) {
+      if (!handleAuthExpired(err) && syncAfterIfApproved) {
+        flash(err instanceof Error ? err.message : '查询申请状态失败', 'err');
+      }
+    } finally {
+      setApplyStatusLoading(false);
+    }
+  }, [flash, handleAuthExpired, lic, refreshAll]);
+
+  useEffect(() => {
+    void fetchApplyStatus(false);
+  }, [fetchApplyStatus]);
+
+  const toggleApplyPack = (pid: string) => {
+    setApplyPacks((prev) => (prev.includes(pid) ? (prev.length > 1 ? prev.filter((x) => x !== pid) : prev) : [...prev, pid]));
+  };
+
   return (
             <div className="grid gap-6 lg:grid-cols-12">
               <div className="space-y-5 lg:col-span-8">
@@ -309,6 +393,224 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                     <Package className="h-4 w-4" />
                     导入课程包或更新包
                   </button>
+                </div>
+
+                {/* 通过本机序列号在线向总管理后台申请许可 */}
+                <div className="yq-panel space-y-4 p-5" data-testid="admin-online-license-apply-panel">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="flex items-center gap-2 text-base font-black text-[#0F172A]">
+                        <KeyRound className="h-4 w-4 text-[#EA5B18]" />
+                        通过本机序列号向总管理后台申请许可
+                      </h2>
+                      <p className="mt-0.5 text-xs text-[#475569]">
+                        提交后总管理后台审批并一键推送授权文件，本机拉取并完成硬件绑定验签即可激活上课。
+                      </p>
+                    </div>
+                    <StatusPill
+                      tone={
+                        applyInfo?.status === 'approved'
+                          ? 'green'
+                          : applyInfo?.status === 'pending'
+                            ? 'orange'
+                            : applyInfo?.status === 'rejected'
+                              ? 'red'
+                              : 'neutral'
+                      }
+                    >
+                      {applyInfo?.status === 'approved'
+                        ? `已批准签发${applyInfo.issued_license_id ? ` · ${applyInfo.issued_license_id}` : ''}`
+                        : applyInfo?.status === 'pending'
+                          ? `审批中 · ${applyInfo.application_id ?? ''}`
+                          : applyInfo?.status === 'rejected'
+                            ? '已驳回 · 可重新提交'
+                            : applyInfo?.hq_reachable === false
+                              ? '暂未连通总后台'
+                              : '尚未提交申请'}
+                    </StatusPill>
+                  </div>
+
+                  {applyInfo?.review_note && applyInfo.status !== 'none' && (
+                    <div className={`rounded-xl px-3.5 py-2 text-xs font-semibold ${applyInfo.status === 'rejected' ? 'border border-[#F5BDBD] bg-[#FEECEB] text-[#991B1B]' : 'border border-[#B6DFC7] bg-[#E9F5EE] text-[#1D5C3B]'}`}>
+                      审批说明：{applyInfo.review_note}
+                    </div>
+                  )}
+
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2">
+                      <div className="text-[11px] font-semibold text-[#64748B]">本机硬件绑定序列号（自动携带）</div>
+                      <div className="mt-0.5 font-mono text-sm font-black text-[#0F172A] select-all">{status.server_serial}</div>
+                    </div>
+                    <label className="space-y-1 text-xs font-bold text-[#334155]">
+                      <span>申请授权模式</span>
+                      <select
+                        value={applyLicType}
+                        onChange={(e) => setApplyLicType(e.target.value as 'perpetual' | 'subscription' | 'metered' | 'demo')}
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A]"
+                      >
+                        <option value="perpetual">EDU-H1 · 永久买断版（校内机房推荐）</option>
+                        <option value="subscription">EDU-S1 · 年度订阅版</option>
+                        <option value="metered">EDU-Y1 · 研学 / 430 计次版</option>
+                        <option value="demo">DEMO-KIT · 90 天试点评估</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1 text-xs font-bold text-[#334155]">
+                      <span>学校 / 单位名称</span>
+                      <input
+                        value={applySchool}
+                        onChange={(e) => setApplySchool(e.target.value)}
+                        placeholder="请输入学校全称"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs font-bold text-[#334155]">
+                      <span>教学场地 / 机房名称</span>
+                      <input
+                        value={applyVenue}
+                        onChange={(e) => setApplyVenue(e.target.value)}
+                        placeholder="例如：信息科技 1 号机房"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs font-bold text-[#334155]">
+                      <span>所属地区</span>
+                      <input
+                        value={applyRegion}
+                        onChange={(e) => setApplyRegion(e.target.value)}
+                        placeholder="例如：广东省 · 深圳市"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1 text-xs font-bold text-[#334155]">
+                        <span>学生席位数</span>
+                        <input
+                          type="number"
+                          min={10}
+                          max={500}
+                          value={applySeats}
+                          onChange={(e) => setApplySeats(Math.max(10, Math.min(500, Number(e.target.value) || 45)))}
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-xs text-[#0F172A]"
+                        />
+                      </label>
+                      <label className="space-y-1 text-xs font-bold text-[#334155]">
+                        <span>教师账号数</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={applyTeachers}
+                          onChange={(e) => setApplyTeachers(Math.max(1, Math.min(100, Number(e.target.value) || 5)))}
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-xs text-[#0F172A]"
+                        />
+                      </label>
+                    </div>
+                    <label className="space-y-1 text-xs font-bold text-[#334155]">
+                      <span>联系人姓名</span>
+                      <input
+                        value={applyContactName}
+                        onChange={(e) => setApplyContactName(e.target.value)}
+                        placeholder="可选"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs font-bold text-[#334155]">
+                      <span>联系电话</span>
+                      <input
+                        value={applyContactPhone}
+                        onChange={(e) => setApplyContactPhone(e.target.value)}
+                        placeholder="可选"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-1.5 text-xs">
+                    <div className="font-bold text-[#334155]">申请开通课程包</div>
+                    <div className="flex flex-wrap gap-2">
+                      {[
+                        { id: 'base_v2', label: '基础课程库 (base_v2)' },
+                        { id: 'park_expansion', label: '园区拓展包 (park_expansion)' },
+                        { id: 'secondary_virtual_lab', label: '中学虚拟仿真 (secondary_virtual_lab)' },
+                      ].map((p) => {
+                        const checked = applyPacks.includes(p.id);
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => toggleApplyPack(p.id)}
+                            className={`rounded-xl border px-3 py-1.5 font-semibold transition cursor-pointer ${
+                              checked
+                                ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
+                                : 'border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1 text-xs font-bold text-[#334155]">
+                    <span>申请备注</span>
+                    <input
+                      value={applyNote}
+                      onChange={(e) => setApplyNote(e.target.value)}
+                      placeholder="可选：说明机房规模、开学日期或采购批次"
+                      className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+                    />
+                  </label>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={applySubmitting}
+                      onClick={async () => {
+                        setApplySubmitting(true);
+                        try {
+                          const r = await apiRequest<{ application_id?: string; message?: string }>(
+                            '/api/v1/admin/license/apply-online',
+                            {
+                              method: 'POST',
+                              role: 'admin',
+                              body: {
+                                school_name: applySchool.trim(),
+                                venue_name: applyVenue.trim(),
+                                region: applyRegion.trim(),
+                                contact_name: applyContactName.trim(),
+                                contact_phone: applyContactPhone.trim(),
+                                requested_license_type: applyLicType,
+                                requested_seats: applySeats,
+                                requested_teachers: applyTeachers,
+                                requested_packs: applyPacks,
+                                note: applyNote.trim(),
+                              },
+                            },
+                          );
+                          await fetchApplyStatus(false);
+                          flash(r.message || `已提交许可申请 ${r.application_id ?? ''}`, 'ok');
+                        } catch (err) {
+                          if (!handleAuthExpired(err)) flash(err instanceof Error ? err.message : '提交申请失败', 'err');
+                        } finally {
+                          setApplySubmitting(false);
+                        }
+                      }}
+                      className="yq-btn-primary yq-btn-sm inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      {applySubmitting ? '正在提交…' : '提交序列号许可申请'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={applyStatusLoading}
+                      onClick={() => void fetchApplyStatus(true)}
+                      className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${applyStatusLoading ? 'animate-spin' : ''}`} />
+                      {applyStatusLoading ? '正在检查…' : '检查审批并拉取授权'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* 官网总部云控与自动授权绑定（支持断网离线兜底与纯离线模式一键切换） */}

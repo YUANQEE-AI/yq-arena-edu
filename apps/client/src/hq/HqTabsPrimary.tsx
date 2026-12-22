@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { StatusPill } from '../components/AppChrome';
 import { buildHqDownloadUrl } from './hq-api';
-import type { HqLicense, HqOrganization, HqOverviewResp, HqTab } from './hq-types';
+import type { HqLicense, HqLicenseApplication, HqOrganization, HqOverviewResp, HqTab } from './hq-types';
 
 export const ORG_TYPE_LABELS: Record<string, string> = {
   primary_school: '小学',
@@ -58,6 +58,7 @@ export interface HqPrimaryTabsProps {
   overview: HqOverviewResp | null;
   orgs: HqOrganization[];
   licenses: HqLicense[];
+  licenseApplications: HqLicenseApplication[];
   orgSearch: string;
   setOrgSearch: (v: string) => void;
   orgStatusFilter: string;
@@ -77,6 +78,8 @@ export interface HqPrimaryTabsProps {
   onOpenRenewLicense: (lic: HqLicense) => void;
   onRevokeLicense: (lic: HqLicense) => void;
   onRestoreLicense: (lic: HqLicense) => void;
+  onApproveApplication: (app: HqLicenseApplication) => void;
+  onRejectApplication: (app: HqLicenseApplication) => void;
   onJumpTeachers: (orgId: string) => void;
   onOpenIssueVoucher: (orgId?: string) => void;
 }
@@ -86,6 +89,7 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
   overview,
   orgs,
   licenses,
+  licenseApplications,
   orgSearch,
   setOrgSearch,
   orgStatusFilter,
@@ -105,6 +109,8 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
   onOpenRenewLicense,
   onRevokeLicense,
   onRestoreLicense,
+  onApproveApplication,
+  onRejectApplication,
   onJumpTeachers,
   onOpenIssueVoucher,
 }) => {
@@ -557,6 +563,124 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
             签发新授权
           </button>
         </div>
+
+        {licenseApplications.length > 0 && (
+          <div className="yq-panel overflow-hidden" data-testid="hq-license-applications-panel">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[#0E3386]" />
+                <span className="text-sm font-black text-[#0F172A]">校端序列号许可申请审批</span>
+                {licenseApplications.some((a) => a.status === 'pending') && (
+                  <StatusPill tone="orange">
+                    待审核 {licenseApplications.filter((a) => a.status === 'pending').length} 条
+                  </StatusPill>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                刷新申请
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-[#EFF3F8] text-xs font-bold text-[#475569]">
+                  <tr>
+                    <th className="px-4 py-2.5">单号 / 序列号</th>
+                    <th className="px-4 py-2.5">学校 / 场地 / 联系人</th>
+                    <th className="px-4 py-2.5">申请规格与课程包</th>
+                    <th className="px-4 py-2.5">提交时间</th>
+                    <th className="px-4 py-2.5">状态</th>
+                    <th className="px-4 py-2.5 text-right">审批操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {licenseApplications.map((app) => {
+                    const skuMeta = SKU_LABELS[app.requested_sku] ?? SKU_LABELS['EDU-H1'];
+                    return (
+                      <tr key={app.application_id} className={app.status === 'pending' ? 'bg-[#FFFBF7]' : 'hover:bg-[#F8FAFC]'}>
+                        <td className="px-4 py-3">
+                          <div className="font-mono text-xs font-black text-[#0F172A]">{app.application_id}</div>
+                          <div className="mt-0.5 font-mono text-xs font-semibold text-[#0E3386]">{app.server_serial}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-[#0F172A]">{app.school_name}</div>
+                          <div className="text-xs text-[#64748B]">
+                            {app.region} · {app.venue_name}
+                            {app.contact_name ? ` · ${app.contact_name}` : ''}
+                            {app.contact_phone ? `（${app.contact_phone}）` : ''}
+                          </div>
+                          {app.note && <div className="mt-0.5 text-[11px] text-[#475569]">备注：{app.note}</div>}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusPill tone={skuMeta.tone}>{skuMeta.label}</StatusPill>
+                            <span className="font-mono text-xs font-bold text-[#334155]">
+                              {app.requested_seats} 席 / {app.requested_teachers} 师
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {(app.requested_packs || []).map((pid) => (
+                              <span key={pid} className="rounded bg-[#EAEFFA] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#0E3386]">
+                                {pid}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-[#64748B]">
+                          {app.created_at ? app.created_at.replace('T', ' ').slice(0, 16) : '—'}
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusPill
+                            tone={app.status === 'pending' ? 'orange' : app.status === 'approved' ? 'green' : 'red'}
+                          >
+                            {app.status === 'pending' ? '待审核' : app.status === 'approved' ? '已批准签发' : '已驳回'}
+                          </StatusPill>
+                          {app.issued_license_id && (
+                            <div className="mt-0.5 font-mono text-[11px] text-[#1D5C3B]">{app.issued_license_id}</div>
+                          )}
+                          {app.review_note && app.status !== 'pending' && (
+                            <div className="mt-0.5 max-w-[160px] truncate text-[11px] text-[#64748B]" title={app.review_note}>
+                              {app.review_note}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {app.status === 'pending' ? (
+                            <div className="inline-flex flex-wrap justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onApproveApplication(app)}
+                                className="yq-btn-primary yq-btn-sm inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                批准签发并自动推送
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onRejectApplication(app)}
+                                className="yq-btn-danger yq-btn-sm cursor-pointer"
+                              >
+                                驳回
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[#94A3B8]">
+                              {app.reviewed_by ? `${app.reviewed_by} 已处理` : '已处理'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs">
           <div className="flex flex-wrap items-center gap-1.5">

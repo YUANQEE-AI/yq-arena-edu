@@ -22,6 +22,8 @@ pub fn routes() -> Router<AppState> {
     init_start_time();
     Router::new()
         .route("/api/v1/admin/license/import", post(license_cloud::import_license))
+        .route("/api/v1/admin/license/apply-online", post(license_cloud::apply_license_online))
+        .route("/api/v1/admin/license/apply-status", get(license_cloud::get_license_apply_status))
         .route("/api/v1/admin/cloud-config", get(license_cloud::get_cloud_config).put(license_cloud::put_cloud_config))
         .route("/api/v1/admin/packs/import", post(license_cloud::import_pack))
         .route("/api/v1/admin/teachers", get(teachers_seats::list_teachers).post(teachers_seats::create_teacher))

@@ -225,5 +225,65 @@ public final class HqDtos {
             String message
     ) {}
 
+    public record LicenseApplyRequest(
+            @JsonProperty("server_serial")
+            @NotBlank(message = "缺少本机设备序列号")
+            @Size(min = 6, max = 64, message = "设备序列号长度须为 6-64 位")
+            String serverSerial,
+            @JsonProperty("school_name")
+            @NotBlank(message = "请填写学校或单位名称")
+            @Size(max = 120, message = "学校名称不超过 120 字")
+            String schoolName,
+            @JsonProperty("venue_name")
+            @Size(max = 120)
+            String venueName,
+            @JsonProperty("org_type")
+            String orgType,
+            @Size(max = 120)
+            String region,
+            @JsonProperty("country_code")
+            String countryCode,
+            @JsonProperty("contact_name")
+            @Size(max = 64)
+            String contactName,
+            @JsonProperty("contact_phone")
+            @Size(max = 64)
+            String contactPhone,
+            @JsonProperty("requested_license_type")
+            String requestedLicenseType,
+            @JsonProperty("requested_seats")
+            @Min(value = 10, message = "申请学生席位最少 10 席")
+            @Max(value = 500, message = "申请学生席位上限 500 席")
+            Integer requestedSeats,
+            @JsonProperty("requested_teachers")
+            @Min(value = 1, message = "申请教师账号最少 1 位")
+            @Max(value = 100, message = "申请教师账号上限 100 位")
+            Integer requestedTeachers,
+            @JsonProperty("requested_packs")
+            List<String> requestedPacks,
+            @JsonProperty("client_version")
+            String clientVersion,
+            @Size(max = 500)
+            String note
+    ) {}
+
+    public record ApproveLicenseApplicationRequest(
+            @JsonProperty("license_type") String licenseType,
+            @JsonProperty("student_seats") @Min(10) @Max(500) Integer studentSeats,
+            @JsonProperty("teacher_accounts") @Min(1) @Max(100) Integer teacherAccounts,
+            @JsonProperty("pack_ids") List<String> packIds,
+            @JsonProperty("service_start_date") String serviceStartDate,
+            @JsonProperty("service_end_date") String serviceEndDate,
+            @JsonProperty("expire_at") String expireAt,
+            @JsonProperty("watermark_text") String watermarkText,
+            @JsonProperty("tier_label") String tierLabel,
+            @JsonProperty("review_note") String reviewNote,
+            @JsonProperty("auto_push") Boolean autoPush
+    ) {}
+
+    public record RejectLicenseApplicationRequest(
+            @JsonProperty("review_note") String reviewNote
+    ) {}
+
     public record PageMeta(int page, int size, long total, int total_pages) {}
 }

@@ -764,4 +764,134 @@ class HqAdminApplicationTests {
             assertThat(f.path("storage_backend").asText()).isEqualTo("postgres");
         }
     }
+
+    @Test
+    void serialLicenseApplicationApproveAndAutoPushLifecycleWorks() throws Exception {
+        String serial = "YQSRV-APP-8801";
+
+        // 1. Before submission, status endpoint returns "none"
+        mockMvc.perform(get("/api/v1/online/license-apply/status")
+                        .param("server_serial", serial))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.status").value("none"))
+                .andExpect(jsonPath("$.registered").value(false));
+
+        // 2. Public self-service license application submission by serial
+        String applyBody = """
+                {
+                  "server_serial": "yqsrv-app-8801",
+                  "school_name": "深圳序列号申请实验学校",
+                  "venue_name": "信息科技 2 号机房",
+                  "region": "广东省 · 深圳市",
+                  "contact_name": "王老师",
+                  "contact_phone": "13900139001",
+                  "requested_license_type": "perpetual",
+                  "requested_seats": 45,
+                  "requested_teachers": 5,
+                  "requested_packs": ["base_v2", "park_expansion"],
+                  "client_version": "2.0.0",
+                  "note": "机房教师主机首次开通申请"
+                }
+                """;
+        MvcResult applyRes = mockMvc.perform(post("/api/v1/online/license-apply")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(applyBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.status").value("pending"))
+                .andExpect(jsonPath("$.server_serial").value(serial))
+                .andReturn();
+        String appId = objectMapper.readTree(applyRes.getResponse().getContentAsString())
+                .path("application_id").asText();
+        assertThat(appId).startsWith("APP-");
+
+        // 3. Re-submitting while pending is idempotent and updates the same applicationId
+        MvcResult reapplyRes = mockMvc.perform(post("/api/v1/online/license-apply")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(applyBody.replace("\"requested_seats\": 45", "\"requested_seats\": 60")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.application_id").value(appId))
+                .andExpect(jsonPath("$.application.requested_seats").value(60))
+                .andReturn();
+        assertThat(reapplyRes.getResponse().getStatus()).isEqualTo(200);
+
+        // Verify sensitive columns in DB are encrypted at rest
+        String rawSerial = jdbcTemplate.queryForObject(
+                "SELECT server_serial FROM hq_license_applications WHERE application_id = ?",
+                String.class, appId
+        );
+        assertThat(rawSerial).startsWith("ENC:v1:").doesNotContain(serial);
+
+        // 4. Status endpoint reflects pending
+        mockMvc.perform(get("/api/v1/online/license-apply/status")
+                        .param("server_serial", serial))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("pending"))
+                .andExpect(jsonPath("$.application_id").value(appId));
+
+        // 5. HQ Admin lists and approves application (auto-creates Org + signs EDU-H1 license + queues PUSH_LICENSE)
+        String superToken = login("admin", "admin123").path("token").asText();
+        String auditorToken = login("auditor", "auditor123").path("token").asText();
+
+        mockMvc.perform(get("/api/v1/license-applications?status=pending")
+                        .header("Authorization", "Bearer " + auditorToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pending_count").isNumber());
+
+        // Auditor cannot approve
+        mockMvc.perform(post("/api/v1/license-applications/" + appId + "/approve")
+                        .header("Authorization", "Bearer " + auditorToken))
+                .andExpect(status().isForbidden());
+
+        MvcResult approveRes = mockMvc.perform(post("/api/v1/license-applications/" + appId + "/approve")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "license_type": "perpetual",
+                                  "student_seats": 45,
+                                  "teacher_accounts": 5,
+                                  "pack_ids": ["base_v2", "park_expansion", "secondary_virtual_lab"],
+                                  "auto_push": true
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.application.status").value("approved"))
+                .andExpect(jsonPath("$.license.sku").value("EDU-H1"))
+                .andExpect(jsonPath("$.command.command_type").value("PUSH_LICENSE"))
+                .andExpect(jsonPath("$.device_secret").isNotEmpty())
+                .andReturn();
+        String issuedLicId = objectMapper.readTree(approveRes.getResponse().getContentAsString())
+                .path("license").path("license_id").asText();
+
+        // 6. Status endpoint now shows approved + registered + active license
+        mockMvc.perform(get("/api/v1/online/license-apply/status")
+                        .param("server_serial", serial))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("approved"))
+                .andExpect(jsonPath("$.registered").value(true))
+                .andExpect(jsonPath("$.has_active_license").value(true))
+                .andExpect(jsonPath("$.issued_license_id").value(issuedLicId));
+
+        // 7. School node heartbeat pulls PUSH_LICENSE + signed_license_json + current_signed_license_json
+        mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "server_serial": "YQSRV-APP-8801",
+                                  "client_version": "2.0.0",
+                                  "online_seats": 0,
+                                  "silent": false
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.registered").value(true))
+                .andExpect(jsonPath("$.hq_public_key_pem").isNotEmpty())
+                .andExpect(jsonPath("$.pending_commands[0].command_type").value("PUSH_LICENSE"))
+                .andExpect(jsonPath("$.pending_commands[0].payload.signed_license_json").isNotEmpty())
+                .andExpect(jsonPath("$.current_signed_license_json").isNotEmpty());
+    }
 }

@@ -437,7 +437,24 @@ export class ArenaDatabase {
   public getAuthorizedPackIds(): Set<string> {
     const lic = this.getCurrentLicense();
     if (!lic) return new Set();
-    return new Set(lic.payload.packs.map((p) => p.pack_id));
+    const out = new Set<string>();
+    for (const p of lic.payload.packs) {
+      const id = p.pack_id;
+      if (!id) continue;
+      out.add(id);
+      if (id === 'base_v2') {
+        out.add('PACK-BASE-1.0');
+      } else if (id === 'arm_expansion' || id === 'secondary_virtual_lab') {
+        out.add('PACK-BASE-1.0');
+        out.add('PACK-BOT-MICRODUCK-1.0');
+      } else if (id === 'park_expansion') {
+        out.add('PACK-SCN-PARK-1.0');
+        out.add('PACK-BOT-FENGHUOLUN-1.0');
+      } else if (id === 'campus_custom') {
+        out.add('PACK-CAMPUS-CUSTOM-1.0');
+      }
+    }
+    return out;
   }
 
   public getInstalledPackIds(): Set<string> {

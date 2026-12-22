@@ -61,6 +61,31 @@ pub(super) async fn import_license(State(state): State<AppState>, headers: Heade
     Json(json!({ "ok": true, "license": p })).into_response()
 }
 
+pub(super) async fn apply_license_online(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let user = match state.require_role(&headers, None, &["admin"]) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let (status, resp) = state.cloud_control.submit_license_application(body, &user.username).await;
+    (status, Json(resp)).into_response()
+}
+
+pub(super) async fn get_license_apply_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AdminQ>,
+) -> Response {
+    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+        return r;
+    }
+    let (status, resp) = state.cloud_control.get_license_application_status().await;
+    (status, Json(resp)).into_response()
+}
+
 pub(super) async fn get_cloud_config(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
     if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
         return r;

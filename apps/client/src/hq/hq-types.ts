@@ -601,4 +601,31 @@ export interface HqMonitorSnapshotResp {
   history: HqMonitorHistoryPoint[];
 }
 
+export interface HqLicenseApplication {
+  application_id: string;
+  server_serial: string;
+  school_name: string;
+  venue_name: string;
+  org_type: string;
+  region: string;
+  country_code: string;
+  contact_name: string;
+  contact_phone: string;
+  requested_license_type: 'perpetual' | 'subscription' | 'metered' | 'demo';
+  requested_sku: 'EDU-H1' | 'EDU-S1' | 'EDU-Y1' | 'DEMO-KIT';
+  requested_seats: number;
+  requested_teachers: number;
+  requested_packs: string[];
+  client_version: string;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  org_id: string | null;
+  issued_license_id: string | null;
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export type HqTab = 'overview' | 'monitor' | 'analytics' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';
