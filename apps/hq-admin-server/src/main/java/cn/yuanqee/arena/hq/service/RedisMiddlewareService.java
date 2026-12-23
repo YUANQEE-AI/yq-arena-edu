@@ -3,6 +3,8 @@ package cn.yuanqee.arena.hq.service;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
@@ -24,15 +26,17 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Enterprise Redis 7 middleware service (100% non-blocking cursor SCAN, zero KEYS *):
- *  1. Encrypted Access (2h) + Single-Use Refresh (7d) sessions with instant revocation
- *  2. Atomic login brute-force lockout, school heartbeat rate-limiting & anti-replay nonce guard
+ * Enterprise Redis 7 middleware service (100% non-blocking ZSET/keyed ops, zero KEYS *):
+ *  1. Encrypted Access (2h) + Single-Use Refresh (7d) sessions with instant revocation & CircuitBreaker protection
+ *  2. Atomic login brute-force lockout, school heartbeat rate-limiting, anti-replay nonce & pending MFA secret guard
  *  3. Real-time school node online presence tracking with 90s TTL
  *  4. Encrypted dashboard overview cache (30s TTL) with write-through eviction
  *  5. Cloud control Pub/Sub event bus (yq:hq:channel:control)
+ *  6. Bounded Caffeine local fallbacks (max 20,000 entries + TTL) for unit-test/degraded resilience
  */
 @Service
 public class RedisMiddlewareService {
@@ -48,6 +52,7 @@ public class RedisMiddlewareService {
     private static final String PREFIX_HB_RATE = "yq:hq:ratelimit:hb:";
     private static final String PREFIX_NONCE = "yq:hq:nonce:";
     private static final String PREFIX_TOTP_USED = "yq:hq:totp:used:";
+    private static final String PREFIX_MFA_PENDING = "yq:hq:mfa:pending:";
     private static final String PREFIX_IDEMPOTENT = "yq:hq:idemp:";
     private static final String PREFIX_ALERT_COOLDOWN = "yq:hq:alert:cool:";
     private static final String PREFIX_NODE_ONLINE = "yq:hq:node:online:";
@@ -65,7 +70,9 @@ public class RedisMiddlewareService {
     private static final Duration LOGIN_LOCK_TTL = Duration.ofMinutes(5);
     private static final Duration NONCE_TTL = Duration.ofSeconds(310);
     private static final Duration TOTP_USED_TTL = Duration.ofSeconds(120);
+    private static final Duration MFA_PENDING_TTL = Duration.ofMinutes(10);
     private static final int HEARTBEAT_MAX_PER_MINUTE = 120;
+    private static final long FALLBACK_CACHE_MAX_SIZE = 20_000L;
 
     private final StringRedisTemplate redis;
     private final DbEncryptionEngine encryptionEngine;
@@ -76,15 +83,44 @@ public class RedisMiddlewareService {
     private final boolean redisAuthFailClosed;
     private final String instanceId = UUID.randomUUID().toString().substring(0, 8);
 
-    // Isolated in-memory fallbacks for unit tests (when redis-enabled=false) and bounded local idempotency fallback
-    private final Set<String> fallbackActiveSessions = ConcurrentHashMap.newKeySet();
-    private final Set<String> fallbackRevokedSessions = ConcurrentHashMap.newKeySet();
-    private final Map<String, Set<String>> fallbackUserAccessSessions = new ConcurrentHashMap<>();
-    private final Map<String, Map<String, String>> fallbackRefreshSessions = new ConcurrentHashMap<>();
-    private final Map<String, Long> fallbackNonces = new ConcurrentHashMap<>();
-    private final Map<String, Long> fallbackTotpSteps = new ConcurrentHashMap<>();
-    private final Map<String, Long> fallbackIdempLocks = new ConcurrentHashMap<>();
-    private final Map<String, Long> fallbackAlertCooldowns = new ConcurrentHashMap<>();
+    // Bounded Caffeine in-memory fallbacks (prevents unbounded heap growth in test/fail-open modes)
+    private final Cache<String, String> fallbackActiveSessions = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(ACCESS_SESSION_TTL)
+            .build();
+    private final Cache<String, Boolean> fallbackRevokedSessions = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(ACCESS_SESSION_TTL)
+            .build();
+    private final Cache<String, Set<String>> fallbackUserAccessSessions = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(REFRESH_SESSION_TTL)
+            .build();
+    private final Cache<String, Map<String, String>> fallbackRefreshSessions = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(REFRESH_SESSION_TTL)
+            .build();
+    private final Cache<String, Long> fallbackNonces = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(NONCE_TTL)
+            .build();
+    private final Cache<String, Long> fallbackTotpSteps = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(TOTP_USED_TTL)
+            .build();
+    private final Cache<String, String> fallbackPendingMfaSecrets = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(MFA_PENDING_TTL)
+            .build();
+    private final Cache<String, Long> fallbackIdempLocks = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(Duration.ofMinutes(10))
+            .build();
+    private final Cache<String, Long> fallbackAlertCooldowns = Caffeine.newBuilder()
+            .maximumSize(FALLBACK_CACHE_MAX_SIZE)
+            .expireAfterWrite(Duration.ofHours(2))
+            .build();
+
     private final Deque<Map<String, Object>> recentPubSubEvents = new ConcurrentLinkedDeque<>();
     private final AtomicLong cacheHits = new AtomicLong();
     private final AtomicLong cacheMisses = new AtomicLong();
@@ -135,38 +171,51 @@ public class RedisMiddlewareService {
                 "issued_at", Instant.now().toString()
         );
         if (!redisEnabled) {
-            fallbackRevokedSessions.remove(accessHash);
-            fallbackActiveSessions.add(accessHash);
-            fallbackUserAccessSessions.computeIfAbsent(uid, k -> ConcurrentHashMap.newKeySet()).add(accessHash);
-            fallbackRefreshSessions.put(refreshHash, sessionPayload);
+            storeSessionLocal(accessHash, refreshHash, uid, sessionPayload);
             return;
         }
         try {
             String encrypted = encryptionEngine.encryptString(objectMapper.writeValueAsString(sessionPayload));
             long nowMs = System.currentTimeMillis();
-            redis.opsForValue().set(PREFIX_SESSION + accessHash, encrypted, ACCESS_SESSION_TTL);
-            redis.opsForValue().set(PREFIX_REFRESH + refreshHash, encrypted, REFRESH_SESSION_TTL);
-            redis.opsForZSet().add(KEY_SESSIONS_ZSET, accessHash, nowMs + ACCESS_SESSION_TTL.toMillis());
-            redis.opsForZSet().removeRangeByScore(KEY_SESSIONS_ZSET, Double.NEGATIVE_INFINITY, nowMs);
             String userSetKey = PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid);
-            redis.opsForSet().add(userSetKey, "A:" + accessHash, "R:" + refreshHash);
-            redis.expire(userSetKey, REFRESH_SESSION_TTL);
+            redisCircuitBreaker.executeRunnable(() -> {
+                redis.opsForValue().set(PREFIX_SESSION + accessHash, encrypted, ACCESS_SESSION_TTL);
+                redis.opsForValue().set(PREFIX_REFRESH + refreshHash, encrypted, REFRESH_SESSION_TTL);
+                redis.opsForZSet().add(KEY_SESSIONS_ZSET, accessHash, nowMs + ACCESS_SESSION_TTL.toMillis());
+                redis.opsForZSet().removeRangeByScore(KEY_SESSIONS_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+                redis.opsForSet().add(userSetKey, "A:" + accessHash, "R:" + refreshHash);
+                redis.expire(userSetKey, REFRESH_SESSION_TTL);
+            });
+        } catch (CallNotPermittedException open) {
+            log.error("Redis circuit breaker OPEN on registerSessionPair");
+            if (redisAuthFailClosed) {
+                throw new IllegalStateException("会话存储服务暂不可用，请稍后重试", open);
+            }
+            storeSessionLocal(accessHash, refreshHash, uid, sessionPayload);
         } catch (Exception e) {
             log.error("Redis registerSessionPair failed: {}", e.getMessage());
             if (redisAuthFailClosed) {
                 throw new IllegalStateException("会话存储服务暂不可用，请稍后重试", e);
             }
-            fallbackActiveSessions.add(accessHash);
-            fallbackUserAccessSessions.computeIfAbsent(uid, k -> ConcurrentHashMap.newKeySet()).add(accessHash);
-            fallbackRefreshSessions.put(refreshHash, sessionPayload);
+            storeSessionLocal(accessHash, refreshHash, uid, sessionPayload);
         }
+    }
+
+    private void storeSessionLocal(String accessHash, String refreshHash, String uid, Map<String, String> sessionPayload) {
+        fallbackRevokedSessions.invalidate(accessHash);
+        fallbackActiveSessions.put(accessHash, uid);
+        fallbackUserAccessSessions.asMap()
+                .computeIfAbsent(uid, k -> ConcurrentHashMap.newKeySet())
+                .add(accessHash);
+        fallbackRefreshSessions.put(refreshHash, sessionPayload);
     }
 
     public boolean isSessionActive(String token) {
         if (token == null || token.isBlank()) return false;
         String tokenHash = tokenHash(token);
         if (!redisEnabled) {
-            return fallbackActiveSessions.contains(tokenHash) && !fallbackRevokedSessions.contains(tokenHash);
+            return fallbackActiveSessions.getIfPresent(tokenHash) != null
+                    && fallbackRevokedSessions.getIfPresent(tokenHash) == null;
         }
         try {
             Boolean exists = redisCircuitBreaker.executeSupplier(() -> redis.hasKey(PREFIX_SESSION + tokenHash));
@@ -177,7 +226,8 @@ public class RedisMiddlewareService {
                 log.error("Redis circuit breaker OPEN: failing closed on session check");
                 return false;
             }
-            return fallbackActiveSessions.contains(tokenHash) && !fallbackRevokedSessions.contains(tokenHash);
+            return fallbackActiveSessions.getIfPresent(tokenHash) != null
+                    && fallbackRevokedSessions.getIfPresent(tokenHash) == null;
         } catch (Exception e) {
             if (redisAuthFailClosed) {
                 sessionFailClosedTotal.incrementAndGet();
@@ -185,7 +235,8 @@ public class RedisMiddlewareService {
                 return false;
             }
             log.warn("Redis isSessionActive fallback: {}", e.getMessage());
-            return fallbackActiveSessions.contains(tokenHash) && !fallbackRevokedSessions.contains(tokenHash);
+            return fallbackActiveSessions.getIfPresent(tokenHash) != null
+                    && fallbackRevokedSessions.getIfPresent(tokenHash) == null;
         }
     }
 
@@ -196,11 +247,11 @@ public class RedisMiddlewareService {
         if (refreshToken == null || refreshToken.isBlank()) return Optional.empty();
         String refreshHash = tokenHash(refreshToken);
         if (!redisEnabled) {
-            return Optional.ofNullable(fallbackRefreshSessions.remove(refreshHash));
+            return Optional.ofNullable(fallbackRefreshSessions.asMap().remove(refreshHash));
         }
         try {
             String key = PREFIX_REFRESH + refreshHash;
-            String encrypted = redis.opsForValue().getAndDelete(key);
+            String encrypted = redisCircuitBreaker.executeSupplier(() -> redis.opsForValue().getAndDelete(key));
             if (encrypted == null || encrypted.isBlank()) {
                 return Optional.empty();
             }
@@ -208,9 +259,15 @@ public class RedisMiddlewareService {
             Map<String, String> data = objectMapper.readValue(plain, new TypeReference<>() {});
             String uid = data.get("uid");
             if (uid != null && !uid.isBlank()) {
-                redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "R:" + refreshHash);
+                try {
+                    redisCircuitBreaker.executeRunnable(() ->
+                            redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "R:" + refreshHash));
+                } catch (Exception ignored) {}
             }
             return Optional.of(data);
+        } catch (CallNotPermittedException open) {
+            log.error("Redis circuit breaker OPEN on consumeRefreshToken");
+            return Optional.empty();
         } catch (Exception e) {
             log.warn("Redis consumeRefreshToken warning: {}", e.getMessage());
             return Optional.empty();
@@ -220,15 +277,17 @@ public class RedisMiddlewareService {
     public void revokeSession(String accessToken, String refreshToken, String uid) {
         if (accessToken != null && !accessToken.isBlank()) {
             String accessHash = tokenHash(accessToken);
-            fallbackActiveSessions.remove(accessHash);
-            fallbackRevokedSessions.add(accessHash);
+            fallbackActiveSessions.invalidate(accessHash);
+            fallbackRevokedSessions.put(accessHash, Boolean.TRUE);
             if (redisEnabled) {
                 try {
-                    redis.delete(PREFIX_SESSION + accessHash);
-                    redis.opsForZSet().remove(KEY_SESSIONS_ZSET, accessHash);
-                    if (uid != null && !uid.isBlank()) {
-                        redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "A:" + accessHash);
-                    }
+                    redisCircuitBreaker.executeRunnable(() -> {
+                        redis.delete(PREFIX_SESSION + accessHash);
+                        redis.opsForZSet().remove(KEY_SESSIONS_ZSET, accessHash);
+                        if (uid != null && !uid.isBlank()) {
+                            redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "A:" + accessHash);
+                        }
+                    });
                 } catch (Exception e) {
                     log.warn("Redis revokeSession access warning: {}", e.getMessage());
                 }
@@ -236,13 +295,15 @@ public class RedisMiddlewareService {
         }
         if (refreshToken != null && !refreshToken.isBlank()) {
             String refreshHash = tokenHash(refreshToken);
-            fallbackRefreshSessions.remove(refreshHash);
+            fallbackRefreshSessions.invalidate(refreshHash);
             if (redisEnabled) {
                 try {
-                    redis.delete(PREFIX_REFRESH + refreshHash);
-                    if (uid != null && !uid.isBlank()) {
-                        redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "R:" + refreshHash);
-                    }
+                    redisCircuitBreaker.executeRunnable(() -> {
+                        redis.delete(PREFIX_REFRESH + refreshHash);
+                        if (uid != null && !uid.isBlank()) {
+                            redis.opsForSet().remove(PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid), "R:" + refreshHash);
+                        }
+                    });
                 } catch (Exception e) {
                     log.warn("Redis revokeSession refresh warning: {}", e.getMessage());
                 }
@@ -252,50 +313,54 @@ public class RedisMiddlewareService {
 
     public void revokeAllUserSessions(String uid) {
         if (uid == null || uid.isBlank()) return;
-        Set<String> localHashes = fallbackUserAccessSessions.remove(uid);
+        Set<String> localHashes = fallbackUserAccessSessions.asMap().remove(uid);
         if (localHashes != null) {
-            fallbackActiveSessions.removeAll(localHashes);
-            fallbackRevokedSessions.addAll(localHashes);
+            for (String h : localHashes) {
+                fallbackActiveSessions.invalidate(h);
+                fallbackRevokedSessions.put(h, Boolean.TRUE);
+            }
         }
-        fallbackRefreshSessions.entrySet().removeIf(e -> uid.equals(e.getValue().get("uid")));
+        fallbackRefreshSessions.asMap().entrySet().removeIf(e -> uid.equals(e.getValue().get("uid")));
         if (!redisEnabled) {
             return;
         }
         try {
             String userSetKey = PREFIX_USER_SESSIONS + encryptionEngine.blindIndex("uid_sess", uid);
-            Set<String> members = redis.opsForSet().members(userSetKey);
-            if (members != null && !members.isEmpty()) {
-                List<String> keys = new ArrayList<>();
-                List<Object> accessHashes = new ArrayList<>();
-                for (String m : members) {
-                    if (m.startsWith("A:")) {
-                        String hash = m.substring(2);
-                        keys.add(PREFIX_SESSION + hash);
-                        accessHashes.add(hash);
-                    } else if (m.startsWith("R:")) {
-                        keys.add(PREFIX_REFRESH + m.substring(2));
-                    } else {
-                        keys.add(PREFIX_SESSION + m);
-                        accessHashes.add(m);
+            redisCircuitBreaker.executeRunnable(() -> {
+                Set<String> members = redis.opsForSet().members(userSetKey);
+                if (members != null && !members.isEmpty()) {
+                    List<String> keys = new ArrayList<>();
+                    List<Object> accessHashes = new ArrayList<>();
+                    for (String m : members) {
+                        if (m.startsWith("A:")) {
+                            String hash = m.substring(2);
+                            keys.add(PREFIX_SESSION + hash);
+                            accessHashes.add(hash);
+                        } else if (m.startsWith("R:")) {
+                            keys.add(PREFIX_REFRESH + m.substring(2));
+                        } else {
+                            keys.add(PREFIX_SESSION + m);
+                            accessHashes.add(m);
+                        }
+                    }
+                    redis.delete(keys);
+                    if (!accessHashes.isEmpty()) {
+                        redis.opsForZSet().remove(KEY_SESSIONS_ZSET, accessHashes.toArray());
                     }
                 }
-                redis.delete(keys);
-                if (!accessHashes.isEmpty()) {
-                    redis.opsForZSet().remove(KEY_SESSIONS_ZSET, accessHashes.toArray());
-                }
-            }
-            redis.delete(userSetKey);
+                redis.delete(userSetKey);
+            });
         } catch (Exception e) {
             log.warn("Redis revokeAllUserSessions warning: {}", e.getMessage());
         }
     }
 
-    // ==================== 2. 登录防爆破、心跳限流与防重放 Nonce ====================
+    // ==================== 2. 登录防爆破、心跳限流、防重放 Nonce 与 MFA 挂起密钥 ====================
 
     public long getLoginLockRemainingSeconds(String usernameHash) {
         if (!redisEnabled) return 0L;
         try {
-            Long ttl = redis.getExpire(PREFIX_LOGIN_LOCK + usernameHash);
+            Long ttl = redisCircuitBreaker.executeSupplier(() -> redis.getExpire(PREFIX_LOGIN_LOCK + usernameHash));
             return ttl != null && ttl > 0 ? ttl : 0L;
         } catch (Exception e) {
             return 0L;
@@ -305,13 +370,15 @@ public class RedisMiddlewareService {
     public long recordLoginFailure(String usernameHash) {
         if (!redisEnabled) return 0L;
         try {
-            String failKey = PREFIX_LOGIN_FAIL + usernameHash;
-            Long count = redis.opsForValue().increment(failKey);
-            redis.expire(failKey, LOGIN_FAIL_WINDOW);
-            if (count != null && count >= 5) {
-                redis.opsForValue().set(PREFIX_LOGIN_LOCK + usernameHash, "1", LOGIN_LOCK_TTL);
-            }
-            return count != null ? count : 1L;
+            return redisCircuitBreaker.executeSupplier(() -> {
+                String failKey = PREFIX_LOGIN_FAIL + usernameHash;
+                Long count = redis.opsForValue().increment(failKey);
+                redis.expire(failKey, LOGIN_FAIL_WINDOW);
+                if (count != null && count >= 5) {
+                    redis.opsForValue().set(PREFIX_LOGIN_LOCK + usernameHash, "1", LOGIN_LOCK_TTL);
+                }
+                return count != null ? count : 1L;
+            });
         } catch (Exception e) {
             return 0L;
         }
@@ -320,7 +387,8 @@ public class RedisMiddlewareService {
     public void clearLoginFailures(String usernameHash) {
         if (!redisEnabled) return;
         try {
-            redis.delete(List.of(PREFIX_LOGIN_FAIL + usernameHash, PREFIX_LOGIN_LOCK + usernameHash));
+            redisCircuitBreaker.executeRunnable(() ->
+                    redis.delete(List.of(PREFIX_LOGIN_FAIL + usernameHash, PREFIX_LOGIN_LOCK + usernameHash)));
         } catch (Exception ignored) {}
     }
 
@@ -343,27 +411,75 @@ public class RedisMiddlewareService {
     }
 
     /**
+     * Stores server-generated pending MFA TOTP secret with 10-minute TTL to prevent client-injected secret takeover.
+     */
+    public void storePendingMfaSecret(String uid, String secret) {
+        if (uid == null || uid.isBlank() || secret == null || secret.isBlank()) return;
+        String normSecret = secret.trim().toUpperCase();
+        fallbackPendingMfaSecrets.put(uid, normSecret);
+        if (!redisEnabled) {
+            return;
+        }
+        try {
+            String key = PREFIX_MFA_PENDING + encryptionEngine.blindIndex("mfa_pending", uid);
+            String enc = encryptionEngine.encryptString(normSecret);
+            redisCircuitBreaker.executeRunnable(() -> redis.opsForValue().set(key, enc, MFA_PENDING_TTL));
+        } catch (Exception e) {
+            log.warn("Redis storePendingMfaSecret warning (local bounded fallback active): {}", e.getMessage());
+        }
+    }
+
+    public Optional<String> getPendingMfaSecret(String uid) {
+        if (uid == null || uid.isBlank()) return Optional.empty();
+        if (!redisEnabled) {
+            return Optional.ofNullable(fallbackPendingMfaSecrets.getIfPresent(uid));
+        }
+        try {
+            String key = PREFIX_MFA_PENDING + encryptionEngine.blindIndex("mfa_pending", uid);
+            String enc = redisCircuitBreaker.executeSupplier(() -> redis.opsForValue().get(key));
+            if (enc != null && !enc.isBlank()) {
+                return Optional.of(encryptionEngine.decryptString(enc));
+            }
+            return Optional.empty();
+        } catch (Exception e) {
+            log.warn("Redis getPendingMfaSecret warning: {}", e.getMessage());
+            if (redisAuthFailClosed) {
+                return Optional.empty();
+            }
+            return Optional.ofNullable(fallbackPendingMfaSecrets.getIfPresent(uid));
+        }
+    }
+
+    public void clearPendingMfaSecret(String uid) {
+        if (uid == null || uid.isBlank()) return;
+        fallbackPendingMfaSecrets.invalidate(uid);
+        if (!redisEnabled) return;
+        try {
+            String key = PREFIX_MFA_PENDING + encryptionEngine.blindIndex("mfa_pending", uid);
+            redisCircuitBreaker.executeRunnable(() -> redis.delete(key));
+        } catch (Exception ignored) {}
+    }
+
+    /**
      * Atomic anti-replay nonce consumption (returns true only on first use within 5-min window).
      */
     public boolean consumeDeviceNonce(String serialHash, String nonce) {
         if (nonce == null || nonce.trim().length() < 8) return false;
         String nonceHash = DbEncryptionEngine.sha256Hex((serialHash + ":" + nonce.trim()).getBytes(StandardCharsets.UTF_8));
         if (!redisEnabled) {
-            long now = System.currentTimeMillis();
-            fallbackNonces.entrySet().removeIf(e -> e.getValue() < now);
-            return fallbackNonces.putIfAbsent(nonceHash, now + NONCE_TTL.toMillis()) == null;
+            return tryAcquireTimedCacheKey(fallbackNonces, nonceHash, NONCE_TTL);
         }
         try {
-            Boolean firstUse = redis.opsForValue().setIfAbsent(PREFIX_NONCE + nonceHash, "1", NONCE_TTL);
+            Boolean firstUse = redisCircuitBreaker.executeSupplier(
+                    () -> redis.opsForValue().setIfAbsent(PREFIX_NONCE + nonceHash, "1", NONCE_TTL)
+            );
             return Boolean.TRUE.equals(firstUse);
         } catch (Exception e) {
             log.error("Redis consumeDeviceNonce failed: {}", e.getMessage());
             if (redisAuthFailClosed) {
                 return false;
             }
-            long now = System.currentTimeMillis();
-            if (fallbackNonces.size() > 20_000) fallbackNonces.entrySet().removeIf(en -> en.getValue() < now);
-            return fallbackNonces.putIfAbsent(nonceHash, now + NONCE_TTL.toMillis()) == null;
+            return tryAcquireTimedCacheKey(fallbackNonces, nonceHash, NONCE_TTL);
         }
     }
 
@@ -374,21 +490,19 @@ public class RedisMiddlewareService {
         if (uid == null || uid.isBlank()) return false;
         String stepHash = DbEncryptionEngine.sha256Hex((uid + ":" + timeStep).getBytes(StandardCharsets.UTF_8));
         if (!redisEnabled) {
-            long now = System.currentTimeMillis();
-            fallbackTotpSteps.entrySet().removeIf(e -> e.getValue() < now);
-            return fallbackTotpSteps.putIfAbsent(stepHash, now + TOTP_USED_TTL.toMillis()) == null;
+            return tryAcquireTimedCacheKey(fallbackTotpSteps, stepHash, TOTP_USED_TTL);
         }
         try {
-            Boolean firstUse = redis.opsForValue().setIfAbsent(PREFIX_TOTP_USED + stepHash, "1", TOTP_USED_TTL);
+            Boolean firstUse = redisCircuitBreaker.executeSupplier(
+                    () -> redis.opsForValue().setIfAbsent(PREFIX_TOTP_USED + stepHash, "1", TOTP_USED_TTL)
+            );
             return Boolean.TRUE.equals(firstUse);
         } catch (Exception e) {
             log.error("Redis consumeTotpStep failed: {}", e.getMessage());
             if (redisAuthFailClosed) {
                 return false;
             }
-            long now = System.currentTimeMillis();
-            fallbackTotpSteps.entrySet().removeIf(en -> en.getValue() < now);
-            return fallbackTotpSteps.putIfAbsent(stepHash, now + TOTP_USED_TTL.toMillis()) == null;
+            return tryAcquireTimedCacheKey(fallbackTotpSteps, stepHash, TOTP_USED_TTL);
         }
     }
 
@@ -399,14 +513,14 @@ public class RedisMiddlewareService {
         if (idempKey == null || idempKey.isBlank()) return true;
         String keyHash = DbEncryptionEngine.sha256Hex(idempKey.getBytes(StandardCharsets.UTF_8));
         if (!redisEnabled) {
-            long now = System.currentTimeMillis();
-            fallbackIdempLocks.entrySet().removeIf(e -> e.getValue() < now);
-            boolean acquired = fallbackIdempLocks.putIfAbsent(keyHash, now + ttl.toMillis()) == null;
+            boolean acquired = tryAcquireTimedCacheKey(fallbackIdempLocks, keyHash, ttl);
             if (!acquired) idempotencyBlocked.incrementAndGet();
             return acquired;
         }
         try {
-            Boolean acquired = redis.opsForValue().setIfAbsent(PREFIX_IDEMPOTENT + keyHash, "1", ttl);
+            Boolean acquired = redisCircuitBreaker.executeSupplier(
+                    () -> redis.opsForValue().setIfAbsent(PREFIX_IDEMPOTENT + keyHash, "1", ttl)
+            );
             if (!Boolean.TRUE.equals(acquired)) {
                 idempotencyBlocked.incrementAndGet();
                 return false;
@@ -414,9 +528,7 @@ public class RedisMiddlewareService {
             return true;
         } catch (Exception e) {
             log.warn("Redis acquireIdempotencyLock falling back to local lock: {}", e.getMessage());
-            long now = System.currentTimeMillis();
-            if (fallbackIdempLocks.size() > 10_000) fallbackIdempLocks.entrySet().removeIf(en -> en.getValue() < now);
-            boolean acquired = fallbackIdempLocks.putIfAbsent(keyHash, now + ttl.toMillis()) == null;
+            boolean acquired = tryAcquireTimedCacheKey(fallbackIdempLocks, keyHash, ttl);
             if (!acquired) idempotencyBlocked.incrementAndGet();
             return acquired;
         }
@@ -425,10 +537,10 @@ public class RedisMiddlewareService {
     public void releaseIdempotencyLock(String idempKey) {
         if (idempKey == null || idempKey.isBlank()) return;
         String keyHash = DbEncryptionEngine.sha256Hex(idempKey.getBytes(StandardCharsets.UTF_8));
-        fallbackIdempLocks.remove(keyHash);
+        fallbackIdempLocks.invalidate(keyHash);
         if (redisEnabled) {
             try {
-                redis.delete(PREFIX_IDEMPOTENT + keyHash);
+                redisCircuitBreaker.executeRunnable(() -> redis.delete(PREFIX_IDEMPOTENT + keyHash));
             } catch (Exception e) {
                 log.warn("Redis releaseIdempotencyLock warning: {}", e.getMessage());
             }
@@ -441,17 +553,31 @@ public class RedisMiddlewareService {
     public boolean tryConsumeAlertCooldown(String alertId, Duration cooldown) {
         if (alertId == null || alertId.isBlank()) return true;
         if (!redisEnabled) {
-            long now = System.currentTimeMillis();
-            fallbackAlertCooldowns.entrySet().removeIf(e -> e.getValue() < now);
-            return fallbackAlertCooldowns.putIfAbsent(alertId, now + cooldown.toMillis()) == null;
+            return tryAcquireTimedCacheKey(fallbackAlertCooldowns, alertId, cooldown);
         }
         try {
-            Boolean acquired = redis.opsForValue().setIfAbsent(PREFIX_ALERT_COOLDOWN + alertId, Instant.now().toString(), cooldown);
+            Boolean acquired = redisCircuitBreaker.executeSupplier(
+                    () -> redis.opsForValue().setIfAbsent(PREFIX_ALERT_COOLDOWN + alertId, Instant.now().toString(), cooldown)
+            );
             return Boolean.TRUE.equals(acquired);
         } catch (Exception e) {
             log.warn("Redis tryConsumeAlertCooldown fallback: {}", e.getMessage());
-            return true;
+            return tryAcquireTimedCacheKey(fallbackAlertCooldowns, alertId, cooldown);
         }
+    }
+
+    private static boolean tryAcquireTimedCacheKey(Cache<String, Long> cache, String key, Duration ttl) {
+        long now = System.currentTimeMillis();
+        long expiresAt = now + Math.max(1L, ttl.toMillis());
+        AtomicBoolean acquired = new AtomicBoolean(false);
+        cache.asMap().compute(key, (k, existingExp) -> {
+            if (existingExp == null || existingExp < now) {
+                acquired.set(true);
+                return expiresAt;
+            }
+            return existingExp;
+        });
+        return acquired.get();
     }
 
     public long getIdempotencyBlockedCount() {
@@ -689,13 +815,14 @@ public class RedisMiddlewareService {
         m.put("recent_events", new ArrayList<>(recentPubSubEvents));
 
         if (!redisEnabled) {
+            fallbackActiveSessions.cleanUp();
             m.put("connected", false);
             m.put("mode", "测试内存降级模式");
             m.put("redis_version", "N/A (Test Mode)");
             m.put("ping_ms", 0);
             m.put("used_memory_human", "0 B");
             m.put("evicted_keys", 0L);
-            m.put("active_sessions", fallbackActiveSessions.size());
+            m.put("active_sessions", (int) fallbackActiveSessions.estimatedSize());
             m.put("live_online_nodes", 0);
             m.put("cached_keys", 0);
             return m;
@@ -726,7 +853,7 @@ public class RedisMiddlewareService {
             Long dbSize = redis.execute((RedisConnection conn) -> conn.serverCommands().dbSize());
 
             m.put("connected", "PONG".equalsIgnoreCase(pong));
-            m.put("mode", "Docker Redis 7 密码鉴权 + ZSET 索引 + noeviction + AOF");
+            m.put("mode", "Docker Redis 7 密码鉴权 + ZSET 索引 + volatile-lru + AOF");
             m.put("redis_version", "Redis " + version);
             m.put("ping_ms", pingMs);
             m.put("used_memory_human", usedMem);

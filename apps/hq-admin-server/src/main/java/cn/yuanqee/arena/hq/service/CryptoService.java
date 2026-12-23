@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -61,7 +62,7 @@ public class CryptoService {
         this.tokenSecret = encryptionEngine.getTokenHmacKeyBytes();
         this.dummyPasswordHash = hashPassword("yq-dummy-timing-guard-" + UUID.randomUUID());
 
-        if (tryLoadStoredKeypair()) {
+        if (tryLoadStoredKeypairOnPrimary()) {
             return;
         }
 
@@ -73,7 +74,7 @@ public class CryptoService {
             if (lockOpt.isPresent()) {
                 SimpleLock lock = lockOpt.get();
                 try {
-                    if (tryLoadStoredKeypair()) {
+                    if (tryLoadStoredKeypairOnPrimary()) {
                         return;
                     }
                     KeyPairGenerator kpg = KeyPairGenerator.getInstance("Ed25519");
@@ -82,16 +83,19 @@ public class CryptoService {
                     this.edPublicKey = kp.getPublic();
                     String privPem = toPem("PRIVATE KEY", edPrivateKey.getEncoded());
                     String pubPem = toPem("PUBLIC KEY", edPublicKey.getEncoded());
-                    fileVault.storeEncryptedFile(
-                            PRIV_KEY_FILE_ID, "signing_key", null, "hq_signing_private",
-                            "hq_signing_private.pem", "application/x-pem-file",
-                            privPem.getBytes(StandardCharsets.UTF_8)
-                    );
-                    fileVault.storeEncryptedFile(
-                            PUB_KEY_FILE_ID, "signing_key", null, "hq_signing_public",
-                            "hq_signing_public.pem", "application/x-pem-file",
-                            pubPem.getBytes(StandardCharsets.UTF_8)
-                    );
+                    DataSourceRoutingContext.executeOnPrimary(() -> {
+                        fileVault.storeEncryptedFile(
+                                PRIV_KEY_FILE_ID, "signing_key", null, "hq_signing_private",
+                                "hq_signing_private.pem", "application/x-pem-file",
+                                privPem.getBytes(StandardCharsets.UTF_8)
+                        );
+                        fileVault.storeEncryptedFile(
+                                PUB_KEY_FILE_ID, "signing_key", null, "hq_signing_public",
+                                "hq_signing_public.pem", "application/x-pem-file",
+                                pubPem.getBytes(StandardCharsets.UTF_8)
+                        );
+                        return Boolean.TRUE;
+                    });
                     this.publicKeyPem = pubPem;
                     return;
                 } finally {
@@ -99,11 +103,28 @@ public class CryptoService {
                 }
             }
             Thread.sleep(250L);
-            if (tryLoadStoredKeypair()) {
+            if (tryLoadStoredKeypairOnPrimary()) {
                 return;
             }
         }
         throw new IllegalStateException("Timed out waiting for distributed Ed25519 keypair initialization lock");
+    }
+
+    private boolean tryLoadStoredKeypairOnPrimary() throws Exception {
+        try {
+            return DataSourceRoutingContext.executeOnPrimary(() -> {
+                try {
+                    return tryLoadStoredKeypair();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        } catch (RuntimeException re) {
+            if (re.getCause() instanceof Exception ex) {
+                throw ex;
+            }
+            throw re;
+        }
     }
 
     private boolean tryLoadStoredKeypair() throws Exception {
@@ -174,7 +195,8 @@ public class CryptoService {
 
     private String issueTypedToken(String uid, String username, String displayName, String role, String type, long ttlSeconds) {
         try {
-            long exp = Instant.now().plusSeconds(ttlSeconds).getEpochSecond();
+            Instant now = Instant.now();
+            long exp = now.plusSeconds(ttlSeconds).getEpochSecond();
             Map<String, Object> claims = new LinkedHashMap<>();
             claims.put("uid", uid);
             claims.put("username", username);
@@ -182,6 +204,8 @@ public class CryptoService {
             claims.put("role", role);
             claims.put("type", type);
             claims.put("jti", UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+            claims.put("iat", now.getEpochSecond());
+            claims.put("iat_iso", now.toString());
             claims.put("exp", exp);
             String payloadB64 = Base64.getUrlEncoder().withoutPadding()
                     .encodeToString(objectMapper.writeValueAsBytes(claims));
@@ -217,11 +241,19 @@ public class CryptoService {
             if (exp <= Instant.now().getEpochSecond()) return Optional.empty();
             String type = node.path("type").asText("access");
             if (!expectedType.equals(type)) return Optional.empty();
+            Instant issuedAt = null;
+            String iatIso = node.path("iat_iso").asText("");
+            if (!iatIso.isBlank()) {
+                issuedAt = Instant.parse(iatIso);
+            } else if (node.has("iat")) {
+                issuedAt = Instant.ofEpochSecond(node.path("iat").asLong(0));
+            }
             return Optional.of(new TokenClaims(
                     node.path("uid").asText(),
                     node.path("username").asText(),
                     node.path("display_name").asText(),
-                    node.path("role").asText()
+                    node.path("role").asText(),
+                    issuedAt
             ));
         } catch (Exception e) {
             return Optional.empty();
@@ -319,5 +351,9 @@ public class CryptoService {
         return KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(der));
     }
 
-    public record TokenClaims(String uid, String username, String displayName, String role) {}
+    public record TokenClaims(String uid, String username, String displayName, String role, Instant issuedAt) {
+        public TokenClaims(String uid, String username, String displayName, String role) {
+            this(uid, username, displayName, role, null);
+        }
+    }
 }

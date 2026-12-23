@@ -296,7 +296,13 @@ public class OrganizationService {
         if (body.contactPhone() != null) org.setContactPhone(StringSupport.trimToEmpty(body.contactPhone()));
         if (body.notes() != null) org.setNotes(StringSupport.trimToEmpty(body.notes()));
         if (body.deviceAuthMode() != null && Set.of("hybrid", "strict_hmac").contains(body.deviceAuthMode().trim().toLowerCase())) {
-            org.setDeviceAuthMode(body.deviceAuthMode().trim().toLowerCase());
+            String requestedMode = body.deviceAuthMode().trim().toLowerCase();
+            if ("strict_hmac".equalsIgnoreCase(org.getDeviceAuthMode())
+                    && !"strict_hmac".equals(requestedMode)
+                    && !canInspectDeviceSecret(actor)) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "仅超级管理员或云控运维员可将设备认证模式从 strict_hmac 降级为 hybrid");
+            }
+            org.setDeviceAuthMode(requestedMode);
         }
         org.setUpdatedAt(auditChainService.nowIso());
         orgRepo.save(org);

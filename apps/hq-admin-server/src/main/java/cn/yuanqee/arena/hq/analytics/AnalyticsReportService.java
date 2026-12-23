@@ -148,8 +148,24 @@ public class AnalyticsReportService {
         return new ScopedContext(finalOrgs, licByOrg, finalIds, orgFilterApplied);
     }
 
+    record AnalyticsExportBundle(
+            Map<String, Object> summaryReport,
+            List<Map<String, Object>> allRows
+    ) {}
+
     @Transactional(readOnly = true)
     public Map<String, Object> buildSummaryReport(AnalyticsFilterRequest req) {
+        return buildSummaryInternal(req, null);
+    }
+
+    @Transactional(readOnly = true)
+    AnalyticsExportBundle buildExportBundle(AnalyticsFilterRequest req) {
+        List<Map<String, Object>> allRows = new ArrayList<>();
+        Map<String, Object> summary = buildSummaryInternal(req, allRows);
+        return new AnalyticsExportBundle(summary, allRows);
+    }
+
+    private Map<String, Object> buildSummaryInternal(AnalyticsFilterRequest req, List<Map<String, Object>> outAllRows) {
         AnalyticsFilterRequest f = req != null ? req : new AnalyticsFilterRequest(
                 null, null, "day", null, null, null, null, null, null, null, null, null, null, null, null, null
         );
@@ -406,6 +422,9 @@ public class AnalyticsReportService {
 
         // 10. School Comprehensive Rankings (Top 25)
         List<Map<String, Object>> rankings = buildEnrichedSchoolRows(scope.orgs(), scope.currentLicenseByOrg(), scope.orgIds());
+        if (outAllRows != null) {
+            outAllRows.addAll(rankings);
+        }
         rankings.sort(Comparator.comparingLong((Map<String, Object> m) -> numLong(m.get("student_seats"))).reversed()
                 .thenComparing(Comparator.comparingLong((Map<String, Object> m) -> numLong(m.get("online_seats"))).reversed()));
         resp.put("school_rankings", rankings.size() > 25 ? rankings.subList(0, 25) : rankings);

@@ -105,13 +105,16 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (apiPath.startsWith("/api/v1/online/")) {
             return RateLimitService.Tier.DEVICE_ONLINE;
         }
-        // Exempt lightweight health probes & monitor polling
+        // Exempt lightweight health probes & public key endpoint
         if (apiPath.equals("/api/v1/health")
-                || apiPath.equals("/api/v1/public-key")
-                || apiPath.equals("/api/v1/monitor/snapshot")) {
+                || apiPath.equals("/api/v1/public-key")) {
             return null;
         }
-        if (apiPath.equals("/api/v1/auth/login") || apiPath.equals("/api/v1/auth/refresh")) {
+        if (apiPath.equals("/api/v1/auth/login")
+                || apiPath.equals("/api/v1/auth/refresh")
+                || apiPath.equals("/api/v1/auth/mfa/enable")
+                || apiPath.equals("/api/v1/auth/mfa/disable")
+                || apiPath.equals("/api/v1/auth/change-password")) {
             return RateLimitService.Tier.AUTH;
         }
         if (apiPath.endsWith("/export")

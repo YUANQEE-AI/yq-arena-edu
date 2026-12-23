@@ -239,7 +239,8 @@ public class AlertDispatchService {
 
     @Async
     public void dispatchAsync(String id, String severity, String source, String title, String detail) {
-        AsyncOutboxEvent ev = persistOutbox(id, severity, source, title, detail);
+        // Persist directly as 'processing' so the scheduled retry worker cannot concurrently double-deliver
+        AsyncOutboxEvent ev = persistOutbox(id, severity, source, title, detail, "processing");
         deliverOutboxEvent(ev);
     }
 
@@ -251,21 +252,21 @@ public class AlertDispatchService {
     public Map<String, Object> dispatchManualTest(String actor) {
         String title = "监控告警通道连通测试";
         String detail = "由管理员 " + actor + " 手动发起通道自检（当前线程：" + Thread.currentThread() + "）";
-        AsyncOutboxEvent ev = persistOutbox("manual_test_" + System.currentTimeMillis(), "info", "总管理端", title, detail);
+        AsyncOutboxEvent ev = persistOutbox("manual_test_" + System.currentTimeMillis(), "info", "总管理端", title, detail, "processing");
         return deliverOutboxEvent(ev);
     }
 
     public Map<String, Object> retryOutboxEvent(String eventId) {
         AsyncOutboxEvent ev = outboxRepo.findById(eventId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Outbox 异步告警记录不存在"));
-        ev.setStatus("pending");
+        ev.setStatus("processing");
         ev.setNextRetryAt(null);
         ev.setUpdatedAt(Instant.now().toString());
-        outboxRepo.save(ev);
+        outboxRepo.saveAndFlush(ev);
         return deliverOutboxEvent(ev);
     }
 
-    private AsyncOutboxEvent persistOutbox(String dedupeKey, String severity, String source, String title, String detail) {
+    private AsyncOutboxEvent persistOutbox(String dedupeKey, String severity, String source, String title, String detail, String initialStatus) {
         String now = Instant.now().toString();
         AsyncOutboxEvent ev = new AsyncOutboxEvent();
         ev.setEventId("OUT-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
@@ -284,12 +285,12 @@ public class AlertDispatchService {
         } catch (Exception e) {
             ev.setPayloadJson("{\"detail\":\"\"}");
         }
-        ev.setStatus("pending");
+        ev.setStatus(initialStatus != null ? initialStatus : "processing");
         ev.setAttempts(0);
         ev.setMaxAttempts(5);
         ev.setCreatedAt(now);
         ev.setUpdatedAt(now);
-        return outboxRepo.save(ev);
+        return outboxRepo.saveAndFlush(ev);
     }
 
     private Map<String, Object> deliverOutboxEvent(AsyncOutboxEvent ev) {

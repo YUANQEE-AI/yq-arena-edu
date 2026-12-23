@@ -5,6 +5,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -18,4 +20,19 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, String>, Jpa
     List<AuditLog> findByChainSeqIsNotNullOrderByChainSeqAsc();
     List<AuditLog> findTop500ByChainSeqGreaterThanOrderByChainSeqAsc(long lastChainSeq);
     long countByChainSeqIsNotNull();
+
+    @Query("SELECT a FROM AuditLog a ORDER BY a.createdAt DESC, a.logId DESC")
+    List<AuditLog> findFirstCsvBatch(Pageable pageable);
+
+    @Query("""
+            SELECT a FROM AuditLog a
+            WHERE a.createdAt < :cursorCreatedAt
+               OR (a.createdAt = :cursorCreatedAt AND a.logId < :cursorLogId)
+            ORDER BY a.createdAt DESC, a.logId DESC
+            """)
+    List<AuditLog> findNextCsvBatch(
+            @Param("cursorCreatedAt") String cursorCreatedAt,
+            @Param("cursorLogId") String cursorLogId,
+            Pageable pageable
+    );
 }

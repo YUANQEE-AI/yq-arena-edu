@@ -182,9 +182,8 @@ public class LicenseApplicationService {
             resp.put("status", app.getStatus());
             resp.put("application_id", app.getApplicationId());
             resp.put("issued_license_id", app.getIssuedLicenseId());
-            resp.put("review_note", app.getReviewNote());
             resp.put("updated_at", app.getUpdatedAt());
-            resp.put("application", serializeApplication(app));
+            resp.put("application", serializePublicStatusApplication(app));
         }
         return resp;
     }
@@ -228,8 +227,9 @@ public class LicenseApplicationService {
         String serialHash = cryptoService.blindIndex("server_serial", serial);
         List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serial);
 
-        Organization org = orgRepo.findFirstByServerSerialHashIn(serialCandidates).orElse(null);
-        if (org == null) {
+        Organization org = orgRepo.findFirstByServerSerialHashInForUpdate(serialCandidates).orElse(null);
+        boolean newlyCreated = (org == null);
+        if (newlyCreated) {
             org = new Organization();
             org.setOrgId("org_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
             org.setOrgCode("ORG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase());
@@ -251,11 +251,10 @@ public class LicenseApplicationService {
             org.setCreatedAt(now);
             org.setUpdatedAt(now);
         } else {
-            org.setSchoolName(app.getSchoolName());
-            org.setVenueName(app.getVenueName());
-            if (!StringSupport.trimToEmpty(app.getRegion()).isEmpty()) org.setRegion(app.getRegion());
-            if (!StringSupport.trimToEmpty(app.getContactName()).isEmpty()) org.setContactName(app.getContactName());
-            if (!StringSupport.trimToEmpty(app.getContactPhone()).isEmpty()) org.setContactPhone(app.getContactPhone());
+            // Do NOT silently overwrite existing organization profile fields from an unauthenticated application
+            if (org.getDeviceSecret() == null || org.getDeviceSecret().isBlank()) {
+                org.setDeviceSecret(encryptionEngine.generateDeviceSecret());
+            }
             org.setUpdatedAt(now);
         }
         // Flush before issueLicense() executes pessimistic findByIdForUpdate
@@ -324,13 +323,16 @@ public class LicenseApplicationService {
         );
         redisMiddleware.evictBusinessCaches();
 
+        boolean canRevealDeviceSecret = newlyCreated || organizationService.canInspectDeviceSecret(actor);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
         resp.put("application", serializeApplication(savedApp));
-        resp.put("organization", organizationService.serializeOrg(org, lic, true));
+        resp.put("organization", organizationService.serializeOrg(org, lic, canRevealDeviceSecret));
         resp.put("license", licenseVoucherService.serializeLicense(lic));
         resp.put("command", cmd != null ? deviceHeartbeatService.serializeCommand(cmd) : null);
-        resp.put("device_secret", org.getDeviceSecret());
+        if (canRevealDeviceSecret) {
+            resp.put("device_secret", org.getDeviceSecret());
+        }
         resp.put("message", "已审批通过并签发授权 " + lic.getLicenseId() + (cmd != null ? "，已自动推送至校端待拉取队列" : ""));
         return resp;
     }
@@ -399,6 +401,25 @@ public class LicenseApplicationService {
         m.put("review_note", app.getReviewNote());
         m.put("reviewed_by", app.getReviewedBy());
         m.put("reviewed_at", app.getReviewedAt());
+        m.put("created_at", app.getCreatedAt());
+        m.put("updated_at", app.getUpdatedAt());
+        return m;
+    }
+
+    /**
+     * Public unauthenticated status projection with PII (contact_name, contact_phone, reviewed_by, review_note, org_id, note) stripped.
+     */
+    private Map<String, Object> serializePublicStatusApplication(LicenseApplication app) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("application_id", app.getApplicationId());
+        m.put("server_serial", app.getServerSerial());
+        m.put("school_name", app.getSchoolName());
+        m.put("requested_license_type", app.getRequestedLicenseType());
+        m.put("requested_sku", licenseVoucherService.skuForLicenseType(app.getRequestedLicenseType()));
+        m.put("requested_seats", app.getRequestedSeats());
+        m.put("requested_teachers", app.getRequestedTeachers());
+        m.put("status", app.getStatus());
+        m.put("issued_license_id", app.getIssuedLicenseId());
         m.put("created_at", app.getCreatedAt());
         m.put("updated_at", app.getUpdatedAt());
         return m;

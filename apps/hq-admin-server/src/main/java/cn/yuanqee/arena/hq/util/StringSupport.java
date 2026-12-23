@@ -5,7 +5,7 @@ import org.springframework.http.ContentDisposition;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Shared null-safe string, CSV formula-injection neutralization, and RFC 5987 Content-Disposition helpers.
+ * Shared null-safe string, CSV/Excel formula-injection neutralization, and RFC 5987 Content-Disposition helpers.
  */
 public final class StringSupport {
 
@@ -16,19 +16,47 @@ public final class StringSupport {
     }
 
     /**
-     * Escapes CSV cell and neutralizes spreadsheet formula injection (=, +, -, @, TAB, CR)
-     * for non-numeric string values.
+     * Escapes CSV cell and neutralizes spreadsheet formula injection (=, +, -, @, TAB, CR, LF,
+     * including leading whitespace before a formula prefix) for non-numeric values.
      */
     public static String csvCell(Object o) {
         if (o == null) return "";
-        String s = String.valueOf(o);
-        if (!(o instanceof Number) && !s.isEmpty()) {
-            char c = s.charAt(0);
-            if (c == '=' || c == '+' || c == '-' || c == '@' || c == '\t' || c == '\r') {
-                s = "'" + s;
-            }
-        }
+        String s = excelSafeText(o);
         return "\"" + s.replace("\"", "\"\"") + "\"";
+    }
+
+    /**
+     * Neutralizes spreadsheet formula injection (=, +, -, @, TAB, CR, LF, including after leading whitespace)
+     * for Excel (.xlsx) text cells while preserving numeric values.
+     */
+    public static String excelSafeText(Object o) {
+        if (o == null) return "";
+        String s = String.valueOf(o);
+        if (o instanceof Number || s.isEmpty()) {
+            return s;
+        }
+        if (isFormulaTrigger(s)) {
+            return "'" + s;
+        }
+        return s;
+    }
+
+    private static boolean isFormulaTrigger(String s) {
+        if (s == null || s.isEmpty()) return false;
+        char first = s.charAt(0);
+        if (first == '=' || first == '+' || first == '-' || first == '@'
+                || first == '\t' || first == '\r' || first == '\n') {
+            return true;
+        }
+        int idx = 0;
+        while (idx < s.length() && Character.isWhitespace(s.charAt(idx))) {
+            idx++;
+        }
+        if (idx < s.length()) {
+            char nonWs = s.charAt(idx);
+            return nonWs == '=' || nonWs == '+' || nonWs == '-' || nonWs == '@';
+        }
+        return false;
     }
 
     /**

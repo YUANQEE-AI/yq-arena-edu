@@ -1,8 +1,12 @@
 package cn.yuanqee.arena.hq.repository;
 
 import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 
@@ -12,6 +16,14 @@ public interface EncryptedDataFileRepository extends JpaRepository<EncryptedData
     long countByFileCategory(String fileCategory);
     long countByStorageBackend(String storageBackend);
     List<EncryptedDataFile> findByStorageBackendAndFileCategoryNot(String storageBackend, String excludedCategory);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM EncryptedDataFile f ORDER BY f.fileId ASC")
+    List<EncryptedDataFile> findFirstBatchOrderByFileIdAscForUpdate(Pageable pageable);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM EncryptedDataFile f WHERE f.fileId > :lastId ORDER BY f.fileId ASC")
+    List<EncryptedDataFile> findNextBatchOrderByFileIdAscForUpdate(@Param("lastId") String lastId, Pageable pageable);
 
     @Query("SELECT COALESCE(SUM(f.encryptedBytes), 0) FROM EncryptedDataFile f")
     long sumEncryptedBytes();

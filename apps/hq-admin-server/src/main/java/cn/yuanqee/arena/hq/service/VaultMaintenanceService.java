@@ -5,15 +5,21 @@ import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.EncryptedDataFileRepository;
+import net.javacrumbs.shedlock.core.LockConfiguration;
+import net.javacrumbs.shedlock.core.LockProvider;
+import net.javacrumbs.shedlock.core.SimpleLock;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Encrypted database vault telemetry, guaranteed online master-key rotation across all 11 encrypted tables
@@ -31,6 +37,7 @@ public class VaultMaintenanceService {
     private final AuditChainService auditChainService;
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate txTemplate;
+    private final LockProvider lockProvider;
 
     public VaultMaintenanceService(
             EncryptedDataFileRepository fileRepo,
@@ -39,7 +46,8 @@ public class VaultMaintenanceService {
             RedisMiddlewareService redisMiddleware,
             AuditChainService auditChainService,
             JdbcTemplate jdbcTemplate,
-            PlatformTransactionManager txManager
+            PlatformTransactionManager txManager,
+            LockProvider lockProvider
     ) {
         this.fileRepo = fileRepo;
         this.encryptionEngine = encryptionEngine;
@@ -48,6 +56,7 @@ public class VaultMaintenanceService {
         this.auditChainService = auditChainService;
         this.jdbcTemplate = jdbcTemplate;
         this.txTemplate = new TransactionTemplate(txManager);
+        this.lockProvider = lockProvider;
     }
 
     public record VaultDownload(String fileName, String mimeType, byte[] bytes) {}
@@ -57,7 +66,7 @@ public class VaultMaintenanceService {
     public Map<String, Object> buildVaultStatus() {
         String dbEngine = "PostgreSQL 16 (Docker)";
         boolean pgcryptoEnabled = false;
-        String flywayVersion = "V7";
+        String flywayVersion = "V8";
         try {
             String ver = jdbcTemplate.queryForObject("SELECT version()", String.class);
             if (ver != null) {
@@ -127,79 +136,91 @@ public class VaultMaintenanceService {
     }
 
     /**
-     * Guaranteed online re-encryption across all 11 encrypted tables (explicit JDBC UPDATEs bypassing
-     * Hibernate no-op dirty checking, plus active blind-index recalculation) and all vault binary blobs.
+     * Guaranteed online re-encryption across all 11 encrypted tables (explicit JDBC UPDATEs under row-level
+     * FOR UPDATE locks bypassing Hibernate no-op dirty checking, plus active blind-index recalculation)
+     * and all vault binary blobs, serialized cluster-wide via ShedLock.
      */
     public Map<String, Object> rotateAllEncryptedData(String actor) {
-        int rows = 0;
-        rows += reEncryptTableRaw("hq_admin_users", "uid",
-                List.of("username", "display_name", "mfa_secret"),
-                List.of(new BlindIndexSpec("username_hash", "admin_user", "username")),
-                false);
-        rows += reEncryptTableRaw("hq_organizations", "org_id",
-                List.of("org_code", "school_name", "region", "venue_name", "server_serial",
-                        "device_secret", "contact_name", "contact_phone",
-                        "cloud_lock_reason", "cloud_announcement", "notes"),
-                List.of(
-                        new BlindIndexSpec("org_code_hash", "org_code", "org_code"),
-                        new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")
-                ),
-                false);
-        rows += reEncryptTableRaw("hq_licenses", "license_id",
-                List.of("school_name", "venue_name", "server_serial", "tier_label",
-                        "authorized_packs_json", "watermark_text", "revoked_reason",
-                        "signed_json", "issued_by"),
-                List.of(),
-                false);
-        rows += reEncryptTableRaw("hq_vouchers", "voucher_id",
-                List.of("school_name", "server_serial", "tier_label", "note", "signed_json", "issued_by"),
-                List.of(),
-                false);
-        rows += reEncryptTableRaw("hq_meter_ledger", "entry_id",
-                List.of("school_name", "detail", "actor"),
-                List.of(),
-                false);
-        rows += reEncryptTableRaw("hq_school_teachers", "uid",
-                List.of("school_name", "username", "display_name", "subject", "phone"),
-                List.of(new BlindIndexSpec("username_hash", "school_teacher", "username")),
-                false);
-        rows += reEncryptTableRaw("hq_course_packs", "pack_id",
-                List.of("name", "grade_band", "description"),
-                List.of(),
-                false);
-        rows += reEncryptTableRaw("hq_audit_logs", "log_id",
-                List.of("school_name", "actor", "detail"),
-                List.of(),
-                false);
-        rows += reEncryptTableRaw("hq_control_commands", "command_id",
-                List.of("school_name", "server_serial", "payload_json", "issued_by", "ack_message"),
-                List.of(new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")),
-                false);
-        rows += reEncryptTableRaw("hq_async_outbox", "event_id",
-                List.of("title", "payload_json", "last_error"),
-                List.of(),
-                false);
-        rows += reEncryptTableRaw("hq_license_applications", "application_id",
-                List.of("server_serial", "school_name", "venue_name", "region",
-                        "contact_name", "contact_phone", "requested_packs_json",
-                        "note", "review_note", "reviewed_by"),
-                List.of(new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")),
-                true);
+        Optional<SimpleLock> lockOpt = lockProvider.lock(new LockConfiguration(
+                Instant.now(), "hq_vault_key_rotation", Duration.ofMinutes(15), Duration.ZERO
+        ));
+        if (lockOpt.isEmpty()) {
+            throw new BusinessException(ErrorCode.CONFLICT, "全库在线重加密任务正在执行中，请勿并发触发");
+        }
+        SimpleLock lock = lockOpt.get();
+        try {
+            int rows = 0;
+            rows += reEncryptTableRaw("hq_admin_users", "uid",
+                    List.of("username", "display_name", "mfa_secret"),
+                    List.of(new BlindIndexSpec("username_hash", "admin_user", "username")),
+                    false);
+            rows += reEncryptTableRaw("hq_organizations", "org_id",
+                    List.of("org_code", "school_name", "region", "venue_name", "server_serial",
+                            "device_secret", "contact_name", "contact_phone",
+                            "cloud_lock_reason", "cloud_announcement", "notes"),
+                    List.of(
+                            new BlindIndexSpec("org_code_hash", "org_code", "org_code"),
+                            new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")
+                    ),
+                    false);
+            rows += reEncryptTableRaw("hq_licenses", "license_id",
+                    List.of("school_name", "venue_name", "server_serial", "tier_label",
+                            "authorized_packs_json", "watermark_text", "revoked_reason",
+                            "signed_json", "issued_by"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_vouchers", "voucher_id",
+                    List.of("school_name", "server_serial", "tier_label", "note", "signed_json", "issued_by"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_meter_ledger", "entry_id",
+                    List.of("school_name", "detail", "actor"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_school_teachers", "uid",
+                    List.of("school_name", "username", "display_name", "subject", "phone"),
+                    List.of(new BlindIndexSpec("username_hash", "school_teacher", "username")),
+                    false);
+            rows += reEncryptTableRaw("hq_course_packs", "pack_id",
+                    List.of("name", "grade_band", "description"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_audit_logs", "log_id",
+                    List.of("school_name", "actor", "detail"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_control_commands", "command_id",
+                    List.of("school_name", "server_serial", "payload_json", "issued_by", "ack_message"),
+                    List.of(new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")),
+                    false);
+            rows += reEncryptTableRaw("hq_async_outbox", "event_id",
+                    List.of("title", "payload_json", "last_error"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_license_applications", "application_id",
+                    List.of("server_serial", "school_name", "venue_name", "region",
+                            "contact_name", "contact_phone", "requested_packs_json",
+                            "note", "review_note", "reviewed_by"),
+                    List.of(new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")),
+                    true);
 
-        int files = fileVault.reEncryptAllVaultFiles();
-        redisMiddleware.evictBusinessCaches();
-        auditChainService.logAudit(null, "总部平台", actor, "super_admin", "rotate_encryption_key",
-                "执行在线全库重加密（目标密钥版本 " + encryptionEngine.getActiveKeyVersion()
-                        + "，覆盖全部 " + ENCRYPTED_TABLE_COUNT + " 张密文表共 " + rows + " 条记录与 " + files + " 份密文文件）");
-        return Map.of(
-                "ok", true,
-                "key_version", encryptionEngine.getActiveKeyVersion(),
-                "key_fingerprint", encryptionEngine.getKeyFingerprint(),
-                "encrypted_tables", ENCRYPTED_TABLE_COUNT,
-                "re_encrypted_records", rows,
-                "re_encrypted_files", files,
-                "message", "已完成全库 " + ENCRYPTED_TABLE_COUNT + " 张表 " + rows + " 条业务记录与 " + files + " 份密文文件的在线重加密"
-        );
+            int files = fileVault.reEncryptAllVaultFiles();
+            redisMiddleware.evictBusinessCaches();
+            auditChainService.logAudit(null, "总部平台", actor, "super_admin", "rotate_encryption_key",
+                    "执行在线全库重加密（目标密钥版本 " + encryptionEngine.getActiveKeyVersion()
+                            + "，覆盖全部 " + ENCRYPTED_TABLE_COUNT + " 张密文表共 " + rows + " 条记录与 " + files + " 份密文文件）");
+            return Map.of(
+                    "ok", true,
+                    "key_version", encryptionEngine.getActiveKeyVersion(),
+                    "key_fingerprint", encryptionEngine.getKeyFingerprint(),
+                    "encrypted_tables", ENCRYPTED_TABLE_COUNT,
+                    "re_encrypted_records", rows,
+                    "re_encrypted_files", files,
+                    "message", "已完成全库 " + ENCRYPTED_TABLE_COUNT + " 张表 " + rows + " 条业务记录与 " + files + " 份密文文件的在线重加密"
+            );
+        } finally {
+            lock.unlock();
+        }
     }
 
     private int reEncryptTableRaw(
@@ -240,11 +261,11 @@ public class VaultMaintenanceService {
                 List<Map<String, Object>> batch;
                 if (cursor == null) {
                     batch = jdbcTemplate.queryForList(
-                            "SELECT " + selectCols + " FROM " + tableName + " ORDER BY " + pkColumn + " ASC LIMIT " + batchSize
+                            "SELECT " + selectCols + " FROM " + tableName + " ORDER BY " + pkColumn + " ASC LIMIT " + batchSize + " FOR UPDATE"
                     );
                 } else {
                     batch = jdbcTemplate.queryForList(
-                            "SELECT " + selectCols + " FROM " + tableName + " WHERE " + pkColumn + " > ? ORDER BY " + pkColumn + " ASC LIMIT " + batchSize,
+                            "SELECT " + selectCols + " FROM " + tableName + " WHERE " + pkColumn + " > ? ORDER BY " + pkColumn + " ASC LIMIT " + batchSize + " FOR UPDATE",
                             cursor
                     );
                 }

@@ -5,6 +5,8 @@ import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.repository.*;
 import cn.yuanqee.arena.hq.security.TraceIdFilter;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
@@ -56,10 +58,16 @@ public class SystemMonitoringService {
     private final String appEndpoint;
     private final String redisEndpoint;
 
+    private static final String KEY_SNAPSHOT = "monitor_snapshot";
+
     private final ConcurrentLinkedDeque<Map<String, Object>> history = new ConcurrentLinkedDeque<>();
     private final AtomicInteger lastOnlineNodes = new AtomicInteger(0);
     private final AtomicInteger lastOnlineSeats = new AtomicInteger(0);
     private final AtomicReference<Double> lastDbPingMs = new AtomicReference<>(0.0);
+    private final Cache<String, Map<String, Object>> snapshotCache = Caffeine.newBuilder()
+            .expireAfterWrite(Duration.ofSeconds(3))
+            .maximumSize(1)
+            .build();
 
     public SystemMonitoringService(
             DataSourceTopologyHolder topologyHolder,
@@ -111,55 +119,19 @@ public class SystemMonitoringService {
     @PostConstruct
     public void seedInitialSample() {
         try {
-            recordPeriodicSample();
+            refreshLocalReplicaGauges();
         } catch (Exception ignored) {
         }
     }
 
+    /**
+     * Unlocked per-replica periodic refresh so Micrometer gauges on EVERY HA pod stay up-to-date
+     * for Prometheus scraping without starving non-leader pods.
+     */
     @Scheduled(fixedRate = 10000, initialDelay = 10000)
-    @SchedulerLock(name = "hq_monitor_sampler", lockAtMostFor = "PT9S", lockAtLeastFor = "PT5S")
-    public void recordPeriodicSample() {
+    public void refreshLocalReplicaGauges() {
         try {
-            Map<String, Object> runtime = collectRuntimeMetrics();
-            double dbMs = measureDbPingMs();
-            Map<String, Object> redisTel = redisMiddleware.getTelemetry();
-            double redisMs = toDouble(redisTel.get("ping_ms"));
-            Map<String, Object> traffic = traceIdFilter.getTrafficSnapshot();
-
-            // Lightweight zero-decryption SQL projection (avoids AES-GCM decrypting every org every 10s)
-            List<Map<String, Object>> orgRows = jdbcTemplate.queryForList(
-                    "SELECT org_id, network_status, online_seats FROM hq_organizations"
-            );
-            Set<String> liveRedisIds = redisMiddleware.getLiveOnlineOrgIds();
-            int onlineNodes = 0;
-            int onlineSeats = 0;
-            for (Map<String, Object> row : orgRows) {
-                String oid = String.valueOf(row.get("org_id"));
-                String netStatus = row.get("network_status") != null ? String.valueOf(row.get("network_status")) : "";
-                if ("online".equalsIgnoreCase(netStatus) || liveRedisIds.contains(oid)) {
-                    onlineNodes++;
-                    onlineSeats += toInt(row.get("online_seats"));
-                }
-            }
-
-            lastOnlineNodes.set(onlineNodes);
-            lastOnlineSeats.set(onlineSeats);
-            lastDbPingMs.set(dbMs);
-
-            Instant now = Instant.now();
-            Map<String, Object> point = new LinkedHashMap<>();
-            point.put("ts", now.toString());
-            point.put("label", LABEL_FMT.format(now));
-            point.put("cpu_pct", toDouble(runtime.get("system_cpu_pct")));
-            point.put("process_cpu_pct", toDouble(runtime.get("process_cpu_pct")));
-            point.put("heap_pct", toDouble(runtime.get("jvm_heap_usage_pct")));
-            point.put("db_ms", dbMs);
-            point.put("redis_ms", redisMs);
-            point.put("req_per_min", toInt(traffic.get("req_per_min")));
-            point.put("online_nodes", onlineNodes);
-            point.put("online_seats", onlineSeats);
-
-            redisMiddleware.pushMonitorHistoryPoint(point, MAX_HISTORY_POINTS);
+            Map<String, Object> point = sampleCurrentPoint();
             history.addLast(point);
             while (history.size() > MAX_HISTORY_POINTS) {
                 history.pollFirst();
@@ -168,7 +140,66 @@ public class SystemMonitoringService {
         }
     }
 
+    /**
+     * Cluster-wide ShedLocked task that pushes a single authoritative point into shared Redis history.
+     */
+    @Scheduled(fixedRate = 10000, initialDelay = 10000)
+    @SchedulerLock(name = "hq_monitor_sampler", lockAtMostFor = "PT9S", lockAtLeastFor = "PT5S")
+    public void recordPeriodicSample() {
+        try {
+            Map<String, Object> point = sampleCurrentPoint();
+            redisMiddleware.pushMonitorHistoryPoint(point, MAX_HISTORY_POINTS);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private Map<String, Object> sampleCurrentPoint() {
+        Map<String, Object> runtime = collectRuntimeMetrics();
+        double dbMs = measureDbPingMs();
+        Map<String, Object> redisTel = redisMiddleware.getTelemetry();
+        double redisMs = toDouble(redisTel.get("ping_ms"));
+        Map<String, Object> traffic = traceIdFilter.getTrafficSnapshot();
+
+        // Lightweight zero-decryption SQL projection (avoids AES-GCM decrypting every org every 10s)
+        List<Map<String, Object>> orgRows = jdbcTemplate.queryForList(
+                "SELECT org_id, network_status, online_seats FROM hq_organizations"
+        );
+        Set<String> liveRedisIds = redisMiddleware.getLiveOnlineOrgIds();
+        int onlineNodes = 0;
+        int onlineSeats = 0;
+        for (Map<String, Object> row : orgRows) {
+            String oid = String.valueOf(row.get("org_id"));
+            String netStatus = row.get("network_status") != null ? String.valueOf(row.get("network_status")) : "";
+            if ("online".equalsIgnoreCase(netStatus) || liveRedisIds.contains(oid)) {
+                onlineNodes++;
+                onlineSeats += toInt(row.get("online_seats"));
+            }
+        }
+
+        lastOnlineNodes.set(onlineNodes);
+        lastOnlineSeats.set(onlineSeats);
+        lastDbPingMs.set(dbMs);
+
+        Instant now = Instant.now();
+        Map<String, Object> point = new LinkedHashMap<>();
+        point.put("ts", now.toString());
+        point.put("label", LABEL_FMT.format(now));
+        point.put("cpu_pct", toDouble(runtime.get("system_cpu_pct")));
+        point.put("process_cpu_pct", toDouble(runtime.get("process_cpu_pct")));
+        point.put("heap_pct", toDouble(runtime.get("jvm_heap_usage_pct")));
+        point.put("db_ms", dbMs);
+        point.put("redis_ms", redisMs);
+        point.put("req_per_min", toInt(traffic.get("req_per_min")));
+        point.put("online_nodes", onlineNodes);
+        point.put("online_seats", onlineSeats);
+        return point;
+    }
+
     public Map<String, Object> buildSnapshot() {
+        return snapshotCache.get(KEY_SNAPSHOT, k -> computeSnapshot());
+    }
+
+    private Map<String, Object> computeSnapshot() {
         Instant now = Instant.now();
         Map<String, Object> runtime = collectRuntimeMetrics();
         Map<String, Object> database = collectDatabaseMetrics();
@@ -193,7 +224,7 @@ public class SystemMonitoringService {
             historyPoints = new ArrayList<>(history);
         }
         if (historyPoints.isEmpty()) {
-            recordPeriodicSample();
+            refreshLocalReplicaGauges();
             historyPoints = new ArrayList<>(history);
         }
 

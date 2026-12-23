@@ -31,7 +31,7 @@ services:
       - --maxmemory
       - "512mb"
       - --maxmemory-policy
-      - "noeviction"
+      - "volatile-lru"
       - --requirepass
       - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD in .env}"
     ports:

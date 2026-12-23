@@ -101,22 +101,22 @@ class RealPostgresRedisIntegrationTests {
 
     @Test
     void realPostgreSql16AndRedis7EnterpriseStackWorksEndToEnd() throws Exception {
-        // 1. Verify genuine PostgreSQL 16 + Flyway V7 migration
+        // 1. Verify genuine PostgreSQL 16 + Flyway V8 migration
         String pgVer = jdbcTemplate.queryForObject("SELECT version()", String.class);
         assertThat(pgVer).containsIgnoringCase("PostgreSQL");
         String latestFlyway = jdbcTemplate.queryForObject(
                 "SELECT version FROM flyway_schema_history WHERE success = TRUE ORDER BY installed_rank DESC LIMIT 1",
                 String.class
         );
-        assertThat(latestFlyway).isEqualTo("7");
+        assertThat(latestFlyway).isEqualTo("8");
 
-        // 2. Verify genuine Redis 7 Lettuce + Bucket4j distributed limiter + ShedLock Redis backend
+        // 2. Verify genuine Redis 7 Lettuce + Bucket4j distributed limiter + deterministic JDBC ShedLock
         Map<String, Object> redisTel = redisMiddleware.getTelemetry();
         assertThat(redisTel.get("connected")).isEqualTo(true);
         assertThat(String.valueOf(redisTel.get("redis_version"))).startsWith("Redis 7");
         assertThat(redisTel.get("auth_fail_closed")).isEqualTo(true);
         assertThat(String.valueOf(rateLimitService.getTelemetry().get("backend"))).startsWith("bucket4j-redis");
-        assertThat(shedLockConfig.getTelemetry().get("backend")).isEqualTo("redis");
+        assertThat(shedLockConfig.getTelemetry().get("backend")).isEqualTo("jdbc");
 
         // 3. Real Redis encrypted session login + logout revocation + distributed Bucket4j rate limit
         MvcResult loginRes = mockMvc.perform(post("/api/v1/auth/login")

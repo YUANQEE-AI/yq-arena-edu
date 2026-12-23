@@ -174,7 +174,8 @@ public class LicenseVoucherService {
 
     @Transactional
     public Map<String, Object> issueLicenseForRequest(IssueLicenseRequest body, CryptoService.TokenClaims actor) {
-        Organization org = orgRepo.findById(body.orgId().trim())
+        // Lock on the first query in the transaction so Hibernate L1 never caches an unlocked stale entity
+        Organization org = orgRepo.findByIdForUpdate(body.orgId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效的合作单位"));
 
         String licenseType = StringSupport.trimToEmpty(body.licenseType()).isEmpty() ? "perpetual" : StringSupport.trimToEmpty(body.licenseType());
@@ -279,8 +280,8 @@ public class LicenseVoucherService {
         rec.setSku(sku);
         rec.setTier("maker_room");
         rec.setTierLabel(tierLabel != null && !tierLabel.isBlank() ? tierLabel.trim() : "科创教室 · 引导模式");
-        rec.setStudentSeats(Math.max(10, Math.min(120, studentSeats)));
-        rec.setTeacherAccounts(Math.max(1, Math.min(50, teacherAccounts)));
+        rec.setStudentSeats(Math.max(10, Math.min(500, studentSeats)));
+        rec.setTeacherAccounts(Math.max(1, Math.min(100, teacherAccounts)));
         rec.setServiceStartDate(serviceStartDate != null && !serviceStartDate.isBlank() ? serviceStartDate : LocalDate.now().toString());
         rec.setServiceEndDate(serviceEndDate != null && !serviceEndDate.isBlank() ? serviceEndDate : LocalDate.now().plusYears(1).toString());
         rec.setExpireAt(expireAt != null && !expireAt.isBlank() ? expireAt : ("perpetual".equals(normType) ? null : rec.getServiceEndDate()));
@@ -337,10 +338,16 @@ public class LicenseVoucherService {
             rec.setExpireAt(exp.isEmpty() ? null : exp);
         }
         if (body.packIds() != null) {
+            Map<String, CoursePackRelease> packById = new HashMap<>();
+            for (CoursePackRelease p : packRepo.findAll()) {
+                packById.put(p.getPackId(), p);
+            }
             List<Map<String, String>> packObjs = body.packIds().stream().map(id -> {
+                CoursePackRelease found = packById.get(id);
                 Map<String, String> item = new LinkedHashMap<>();
                 item.put("pack_id", id);
-                item.put("version", "2.0.0");
+                item.put("version", found != null ? found.getVersion() : "2.0.0");
+                item.put("name", found != null ? found.getName() : id);
                 return item;
             }).toList();
             try {
@@ -462,7 +469,8 @@ public class LicenseVoucherService {
 
     @Transactional
     public Map<String, Object> issueVoucherForRequest(IssueVoucherRequest body, CryptoService.TokenClaims actor) {
-        Organization org = orgRepo.findById(body.orgId().trim())
+        // Lock on the first query in the transaction so Hibernate L1 never caches an unlocked stale entity
+        Organization org = orgRepo.findByIdForUpdate(body.orgId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效单位"));
         PointVoucher v = issueVoucher(
                 org, body.points(), StringSupport.trimToEmpty(body.tierLabel()), StringSupport.trimToEmpty(body.note()),
@@ -572,21 +580,27 @@ public class LicenseVoucherService {
         if (normBatch.isEmpty()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "缺少幂等核销批次号 batch_id");
         }
+        if (points <= 0) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "扣减点数必须大于 0");
+        }
         Optional<MeterLedgerEntry> existing = ledgerRepo.findByOrgIdAndExternalBatchId(lockedOrg.getOrgId(), normBatch);
         if (existing.isPresent()) {
             MeterLedgerEntry e = existing.get();
+            int originalDeducted = Math.abs(e.getDeltaPoints());
+            if (originalDeducted != points) {
+                throw new BusinessException(ErrorCode.CONFLICT,
+                        "幂等批次号 " + normBatch + " 已被核销且点数不一致（原 " + originalDeducted + " 点，本次 " + points + " 点）");
+            }
             Map<String, Object> replay = new LinkedHashMap<>();
             replay.put("ok", true);
             replay.put("idempotent_replay", true);
             replay.put("entry_id", e.getEntryId());
             replay.put("batch_id", normBatch);
+            replay.put("deducted_points", originalDeducted);
             replay.put("point_balance", lockedOrg.getPointBalance());
             replay.put("total_recharged_points", lockedOrg.getTotalRechargedPoints());
             replay.put("total_consumed_points", lockedOrg.getTotalConsumedPoints());
             return replay;
-        }
-        if (points <= 0) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "扣减点数必须大于 0");
         }
         if (lockedOrg.getPointBalance() < points) {
             throw new BusinessException(ErrorCode.BAD_REQUEST,

@@ -7,7 +7,7 @@ spring:
   flyway:
     enabled: true
     baseline-on-migrate: false
-    locations: classpath:db/migration
+    locations: classpath:db/migration,classpath:db/migration-vendor/{vendor}
   jpa:
     hibernate:
       ddl-auto: validate

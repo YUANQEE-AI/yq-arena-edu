@@ -8,7 +8,6 @@ import cn.yuanqee.arena.hq.repository.EncryptedDataFileRepository;
 import cn.yuanqee.arena.hq.storage.S3VaultBlobStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -255,17 +254,26 @@ public class EncryptedFileVaultService {
         return summary;
     }
 
+    /**
+     * Keyset-paginated (file_id ASC + PESSIMISTIC_WRITE) re-encryption of all vault files,
+     * eliminating PostgreSQL CTID heap-tuple movement skips during online key rotation.
+     */
     public int reEncryptAllVaultFiles() {
         String now = Instant.now().toString();
         int count = 0;
-        int pageNum = 0;
+        String lastFileId = null;
         final int pageSize = 100;
         while (true) {
-            final int currentPage = pageNum;
-            Integer batchCount = txTemplate.execute(status -> {
-                Page<EncryptedDataFile> page = fileRepo.findAll(PageRequest.of(currentPage, pageSize));
-                int processed = 0;
-                for (EncryptedDataFile f : page.getContent()) {
+            final String cursor = lastFileId;
+            List<String> processedIds = txTemplate.execute(status -> {
+                List<EncryptedDataFile> batch = (cursor == null)
+                        ? fileRepo.findFirstBatchOrderByFileIdAscForUpdate(PageRequest.of(0, pageSize))
+                        : fileRepo.findNextBatchOrderByFileIdAscForUpdate(cursor, PageRequest.of(0, pageSize));
+                if (batch.isEmpty()) {
+                    return List.of();
+                }
+                List<String> ids = new ArrayList<>(batch.size());
+                for (EncryptedDataFile f : batch) {
                     byte[] rawCipher = loadRawCipherBytes(f);
                     byte[] plain = encryptionEngine.decryptBytes(rawCipher);
                     byte[] reEncrypted = encryptionEngine.encryptBytes(plain);
@@ -285,21 +293,22 @@ public class EncryptedFileVaultService {
 
                     f.setEncryptedBytes(reEncrypted.length);
                     f.setKeyVersion(encryptionEngine.getActiveKeyVersion());
-                    f.setFileName(f.getFileName()); // trigger JPA field re-encryption
+                    f.setFileName(f.getFileName());
                     f.setUpdatedAt(now);
                     fileRepo.save(f);
-                    processed++;
+                    ids.add(f.getFileId());
                 }
                 fileRepo.flush();
-                return page.hasNext() ? processed : -processed - 1;
+                return ids;
             });
-            if (batchCount == null) break;
-            if (batchCount < 0) {
-                count += (-batchCount - 1);
+            if (processedIds == null || processedIds.isEmpty()) {
                 break;
             }
-            count += batchCount;
-            pageNum++;
+            count += processedIds.size();
+            lastFileId = processedIds.get(processedIds.size() - 1);
+            if (processedIds.size() < pageSize) {
+                break;
+            }
         }
         return count;
     }

@@ -51,7 +51,7 @@ public class TeacherController {
     public Map<String, Object> updateTeacher(
             HttpServletRequest req,
             @PathVariable String uid,
-            @RequestBody UpdateTeacherRequest body
+            @Valid @RequestBody UpdateTeacherRequest body
     ) {
         return teacherAndPackService.updateTeacher(uid, body, AuthRequestContext.currentClaims(req));
     }

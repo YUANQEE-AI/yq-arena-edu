@@ -78,10 +78,12 @@ public final class HqDtos {
     ) {}
 
     public record UpdateAdminUserRequest(
-            @JsonProperty("display_name") String displayName,
+            @JsonProperty("display_name") @Size(max = 64) String displayName,
             String role,
             Boolean active,
-            @JsonProperty("reset_password") String resetPassword
+            @JsonProperty("reset_password")
+            @Size(min = 6, max = 128, message = "重置密码长度须为 6-128 位")
+            String resetPassword
     ) {}
 
     public record CreateOrgRequest(
@@ -177,7 +179,9 @@ public final class HqDtos {
 
     public record UpdateTeacherRequest(
             Boolean active,
-            @JsonProperty("reset_password") String resetPassword
+            @JsonProperty("reset_password")
+            @Size(min = 6, max = 128, message = "重置密码长度须为 6-128 位")
+            String resetPassword
     ) {}
 
     public record SavePackRequest(

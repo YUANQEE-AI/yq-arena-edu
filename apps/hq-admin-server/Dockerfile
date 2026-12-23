@@ -18,13 +18,14 @@ COPY --from=extractor --chown=yqhq:yqhq /extract/extracted/application/ ./
 USER yqhq
 EXPOSE 18790
 
-ENV JAVA_OPTS="-XX:+UseZGC -XX:+ZGenerational -XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8" \
+ENV JAVA_OPTS="-XX:+UseZGC -XX:+ZGenerational -XX:MaxRAMPercentage=60.0 -Dfile.encoding=UTF-8" \
     YQ_HQ_HOST=0.0.0.0 \
     YQ_HQ_PORT=18790 \
+    YQ_HQ_CONTEXT_PATH=/master \
     YQ_HQ_SEED_DEMO=false \
     YQ_LOG_DIR=/opt/yq-hq-admin/logs
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:${YQ_HQ_PORT}/master/actuator/health/readiness | grep -q '"status":"UP"' || exit 1
+  CMD wget -qO- http://127.0.0.1:${YQ_HQ_PORT}${YQ_HQ_CONTEXT_PATH}/actuator/health/readiness | grep -q '"status":"UP"' || exit 1
 
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

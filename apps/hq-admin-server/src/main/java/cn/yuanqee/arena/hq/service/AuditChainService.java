@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
 import cn.yuanqee.arena.hq.entity.AuditLog;
@@ -11,7 +12,10 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
@@ -34,13 +38,24 @@ public class AuditChainService {
 
     private final AuditLogRepository auditRepo;
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate repeatableReadTxTemplate;
+    private final TransactionTemplate batchReadTxTemplate;
 
     @PersistenceContext
     private EntityManager entityManager;
 
-    public AuditChainService(AuditLogRepository auditRepo, JdbcTemplate jdbcTemplate) {
+    public AuditChainService(
+            AuditLogRepository auditRepo,
+            JdbcTemplate jdbcTemplate,
+            PlatformTransactionManager txManager
+    ) {
         this.auditRepo = auditRepo;
         this.jdbcTemplate = jdbcTemplate;
+        this.repeatableReadTxTemplate = new TransactionTemplate(txManager);
+        this.repeatableReadTxTemplate.setReadOnly(true);
+        this.repeatableReadTxTemplate.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.batchReadTxTemplate = new TransactionTemplate(txManager);
+        this.batchReadTxTemplate.setReadOnly(true);
     }
 
     public String nowIso() {
@@ -95,10 +110,26 @@ public class AuditChainService {
 
     /**
      * Keyset-paginated O(1)-heap streaming verification of the tamper-evident SHA-256 audit hash chain.
-     * Clears the JPA persistence context between 500-row batches so arbitrarily large audit logs never OOM.
+     * Runs on PRIMARY with REPEATABLE_READ snapshot isolation and cross-checks against hq_audit_chain_head
+     * to detect tail truncation as well as mid-chain tampering.
      */
-    @Transactional(readOnly = true)
     public Map<String, Object> verifyAuditChain() {
+        return DataSourceRoutingContext.executeOnPrimary(() ->
+                repeatableReadTxTemplate.execute(status -> verifyAuditChainSnapshot())
+        );
+    }
+
+    private Map<String, Object> verifyAuditChainSnapshot() {
+        List<Map<String, Object>> headRows = jdbcTemplate.queryForList(
+                "SELECT last_seq, last_hash FROM hq_audit_chain_head WHERE id = 1"
+        );
+        Long headLastSeq = null;
+        String headLastHash = null;
+        if (!headRows.isEmpty()) {
+            headLastSeq = ((Number) headRows.get(0).get("last_seq")).longValue();
+            headLastHash = String.valueOf(headRows.get(0).get("last_hash"));
+        }
+
         long totalLogs = auditRepo.count();
         long chainedTotal = auditRepo.countByChainSeqIsNotNull();
         long legacyUnhashed = Math.max(0L, totalLogs - chainedTotal);
@@ -161,16 +192,30 @@ public class AuditChainService {
             }
         }
 
+        if (intact && verifiedCount != chainedTotal) {
+            intact = false;
+            brokenReason = "链式审计记录总数与遍历校验数不一致（已校验 " + verifiedCount + " 条，期望 " + chainedTotal + " 条）";
+        }
+        if (intact && headLastSeq != null && headLastHash != null) {
+            if (latestSeq != headLastSeq || !latestHash.equals(headLastHash)) {
+                intact = false;
+                brokenAtSeq = headLastSeq;
+                brokenReason = "审计链头指针与末尾日志不一致（链头 #" + headLastSeq + "，实际 #" + latestSeq + "，疑似尾部日志被截断或篡改）";
+            }
+        }
+
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
         out.put("intact", intact);
-        out.put("algorithm", "SHA-256 Hash Chain (Keyset Streamed)");
+        out.put("algorithm", "SHA-256 Hash Chain (Primary REPEATABLE_READ Keyset Streamed)");
         out.put("total_logs", totalLogs);
         out.put("chained_logs", chainedTotal);
         out.put("verified_logs", verifiedCount);
         out.put("legacy_unhashed_logs", legacyUnhashed);
         out.put("latest_seq", latestSeq);
         out.put("latest_hash", latestHash);
+        out.put("head_seq", headLastSeq);
+        out.put("head_hash", headLastHash);
         out.put("broken_at_seq", brokenAtSeq);
         out.put("broken_log_id", brokenLogId);
         out.put("broken_reason", brokenReason);
@@ -213,21 +258,36 @@ public class AuditChainService {
         );
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * Keyset-paginated CSV streaming export (ORDER BY created_at DESC, log_id DESC) using short per-batch
+     * read-only transactions so slow HTTP clients never pin a HikariCP JDBC connection.
+     */
     public void writeAuditLogsCsv(OutputStream out, int maxRows) throws IOException {
         int safeLimit = Math.max(1, Math.min(DEFAULT_EXPORT_MAX_ROWS, maxRows));
         BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), 8192);
         writer.write("\uFEFF日志编号,时间,所属单位,操作人,角色,动作,详情\r\n");
 
         int written = 0;
-        int pageNum = 0;
+        String cursorCreatedAt = null;
+        String cursorLogId = null;
         final int pageSize = 500;
         while (written < safeLimit) {
-            Page<AuditLog> page = auditRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(pageNum, pageSize));
-            if (page.isEmpty()) {
+            final String createdAtCursor = cursorCreatedAt;
+            final String logIdCursor = cursorLogId;
+            final int fetchSize = Math.min(pageSize, safeLimit - written);
+            List<AuditLog> batch = batchReadTxTemplate.execute(status -> {
+                List<AuditLog> rows = (createdAtCursor == null)
+                        ? auditRepo.findFirstCsvBatch(PageRequest.of(0, fetchSize))
+                        : auditRepo.findNextCsvBatch(createdAtCursor, logIdCursor, PageRequest.of(0, fetchSize));
+                if (entityManager != null) {
+                    entityManager.clear();
+                }
+                return rows;
+            });
+            if (batch == null || batch.isEmpty()) {
                 break;
             }
-            for (AuditLog l : page.getContent()) {
+            for (AuditLog l : batch) {
                 if (written >= safeLimit) break;
                 writer.write(StringSupport.csvCell(l.getLogId()));
                 writer.write(',');
@@ -246,18 +306,16 @@ public class AuditChainService {
                 written++;
             }
             writer.flush();
-            if (entityManager != null) {
-                entityManager.clear();
-            }
-            if (!page.hasNext()) {
+            AuditLog last = batch.get(batch.size() - 1);
+            cursorCreatedAt = last.getCreatedAt();
+            cursorLogId = last.getLogId();
+            if (batch.size() < fetchSize) {
                 break;
             }
-            pageNum++;
         }
         writer.flush();
     }
 
-    @Transactional(readOnly = true)
     public byte[] exportAuditLogsCsv() {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try {

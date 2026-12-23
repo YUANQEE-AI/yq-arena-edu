@@ -51,6 +51,9 @@ public class HqAdminUser {
     @Column(name = "must_change_password", nullable = false)
     private boolean mustChangePassword = false;
 
+    @Column(name = "tokens_invalid_before", length = 64)
+    private String tokensInvalidBefore;
+
     @Column(name = "created_at", nullable = false, length = 40)
     private String createdAt;
 
@@ -91,6 +94,8 @@ public class HqAdminUser {
     public void setMfaVerifiedAt(String mfaVerifiedAt) { this.mfaVerifiedAt = mfaVerifiedAt; }
     public boolean isMustChangePassword() { return mustChangePassword; }
     public void setMustChangePassword(boolean mustChangePassword) { this.mustChangePassword = mustChangePassword; }
+    public String getTokensInvalidBefore() { return tokensInvalidBefore; }
+    public void setTokensInvalidBefore(String tokensInvalidBefore) { this.tokensInvalidBefore = tokensInvalidBefore; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getUpdatedAt() { return updatedAt; }

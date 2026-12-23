@@ -2,6 +2,7 @@ package cn.yuanqee.arena.hq;
 
 import cn.yuanqee.arena.hq.config.DataSeeder;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.exception.GlobalExceptionHandler;
 import cn.yuanqee.arena.hq.repository.CoursePackRepository;
 import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
@@ -13,9 +14,13 @@ import cn.yuanqee.arena.hq.util.StringSupport;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.core.SimpleLock;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -109,7 +114,7 @@ class P0SecurityUnitTests {
 
     @Test
     void clientIpResolverIgnoresSpoofedHeadersFromUntrustedPeersAndHonorsTrustedProxy() {
-        ClientIpResolver resolver = new ClientIpResolver("127.0.0.1,::1,172.18.");
+        ClientIpResolver resolver = new ClientIpResolver("127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8");
 
         MockHttpServletRequest untrusted = new MockHttpServletRequest();
         untrusted.setRemoteAddr("203.0.113.55");
@@ -122,7 +127,14 @@ class P0SecurityUnitTests {
         behindNginx.addHeader("X-Real-IP", "198.51.100.77");
         assertThat(resolver.resolve(behindNginx)).isEqualTo("198.51.100.77");
 
-        // Multi-hop XFF behind Docker ingress: walks right-to-left skipping trusted proxy hops
+        // Spoofed left XFF hop + spoofed X-Real-IP behind trusted proxy: right-to-left picks real client
+        MockHttpServletRequest forgedLeftXff = new MockHttpServletRequest();
+        forgedLeftXff.setRemoteAddr("127.0.0.1");
+        forgedLeftXff.addHeader("X-Real-IP", "9.9.9.9");
+        forgedLeftXff.addHeader("X-Forwarded-For", "1.1.1.1, 198.51.100.91");
+        assertThat(resolver.resolve(forgedLeftXff)).isEqualTo("198.51.100.91");
+
+        // Multi-hop XFF behind Docker CIDR ingress: walks right-to-left skipping trusted proxy hops
         MockHttpServletRequest behindDocker = new MockHttpServletRequest();
         behindDocker.setRemoteAddr("172.18.0.2");
         behindDocker.addHeader("X-Forwarded-For", "1.1.1.1, 198.51.100.88, 172.18.0.5");
@@ -130,15 +142,37 @@ class P0SecurityUnitTests {
     }
 
     @Test
-    void csvFormulaInjectionAndDispositionHeadersAreNeutralized() {
+    void csvAndExcelFormulaInjectionAndDispositionHeadersAreNeutralized() {
         assertThat(StringSupport.csvCell("=CMD|' /C calc'!A0")).isEqualTo("\"'=CMD|' /C calc'!A0\"");
         assertThat(StringSupport.csvCell("+1+1")).isEqualTo("\"'+1+1\"");
         assertThat(StringSupport.csvCell("-2+3")).isEqualTo("\"'-2+3\"");
         assertThat(StringSupport.csvCell("@SUM(A1:A2)")).isEqualTo("\"'@SUM(A1:A2)\"");
+        assertThat(StringSupport.csvCell("\n=1+1")).isEqualTo("\"'\n=1+1\"");
+        assertThat(StringSupport.csvCell("  =HYPERLINK(\"http://evil\")")).isEqualTo("\"'  =HYPERLINK(\"\"http://evil\"\")\"");
         assertThat(StringSupport.csvCell(-50)).isEqualTo("\"-50\""); // numeric values stay numeric
         assertThat(StringSupport.csvCell("正常学校\"A\"")).isEqualTo("\"正常学校\"\"A\"\"\"");
 
+        assertThat(StringSupport.excelSafeText("=CMD|' /C calc'!A0")).isEqualTo("'=CMD|' /C calc'!A0");
+        assertThat(StringSupport.excelSafeText("  +SUM(A1:A5)")).isEqualTo("'  +SUM(A1:A5)");
+        assertThat(StringSupport.excelSafeText("\t@EXEC")).isEqualTo("'\t@EXEC");
+        assertThat(StringSupport.excelSafeText("\r\n=1+1")).isEqualTo("'\r\n=1+1");
+        assertThat(StringSupport.excelSafeText(-42)).isEqualTo("-42");
+        assertThat(StringSupport.excelSafeText("香洲区实验小学")).isEqualTo("香洲区实验小学");
+
         String disp = StringSupport.attachmentDisposition("授权\r\n../test.json");
         assertThat(disp).doesNotContain("\r").doesNotContain("\n").contains("attachment");
+    }
+
+    @Test
+    void globalExceptionHandlerMapsDataIntegrityViolationTo409Conflict() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/v1/orgs");
+        ResponseEntity<Map<String, Object>> resp = handler.handleDataIntegrityViolation(
+                new DataIntegrityViolationException("unique_violation"), req
+        );
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(resp.getBody()).isNotNull();
+        assertThat(resp.getBody().get("code")).isEqualTo("CONFLICT");
+        assertThat(resp.getBody().get("ok")).isEqualTo(false);
     }
 }

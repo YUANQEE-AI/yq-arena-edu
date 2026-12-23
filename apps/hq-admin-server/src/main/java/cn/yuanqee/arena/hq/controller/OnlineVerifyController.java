@@ -23,6 +23,7 @@ public class OnlineVerifyController {
     public static final String HDR_TIMESTAMP = "X-YQ-Timestamp";
     public static final String HDR_NONCE = "X-YQ-Nonce";
     public static final String HDR_SIGNATURE = "X-YQ-Signature";
+    public static final String HDR_BODY_SHA256 = "X-YQ-Body-SHA256";
 
     private final DeviceHeartbeatService deviceHeartbeatService;
     private final LicenseApplicationService licenseApplicationService;
@@ -61,13 +62,7 @@ public class OnlineVerifyController {
                 body.schoolName(),
                 Boolean.TRUE.equals(body.silent()),
                 body.installedLicenseSignature(),
-                new DeviceHeartbeatService.DeviceAuthHeaders(
-                        req.getMethod(),
-                        "/api/v1/online/heartbeat",
-                        req.getHeader(HDR_TIMESTAMP),
-                        req.getHeader(HDR_NONCE),
-                        req.getHeader(HDR_SIGNATURE)
-                )
+                buildAuthHeaders(req, body)
         );
         if (Boolean.TRUE.equals(result.get("rate_limited"))) {
             return ResponseEntity.status(429).body(result);
@@ -90,13 +85,7 @@ public class OnlineVerifyController {
                 serial,
                 status,
                 message,
-                new DeviceHeartbeatService.DeviceAuthHeaders(
-                        req.getMethod(),
-                        "/api/v1/online/commands/" + commandId + "/ack",
-                        req.getHeader(HDR_TIMESTAMP),
-                        req.getHeader(HDR_NONCE),
-                        req.getHeader(HDR_SIGNATURE)
-                )
+                buildAuthHeaders(req, body)
         );
         if (Boolean.FALSE.equals(result.get("ok"))) {
             return ResponseEntity.badRequest().body(result);
@@ -112,17 +101,39 @@ public class OnlineVerifyController {
     ) {
         Map<String, Object> result = deviceHeartbeatService.handleMeterConsume(
                 body,
-                new DeviceHeartbeatService.DeviceAuthHeaders(
-                        req.getMethod(),
-                        "/api/v1/online/meter-consume",
-                        req.getHeader(HDR_TIMESTAMP),
-                        req.getHeader(HDR_NONCE),
-                        req.getHeader(HDR_SIGNATURE)
-                )
+                buildAuthHeaders(req, body)
         );
         if (Boolean.TRUE.equals(result.get("rate_limited"))) {
             return ResponseEntity.status(429).body(result);
         }
         return ResponseEntity.ok(result);
+    }
+
+    private static DeviceHeartbeatService.DeviceAuthHeaders buildAuthHeaders(HttpServletRequest req, Object body) {
+        return new DeviceHeartbeatService.DeviceAuthHeaders(
+                req.getMethod(),
+                canonicalApiPath(req),
+                req.getHeader(HDR_TIMESTAMP),
+                req.getHeader(HDR_NONCE),
+                req.getHeader(HDR_SIGNATURE),
+                req.getHeader(HDR_BODY_SHA256),
+                body
+        );
+    }
+
+    private static String canonicalApiPath(HttpServletRequest req) {
+        String path = req.getServletPath();
+        String ctx = req.getContextPath();
+        if (path == null || path.isBlank()) {
+            String uri = req.getRequestURI();
+            if (uri != null && ctx != null && !ctx.isEmpty() && uri.startsWith(ctx)) {
+                path = uri.substring(ctx.length());
+            } else {
+                path = uri != null ? uri : "";
+            }
+        } else if (ctx != null && !ctx.isEmpty() && path.startsWith(ctx + "/")) {
+            path = path.substring(ctx.length());
+        }
+        return path;
     }
 }

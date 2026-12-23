@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.security;
 
+import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -38,11 +39,12 @@ public class SecurityConfig {
             HttpSecurity http,
             CryptoService cryptoService,
             RedisMiddlewareService redisMiddleware,
+            HqAdminUserRepository adminUserRepository,
             ObjectMapper objectMapper,
             @Value("${yq.hq.security.openapi-public:false}") boolean openapiPublic
     ) throws Exception {
         BearerTokenAuthenticationFilter bearerFilter =
-                new BearerTokenAuthenticationFilter(cryptoService, redisMiddleware);
+                new BearerTokenAuthenticationFilter(cryptoService, redisMiddleware, adminUserRepository, objectMapper);
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -69,20 +71,30 @@ public class SecurityConfig {
                                     "/api/v1/auth/refresh",
                                     "/api/v1/online/**"
                             ).permitAll();
-                    // OpenAPI / Swagger UI documentation (restricted by default in production)
+                    // OpenAPI / Swagger UI documentation (restricted by default in production, including .yaml)
                     if (openapiPublic) {
-                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                        auth.requestMatchers("/v3/api-docs", "/v3/api-docs.yaml", "/v3/api-docs/**",
+                                "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     } else {
-                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
+                        auth.requestMatchers("/v3/api-docs", "/v3/api-docs.yaml", "/v3/api-docs/**",
+                                "/swagger-ui/**", "/swagger-ui.html")
                                 .hasAnyRole("SUPER_ADMIN", "OPS_OPERATOR");
                     }
                     // Actuator probes public, metrics/prometheus restricted to SUPER_ADMIN & OPS_OPERATOR
                     auth.requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                             .requestMatchers("/actuator/**").hasAnyRole("SUPER_ADMIN", "OPS_OPERATOR")
-                            // All other HQ REST APIs require valid Redis-backed Bearer authentication + @PreAuthorize RBAC
+                            // Explicit static SPA asset allowlist
+                            .requestMatchers(HttpMethod.GET,
+                                    "/", "/index.html", "/assets/**",
+                                    "/*.png", "/*.ico", "/*.svg", "/*.webp", "/favicon.ico"
+                            ).permitAll()
+                            .requestMatchers(HttpMethod.HEAD,
+                                    "/", "/index.html", "/assets/**",
+                                    "/*.png", "/*.ico", "/*.svg", "/*.webp", "/favicon.ico"
+                            ).permitAll()
+                            // All other HQ REST APIs and unmatched paths require valid authentication (default-deny)
                             .requestMatchers("/api/v1/**").authenticated()
-                            // SPA frontend assets & client-side routes
-                            .anyRequest().permitAll();
+                            .anyRequest().authenticated();
                 })
                 .addFilterBefore(bearerFilter, UsernamePasswordAuthenticationFilter.class)
                 .exceptionHandling(ex -> ex

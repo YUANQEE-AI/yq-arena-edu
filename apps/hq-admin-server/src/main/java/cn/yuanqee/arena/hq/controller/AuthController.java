@@ -58,6 +58,12 @@ public class AuthController {
         );
     }
 
+    @PostMapping("/auth/logout-all")
+    @Operation(summary = "强制注销当前账号的全部在线会话并推进令牌撤销水位")
+    public Map<String, Object> logoutAll(HttpServletRequest req) {
+        return adminAuthService.logoutAll(AuthRequestContext.currentClaims(req));
+    }
+
     @GetMapping("/auth/me")
     @Operation(summary = "获取当前登录管理员身份、角色权限与 MFA 状态")
     public Map<String, Object> me(HttpServletRequest req) {
@@ -116,7 +122,7 @@ public class AuthController {
     public Map<String, Object> updateAdminUser(
             HttpServletRequest req,
             @PathVariable String uid,
-            @RequestBody UpdateAdminUserRequest body
+            @Valid @RequestBody UpdateAdminUserRequest body
     ) {
         return adminAuthService.updateAdminUser(uid, body, AuthRequestContext.currentClaims(req));
     }

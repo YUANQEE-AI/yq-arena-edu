@@ -5,6 +5,7 @@ import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -67,6 +68,14 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ObjectOptimisticLockingFailureException.class, OptimisticLockException.class})
     public ResponseEntity<Map<String, Object>> handleOptimisticLock(Exception ex, HttpServletRequest req) {
         return build(HttpStatus.CONFLICT, ErrorCode.CONFLICT.code(), "数据已被其他并发操作更新，请刷新后重试", null, req);
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, Object>> handleDataIntegrityViolation(
+            DataIntegrityViolationException ex, HttpServletRequest req) {
+        String traceId = TraceIdFilter.currentTraceId(req);
+        log.warn("Data integrity violation [traceId={}]: {}", traceId, ex.getMostSpecificCause().getMessage());
+        return build(HttpStatus.CONFLICT, ErrorCode.CONFLICT.code(), "数据唯一性或完整性约束冲突，请检查提交内容后重试", null, req);
     }
 
     @ExceptionHandler(Exception.class)

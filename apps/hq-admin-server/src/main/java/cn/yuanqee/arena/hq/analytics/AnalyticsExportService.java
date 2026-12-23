@@ -6,7 +6,6 @@ import com.alibaba.excel.EasyExcel;
 import com.alibaba.excel.ExcelWriter;
 import com.alibaba.excel.write.metadata.WriteSheet;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
@@ -19,8 +18,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * True zero-heap-buffering streaming multi-sheet Excel (.xlsx via Alibaba EasyExcel)
- * and UTF-8 BOM CSV export service backed by AnalyticsReportService.
+ * Streaming multi-sheet Excel (.xlsx via Alibaba EasyExcel) and UTF-8 BOM CSV export service
+ * backed by AnalyticsReportService.
+ * Intentionally NOT @Transactional so slow HTTP client downloads never pin HikariCP JDBC connections;
+ * DB data is loaded in a single short read-only transaction before streaming begins, and all text cells
+ * are neutralized against spreadsheet formula injection.
  */
 @Service
 public class AnalyticsExportService {
@@ -31,7 +33,6 @@ public class AnalyticsExportService {
         this.analyticsReportService = analyticsReportService;
     }
 
-    @Transactional(readOnly = true)
     public void writeAnalyticsCsv(AnalyticsFilterRequest req, OutputStream out) throws IOException {
         List<Map<String, Object>> rows = analyticsReportService.loadEnrichedRowsForFilter(req);
         BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), 8192);
@@ -81,7 +82,6 @@ public class AnalyticsExportService {
         writer.flush();
     }
 
-    @Transactional(readOnly = true)
     public byte[] exportAnalyticsCsv(AnalyticsFilterRequest req) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try {
@@ -95,12 +95,13 @@ public class AnalyticsExportService {
     /**
      * Streams a genuine multi-sheet Excel (.xlsx) workbook directly to the HTTP OutputStream
      * using Alibaba EasyExcel (autoCloseStream=false so the servlet container manages stream closure).
+     * Loads report + detail rows in a single read-only query/transaction before releasing the DB connection.
      */
     @SuppressWarnings("unchecked")
-    @Transactional(readOnly = true)
     public void writeAnalyticsExcel(AnalyticsFilterRequest req, OutputStream out) {
-        Map<String, Object> report = analyticsReportService.buildSummaryReport(req);
-        List<Map<String, Object>> allRows = analyticsReportService.loadEnrichedRowsForFilter(req);
+        AnalyticsReportService.AnalyticsExportBundle bundle = analyticsReportService.buildExportBundle(req);
+        Map<String, Object> report = bundle.summaryReport();
+        List<Map<String, Object>> allRows = bundle.allRows();
 
         try (ExcelWriter writer = EasyExcel.write(out).autoCloseStream(false).build()) {
             // Sheet 1: Executive KPIs & SKU / Region Breakdown
@@ -115,17 +116,21 @@ public class AnalyticsExportService {
             s1Data.add(List.of("核心指标", "90天内到期预警", kpis.get("expiring_in_90d"), "其中 30 天内紧急 " + kpis.get("expiring_in_30d") + " 所，已过期/吊销 " + kpis.get("expired_or_revoked") + " 所"));
 
             for (Map<String, Object> sku : (List<Map<String, Object>>) report.get("by_sku")) {
-                s1Data.add(List.of("SKU分布", sku.get("sku") + " · " + sku.get("label"), sku.get("license_count") + " 所",
+                s1Data.add(List.of("SKU分布",
+                        StringSupport.excelSafeText(sku.get("sku") + " · " + sku.get("label")),
+                        sku.get("license_count") + " 所",
                         "席位 " + sku.get("student_seats") + " / 教师配额 " + sku.get("teacher_accounts")));
             }
             for (Map<String, Object> reg : (List<Map<String, Object>>) report.get("by_region")) {
-                s1Data.add(List.of("区域分布", String.valueOf(reg.get("region_group")), reg.get("org_count") + " 所",
+                s1Data.add(List.of("区域分布",
+                        StringSupport.excelSafeText(reg.get("region_group")),
+                        reg.get("org_count") + " 所",
                         "在线 " + reg.get("online_count") + " 所 / 席位 " + reg.get("authorized_seats")));
             }
             WriteSheet sheet1 = EasyExcel.writerSheet(0, "运营总览与维度汇总").head(s1Head).build();
             writer.write(s1Data, sheet1);
 
-            // Sheet 2: Detailed School Operations & License Table (chunked writes)
+            // Sheet 2: Detailed School Operations & License Table (chunked writes, formula-safe)
             List<List<String>> s2Head = List.of(
                     List.of("单位编号"), List.of("学校/单位名称"), List.of("单位类型"), List.of("所属地区"),
                     List.of("服务状态"), List.of("联网状态"), List.of("设备认证"), List.of("授权SKU"),
@@ -140,11 +145,19 @@ public class AnalyticsExportService {
                 for (int j = i; j < end; j++) {
                     Map<String, Object> r = allRows.get(j);
                     s2Chunk.add(List.of(
-                            strVal(r.get("org_code")), strVal(r.get("school_name")), strVal(r.get("org_type_label")), strVal(r.get("region")),
-                            strVal(r.get("status")), strVal(r.get("network_status")), strVal(r.get("device_auth_mode")), strVal(r.get("sku")),
+                            StringSupport.excelSafeText(r.get("org_code")),
+                            StringSupport.excelSafeText(r.get("school_name")),
+                            StringSupport.excelSafeText(r.get("org_type_label")),
+                            StringSupport.excelSafeText(r.get("region")),
+                            StringSupport.excelSafeText(r.get("status")),
+                            StringSupport.excelSafeText(r.get("network_status")),
+                            StringSupport.excelSafeText(r.get("device_auth_mode")),
+                            StringSupport.excelSafeText(r.get("sku")),
                             r.get("student_seats"), r.get("online_seats"), r.get("seat_utilization_pct"),
-                            r.get("active_teachers") + "/" + r.get("teacher_accounts"),
-                            r.get("point_balance"), r.get("total_consumed_points"), strVal(r.get("expire_at")), r.get("command_ack_rate_pct")
+                            StringSupport.excelSafeText(r.get("active_teachers") + "/" + r.get("teacher_accounts")),
+                            r.get("point_balance"), r.get("total_consumed_points"),
+                            StringSupport.excelSafeText(r.get("expire_at")),
+                            r.get("command_ack_rate_pct")
                     ));
                 }
                 writer.write(s2Chunk, sheet2);
@@ -159,23 +172,31 @@ public class AnalyticsExportService {
             List<List<String>> s3Head = List.of(List.of("分类"), List.of("对象 / 时间段"), List.of("核心指标1"), List.of("核心指标2"), List.of("状态说明"));
             List<List<Object>> s3Data = new ArrayList<>();
             for (Map<String, Object> w : (List<Map<String, Object>>) renewal.get("watchlist")) {
-                s3Data.add(List.of("续期预警", strVal(w.get("school_name")), "SKU: " + w.get("sku"),
-                        "到期日: " + strVal(w.get("expire_at")), "剩余 " + w.get("days_until_expiry") + " 天（" + w.get("bucket") + "）"));
+                s3Data.add(List.of("续期预警",
+                        StringSupport.excelSafeText(w.get("school_name")),
+                        StringSupport.excelSafeText("SKU: " + w.get("sku")),
+                        StringSupport.excelSafeText("到期日: " + strVal(w.get("expire_at"))),
+                        StringSupport.excelSafeText("剩余 " + w.get("days_until_expiry") + " 天（" + w.get("bucket") + "）")));
             }
             for (Map<String, Object> pt : (List<Map<String, Object>>) trends.get("points")) {
-                s3Data.add(List.of("点数趋势", strVal(pt.get("bucket")), "充值 +" + pt.get("recharged"),
-                        "消耗 -" + pt.get("consumed"), "净变动 " + pt.get("net_delta")));
+                s3Data.add(List.of("点数趋势",
+                        StringSupport.excelSafeText(pt.get("bucket")),
+                        "充值 +" + pt.get("recharged"),
+                        "消耗 -" + pt.get("consumed"),
+                        "净变动 " + pt.get("net_delta")));
             }
             for (Map<String, Object> lt : (List<Map<String, Object>>) trends.get("licenses")) {
-                s3Data.add(List.of("签发趋势", strVal(lt.get("bucket")), "签发 " + lt.get("issued_count") + " 份",
-                        "新增席位 " + lt.get("seats_granted"), "有效统计窗口"));
+                s3Data.add(List.of("签发趋势",
+                        StringSupport.excelSafeText(lt.get("bucket")),
+                        "签发 " + lt.get("issued_count") + " 份",
+                        "新增席位 " + lt.get("seats_granted"),
+                        "有效统计窗口"));
             }
             WriteSheet sheet3 = EasyExcel.writerSheet(2, "续期预警与趋势统计").head(s3Head).build();
             writer.write(s3Data, sheet3);
         }
     }
 
-    @Transactional(readOnly = true)
     public byte[] exportAnalyticsExcel(AnalyticsFilterRequest req) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         writeAnalyticsExcel(req, baos);

@@ -12,5 +12,4 @@ public interface LicenseRecordRepository extends JpaRepository<LicenseRecord, St
     List<LicenseRecord> findByCurrentTrueOrderByIssuedAtDesc();
     List<LicenseRecord> findByOrgIdOrderByIssuedAtDesc(String orgId);
     Optional<LicenseRecord> findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(String orgId);
-    Optional<LicenseRecord> findFirstByServerSerialAndCurrentTrueOrderByIssuedAtDesc(String serverSerial);
 }

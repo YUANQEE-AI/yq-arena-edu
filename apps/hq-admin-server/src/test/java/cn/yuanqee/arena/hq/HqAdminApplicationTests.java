@@ -10,6 +10,7 @@ import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.security.TotpService;
 import cn.yuanqee.arena.hq.service.AlertDispatchService;
 import cn.yuanqee.arena.hq.service.AuditChainService;
+import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.LicenseVoucherService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,10 +25,14 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +41,8 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -61,6 +68,9 @@ class HqAdminApplicationTests {
 
     @Autowired
     private TotpService totpService;
+
+    @Autowired
+    private CryptoService cryptoService;
 
     @Autowired
     private AuditChainService auditChainService;
@@ -455,6 +465,11 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.chained_logs").isNumber());
 
         // 7i. RFC 6238 TOTP MFA full lifecycle (setup -> enable -> encrypted DB check -> login MFA gate -> disable)
+        // Ensure we are not within 1.5s of a 30s TOTP boundary so steps S-1, S, S+1 remain valid across the 3 calls
+        if (Instant.now().toEpochMilli() % 30_000L > 28_500L) {
+            Thread.sleep(1_600L);
+        }
+        long mfaBaseSec = Instant.now().getEpochSecond();
         MvcResult setupRes = mockMvc.perform(post("/api/v1/auth/mfa/setup")
                         .header("Authorization", "Bearer " + opsToken))
                 .andExpect(status().isOk())
@@ -462,14 +477,21 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.otpauth_uri").isNotEmpty())
                 .andReturn();
         String mfaSecret = objectMapper.readTree(setupRes.getResponse().getContentAsString()).path("secret").asText();
-        String validCode = totpService.generateCode(mfaSecret, Instant.now().getEpochSecond());
+        String enableCode = totpService.generateCode(mfaSecret, mfaBaseSec - 30);
 
         mockMvc.perform(post("/api/v1/auth/mfa/enable")
                         .header("Authorization", "Bearer " + opsToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"secret\":\"" + mfaSecret + "\",\"code\":\"" + validCode + "\"}"))
+                        .content("{\"secret\":\"" + mfaSecret + "\",\"code\":\"" + enableCode + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.mfa_enabled").value(true));
+
+        // Re-enabling MFA while already enabled must fail with 409 CONFLICT
+        mockMvc.perform(post("/api/v1/auth/mfa/enable")
+                        .header("Authorization", "Bearer " + opsToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"secret\":\"" + mfaSecret + "\",\"code\":\"" + enableCode + "\"}"))
+                .andExpect(status().isConflict());
 
         String rawMfaSecret = jdbcTemplate.queryForObject(
                 "SELECT mfa_secret FROM hq_admin_users WHERE mfa_enabled = TRUE", String.class
@@ -483,21 +505,22 @@ class HqAdminApplicationTests {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("MFA_REQUIRED"));
 
-        // Login with valid TOTP succeeds
-        String freshCode = totpService.generateCode(mfaSecret, Instant.now().getEpochSecond());
+        // Login with distinct TOTP step succeeds
+        String loginCode = totpService.generateCode(mfaSecret, mfaBaseSec);
         MvcResult mfaLoginRes = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"opsadmin\",\"password\":\"opsadmin123\",\"totp_code\":\"" + freshCode + "\"}"))
+                        .content("{\"username\":\"opsadmin\",\"password\":\"opsadmin123\",\"totp_code\":\"" + loginCode + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.user.mfa_enabled").value(true))
                 .andReturn();
         String mfaOpsToken = objectMapper.readTree(mfaLoginRes.getResponse().getContentAsString()).path("token").asText();
 
-        // Disable MFA cleanly
+        // Disable MFA using distinct next TOTP step cleanly
+        String disableCode = totpService.generateCode(mfaSecret, mfaBaseSec + 30);
         mockMvc.perform(post("/api/v1/auth/mfa/disable")
                         .header("Authorization", "Bearer " + mfaOpsToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"password\":\"opsadmin123\",\"code\":\"" + freshCode + "\"}"))
+                        .content("{\"password\":\"opsadmin123\",\"code\":\"" + disableCode + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.mfa_enabled").value(false));
 
@@ -868,17 +891,23 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.command.command_type").value("PUSH_LICENSE"))
                 .andExpect(jsonPath("$.device_secret").isNotEmpty())
                 .andReturn();
-        String issuedLicId = objectMapper.readTree(approveRes.getResponse().getContentAsString())
-                .path("license").path("license_id").asText();
+        JsonNode approveJson = objectMapper.readTree(approveRes.getResponse().getContentAsString());
+        String issuedLicId = approveJson.path("license").path("license_id").asText();
+        String appDeviceSecret = approveJson.path("device_secret").asText();
 
-        // 6. Status endpoint now shows approved + registered + active license
+        // 6. Status endpoint now shows approved + registered + active license AND strips PII
         mockMvc.perform(get("/api/v1/online/license-apply/status")
                         .param("server_serial", serial))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("approved"))
                 .andExpect(jsonPath("$.registered").value(true))
                 .andExpect(jsonPath("$.has_active_license").value(true))
-                .andExpect(jsonPath("$.issued_license_id").value(issuedLicId));
+                .andExpect(jsonPath("$.issued_license_id").value(issuedLicId))
+                .andExpect(jsonPath("$.review_note").doesNotExist())
+                .andExpect(jsonPath("$.application.contact_name").doesNotExist())
+                .andExpect(jsonPath("$.application.contact_phone").doesNotExist())
+                .andExpect(jsonPath("$.application.reviewed_by").doesNotExist())
+                .andExpect(jsonPath("$.application.org_id").doesNotExist());
 
         // 7. School node heartbeat pulls PUSH_LICENSE + signed_license_json + current_signed_license_json
         MvcResult initialHeartbeat = mockMvc.perform(post("/api/v1/online/heartbeat")
@@ -903,10 +932,28 @@ class HqAdminApplicationTests {
         String initialSignature = objectMapper.readTree(initial.path("current_signed_license_json").asText())
                 .path("signature").asText();
         String commandId = initial.path("pending_commands").get(0).path("command_id").asText();
-        mockMvc.perform(post("/api/v1/online/commands/{id}/ack", commandId)
+        String ackPath = "/api/v1/online/commands/" + commandId + "/ack";
+        String ackBody = objectMapper.writeValueAsString(Map.of("server_serial", serial, "status", "acked"));
+        // Unsigned ACK must be rejected when device_secret is configured
+        mockMvc.perform(post(ackPath)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("server_serial", serial, "status", "acked"))))
-                .andExpect(status().isOk());
+                        .content(ackBody))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("DEVICE_AUTH_FAILED"));
+
+        // HMAC-signed ACK succeeds
+        String ackTs = String.valueOf(Instant.now().getEpochSecond());
+        String ackNonce = "nonce-app-ack-" + UUID.randomUUID().toString().substring(0, 8);
+        String ackSig = encryptionEngine.signDeviceHmac(appDeviceSecret,
+                "POST\n" + ackPath + "\n" + ackTs + "\n" + ackNonce + "\n" + serial);
+        mockMvc.perform(post(ackPath)
+                        .header("X-YQ-Timestamp", ackTs)
+                        .header("X-YQ-Nonce", ackNonce)
+                        .header("X-YQ-Signature", ackSig)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(ackBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.device_auth_verified").value(true));
 
         String silentHeartbeat = objectMapper.writeValueAsString(Map.of(
                 "server_serial", serial, "silent", true, "installed_license_signature", initialSignature
@@ -953,7 +1000,8 @@ class HqAdminApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true));
 
-        MvcResult hbRes = mockMvc.perform(post("/api/v1/online/heartbeat")
+        // Unsigned heartbeat does NOT expose teacher roster when require-hmac-for-teacher-roster=true (default)
+        mockMvc.perform(post("/api/v1/online/heartbeat")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -964,6 +1012,30 @@ class HqAdminApplicationTests {
                                 }
                                 """.formatted(org.getServerSerial())))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.signed_teacher_roster").doesNotExist())
+                .andExpect(jsonPath("$.roster_requires_hmac").value(true));
+
+        // HMAC-signed heartbeat receives signed_teacher_roster containing PBKDF2 password hash
+        String tsRoster = String.valueOf(Instant.now().getEpochSecond());
+        String nonceRoster = "nonce-roster-" + UUID.randomUUID().toString().substring(0, 8);
+        String sigRoster = encryptionEngine.signDeviceHmac(org.getDeviceSecret(),
+                "POST\n/api/v1/online/heartbeat\n" + tsRoster + "\n" + nonceRoster + "\n" + org.getServerSerial().toUpperCase());
+
+        MvcResult hbRes = mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .header("X-YQ-Timestamp", tsRoster)
+                        .header("X-YQ-Nonce", nonceRoster)
+                        .header("X-YQ-Signature", sigRoster)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "server_serial": "%s",
+                                  "client_version": "2.0.0",
+                                  "online_seats": 0,
+                                  "silent": false
+                                }
+                                """.formatted(org.getServerSerial())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.device_auth_verified").value(true))
                 .andExpect(jsonPath("$.signed_teacher_roster.format").value("yq-teacher-roster-v1"))
                 .andExpect(jsonPath("$.signed_teacher_roster.signature").isNotEmpty())
                 .andReturn();
@@ -1044,18 +1116,23 @@ class HqAdminApplicationTests {
         String tempToken = login("p0_sec_user", "P0SecPass#2026").path("token").asText();
 
         // Enable MFA and verify same-step replay is rejected
+        if (Instant.now().toEpochMilli() % 30_000L > 28_500L) {
+            Thread.sleep(1_600L);
+        }
+        long secBase = Instant.now().getEpochSecond();
         MvcResult mfaSetup = mockMvc.perform(post("/api/v1/auth/mfa/setup")
                         .header("Authorization", "Bearer " + tempToken))
                 .andExpect(status().isOk())
                 .andReturn();
         String mfaSecret = objectMapper.readTree(mfaSetup.getResponse().getContentAsString()).path("secret").asText();
-        String otp = totpService.generateCode(mfaSecret, Instant.now().getEpochSecond());
+        String enableOtp = totpService.generateCode(mfaSecret, secBase - 30);
         mockMvc.perform(post("/api/v1/auth/mfa/enable")
                         .header("Authorization", "Bearer " + tempToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"secret\":\"" + mfaSecret + "\",\"code\":\"" + otp + "\"}"))
+                        .content("{\"secret\":\"" + mfaSecret + "\",\"code\":\"" + enableOtp + "\"}"))
                 .andExpect(status().isOk());
 
+        String otp = totpService.generateCode(mfaSecret, secBase);
         MvcResult mfaFirstLogin = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"p0_sec_user\",\"password\":\"P0SecPass#2026\",\"totp_code\":\"" + otp + "\"}"))
@@ -1245,5 +1322,272 @@ class HqAdminApplicationTests {
         assertThat(csvText).startsWith("\uFEFF日志编号,");
         String[] csvLines = csvText.trim().split("\\r?\\n");
         assertThat(csvLines.length).isLessThanOrEqualTo(6); // header + at most 5 rows
+    }
+
+    @Test
+    void wave3EnterpriseSecurityConcurrencyAndHardeningWork() throws Exception {
+        String superToken = login("admin", "admin123").path("token").asText();
+        String auditorToken = login("auditor", "auditor123").path("token").asText();
+        String licenseMgrToken = login("hqadmin", "hqadmin123").path("token").asText();
+
+        // 1. OpenAPI /v3/api-docs.yaml 401 gate + default-deny on unknown paths
+        mockMvc.perform(get("/v3/api-docs.yaml"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/v3/api-docs.yaml").header("Authorization", "Bearer " + auditorToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/v3/api-docs.yaml").header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/unlisted-internal-endpoint"))
+                .andExpect(status().isUnauthorized());
+
+        // 2. Forged X-Forwarded-For rate-limit protection (both untrusted direct peer AND multi-hop behind trusted proxy)
+        for (int i = 0; i < 5; i++) {
+            final int idx = i;
+            mockMvc.perform(get("/api/v1/audit-logs/export?limit=2")
+                            .header("Authorization", "Bearer " + superToken)
+                            .header("X-Forwarded-For", "198.51.100." + (idx + 10) + ", 198.51.100.222")
+                            .with(req -> {
+                                req.setRemoteAddr("127.0.0.1");
+                                return req;
+                            }))
+                    .andExpect(status().isOk());
+        }
+        // Rotating forged left-most XFF hop while rightmost real client IP is 198.51.100.222 MUST still hit 429
+        mockMvc.perform(get("/api/v1/audit-logs/export?limit=2")
+                        .header("Authorization", "Bearer " + superToken)
+                        .header("X-Forwarded-For", "203.0.113.250, 198.51.100.222")
+                        .with(req -> {
+                            req.setRemoteAddr("127.0.0.1");
+                            return req;
+                        }))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("RATE_LIMITED"));
+
+        // 3. must_change_password 403 PASSWORD_CHANGE_REQUIRED enforcement & tokens_invalid_before watermark
+        String pwdUser = "w3_pwd_user_" + UUID.randomUUID().toString().substring(0, 6);
+        MvcResult createdPwdUser = mockMvc.perform(post("/api/v1/admin-users")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + pwdUser + "\",\"display_name\":\"首次改密测试\",\"role\":\"ops_operator\",\"password\":\"InitPass#2026\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String pwdUid = objectMapper.readTree(createdPwdUser.getResponse().getContentAsString()).path("uid").asText();
+        jdbcTemplate.update("UPDATE hq_admin_users SET must_change_password = TRUE WHERE uid = ?", pwdUid);
+
+        JsonNode mustChangeLogin = login(pwdUser, "InitPass#2026");
+        assertThat(mustChangeLogin.path("user").path("must_change_password").asBoolean()).isTrue();
+        String mustChangeToken = mustChangeLogin.path("token").asText();
+
+        // Accessing protected APIs while must_change_password=true MUST return 403 PASSWORD_CHANGE_REQUIRED
+        mockMvc.perform(get("/api/v1/dashboard/overview").header("Authorization", "Bearer " + mustChangeToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PASSWORD_CHANGE_REQUIRED"));
+        // /api/v1/auth/me remains allowed
+        mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + mustChangeToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.must_change_password").value(true));
+        // Changing password clears must_change_password, advances tokens_invalid_before, and invalidates old token
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header("Authorization", "Bearer " + mustChangeToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"old_password\":\"InitPass#2026\",\"new_password\":\"NewStrongPass#2026\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + mustChangeToken))
+                .andExpect(status().isUnauthorized());
+
+        String postPwdToken = login(pwdUser, "NewStrongPass#2026").path("token").asText();
+        mockMvc.perform(get("/api/v1/dashboard/overview").header("Authorization", "Bearer " + postPwdToken))
+                .andExpect(status().isOk());
+
+        // logout-all advances tokens_invalid_before and immediately invalidates the session
+        mockMvc.perform(post("/api/v1/auth/logout-all").header("Authorization", "Bearer " + postPwdToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + postPwdToken))
+                .andExpect(status().isUnauthorized());
+
+        // Short reset_password rejected by @Valid @Size(min=6)
+        mockMvc.perform(patch("/api/v1/admin-users/" + pwdUid)
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reset_password\":\"123\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        // Self-demotion of SUPER_ADMIN is forbidden
+        mockMvc.perform(patch("/api/v1/admin-users/hq_super_01")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"auditor\"}"))
+                .andExpect(status().isBadRequest());
+
+        // 4. /api/v1/online/verify dynamic canonical path + X-YQ-Body-SHA256 + device_auth_mode downgrade RBAC
+        MvcResult orgRes = mockMvc.perform(post("/api/v1/orgs")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "school_name": "=CMD|' /C calc'!A0 实验校",
+                                  "region": "广东省珠海市",
+                                  "venue_name": "波次3安全机房",
+                                  "server_serial": "YQSRV-WAVE3-7701",
+                                  "device_auth_mode": "strict_hmac"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode w3OrgJson = objectMapper.readTree(orgRes.getResponse().getContentAsString());
+        String w3OrgId = w3OrgJson.path("organization").path("org_id").asText();
+        String w3Secret = w3OrgJson.path("device_secret").asText();
+
+        // LICENSE_MANAGER cannot downgrade strict_hmac -> hybrid
+        mockMvc.perform(put("/api/v1/orgs/" + w3OrgId)
+                        .header("Authorization", "Bearer " + licenseMgrToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"device_auth_mode\":\"hybrid\"}"))
+                .andExpect(status().isForbidden());
+
+        // /api/v1/online/verify signed with canonical path "/api/v1/online/verify" and X-YQ-Body-SHA256
+        Map<String, Object> verifyPayload = Map.of(
+                "server_serial", "YQSRV-WAVE3-7701",
+                "client_version", "3.0.0",
+                "online_seats", 12
+        );
+        String verifyJson = objectMapper.writeValueAsString(verifyPayload);
+        String canonicalVerifyBody = cryptoService.toCanonicalJson(objectMapper.valueToTree(verifyPayload));
+        String bodySha = DbEncryptionEngine.sha256Hex(canonicalVerifyBody.getBytes(StandardCharsets.UTF_8));
+        String tsV = String.valueOf(Instant.now().getEpochSecond());
+        String nonceV = "nonce-verify-v2-" + UUID.randomUUID().toString().substring(0, 8);
+        String sigV2 = encryptionEngine.signDeviceHmac(w3Secret,
+                "POST\n/api/v1/online/verify\n" + tsV + "\n" + nonceV + "\nYQSRV-WAVE3-7701\n" + bodySha);
+        mockMvc.perform(post("/api/v1/online/verify")
+                        .header("X-YQ-Timestamp", tsV)
+                        .header("X-YQ-Nonce", nonceV)
+                        .header("X-YQ-Body-SHA256", bodySha)
+                        .header("X-YQ-Signature", sigV2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(verifyJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.device_auth_verified").value(true));
+
+        // Tampered body with stale X-YQ-Body-SHA256 must fail with 401 DEVICE_AUTH_FAILED
+        String nonceTamper = "nonce-verify-tamper-" + UUID.randomUUID().toString().substring(0, 8);
+        String sigTamper = encryptionEngine.signDeviceHmac(w3Secret,
+                "POST\n/api/v1/online/verify\n" + tsV + "\n" + nonceTamper + "\nYQSRV-WAVE3-7701\n" + bodySha);
+        mockMvc.perform(post("/api/v1/online/verify")
+                        .header("X-YQ-Timestamp", tsV)
+                        .header("X-YQ-Nonce", nonceTamper)
+                        .header("X-YQ-Body-SHA256", bodySha)
+                        .header("X-YQ-Signature", sigTamper)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-WAVE3-7701\",\"client_version\":\"3.0.0\",\"online_seats\":99}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("DEVICE_AUTH_FAILED"));
+
+        // 5. Concurrent meter-consume locking + unsigned rejection + mismatched replay 409
+        Organization w3Org = organizationRepository.findById(w3OrgId).orElseThrow();
+        licenseVoucherService.issueVoucher(w3Org, 200, "Wave3并发测试点卡", "w3", "admin");
+
+        // Unsigned meter-consume rejected even on hybrid orgs
+        mockMvc.perform(post("/api/v1/online/meter-consume")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"W3-UNSIG-01\",\"points\":5}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("DEVICE_AUTH_FAILED"));
+
+        // 5 concurrent meter-consume requests of 15 points each -> zero lost updates (balance = 200 - 75 = 125)
+        int consumeThreads = 5;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(consumeThreads);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Integer>> futures = new ArrayList<>();
+            for (int i = 0; i < consumeThreads; i++) {
+                final int idx = i;
+                futures.add(executor.submit(() -> {
+                    String bId = "W3-CONC-" + idx + "-" + UUID.randomUUID().toString().substring(0, 6);
+                    String bodyStr = objectMapper.writeValueAsString(Map.of(
+                            "server_serial", "YQSRV-WAVE3-7701",
+                            "batch_id", bId,
+                            "points", 15
+                    ));
+                    String tsC = String.valueOf(Instant.now().getEpochSecond());
+                    String nonceC = "nonce-conc-m-" + idx + "-" + UUID.randomUUID().toString().substring(0, 8);
+                    String sigC = encryptionEngine.signDeviceHmac(w3Secret,
+                            "POST\n/api/v1/online/meter-consume\n" + tsC + "\n" + nonceC + "\nYQSRV-WAVE3-7701");
+                    ready.countDown();
+                    start.await();
+                    return mockMvc.perform(post("/api/v1/online/meter-consume")
+                                    .header("X-YQ-Timestamp", tsC)
+                                    .header("X-YQ-Nonce", nonceC)
+                                    .header("X-YQ-Signature", sigC)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(bodyStr))
+                            .andReturn().getResponse().getStatus();
+                }));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<Integer> f : futures) {
+                assertThat(f.get()).isEqualTo(200);
+            }
+        }
+        assertThat(organizationRepository.findById(w3OrgId).orElseThrow().getPointBalance()).isEqualTo(125);
+
+        // Idempotent replay includes deducted_points; mismatched points on same batch_id returns 409 CONFLICT
+        String replayBatch = "W3-REPLAY-" + UUID.randomUUID().toString().substring(0, 6);
+        String tsR = String.valueOf(Instant.now().getEpochSecond());
+        String nR1 = "nonce-r1-" + UUID.randomUUID().toString().substring(0, 8);
+        String sR1 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR1 + "\nYQSRV-WAVE3-7701");
+        mockMvc.perform(post("/api/v1/online/meter-consume")
+                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR1).header("X-YQ-Signature", sR1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"" + replayBatch + "\",\"points\":10}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deducted_points").value(10));
+
+        String nR2 = "nonce-r2-" + UUID.randomUUID().toString().substring(0, 8);
+        String sR2 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR2 + "\nYQSRV-WAVE3-7701");
+        mockMvc.perform(post("/api/v1/online/meter-consume")
+                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR2).header("X-YQ-Signature", sR2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"" + replayBatch + "\",\"points\":10}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotent_replay").value(true))
+                .andExpect(jsonPath("$.deducted_points").value(10));
+
+        String nR3 = "nonce-r3-" + UUID.randomUUID().toString().substring(0, 8);
+        String sR3 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR3 + "\nYQSRV-WAVE3-7701");
+        mockMvc.perform(post("/api/v1/online/meter-consume")
+                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR3).header("X-YQ-Signature", sR3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"" + replayBatch + "\",\"points\":25}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("CONFLICT"));
+
+        // 6. Excel formula neutralization in streamed .xlsx export (school_name starting with =CMD is prefixed with ')
+        MvcResult xlsxFormulaRes = mockMvc.perform(get("/api/v1/analytics/export-xlsx?keyword=WAVE3")
+                        .header("Authorization", "Bearer " + superToken)
+                        .header("X-Real-IP", "10.99.0.123"))
+                .andExpect(status().isOk())
+                .andReturn();
+        Path tmpXlsx = Files.createTempFile("yq-wave3-export-", ".xlsx");
+        try {
+            Files.write(tmpXlsx, xlsxFormulaRes.getResponse().getContentAsByteArray());
+            StringBuilder xmlDump = new StringBuilder();
+            try (ZipFile zip = new ZipFile(tmpXlsx.toFile())) {
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    if (entry.getName().endsWith(".xml")) {
+                        try (var is = zip.getInputStream(entry)) {
+                            xmlDump.append(new String(is.readAllBytes(), StandardCharsets.UTF_8));
+                        }
+                    }
+                }
+            }
+            assertThat(xmlDump.toString()).contains("'=CMD|");
+            assertThat(xmlDump.toString()).doesNotContain(">=" + "CMD|");
+        } finally {
+            Files.deleteIfExists(tmpXlsx);
+        }
     }
 }

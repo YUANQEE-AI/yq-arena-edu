@@ -26,4 +26,15 @@ public interface OrganizationRepository extends JpaRepository<Organization, Stri
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM Organization o WHERE o.orgId = :orgId")
     Optional<Organization> findByIdForUpdate(@Param("orgId") String orgId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM Organization o WHERE o.serverSerialHash IN :hashes")
+    List<Organization> findAllByServerSerialHashInForUpdate(@Param("hashes") Collection<String> hashes);
+
+    default Optional<Organization> findFirstByServerSerialHashInForUpdate(Collection<String> hashes) {
+        if (hashes == null || hashes.isEmpty()) {
+            return Optional.empty();
+        }
+        return findAllByServerSerialHashInForUpdate(hashes).stream().findFirst();
+    }
 }
