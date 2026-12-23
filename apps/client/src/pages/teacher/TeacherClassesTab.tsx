@@ -493,10 +493,10 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     <table className="w-full text-left text-sm">
                       <thead className="bg-[#EFF3F8] text-[#334155]">
                         <tr>
-                          <th className="px-4 py-2.5">学号</th>
-                          <th className="px-4 py-2.5">姓名（加密存储）</th>
-                          <th className="px-4 py-2.5">当前座位</th>
-                          <th className="px-4 py-2.5 text-right">操作</th>
+                          <th scope="col" className="px-4 py-2.5">学号</th>
+                          <th scope="col" className="px-4 py-2.5">姓名（加密存储）</th>
+                          <th scope="col" className="px-4 py-2.5">当前座位</th>
+                          <th scope="col" className="px-4 py-2.5 text-right">操作</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EFF3F8]">

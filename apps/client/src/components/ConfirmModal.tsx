@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 
 export interface ConfirmDialogProps {
@@ -35,12 +35,23 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   const [val, setVal] = useState(inputConfig?.defaultValue ?? '');
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+  const dialogId = useId();
+  const titleId = `${dialogId}-title`;
+  const descId = `${dialogId}-desc`;
+  const inputId = `${dialogId}-input`;
+  const errId = `${dialogId}-err`;
 
   useEffect(() => {
     if (open) {
+      prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setVal(inputConfig?.defaultValue ?? '');
       setBusy(false);
       setErrMsg(null);
+    } else if (prevFocusRef.current) {
+      const target = prevFocusRef.current;
+      prevFocusRef.current = null;
+      if (target.isConnected) target.focus();
     }
   }, [open, inputConfig?.defaultValue]);
 
@@ -77,17 +88,18 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-labelledby={titleId}
+        aria-describedby={descId}
         className="yq-scale-in w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-3.5">
-          <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${iconWrap}`}>
+          <span aria-hidden="true" className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${iconWrap}`}>
             {tone === 'primary' ? <Info className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
           </span>
           <div className="min-w-0 flex-1">
-            <h3 className="text-lg font-black text-[#0F172A]">{title}</h3>
-            <p className="mt-1.5 text-sm leading-relaxed text-[#475569]">{description}</p>
+            <h3 id={titleId} className="text-lg font-black text-[#0F172A]">{title}</h3>
+            <p id={descId} className="mt-1.5 text-sm leading-relaxed text-[#475569]">{description}</p>
           </div>
           <button
             type="button"
@@ -96,18 +108,23 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             className="rounded-lg p-1 text-[#616E7C] hover:bg-[#EFF3F8] cursor-pointer"
             aria-label="关闭"
           >
-            <X className="h-4 w-4" />
+            <X aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
 
         {inputConfig && (
           <div className="mt-4">
-            <label className="block text-xs font-bold text-[#334155]">{inputConfig.label}</label>
+            <label htmlFor={inputId} className="block text-xs font-bold text-[#334155]">{inputConfig.label}</label>
             <input
+              id={inputId}
               type={inputConfig.type ?? 'text'}
               value={val}
               onChange={(e) => setVal(e.target.value)}
               placeholder={inputConfig.placeholder}
+              autoComplete={isPassword ? 'new-password' : 'off'}
+              enterKeyHint="done"
+              aria-invalid={Boolean(errMsg)}
+              aria-describedby={errMsg ? errId : undefined}
               autoFocus
               className="mt-1.5 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm font-medium outline-none focus:border-[#0E3386] focus:bg-white"
             />
@@ -115,7 +132,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         )}
 
         {errMsg && (
-          <div className="mt-3 rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3 py-2 text-xs font-semibold text-[#B91C1C]">
+          <div id={errId} role="alert" className="mt-3 rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3 py-2 text-xs font-semibold text-[#B91C1C]">
             {errMsg}
           </div>
         )}
@@ -125,6 +142,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             disabled={busy}
             onClick={onCancel}
+            autoFocus={!inputConfig && tone === 'danger'}
             className="yq-btn-secondary rounded-xl border border-[#E2E8F0] bg-white px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
           >
             {cancelLabel}
@@ -178,12 +196,13 @@ export const ToastBanner: React.FC<{
 
   return (
     <div
-      role="status"
+      role={tone === 'err' ? 'alert' : 'status'}
+      aria-live={tone === 'err' ? 'assertive' : 'polite'}
       className={`yq-toast-in fixed z-50 flex items-center gap-2.5 rounded-2xl border text-white shadow-xl backdrop-blur-sm ${palette} ${pos} ${
         large ? 'px-5 py-3 text-[17px] font-bold' : 'px-4 py-2.5 text-sm font-semibold'
       }`}
     >
-      <Icon className="h-4.5 w-4.5 shrink-0" />
+      <Icon aria-hidden="true" className="h-4.5 w-4.5 shrink-0" />
       <span>{text}</span>
       {onClose && (
         <button
@@ -192,7 +211,7 @@ export const ToastBanner: React.FC<{
           className="ml-1 rounded-md p-0.5 text-white/75 hover:bg-white/15 hover:text-white cursor-pointer"
           aria-label="关闭提示"
         >
-          <X className="h-3.5 w-3.5" />
+          <X aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
       )}
     </div>

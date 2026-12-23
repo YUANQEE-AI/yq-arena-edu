@@ -198,8 +198,7 @@ export const SimViewport3D = React.memo(
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.05;
-      container.innerHTML = '';
-      container.appendChild(renderer.domElement);
+      container.replaceChildren(renderer.domElement);
 
       const threeScene = new THREE.Scene();
       const skyTex = createSkyGradientTexture(scene.sceneId, scene.mode);
@@ -632,7 +631,7 @@ export const SimViewport3D = React.memo(
         lastTy: number;
       }> = [];
       if (labelHost) {
-        labelHost.innerHTML = '';
+        labelHost.replaceChildren();
         for (const entry of labelEntries) {
           const el = document.createElement('div');
           el.style.position = 'absolute';
@@ -1480,7 +1479,7 @@ export const SimViewport3D = React.memo(
           container.removeChild(dom);
         }
         if (labelHost) {
-          labelHost.innerHTML = '';
+          labelHost.replaceChildren();
         }
         threeApiRef.current = null;
       };

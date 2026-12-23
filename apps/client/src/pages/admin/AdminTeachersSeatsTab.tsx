@@ -91,9 +91,9 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                 </StatusPill>
               </div>
               <div className="grid gap-2 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 sm:grid-cols-4">
-                <input value={newTUser} onChange={(e) => setNewTUser(e.target.value)} placeholder="登录账号" className="yq-panel px-3 py-2 text-sm" />
-                <input value={newTName} onChange={(e) => setNewTName(e.target.value)} placeholder="教师姓名" className="yq-panel px-3 py-2 text-sm" />
-                <input type="password" value={newTPass} onChange={(e) => setNewTPass(e.target.value)} placeholder="初始密码(≥6位)" className="yq-panel px-3 py-2 text-sm" />
+                <input aria-label="教师登录账号" name="new_teacher_username" value={newTUser} onChange={(e) => setNewTUser(e.target.value)} autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} placeholder="登录账号" className="yq-panel px-3 py-2 text-sm" />
+                <input aria-label="教师姓名" name="new_teacher_name" value={newTName} onChange={(e) => setNewTName(e.target.value)} autoComplete="off" placeholder="教师姓名" className="yq-panel px-3 py-2 text-sm" />
+                <input aria-label="教师初始密码" name="new_teacher_password" type="password" value={newTPass} onChange={(e) => setNewTPass(e.target.value)} autoComplete="new-password" placeholder="初始密码(≥6位)" className="yq-panel px-3 py-2 text-sm" />
                 <button
                   type="button"
                   onClick={async () => {
@@ -120,10 +120,10 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                 <table className="w-full text-left text-sm">
                   <thead className="bg-[#EFF3F8]">
                     <tr>
-                      <th className="px-4 py-2.5">账号</th>
-                      <th className="px-4 py-2.5">姓名</th>
-                      <th className="px-4 py-2.5">状态</th>
-                      <th className="px-4 py-2.5 text-right">操作</th>
+                      <th scope="col" className="px-4 py-2.5">账号</th>
+                      <th scope="col" className="px-4 py-2.5">姓名</th>
+                      <th scope="col" className="px-4 py-2.5">状态</th>
+                      <th scope="col" className="px-4 py-2.5 text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFF3F8]">
@@ -437,12 +437,12 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                 <table className="w-full text-left text-sm">
                   <thead className="bg-[#EFF3F8]">
                     <tr>
-                      <th className="px-4 py-2.5">座位号</th>
-                      <th className="px-4 py-2.5">固定内网 IP</th>
-                      <th className="px-4 py-2.5">认座方式</th>
-                      <th className="px-4 py-2.5">浏览器 / MAC 绑定</th>
-                      <th className="px-4 py-2.5">系统守护</th>
-                      <th className="px-4 py-2.5">版本</th>
+                      <th scope="col" className="px-4 py-2.5">座位号</th>
+                      <th scope="col" className="px-4 py-2.5">固定内网 IP</th>
+                      <th scope="col" className="px-4 py-2.5">认座方式</th>
+                      <th scope="col" className="px-4 py-2.5">浏览器 / MAC 绑定</th>
+                      <th scope="col" className="px-4 py-2.5">系统守护</th>
+                      <th scope="col" className="px-4 py-2.5">版本</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFF3F8]">

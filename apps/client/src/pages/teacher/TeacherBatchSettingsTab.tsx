@@ -424,7 +424,7 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                           onClick={async () => {
                             const nos = [...new Set(club430StudentInput.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean))];
                             if (!nos.length || attendanceRequest.current?.inFlight) return;
-                            const key = JSON.stringify([b.class_id, [...nos].sort()]);
+                            const key = JSON.stringify([b.class_id, nos.toSorted()]);
                             const request = attendanceRequest.current?.key === key
                               ? attendanceRequest.current
                               : { key, sessionId: `club430_${Date.now()}_${crypto.getRandomValues(new Uint32Array(1))[0].toString(16)}`, inFlight: false };
@@ -603,14 +603,22 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                 <h2 className="text-lg font-black text-[#0F172A]">修改登录密码</h2>
                 <div className="mt-3 space-y-3">
                   <input
+                    aria-label="当前密码"
+                    name="current_password"
                     type="password"
+                    autoComplete="current-password"
+                    enterKeyHint="next"
                     value={oldPwd}
                     onChange={(e) => setOldPwd(e.target.value)}
                     placeholder="当前密码"
                     className="w-full rounded-xl border border-[#E2E8F0] px-3.5 py-2 text-sm"
                   />
                   <input
+                    aria-label="新密码（至少 6 位）"
+                    name="new_password"
                     type="password"
+                    autoComplete="new-password"
+                    enterKeyHint="done"
                     value={newPwd}
                     onChange={(e) => setNewPwd(e.target.value)}
                     placeholder="新密码（至少 6 位）"

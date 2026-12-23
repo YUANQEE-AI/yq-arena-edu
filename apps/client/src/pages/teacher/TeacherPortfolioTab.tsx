@@ -210,12 +210,12 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       <table className="w-full text-left text-sm">
                         <thead className="bg-[#EFF3F8] text-[#334155]">
                           <tr>
-                            <th className="px-4 py-2.5">单元</th>
-                            <th className="px-4 py-2.5">最好结果</th>
-                            <th className="px-4 py-2.5">运行次数</th>
-                            <th className="px-4 py-2.5">原理测验 / 徽章</th>
-                            <th className="px-4 py-2.5">自动得分（仅作参考）</th>
-                            <th className="px-4 py-2.5">教师评价</th>
+                            <th scope="col" className="px-4 py-2.5">单元</th>
+                            <th scope="col" className="px-4 py-2.5">最好结果</th>
+                            <th scope="col" className="px-4 py-2.5">运行次数</th>
+                            <th scope="col" className="px-4 py-2.5">原理测验 / 徽章</th>
+                            <th scope="col" className="px-4 py-2.5">自动得分（仅作参考）</th>
+                            <th scope="col" className="px-4 py-2.5">教师评价</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#EFF3F8]">

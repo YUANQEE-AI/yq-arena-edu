@@ -333,11 +333,11 @@ export const TeacherLabOpsTab: React.FC<{
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-[#EFF3F8] font-bold text-[#475569]">
                   <tr>
-                    <th className="px-3.5 py-2.5">座号</th>
-                    <th className="px-3.5 py-2.5">固定内网 IP</th>
-                    <th className="px-3.5 py-2.5">浏览器认座</th>
-                    <th className="px-3.5 py-2.5">网卡 MAC</th>
-                    <th className="px-3.5 py-2.5">守护进程</th>
+                    <th scope="col" className="px-3.5 py-2.5">座号</th>
+                    <th scope="col" className="px-3.5 py-2.5">固定内网 IP</th>
+                    <th scope="col" className="px-3.5 py-2.5">浏览器认座</th>
+                    <th scope="col" className="px-3.5 py-2.5">网卡 MAC</th>
+                    <th scope="col" className="px-3.5 py-2.5">守护进程</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E8F0] bg-white">
@@ -394,11 +394,11 @@ export const TeacherLabOpsTab: React.FC<{
             <table className="w-full text-left text-sm">
               <thead className="sticky top-0 bg-[#EFF3F8] text-xs font-bold text-[#475569]">
                 <tr>
-                  <th className="px-4 py-2.5">学号</th>
-                  <th className="px-4 py-2.5">姓名</th>
-                  <th className="px-4 py-2.5">所属班级</th>
-                  <th className="px-4 py-2.5">学期</th>
-                  <th className="px-4 py-2.5 text-right">操作</th>
+                  <th scope="col" className="px-4 py-2.5">学号</th>
+                  <th scope="col" className="px-4 py-2.5">姓名</th>
+                  <th scope="col" className="px-4 py-2.5">所属班级</th>
+                  <th scope="col" className="px-4 py-2.5">学期</th>
+                  <th scope="col" className="px-4 py-2.5 text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] bg-white">

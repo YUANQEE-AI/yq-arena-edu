@@ -233,12 +233,12 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
             <table className="w-full text-left text-sm">
               <thead className="bg-[#EFF3F8] text-xs font-bold text-[#475569]">
                 <tr>
-                  <th className="px-4 py-3">所属学校</th>
-                  <th className="px-4 py-3">登录账号</th>
-                  <th className="px-4 py-3">教师姓名 / 学科</th>
-                  <th className="px-4 py-3">联系方式</th>
-                  <th className="px-4 py-3">状态</th>
-                  <th className="px-4 py-3 text-right">操作</th>
+                  <th scope="col" className="px-4 py-3">所属学校</th>
+                  <th scope="col" className="px-4 py-3">登录账号</th>
+                  <th scope="col" className="px-4 py-3">教师姓名 / 学科</th>
+                  <th scope="col" className="px-4 py-3">联系方式</th>
+                  <th scope="col" className="px-4 py-3">状态</th>
+                  <th scope="col" className="px-4 py-3 text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
@@ -468,12 +468,12 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
             <table className="w-full text-left text-xs">
               <thead className="bg-[#EFF3F8] font-bold text-[#475569]">
                 <tr>
-                  <th className="px-4 py-2.5">时间</th>
-                  <th className="px-3 py-2.5">链序号</th>
-                  <th className="px-4 py-2.5">所属单位</th>
-                  <th className="px-4 py-2.5">操作人</th>
-                  <th className="px-4 py-2.5">动作</th>
-                  <th className="px-4 py-2.5">事件详情</th>
+                  <th scope="col" className="px-4 py-2.5">时间</th>
+                  <th scope="col" className="px-3 py-2.5">链序号</th>
+                  <th scope="col" className="px-4 py-2.5">所属单位</th>
+                  <th scope="col" className="px-4 py-2.5">操作人</th>
+                  <th scope="col" className="px-4 py-2.5">动作</th>
+                  <th scope="col" className="px-4 py-2.5">事件详情</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">

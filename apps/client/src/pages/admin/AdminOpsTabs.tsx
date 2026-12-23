@@ -254,11 +254,11 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                 <table className="w-full text-left text-sm">
                   <thead className="bg-[#EFF3F8]">
                     <tr>
-                      <th className="px-4 py-2.5">备份文件</th>
-                      <th className="px-4 py-2.5">类型</th>
-                      <th className="px-4 py-2.5">大小</th>
-                      <th className="px-4 py-2.5">时间</th>
-                      <th className="px-4 py-2.5 text-right">操作</th>
+                      <th scope="col" className="px-4 py-2.5">备份文件</th>
+                      <th scope="col" className="px-4 py-2.5">类型</th>
+                      <th scope="col" className="px-4 py-2.5">大小</th>
+                      <th scope="col" className="px-4 py-2.5">时间</th>
+                      <th scope="col" className="px-4 py-2.5 text-right">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFF3F8]">
@@ -350,10 +350,10 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                 <table className="w-full text-left text-sm">
                   <thead className="bg-[#EFF3F8]">
                     <tr>
-                      <th className="px-4 py-2.5">学号</th>
-                      <th className="px-4 py-2.5">姓名</th>
-                      <th className="px-4 py-2.5">班级</th>
-                      <th className="px-4 py-2.5 text-right">彻底删除</th>
+                      <th scope="col" className="px-4 py-2.5">学号</th>
+                      <th scope="col" className="px-4 py-2.5">姓名</th>
+                      <th scope="col" className="px-4 py-2.5">班级</th>
+                      <th scope="col" className="px-4 py-2.5 text-right">彻底删除</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFF3F8]">

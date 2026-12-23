@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { CheckCircle2, Eye, EyeOff, Globe, Lock, Smartphone, User } from 'lucide-react';
 import { AppTopBar } from '../components/AppChrome';
 
@@ -30,7 +30,14 @@ export const HqLoginView: React.FC<HqLoginViewProps> = ({
   loginErr,
   loggingIn,
   onSubmit: handleLogin,
-}) => (
+}) => {
+  const formId = useId();
+  const userId = `${formId}-user`;
+  const passId = `${formId}-pass`;
+  const totpId = `${formId}-totp`;
+  const errId = `${formId}-err`;
+
+  return (
       <div className="relative flex min-h-screen flex-col overflow-hidden yq-page-canvas">
         <AppTopBar
           roleLabel="总管理端"
@@ -98,14 +105,22 @@ export const HqLoginView: React.FC<HqLoginViewProps> = ({
 
                 <div className="mt-7 space-y-4">
                   <div>
-                    <label className="mb-1.5 block text-xs font-bold text-[#334155]">账号</label>
+                    <label htmlFor={userId} className="mb-1.5 block text-xs font-bold text-[#334155]">账号</label>
                     <div className="relative">
-                      <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                      <User aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
                       <input
+                        id={userId}
+                        name="username"
                         value={loginUser}
                         onChange={(e) => setLoginUser(e.target.value)}
                         placeholder="请输入管理员账号"
                         autoComplete="username"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        enterKeyHint="next"
+                        aria-invalid={Boolean(loginErr)}
+                        aria-describedby={loginErr ? errId : undefined}
                         className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-3.5 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
                         required
                       />
@@ -113,40 +128,49 @@ export const HqLoginView: React.FC<HqLoginViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="mb-1.5 block text-xs font-bold text-[#334155]">密码</label>
+                    <label htmlFor={passId} className="mb-1.5 block text-xs font-bold text-[#334155]">密码</label>
                     <div className="relative">
-                      <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                      <Lock aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
                       <input
+                        id={passId}
+                        name="password"
                         type={showPass ? 'text' : 'password'}
                         value={loginPass}
                         onChange={(e) => setLoginPass(e.target.value)}
                         placeholder="请输入登录密码"
                         autoComplete="current-password"
+                        enterKeyHint={mfaChallenge ? 'next' : 'done'}
+                        aria-invalid={Boolean(loginErr)}
+                        aria-describedby={loginErr ? errId : undefined}
                         className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-10 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
                         required
                       />
                       <button
                         type="button"
                         onClick={() => setShowPass((v) => !v)}
+                        aria-pressed={showPass}
                         aria-label={showPass ? '隐藏密码' : '显示密码'}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#EFF3F8] hover:text-[#475569] cursor-pointer"
                       >
-                        {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        {showPass ? <EyeOff aria-hidden="true" className="h-4 w-4" /> : <Eye aria-hidden="true" className="h-4 w-4" />}
                       </button>
                     </div>
                   </div>
 
                   {mfaChallenge && (
                     <div>
-                      <label className="mb-1.5 block text-xs font-bold text-[#0E3386]">双因素动态口令（6 位数字）</label>
+                      <label htmlFor={totpId} className="mb-1.5 block text-xs font-bold text-[#0E3386]">双因素动态口令（6 位数字）</label>
                       <div className="relative">
-                        <Smartphone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#0E3386]" />
+                        <Smartphone aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#0E3386]" />
                         <input
+                          id={totpId}
+                          name="totp"
                           value={loginTotp}
                           onChange={(e) => setLoginTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                           placeholder="请输入认证器中的 6 位数字"
                           inputMode="numeric"
                           autoComplete="one-time-code"
+                          enterKeyHint="done"
                           className="h-11 w-full rounded-xl border border-[#0E3386]/50 bg-[#F8FAFC] pl-10 pr-3.5 font-mono text-base tracking-[0.28em] font-bold text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/15"
                           required
                         />
@@ -155,7 +179,7 @@ export const HqLoginView: React.FC<HqLoginViewProps> = ({
                   )}
 
                   {loginErr && (
-                    <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-sm font-semibold text-[#B91C1C]">
+                    <div id={errId} role="alert" className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-sm font-semibold text-[#B91C1C]">
                       {loginErr}
                     </div>
                   )}
@@ -173,4 +197,5 @@ export const HqLoginView: React.FC<HqLoginViewProps> = ({
           </div>
         </div>
       </div>
-);
+  );
+};

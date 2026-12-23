@@ -158,7 +158,10 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
       statusRequestInFlight.current = true;
       setChecking(true);
       try {
-        const r = await apiRequest<ApplyStatusResp>('/api/v1/admin/license/apply-status', { role: 'admin' });
+        const r = await apiRequest<ApplyStatusResp>('/api/v1/admin/license/apply-status', {
+          role: 'admin',
+          priority: options?.manual ? undefined : 'low',
+        });
         if (r.hq_reachable === false || r.status === 'unknown') {
           const message = r.message || '暂未连接到总管理后台，请检查网络或后台地址';
           setPollError(message);

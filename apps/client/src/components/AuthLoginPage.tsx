@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { ChevronRight, Cpu, Eye, EyeOff, Lock, User, Zap } from 'lucide-react';
 import { getSceneDefinition } from '@yq-edu/curriculum';
 import type { RobotModelId } from '@yq-edu/shared';
@@ -57,6 +57,10 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
   onFillDemo,
 }) => {
   const [showPass, setShowPass] = useState(false);
+  const formId = useId();
+  const userInputId = `${formId}-username`;
+  const passInputId = `${formId}-password`;
+  const errId = `${formId}-error`;
   const desktopMode = isDesktopClient();
 
   const previewScene = useMemo(() => {
@@ -147,16 +151,24 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
 
               <div className="mt-7 space-y-4">
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold text-[#334155]">
+                  <label htmlFor={userInputId} className="mb-1.5 block text-xs font-bold text-[#334155]">
                     {usernameLabel}
                   </label>
                   <div className="relative">
-                    <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                    <User aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
                     <input
+                      id={userInputId}
+                      name="username"
                       value={username}
                       onChange={(e) => onUsernameChange(e.target.value)}
                       placeholder={usernamePlaceholder}
                       autoComplete="username"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      enterKeyHint="next"
+                      aria-invalid={Boolean(errorMsg)}
+                      aria-describedby={errorMsg ? errId : undefined}
                       className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-3.5 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
                       required
                     />
@@ -164,31 +176,37 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold text-[#334155]">密码</label>
+                  <label htmlFor={passInputId} className="mb-1.5 block text-xs font-bold text-[#334155]">密码</label>
                   <div className="relative">
-                    <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                    <Lock aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
                     <input
+                      id={passInputId}
+                      name="password"
                       type={showPass ? 'text' : 'password'}
                       value={password}
                       onChange={(e) => onPasswordChange(e.target.value)}
                       autoComplete="current-password"
+                      enterKeyHint="done"
+                      aria-invalid={Boolean(errorMsg)}
+                      aria-describedby={errorMsg ? errId : undefined}
                       className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-10 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
                       required
                     />
                     <button
                       type="button"
                       onClick={() => setShowPass((v) => !v)}
+                      aria-pressed={showPass}
                       aria-label={showPass ? '隐藏密码' : '显示密码'}
                       title={showPass ? '隐藏密码' : '显示密码'}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[#94A3B8] transition hover:bg-[#EFF3F8] hover:text-[#475569] cursor-pointer"
                     >
-                      {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      {showPass ? <EyeOff aria-hidden="true" className="h-4 w-4" /> : <Eye aria-hidden="true" className="h-4 w-4" />}
                     </button>
                   </div>
                 </div>
 
                 {errorMsg && (
-                  <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-sm font-semibold text-[#B91C1C]">
+                  <div id={errId} role="alert" className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-sm font-semibold text-[#B91C1C]">
                     {errorMsg}
                   </div>
                 )}

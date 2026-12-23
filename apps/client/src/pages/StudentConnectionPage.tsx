@@ -126,6 +126,13 @@ export const StudentConnectionPage: React.FC<{ onEnter: () => void; autoEnter?: 
           <label htmlFor="teacher-server-address" className="block text-sm font-semibold text-[#334155]">教师主机地址</label>
           <input
             id="teacher-server-address"
+            name="server_url"
+            inputMode="url"
+            autoComplete="url"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            enterKeyHint="go"
             value={address}
             onChange={(event) => {
               setAutoRetryPaused(true);

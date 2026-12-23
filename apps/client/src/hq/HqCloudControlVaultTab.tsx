@@ -362,12 +362,12 @@ export const HqCloudControlVaultTab: React.FC<{
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]">
                 <tr>
-                  <th className="px-4 py-2.5 font-bold">指令编号 / 类型</th>
-                  <th className="px-4 py-2.5 font-bold">目标学校 / 序列号</th>
-                  <th className="px-4 py-2.5 font-bold">状态</th>
-                  <th className="px-4 py-2.5 font-bold">下发 / 回执时间</th>
-                  <th className="px-4 py-2.5 font-bold">校端执行回执</th>
-                  <th className="px-4 py-2.5 text-right font-bold">操作</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">指令编号 / 类型</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">目标学校 / 序列号</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">状态</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">下发 / 回执时间</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">校端执行回执</th>
+                  <th scope="col" className="px-4 py-2.5 text-right font-bold">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
@@ -624,12 +624,12 @@ export const HqCloudControlVaultTab: React.FC<{
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]">
                 <tr>
-                  <th className="px-4 py-2.5 font-bold">文件编号 / 名称</th>
-                  <th className="px-4 py-2.5 font-bold">分类</th>
-                  <th className="px-4 py-2.5 font-bold">加密算法 / 密文大小</th>
-                  <th className="px-4 py-2.5 font-bold">完整性校验 (SHA-256)</th>
-                  <th className="px-4 py-2.5 font-bold">更新时间</th>
-                  <th className="px-4 py-2.5 text-right font-bold">操作</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">文件编号 / 名称</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">分类</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">加密算法 / 密文大小</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">完整性校验 (SHA-256)</th>
+                  <th scope="col" className="px-4 py-2.5 font-bold">更新时间</th>
+                  <th scope="col" className="px-4 py-2.5 text-right font-bold">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">

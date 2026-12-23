@@ -84,6 +84,15 @@ function readCurrentRoute(): AppRoute {
   return 'landing';
 }
 
+const ROUTE_TITLES: Record<AppRoute, string> = {
+  landing: 'YQ Arena 具身智能教育实训平台',
+  student: '学生实训 · YQ Arena 具身智能教育实训平台',
+  teacher: '教师控制台 · YQ Arena 具身智能教育实训平台',
+  admin: '学校管理端 · YQ Arena 具身智能教育实训平台',
+  wizard: '机房初始化引导 · YQ Arena 具身智能教育实训平台',
+  showcase: '教室大屏展演 · YQ Arena 具身智能教育实训平台',
+};
+
 export const App: React.FC = () => {
   const edition = getDesktopBridge()?.edition;
   const [route, setRoute] = useState<AppRoute>(() => routeForEdition(readCurrentRoute(), edition));
@@ -106,12 +115,18 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    document.title = edition === 'student' && route === 'landing'
+      ? '连接教师主机 · YQ Arena 学生端'
+      : ROUTE_TITLES[route];
+  }, [route, edition]);
+
   const refreshWatermark = useCallback(async () => {
     try {
       const info = await apiRequest<{
         license_type?: string;
         watermark_text?: string | null;
-      }>('/api/v1/discovery', { allowWhenSimOffline: true });
+      }>('/api/v1/discovery', { allowWhenSimOffline: true, priority: 'low' });
       const wm = info.license_type === 'demo' ? (info.watermark_text || '元启具身 · 试点专用') : (info.watermark_text || null);
       setWatermarkText(wm);
     } catch {

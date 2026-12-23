@@ -492,11 +492,11 @@ export const HqAnalyticsTab: React.FC<HqAnalyticsTabProps> = ({ active, onNotify
             <table className="w-full text-left text-xs">
               <thead className="bg-[#EFF3F8] font-bold text-[#475569]">
                 <tr>
-                  <th className="px-3 py-2">指令类型</th>
-                  <th className="px-3 py-2 text-right">下发总数</th>
-                  <th className="px-3 py-2 text-right">已回执</th>
-                  <th className="px-3 py-2 text-right">待执行</th>
-                  <th className="px-3 py-2 text-right">回执率</th>
+                  <th scope="col" className="px-3 py-2">指令类型</th>
+                  <th scope="col" className="px-3 py-2 text-right">下发总数</th>
+                  <th scope="col" className="px-3 py-2 text-right">已回执</th>
+                  <th scope="col" className="px-3 py-2 text-right">待执行</th>
+                  <th scope="col" className="px-3 py-2 text-right">回执率</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
@@ -554,14 +554,14 @@ export const HqAnalyticsTab: React.FC<HqAnalyticsTabProps> = ({ active, onNotify
           <table className="w-full text-left text-xs">
             <thead className="bg-[#EFF3F8] font-bold text-[#475569]">
               <tr>
-                <th className="px-4 py-2.5">学校 / 单位</th>
-                <th className="px-3 py-2.5">类型与区域</th>
-                <th className="px-3 py-2.5">授权 SKU</th>
-                <th className="px-3 py-2.5 text-right">在线 / 授权席位</th>
-                <th className="px-3 py-2.5 text-right">教师启用</th>
-                <th className="px-3 py-2.5 text-right">点数结余 / 消耗</th>
-                <th className="px-3 py-2.5">到期日</th>
-                <th className="px-3 py-2.5 text-right">指令回执</th>
+                <th scope="col" className="px-4 py-2.5">学校 / 单位</th>
+                <th scope="col" className="px-3 py-2.5">类型与区域</th>
+                <th scope="col" className="px-3 py-2.5">授权 SKU</th>
+                <th scope="col" className="px-3 py-2.5 text-right">在线 / 授权席位</th>
+                <th scope="col" className="px-3 py-2.5 text-right">教师启用</th>
+                <th scope="col" className="px-3 py-2.5 text-right">点数结余 / 消耗</th>
+                <th scope="col" className="px-3 py-2.5">到期日</th>
+                <th scope="col" className="px-3 py-2.5 text-right">指令回执</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">

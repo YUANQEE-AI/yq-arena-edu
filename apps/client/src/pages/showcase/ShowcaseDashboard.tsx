@@ -134,11 +134,12 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  const fetchLive = useCallback(async () => {
+  const fetchLive = useCallback(async (background = false) => {
     if (!token) return;
     try {
       const res = await apiRequest<ShowcaseLiveResponse>('/api/v1/showcase/live', {
         tokenOverride: token,
+        priority: background ? 'low' : undefined,
       });
       setData(res);
       setLoadError('');
@@ -156,8 +157,8 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
 
   useEffect(() => {
     if (!token) return;
-    void fetchLive();
-    const timer = window.setInterval(() => void fetchLive(), 10000);
+    void fetchLive(false);
+    const timer = window.setInterval(() => void fetchLive(true), 10000);
     return () => window.clearInterval(timer);
   }, [token, fetchLive]);
 
@@ -840,13 +841,13 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                   <table className="w-full text-left text-sm">
                     <thead className="border-b border-white/10 bg-white/[0.04] text-xs text-slate-400">
                       <tr>
-                        <th className="px-4 py-2.5">名次</th>
-                        <th className="px-4 py-2.5">座位与成员</th>
-                        <th className="px-4 py-2.5">状态</th>
-                        <th className="px-4 py-2.5">综合得分</th>
-                        <th className="px-4 py-2.5">最快耗时</th>
-                        <th className="px-4 py-2.5">尝试</th>
-                        <th className="px-4 py-2.5 text-right">操作</th>
+                        <th scope="col" className="px-4 py-2.5">名次</th>
+                        <th scope="col" className="px-4 py-2.5">座位与成员</th>
+                        <th scope="col" className="px-4 py-2.5">状态</th>
+                        <th scope="col" className="px-4 py-2.5">综合得分</th>
+                        <th scope="col" className="px-4 py-2.5">最快耗时</th>
+                        <th scope="col" className="px-4 py-2.5">尝试</th>
+                        <th scope="col" className="px-4 py-2.5 text-right">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/[0.06]">

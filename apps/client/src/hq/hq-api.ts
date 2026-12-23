@@ -103,20 +103,32 @@ async function tryRotateRefreshToken(): Promise<boolean> {
 
 export async function hqRequest<T>(
   path: string,
-  options: { method?: string; body?: unknown; auth?: boolean; _retried?: boolean } = {},
+  options: {
+    method?: string;
+    body?: unknown;
+    auth?: boolean;
+    _retried?: boolean;
+    priority?: 'high' | 'low' | 'auto';
+    timeoutMs?: number;
+  } = {},
 ): Promise<T> {
-  const { method = 'GET', body, auth = true, _retried = false } = options;
+  const { method = 'GET', body, auth = true, _retried = false, priority, timeoutMs } = options;
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (auth) {
     const token = getHqToken();
     if (token) headers.Authorization = `Bearer ${token}`;
   }
-  const resp = await fetch(`${HQ_API_BASE}${path}`, {
+  const init: RequestInit & { priority?: 'high' | 'low' | 'auto' } = {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  };
+  if (priority) init.priority = priority;
+  if (timeoutMs && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    init.signal = AbortSignal.timeout(timeoutMs);
+  }
+  const resp = await fetch(`${HQ_API_BASE}${path}`, init);
 
   // Seamless single-use Refresh Token rotation on 401
   if (resp.status === 401 && auth && !_retried && !path.startsWith('/auth/')) {

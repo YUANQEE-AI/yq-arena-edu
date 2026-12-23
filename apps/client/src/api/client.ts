@@ -292,6 +292,8 @@ export async function apiRequest<T = Record<string, unknown>>(
     tokenOverride?: string | null;
     isFormData?: boolean;
     allowWhenSimOffline?: boolean;
+    priority?: 'high' | 'low' | 'auto';
+    timeoutMs?: number;
   },
 ): Promise<T> {
   if (getSimulatedOffline() && !options?.allowWhenSimOffline) {
@@ -315,11 +317,19 @@ export async function apiRequest<T = Record<string, unknown>>(
     }
   }
 
-  const res = await fetch(`${base}${path}`, {
+  const init: RequestInit & { priority?: 'high' | 'low' | 'auto' } = {
     method: options?.method ?? 'GET',
     headers,
     body,
-  });
+  };
+  if (options?.priority) {
+    init.priority = options.priority;
+  }
+  if (options?.timeoutMs && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    init.signal = AbortSignal.timeout(options.timeoutMs);
+  }
+
+  const res = await fetch(`${base}${path}`, init);
 
   const remoteVer = res.headers.get('X-App-Version');
   if (remoteVer && remoteVer !== serverReportedVersion) {

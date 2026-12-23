@@ -72,6 +72,20 @@ const HqModals = React.lazy(() =>
   import('./HqModals').then((m) => ({ default: m.HqModals })),
 );
 
+const HQ_TAB_TITLES: Record<HqTab, string> = {
+  overview: '总览仪表盘',
+  orgs: '学校与单位',
+  licenses: '授权管理',
+  vouchers: '点卡与台账',
+  teachers: '教师账号',
+  packs: '课程包目录',
+  control: '云端管控',
+  vault: '安全保险箱',
+  monitor: '监控大屏',
+  analytics: '数据分析',
+  logs: '审计日志',
+};
+
 export const HqAdminApp: React.FC = () => {
   const [desktopBlockReason, setDesktopBlockReason] = useState<DesktopGuardReason>(() =>
     checkCurrentDesktopAccess(),
@@ -110,6 +124,11 @@ export const HqAdminApp: React.FC = () => {
     }
     return 'overview';
   });
+  useEffect(() => {
+    document.title = authed
+      ? `${HQ_TAB_TITLES[tab]} · YQ Arena 总管理端`
+      : '管理员登录 · YQ Arena 总管理端';
+  }, [authed, tab]);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'warn' | 'info' } | null>(null);
   const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null>(null);
 

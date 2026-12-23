@@ -879,12 +879,12 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
                       dark ? 'border-[#1E2E4A] text-slate-400' : 'border-[#E2E8F0] text-[#64748B]'
                     }`}
                   >
-                    <th className="pb-2.5 pr-3">学校 / 机房节点</th>
-                    <th className="pb-2.5 pr-3">硬件序列号与鉴权</th>
-                    <th className="pb-2.5 pr-3">实时在线态</th>
-                    <th className="pb-2.5 pr-3">上机席位</th>
-                    <th className="pb-2.5 pr-3">授权状态</th>
-                    <th className="pb-2.5 text-right">最近心跳</th>
+                    <th scope="col" className="pb-2.5 pr-3">学校 / 机房节点</th>
+                    <th scope="col" className="pb-2.5 pr-3">硬件序列号与鉴权</th>
+                    <th scope="col" className="pb-2.5 pr-3">实时在线态</th>
+                    <th scope="col" className="pb-2.5 pr-3">上机席位</th>
+                    <th scope="col" className="pb-2.5 pr-3">授权状态</th>
+                    <th scope="col" className="pb-2.5 text-right">最近心跳</th>
                   </tr>
                 </thead>
                 <tbody className={`divide-y ${dark ? 'divide-[#172542]' : 'divide-[#F1F5F9]'}`}>

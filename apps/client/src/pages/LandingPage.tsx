@@ -260,6 +260,7 @@ export const LandingPage: React.FC<{
               <img
                 src={`${import.meta.env.BASE_URL}logo-school.png`}
                 alt="YuanQee.AI 元企科技 | 机器人学校"
+                decoding="async"
                 className="h-6 w-auto shrink-0 object-contain sm:h-7"
               />
               <span className="hidden h-3.5 w-px shrink-0 bg-[#0F172A]/18 sm:inline-block" />
@@ -369,6 +370,8 @@ export const LandingPage: React.FC<{
                   src={heroHandsPlate}
                   alt=""
                   aria-hidden="true"
+                  fetchPriority="high"
+                  decoding="async"
                   className="block w-full h-auto"
                 />
               </div>

@@ -158,25 +158,34 @@ export const SetupWizardCompleteStep: React.FC<SetupWizardCompleteStepProps> = (
               <label className="space-y-1 text-xs font-bold text-[#334155]">
                 <span>教师账号</span>
                 <input
+                  name="teacher_username"
                   value={tUsername}
                   onChange={(e) => setTUsername(e.target.value)}
+                  autoComplete="username"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
                 />
               </label>
               <label className="space-y-1 text-xs font-bold text-[#334155]">
                 <span>教师姓名</span>
                 <input
+                  name="teacher_display_name"
                   value={tDisplayName}
                   onChange={(e) => setTDisplayName(e.target.value)}
+                  autoComplete="name"
                   className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-normal text-[#0F172A]"
                 />
               </label>
               <label className="space-y-1 text-xs font-bold text-[#334155]">
                 <span>登录密码（≥6位）</span>
                 <input
+                  name="teacher_password"
                   type="password"
                   value={tPassword}
                   onChange={(e) => setTPassword(e.target.value)}
+                  autoComplete="new-password"
                   placeholder="例如 Teacher@2027"
                   className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-normal text-[#0F172A]"
                 />

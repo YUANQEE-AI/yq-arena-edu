@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Rocket } from 'lucide-react';
 import { APP_VERSION } from '@yq-edu/shared';
 
@@ -22,12 +22,18 @@ export const ShowcaseLoginGate: React.FC<ShowcaseLoginGateProps> = ({
   loggingIn,
   onSubmit,
   onGoHome,
-}) => (
-      <div className="yq-showcase-stage flex min-h-screen flex-col items-center justify-center p-6 text-slate-100">
+}) => {
+  const formId = useId();
+  const userId = `${formId}-user`;
+  const passId = `${formId}-pass`;
+  const errId = `${formId}-err`;
+
+  return (
+      <main className="yq-showcase-stage flex min-h-screen flex-col items-center justify-center p-6 text-slate-100">
         <div className="yq-showcase-panel w-full max-w-md rounded-3xl p-8">
           <div className="mb-6 flex items-center gap-3.5">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#EA5B18] to-[#C8430A] text-white shadow-lg shadow-[#EA5B18]/30">
-              <Rocket className="h-6 w-6" />
+              <Rocket aria-hidden="true" className="h-6 w-6" />
             </div>
             <div>
               <div className="yq-font-archivo text-[11px] font-bold tracking-[0.18em] text-[#FF8C55] uppercase">
@@ -40,27 +46,44 @@ export const ShowcaseLoginGate: React.FC<ShowcaseLoginGateProps> = ({
             请使用教师或管理员账号登录，进入教室大屏展演视图。
           </p>
           {loginErr && (
-            <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/50 px-3.5 py-2.5 text-sm text-rose-200">
+            <div id={errId} role="alert" className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/50 px-3.5 py-2.5 text-sm text-rose-200">
               {loginErr}
             </div>
           )}
           <form onSubmit={onSubmit} className="space-y-4">
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-300">教师 / 管理员账号</label>
+              <label htmlFor={userId} className="mb-1.5 block text-xs font-semibold text-slate-300">教师 / 管理员账号</label>
               <input
+                id={userId}
+                name="username"
                 type="text"
                 value={loginUser}
                 onChange={(e) => setLoginUser(e.target.value)}
+                autoComplete="username"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                enterKeyHint="next"
+                required
+                aria-invalid={Boolean(loginErr)}
+                aria-describedby={loginErr ? errId : undefined}
                 className="w-full rounded-xl border border-white/10 bg-[#080D11] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#EA5B18]"
                 placeholder="teacher"
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-300">密码</label>
+              <label htmlFor={passId} className="mb-1.5 block text-xs font-semibold text-slate-300">密码</label>
               <input
+                id={passId}
+                name="password"
                 type="password"
                 value={loginPass}
                 onChange={(e) => setLoginPass(e.target.value)}
+                autoComplete="current-password"
+                enterKeyHint="done"
+                required
+                aria-invalid={Boolean(loginErr)}
+                aria-describedby={loginErr ? errId : undefined}
                 className="w-full rounded-xl border border-white/10 bg-[#080D11] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#EA5B18]"
               />
             </div>
@@ -80,5 +103,6 @@ export const ShowcaseLoginGate: React.FC<ShowcaseLoginGateProps> = ({
             返回首页
           </button>
         </div>
-      </div>
-);
+      </main>
+  );
+};

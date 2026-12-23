@@ -234,12 +234,12 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
                 <table className="w-full text-left text-sm">
                   <thead className="bg-[#EFF3F8] text-xs font-bold text-[#475569]">
                     <tr>
-                      <th className="px-4 py-2.5">合作单位 / 场地</th>
-                      <th className="px-4 py-2.5">设备序列号</th>
-                      <th className="px-4 py-2.5">授权模式</th>
-                      <th className="px-4 py-2.5">在线席位</th>
-                      <th className="px-4 py-2.5">联网状态</th>
-                      <th className="px-4 py-2.5">授权状态</th>
+                      <th scope="col" className="px-4 py-2.5">合作单位 / 场地</th>
+                      <th scope="col" className="px-4 py-2.5">设备序列号</th>
+                      <th scope="col" className="px-4 py-2.5">授权模式</th>
+                      <th scope="col" className="px-4 py-2.5">在线席位</th>
+                      <th scope="col" className="px-4 py-2.5">联网状态</th>
+                      <th scope="col" className="px-4 py-2.5">授权状态</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E2E8F0]">
@@ -589,12 +589,12 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
               <table className="w-full text-left text-sm">
                 <thead className="bg-[#EFF3F8] text-xs font-bold text-[#475569]">
                   <tr>
-                    <th className="px-4 py-2.5">单号 / 序列号</th>
-                    <th className="px-4 py-2.5">学校 / 场地 / 联系人</th>
-                    <th className="px-4 py-2.5">申请规格与课程包</th>
-                    <th className="px-4 py-2.5">提交时间</th>
-                    <th className="px-4 py-2.5">状态</th>
-                    <th className="px-4 py-2.5 text-right">审批操作</th>
+                    <th scope="col" className="px-4 py-2.5">单号 / 序列号</th>
+                    <th scope="col" className="px-4 py-2.5">学校 / 场地 / 联系人</th>
+                    <th scope="col" className="px-4 py-2.5">申请规格与课程包</th>
+                    <th scope="col" className="px-4 py-2.5">提交时间</th>
+                    <th scope="col" className="px-4 py-2.5">状态</th>
+                    <th scope="col" className="px-4 py-2.5 text-right">审批操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E8F0]">
@@ -733,13 +733,13 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
             <table className="w-full text-left text-sm">
               <thead className="bg-[#EFF3F8] text-xs font-bold text-[#475569]">
                 <tr>
-                  <th className="px-4 py-3">授权编号 / 单位</th>
-                  <th className="px-4 py-3">模式 SKU</th>
-                  <th className="px-4 py-3">配额（席位/教师）</th>
-                  <th className="px-4 py-3">已授权课程包</th>
-                  <th className="px-4 py-3">服务期 / 有效期</th>
-                  <th className="px-4 py-3">状态</th>
-                  <th className="px-4 py-3 text-right">操作</th>
+                  <th scope="col" className="px-4 py-3">授权编号 / 单位</th>
+                  <th scope="col" className="px-4 py-3">模式 SKU</th>
+                  <th scope="col" className="px-4 py-3">配额（席位/教师）</th>
+                  <th scope="col" className="px-4 py-3">已授权课程包</th>
+                  <th scope="col" className="px-4 py-3">服务期 / 有效期</th>
+                  <th scope="col" className="px-4 py-3">状态</th>
+                  <th scope="col" className="px-4 py-3 text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">

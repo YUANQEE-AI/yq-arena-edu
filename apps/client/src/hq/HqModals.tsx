@@ -538,6 +538,7 @@ export const HqModals: React.FC<HqModalsProps> = ({
                   <label className="font-bold text-[#334155]">初始密码（≥6位）*</label>
                   <input
                     type="password"
+                    autoComplete="new-password"
                     value={teacherModal.password}
                     onChange={(e) => setTeacherModal({ ...teacherModal, password: e.target.value })}
                     className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 outline-none"
@@ -835,6 +836,7 @@ export const HqModals: React.FC<HqModalsProps> = ({
                   <label className="font-bold text-[#334155]">当前登录密码</label>
                   <input
                     type="password"
+                    autoComplete="current-password"
                     value={mfaModal.password}
                     onChange={(e) => setMfaModal((s) => (s ? { ...s, password: e.target.value } : s))}
                     placeholder="请输入当前账号密码"
@@ -848,6 +850,7 @@ export const HqModals: React.FC<HqModalsProps> = ({
                     onChange={(e) => setMfaModal((s) => (s ? { ...s, code: e.target.value.replace(/\D/g, '').slice(0, 6) } : s))}
                     placeholder="请输入认证器 6 位数字"
                     inputMode="numeric"
+                    autoComplete="one-time-code"
                     className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 font-mono text-base tracking-[0.25em] font-bold outline-none focus:border-[#0E3386] focus:bg-white"
                   />
                 </div>

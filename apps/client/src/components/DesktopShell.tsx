@@ -147,7 +147,10 @@ export const DesktopStatusBar: React.FC<{
       }
     }
     try {
-      const info = await apiRequest<StatusBarDiscovery>('/api/v1/discovery', { allowWhenSimOffline: true });
+      const info = await apiRequest<StatusBarDiscovery>('/api/v1/discovery', {
+        allowWhenSimOffline: true,
+        priority: 'low',
+      });
       setDisc(info);
     } catch {
       setDisc(null);

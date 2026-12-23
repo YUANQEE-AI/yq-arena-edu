@@ -265,7 +265,7 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                     (s.num === 2 && (localDoneSetup || step1Valid)) ||
                     (s.num === 3 && localDoneSetup && authed);
                   return (
-                    <li key={s.num}>
+                    <li key={s.num} aria-current={s.num === step ? 'step' : undefined}>
                       <button
                         type="button"
                         disabled={!clickable}
@@ -327,6 +327,7 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
             <div className={desktopMode ? 'mx-auto w-full max-w-3xl space-y-4' : 'space-y-4'}>
               {banner && (
                 <div
+                  role={banner.tone === 'err' ? 'alert' : 'status'}
                   className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
                     banner.tone === 'err'
                       ? 'border-[#F5BDBD] bg-[#FEECEB] text-[#B91C1C]'
@@ -382,8 +383,14 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                     <label className="block space-y-1">
                       <span className="text-xs font-bold text-[#334155]">一次性初始密码（或当前管理员密码）</span>
                       <input
+                        name="initial_password"
                         value={wizOtp}
                         onChange={(e) => setWizOtp(e.target.value)}
+                        autoComplete="one-time-code"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        enterKeyHint="next"
                         placeholder="请输入例如 YQ-XXXX-XXXX"
                         className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 font-mono text-sm outline-none focus:border-[#0E3386] focus:bg-white"
                       />
@@ -394,19 +401,24 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                         <span className="text-xs font-bold text-[#334155]">设置新管理员密码</span>
                         <div className="relative">
                           <input
+                            name="new_admin_password"
                             type={showPass ? 'text' : 'password'}
                             value={wizNewPass}
                             onChange={(e) => setWizNewPass(e.target.value)}
+                            autoComplete="new-password"
+                            enterKeyHint="next"
                             placeholder={`至少 ${minLen} 位字符`}
                             className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 pr-9 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
                           />
                           <button
                             type="button"
                             onClick={() => setShowPass((v) => !v)}
+                            aria-pressed={showPass}
+                            aria-label={showPass ? '隐藏密码' : '显示密码'}
                             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
                             title={showPass ? '隐藏密码' : '显示密码'}
                           >
-                            {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            {showPass ? <EyeOff aria-hidden="true" className="h-4 w-4" /> : <Eye aria-hidden="true" className="h-4 w-4" />}
                           </button>
                         </div>
                       </label>
@@ -414,9 +426,12 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                       <label className="block space-y-1">
                         <span className="text-xs font-bold text-[#334155]">再次确认新密码</span>
                         <input
+                          name="confirm_admin_password"
                           type={showPass ? 'text' : 'password'}
                           value={confirmPass}
                           onChange={(e) => setConfirmPass(e.target.value)}
+                          autoComplete="new-password"
+                          enterKeyHint="done"
                           placeholder="请再输入一次新密码"
                           className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
                         />

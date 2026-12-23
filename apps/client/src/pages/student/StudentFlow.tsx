@@ -1682,9 +1682,7 @@ export const StudentFlow: React.FC<{
 
   const activeBrainEventType = useMemo(() => {
     if (!simResult || !isPlaying) return null;
-    const recentEv = [...simResult.events]
-      .reverse()
-      .find((e) => e.t <= playTime && playTime - e.t < 1.5);
+    const recentEv = simResult.events.findLast((e) => e.t <= playTime && playTime - e.t < 1.5);
     return recentEv?.type ?? null;
   }, [simResult, isPlaying, playTime]);
 
@@ -2321,18 +2319,34 @@ export const StudentFlow: React.FC<{
       )}
 
       {showClearConfirm && (
-        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
-          <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+        <div
+          className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs"
+          onClick={() => setShowClearConfirm(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setShowClearConfirm(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="yq-clear-confirm-title"
+            className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <img
               src={ipConfusedImg}
               alt=""
+              aria-hidden="true"
+              loading="lazy"
+              decoding="async"
               className="mx-auto mb-2 h-36 w-36 object-contain select-none"
             />
-            <h3 className="text-[24px] font-black text-[#0F172A]">要清空积木吗？</h3>
+            <h3 id="yq-clear-confirm-title" className="text-[24px] font-black text-[#0F172A]">要清空积木吗？</h3>
             <p className="mt-2 text-[18px] text-[#475569]">清空后会只留下「开始任务」</p>
             <div className="yq-btn-group mt-6 flex gap-3">
               <button
                 type="button"
+                autoFocus
                 onClick={() => setShowClearConfirm(false)}
                 className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
               >
@@ -2355,18 +2369,34 @@ export const StudentFlow: React.FC<{
 
       {/* 提交作品确认弹窗（ST-12） */}
       {showSubmitConfirm && (
-        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
-          <div className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+        <div
+          className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs"
+          onClick={() => setShowSubmitConfirm(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setShowSubmitConfirm(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="yq-submit-confirm-title"
+            className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <img
               src={ipEncourageImg}
               alt=""
+              aria-hidden="true"
+              loading="lazy"
+              decoding="async"
               className="mx-auto mb-2 h-36 w-36 object-contain select-none"
             />
-            <h3 className="text-[24px] font-black text-[#0F172A]">准备好交作品了吗？</h3>
+            <h3 id="yq-submit-confirm-title" className="text-[24px] font-black text-[#0F172A]">准备好交作品了吗？</h3>
             <p className="mt-2 text-[18px] text-[#475569]">提交后本节课不能再改，需要修改可以请老师退回。</p>
             <div className="yq-btn-group mt-6 flex gap-3">
               <button
                 type="button"
+                autoFocus
                 onClick={() => setShowSubmitConfirm(false)}
                 className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
               >

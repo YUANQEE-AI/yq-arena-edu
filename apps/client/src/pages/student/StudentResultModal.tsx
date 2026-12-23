@@ -415,18 +415,18 @@ export const StudentResultModal: React.FC<StudentResultModalProps> = ({
                           <table className="w-full text-left text-[13.5px]">
                             <thead className="sticky top-0 z-10 bg-[#EFF3F8] text-[#334155]">
                               <tr>
-                                <th className="px-3.5 py-1.5 font-bold">次数</th>
-                                <th className="px-3.5 py-1.5 font-bold">结果</th>
-                                <th className="px-3.5 py-1.5 font-bold">用时</th>
+                                <th scope="col" className="px-3.5 py-1.5 font-bold">次数</th>
+                                <th scope="col" className="px-3.5 py-1.5 font-bold">结果</th>
+                                <th scope="col" className="px-3.5 py-1.5 font-bold">用时</th>
                                 {paramKeys.map((pk) => (
-                                  <th key={pk.name} className="px-3.5 py-1.5 font-bold">{pk.label}</th>
+                                  <th scope="col" key={pk.name} className="px-3.5 py-1.5 font-bold">{pk.label}</th>
                                 ))}
-                                <th className="px-3 py-1.5 text-right font-bold">重放</th>
+                                <th scope="col" className="px-3 py-1.5 text-right font-bold">重放</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-[#EFF3F8]">
-                              {[...compareRuns].reverse().map((run, idx) => {
-                                const prev = idx > 0 ? [...compareRuns].reverse()[idx - 1] : null;
+                              {compareRuns.toReversed().map((run, idx, reversedRuns) => {
+                                const prev = idx > 0 ? reversedRuns[idx - 1] : null;
                                 const absIdx = compareRuns.length - idx;
                                 const isBest = bestRun?.run_id === run.run_id && run.outcome === 'completed';
                                 return (

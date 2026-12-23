@@ -256,6 +256,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                   <img
                     src={ipWaitImg}
                     alt=""
+                    aria-hidden="true"
+                    decoding="async"
                     className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                   />
                   <div className="text-[20px] font-semibold text-[#475569]">
@@ -277,6 +279,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                     <img
                       src={ipGuideImg}
                       alt=""
+                      aria-hidden="true"
+                      decoding="async"
                       className="mx-auto mb-2 h-24 w-24 object-contain select-none"
                     />
                     <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386]">
@@ -303,6 +307,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                     <img
                       src={ipGuideImg}
                       alt=""
+                      aria-hidden="true"
+                      decoding="async"
                       className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                     />
                     <div className="text-[28px] font-extrabold text-[#0F172A]">这台电脑还没绑定座位</div>
@@ -328,6 +334,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                   <img
                     src={ipWaitImg}
                     alt=""
+                    aria-hidden="true"
+                    decoding="async"
                     className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                   />
                   <div className="text-[44px] font-black text-[#0F172A]">{seatNumStr} 号座位</div>
