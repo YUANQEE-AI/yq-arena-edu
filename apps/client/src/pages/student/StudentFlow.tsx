@@ -1470,15 +1470,26 @@ export const StudentFlow: React.FC<{
     return () => cancelAnimationFrame(raf);
   }, [isPlaying, isPausedRun, classPaused, simResult, speedMult]);
 
-  // 同步当前高亮积木与实时识别气泡（ST-06 / RT-08）
+  // 同步当前高亮积木与实时识别气泡（ST-06 / RT-08，二分检索 + 零分配倒序扫描）
   const activeBlockId = useMemo(() => {
-    if (!simResult || !isPlaying) return null;
-    let found: string | null = null;
-    for (const f of simResult.frames) {
-      if (f.t <= playTime && f.blockId) found = f.blockId;
-      else if (f.t > playTime) break;
+    if (!simResult || !isPlaying || simResult.frames.length === 0) return null;
+    const frames = simResult.frames;
+    let lo = 0;
+    let hi = frames.length - 1;
+    let upper = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (frames[mid].t <= playTime) {
+        upper = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
-    return found;
+    for (let i = upper; i >= 0; i--) {
+      if (frames[i].blockId) return frames[i].blockId ?? null;
+    }
+    return null;
   }, [simResult, isPlaying, playTime]);
 
   useEffect(() => {
@@ -1486,9 +1497,26 @@ export const StudentFlow: React.FC<{
       setActiveOverlayLabel(null);
       return;
     }
-    const recentEv = [...simResult.events]
-      .reverse()
-      .find((e) => e.t <= playTime && playTime - e.t < 2.2 && ['photo', 'recognize', 'read_meter', 'load_cargo', 'unload_cargo', 'obstacle_wait', 'pick', 'place'].includes(e.type));
+    let recentEv: (typeof simResult.events)[number] | undefined;
+    const events = simResult.events;
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (
+        e.t <= playTime &&
+        playTime - e.t < 2.2 &&
+        (e.type === 'photo' ||
+          e.type === 'recognize' ||
+          e.type === 'read_meter' ||
+          e.type === 'load_cargo' ||
+          e.type === 'unload_cargo' ||
+          e.type === 'obstacle_wait' ||
+          e.type === 'pick' ||
+          e.type === 'place')
+      ) {
+        recentEv = e;
+        break;
+      }
+    }
     if (!recentEv) {
       setActiveOverlayLabel(null);
     } else if (recentEv.type === 'photo') {

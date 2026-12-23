@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   KeyRound,
   Users,
@@ -22,10 +22,19 @@ import {
   setAuthToken,
   setRuntimeMode,
 } from '../../api/client';
-import { AdminLicenseCloudTab } from './AdminLicenseCloudTab';
-import { AdminOpsTabs } from './AdminOpsTabs';
-import { AdminSetupWizard, type WizardStep } from './AdminSetupWizard';
-import { AdminTeachersSeatsTab } from './AdminTeachersSeatsTab';
+import type { WizardStep } from './AdminSetupWizard';
+const AdminLicenseCloudTab = React.lazy(() =>
+  import('./AdminLicenseCloudTab').then((m) => ({ default: m.AdminLicenseCloudTab })),
+);
+const AdminOpsTabs = React.lazy(() =>
+  import('./AdminOpsTabs').then((m) => ({ default: m.AdminOpsTabs })),
+);
+const AdminSetupWizard = React.lazy(() =>
+  import('./AdminSetupWizard').then((m) => ({ default: m.AdminSetupWizard })),
+);
+const AdminTeachersSeatsTab = React.lazy(() =>
+  import('./AdminTeachersSeatsTab').then((m) => ({ default: m.AdminTeachersSeatsTab })),
+);
 import type {
   AdminBanner,
   AdminTab,
@@ -372,36 +381,38 @@ export const AdminPortal: React.FC<{
   }
   if (wizardMode && (!setupCompleted || authed)) {
     return (
-      <AdminSetupWizard
-        onGoHome={onGoHome}
-        onGoTeacher={onGoTeacher}
-        demoMode={demoMode}
-        discoveredSerial={discoveredSerial}
-        lanIps={lanIps}
-        setupCompleted={Boolean(setupCompleted)}
-        hasValidLicense={hasValidLicense}
-        authed={authed}
-        initialStep={wizardInitialStep}
-        localFirstRunOtp={localFirstRunOtp}
-        wizOtp={wizOtp}
-        setWizOtp={setWizOtp}
-        wizNewPass={wizNewPass}
-        setWizNewPass={setWizNewPass}
-        wizSchool={wizSchool}
-        setWizSchool={setWizSchool}
-        wizVenue={wizVenue}
-        setWizVenue={setWizVenue}
-        wizNet={wizNet}
-        setWizNet={setWizNet}
-        wizLicText={wizLicText}
-        setWizLicText={setWizLicText}
-        banner={banner}
-        flash={flash}
-        setWizardMode={setWizardMode}
-        setAuthed={setAuthed}
-        onSetupStateChange={updateSetupState}
-        onAuthExpired={handleAuthExpired}
-      />
+      <Suspense fallback={<div className="flex min-h-[40vh] items-center justify-center text-sm text-slate-600" role="status">正在加载初始化向导…</div>}>
+        <AdminSetupWizard
+          onGoHome={onGoHome}
+          onGoTeacher={onGoTeacher}
+          demoMode={demoMode}
+          discoveredSerial={discoveredSerial}
+          lanIps={lanIps}
+          setupCompleted={Boolean(setupCompleted)}
+          hasValidLicense={hasValidLicense}
+          authed={authed}
+          initialStep={wizardInitialStep}
+          localFirstRunOtp={localFirstRunOtp}
+          wizOtp={wizOtp}
+          setWizOtp={setWizOtp}
+          wizNewPass={wizNewPass}
+          setWizNewPass={setWizNewPass}
+          wizSchool={wizSchool}
+          setWizSchool={setWizSchool}
+          wizVenue={wizVenue}
+          setWizVenue={setWizVenue}
+          wizNet={wizNet}
+          setWizNet={setWizNet}
+          wizLicText={wizLicText}
+          setWizLicText={setWizLicText}
+          banner={banner}
+          flash={flash}
+          setWizardMode={setWizardMode}
+          setAuthed={setAuthed}
+          onSetupStateChange={updateSetupState}
+          onAuthExpired={handleAuthExpired}
+        />
+      </Suspense>
     );
   }
 
@@ -541,105 +552,111 @@ export const AdminPortal: React.FC<{
           )}
 
 
-          {tab === 'license' && status && (
-            <AdminLicenseCloudTab
-              status={status}
-              demoMode={demoMode}
-              cloudCfg={cloudCfg}
-              cloudUrlInput={cloudUrlInput}
-              setCloudUrlInput={setCloudUrlInput}
-              cloudSyncEnabled={cloudSyncEnabled}
-              setCloudSyncEnabled={setCloudSyncEnabled}
-              cloudSecretInput={cloudSecretInput}
-              setCloudSecretInput={setCloudSecretInput}
-              cloudSaving={cloudSaving}
-              setCloudSaving={setCloudSaving}
-              cloudSyncing={cloudSyncing}
-              setCloudSyncing={setCloudSyncing}
-              licFileRef={licFileRef}
-              voucherFileRef={voucherFileRef}
-              packFileRef={packFileRef}
-              setWizSchool={setWizSchool}
-              setWizVenue={setWizVenue}
-              setWizardMode={setWizardMode}
-              refreshAll={refreshAll}
-              handleAuthExpired={handleAuthExpired}
-              handleImportLicense={handleImportLicense}
-              handleImportVoucher={handleImportVoucher}
-              handleImportPackOrUpdate={handleImportPackOrUpdate}
-              handleToggleRemoteSupport={handleToggleRemoteSupport}
-              triggerDownload={triggerDownload}
-              flash={flash}
-            />
-          )}
+          <Suspense fallback={<div className="py-12 text-center text-sm text-[#64748B]">正在加载管理模块…</div>}>
+            {tab === 'license' && status && (
+              <AdminLicenseCloudTab
+                status={status}
+                demoMode={demoMode}
+                cloudCfg={cloudCfg}
+                cloudUrlInput={cloudUrlInput}
+                setCloudUrlInput={setCloudUrlInput}
+                cloudSyncEnabled={cloudSyncEnabled}
+                setCloudSyncEnabled={setCloudSyncEnabled}
+                cloudSecretInput={cloudSecretInput}
+                setCloudSecretInput={setCloudSecretInput}
+                cloudSaving={cloudSaving}
+                setCloudSaving={setCloudSaving}
+                cloudSyncing={cloudSyncing}
+                setCloudSyncing={setCloudSyncing}
+                licFileRef={licFileRef}
+                voucherFileRef={voucherFileRef}
+                packFileRef={packFileRef}
+                setWizSchool={setWizSchool}
+                setWizVenue={setWizVenue}
+                setWizardMode={setWizardMode}
+                refreshAll={refreshAll}
+                handleAuthExpired={handleAuthExpired}
+                handleImportLicense={handleImportLicense}
+                handleImportVoucher={handleImportVoucher}
+                handleImportPackOrUpdate={handleImportPackOrUpdate}
+                handleToggleRemoteSupport={handleToggleRemoteSupport}
+                triggerDownload={triggerDownload}
+                flash={flash}
+              />
+            )}
 
-          <AdminTeachersSeatsTab
-            tab={tab}
-            status={status}
-            teachers={teachers}
-            maxTeachers={maxTeachers}
-            newTUser={newTUser}
-            setNewTUser={setNewTUser}
-            newTName={newTName}
-            setNewTName={setNewTName}
-            newTPass={newTPass}
-            setNewTPass={setNewTPass}
-            seats={seats}
-            onlineAgentsCount={onlineAgentsCount}
-            labClaimMode={labClaimMode}
-            setLabClaimMode={setLabClaimMode}
-            batchIpPrefix={batchIpPrefix}
-            setBatchIpPrefix={setBatchIpPrefix}
-            batchIpStart={batchIpStart}
-            setBatchIpStart={setBatchIpStart}
-            batchIpCount={batchIpCount}
-            setBatchIpCount={setBatchIpCount}
-            editSeatNo={editSeatNo}
-            setEditSeatNo={setEditSeatNo}
-            editSeatIp={editSeatIp}
-            setEditSeatIp={setEditSeatIp}
-            editSeatMac={editSeatMac}
-            setEditSeatMac={setEditSeatMac}
-            setConfirmState={setConfirmState}
-            refreshAll={refreshAll}
-            handleAuthExpired={handleAuthExpired}
-            triggerDownload={triggerDownload}
-            flash={flash}
-          />
+            {(tab === 'teachers' || tab === 'seats') && (
+              <AdminTeachersSeatsTab
+                tab={tab}
+                status={status}
+                teachers={teachers}
+                maxTeachers={maxTeachers}
+                newTUser={newTUser}
+                setNewTUser={setNewTUser}
+                newTName={newTName}
+                setNewTName={setNewTName}
+                newTPass={newTPass}
+                setNewTPass={setNewTPass}
+                seats={seats}
+                onlineAgentsCount={onlineAgentsCount}
+                labClaimMode={labClaimMode}
+                setLabClaimMode={setLabClaimMode}
+                batchIpPrefix={batchIpPrefix}
+                setBatchIpPrefix={setBatchIpPrefix}
+                batchIpStart={batchIpStart}
+                setBatchIpStart={setBatchIpStart}
+                batchIpCount={batchIpCount}
+                setBatchIpCount={setBatchIpCount}
+                editSeatNo={editSeatNo}
+                setEditSeatNo={setEditSeatNo}
+                editSeatIp={editSeatIp}
+                setEditSeatIp={setEditSeatIp}
+                editSeatMac={editSeatMac}
+                setEditSeatMac={setEditSeatMac}
+                setConfirmState={setConfirmState}
+                refreshAll={refreshAll}
+                handleAuthExpired={handleAuthExpired}
+                triggerDownload={triggerDownload}
+                flash={flash}
+              />
+            )}
 
-          <AdminOpsTabs
-            tab={tab}
-            status={status}
-            catalogPacks={catalogPacks}
-            packFileRef={packFileRef}
-            backups={backups}
-            restoreKeyHex={restoreKeyHex}
-            setRestoreKeyHex={setRestoreKeyHex}
-            restoreFileRef={restoreFileRef}
-            studentQuery={studentQuery}
-            setStudentQuery={setStudentQuery}
-            studentList={studentList}
-            setStudentList={setStudentList}
-            metrics={metrics}
-            auditLogs={auditLogs}
-            remoteLogs={remoteLogs}
-            remotePurpose={remotePurpose}
-            setRemotePurpose={setRemotePurpose}
-            remoteHours={remoteHours}
-            setRemoteHours={setRemoteHours}
-            logSearch={logSearch}
-            setLogSearch={setLogSearch}
-            setConfirmState={setConfirmState}
-            refreshAll={refreshAll}
-            handleAuthExpired={handleAuthExpired}
-            handleImportPackOrUpdate={handleImportPackOrUpdate}
-            handleToggleRemoteSupport={handleToggleRemoteSupport}
-            setAuthed={setAuthed}
-            setStatus={setStatus}
-            setLoginErr={setLoginErr}
-            triggerDownload={triggerDownload}
-            flash={flash}
-          />
+            {(tab === 'packs' || tab === 'backup' || tab === 'data' || tab === 'logs') && (
+              <AdminOpsTabs
+                tab={tab}
+                status={status}
+                catalogPacks={catalogPacks}
+                packFileRef={packFileRef}
+                backups={backups}
+                restoreKeyHex={restoreKeyHex}
+                setRestoreKeyHex={setRestoreKeyHex}
+                restoreFileRef={restoreFileRef}
+                studentQuery={studentQuery}
+                setStudentQuery={setStudentQuery}
+                studentList={studentList}
+                setStudentList={setStudentList}
+                metrics={metrics}
+                auditLogs={auditLogs}
+                remoteLogs={remoteLogs}
+                remotePurpose={remotePurpose}
+                setRemotePurpose={setRemotePurpose}
+                remoteHours={remoteHours}
+                setRemoteHours={setRemoteHours}
+                logSearch={logSearch}
+                setLogSearch={setLogSearch}
+                setConfirmState={setConfirmState}
+                refreshAll={refreshAll}
+                handleAuthExpired={handleAuthExpired}
+                handleImportPackOrUpdate={handleImportPackOrUpdate}
+                handleToggleRemoteSupport={handleToggleRemoteSupport}
+                setAuthed={setAuthed}
+                setStatus={setStatus}
+                setLoginErr={setLoginErr}
+                triggerDownload={triggerDownload}
+                flash={flash}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 

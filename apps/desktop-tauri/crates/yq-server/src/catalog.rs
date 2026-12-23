@@ -13,7 +13,7 @@ pub struct Catalog {
     pub max_student_seats: i64,
     pub embedded_vendor_public_key_pem: String,
     pub demo_school_options: Vec<String>,
-    pub units_by_id: HashMap<String, Value>,
+    unit_index_by_id: HashMap<String, usize>,
     pub units_list: Vec<Value>,
     pub scenes_by_id: HashMap<String, Value>,
     pub scene_family_names: HashMap<String, String>,
@@ -27,58 +27,89 @@ static CATALOG: OnceLock<Catalog> = OnceLock::new();
 
 pub fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(|| {
-        let raw: Value = serde_json::from_str(CATALOG_JSON)
+        let mut raw: Value = serde_json::from_str(CATALOG_JSON)
             .expect("embedded catalog-bundle.json must be valid JSON");
 
-        let app_version = raw["app_version"].as_str().unwrap_or("2.0.0").to_string();
-        let runtime_version = raw["runtime_version"].as_str().unwrap_or("2.0.0").to_string();
-        let curriculum_version_default = raw["curriculum_version_default"]
+        let mut obj = raw.as_object_mut();
+        let take = |obj: &mut Option<&mut Map<String, Value>>, key: &str| -> Value {
+            obj.as_mut()
+                .and_then(|m| m.remove(key))
+                .unwrap_or(Value::Null)
+        };
+
+        let app_version = take(&mut obj, "app_version")
+            .as_str()
+            .unwrap_or("2.0.0")
+            .to_string();
+        let runtime_version = take(&mut obj, "runtime_version")
+            .as_str()
+            .unwrap_or("2.0.0")
+            .to_string();
+        let curriculum_version_default = take(&mut obj, "curriculum_version_default")
             .as_str()
             .unwrap_or("课程库 2027 春季 V2.0")
             .to_string();
-        let default_student_seats = raw["default_student_seats"].as_i64().unwrap_or(45);
-        let max_student_seats = raw["max_student_seats"].as_i64().unwrap_or(120);
-        let embedded_vendor_public_key_pem = raw["embedded_vendor_public_key_pem"]
+        let default_student_seats = take(&mut obj, "default_student_seats")
+            .as_i64()
+            .unwrap_or(45);
+        let max_student_seats = take(&mut obj, "max_student_seats")
+            .as_i64()
+            .unwrap_or(120);
+        let embedded_vendor_public_key_pem = take(&mut obj, "embedded_vendor_public_key_pem")
             .as_str()
             .unwrap_or("")
             .to_string();
-        let demo_school_options = raw["demo_school_options"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let demo_school_options = match take(&mut obj, "demo_school_options") {
+            Value::Array(arr) => arr
+                .into_iter()
+                .filter_map(|v| match v {
+                    Value::String(s) => Some(s),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
 
-        let units_list = raw["units"].as_array().cloned().unwrap_or_default();
-        let mut units_by_id = HashMap::new();
-        for u in &units_list {
+        let units_list = match take(&mut obj, "units") {
+            Value::Array(arr) => arr,
+            _ => Vec::new(),
+        };
+        let mut unit_index_by_id = HashMap::with_capacity(units_list.len());
+        for (idx, u) in units_list.iter().enumerate() {
             if let Some(id) = u.pointer("/task/unit_id").and_then(|v| v.as_str()) {
-                units_by_id.insert(id.to_string(), u.clone());
+                unit_index_by_id.insert(id.to_string(), idx);
             }
         }
 
-        let mut scenes_by_id = HashMap::new();
-        if let Some(obj) = raw["scenes"].as_object() {
-            for (k, v) in obj {
-                scenes_by_id.insert(k.clone(), v.clone());
-            }
-        }
+        let scenes_by_id = match take(&mut obj, "scenes") {
+            Value::Object(map) => map.into_iter().collect(),
+            _ => HashMap::new(),
+        };
 
-        let mut scene_family_names = HashMap::new();
-        if let Some(obj) = raw["scene_family_names"].as_object() {
-            for (k, v) in obj {
-                if let Some(s) = v.as_str() {
-                    scene_family_names.insert(k.clone(), s.to_string());
-                }
-            }
-        }
+        let scene_family_names = match take(&mut obj, "scene_family_names") {
+            Value::Object(map) => map
+                .into_iter()
+                .filter_map(|(k, v)| match v {
+                    Value::String(s) => Some((k, s)),
+                    _ => None,
+                })
+                .collect(),
+            _ => HashMap::new(),
+        };
 
-        let course_packs = raw["course_packs"].as_array().cloned().unwrap_or_default();
-        let semester_templates = raw["semester_templates"].as_array().cloned().unwrap_or_default();
-        let error_catalog = raw["error_catalog"].as_object().cloned().unwrap_or_default();
-        let demo_seed_runs = raw["demo_seed_runs"].clone();
+        let course_packs = match take(&mut obj, "course_packs") {
+            Value::Array(arr) => arr,
+            _ => Vec::new(),
+        };
+        let semester_templates = match take(&mut obj, "semester_templates") {
+            Value::Array(arr) => arr,
+            _ => Vec::new(),
+        };
+        let error_catalog = match take(&mut obj, "error_catalog") {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let demo_seed_runs = take(&mut obj, "demo_seed_runs");
 
         Catalog {
             raw,
@@ -89,7 +120,7 @@ pub fn catalog() -> &'static Catalog {
             max_student_seats,
             embedded_vendor_public_key_pem,
             demo_school_options,
-            units_by_id,
+            unit_index_by_id,
             units_list,
             scenes_by_id,
             scene_family_names,
@@ -102,7 +133,10 @@ pub fn catalog() -> &'static Catalog {
 }
 
 pub fn get_unit_bundle(unit_id: &str) -> Option<&'static Value> {
-    catalog().units_by_id.get(unit_id)
+    let cat = catalog();
+    cat.unit_index_by_id
+        .get(unit_id)
+        .and_then(|&idx| cat.units_list.get(idx))
 }
 
 pub fn get_scene_definition(scene_id: &str) -> &'static Value {

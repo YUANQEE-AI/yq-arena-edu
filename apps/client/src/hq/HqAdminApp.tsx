@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -28,11 +28,21 @@ import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../componen
 import { DesktopOnlyGate } from '../components/DesktopOnlyGate';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from '../utils/device-guard';
 import { getHqRefreshToken, getHqStoredUser, getHqToken, HqApiError, hqRequest, setHqSession, type HqStoredUser } from './hq-api';
-import { HqTabsPrimary } from './HqTabsPrimary';
-import { HqTabsSecondary } from './HqTabsSecondary';
-import { HqCloudControlVaultTab } from './HqCloudControlVaultTab';
-import { HqMonitorDashboardTab } from './HqMonitorDashboardTab';
-import { HqAnalyticsTab } from './HqAnalyticsTab';
+const HqTabsPrimary = React.lazy(() =>
+  import('./HqTabsPrimary').then((m) => ({ default: m.HqTabsPrimary })),
+);
+const HqTabsSecondary = React.lazy(() =>
+  import('./HqTabsSecondary').then((m) => ({ default: m.HqTabsSecondary })),
+);
+const HqCloudControlVaultTab = React.lazy(() =>
+  import('./HqCloudControlVaultTab').then((m) => ({ default: m.HqCloudControlVaultTab })),
+);
+const HqMonitorDashboardTab = React.lazy(() =>
+  import('./HqMonitorDashboardTab').then((m) => ({ default: m.HqMonitorDashboardTab })),
+);
+const HqAnalyticsTab = React.lazy(() =>
+  import('./HqAnalyticsTab').then((m) => ({ default: m.HqAnalyticsTab })),
+);
 import type {
   HqAuditLog,
   HqControlOverviewResp,
@@ -49,16 +59,18 @@ import type {
 } from './hq-types';
 
 import { HqLoginView } from './HqLoginView';
-import {
-  HqModals,
-  type HqGrantPackModalState,
-  type HqLicModalState,
-  type HqMfaModalState,
-  type HqNewPackModalState,
-  type HqOrgModalState,
-  type HqTeacherModalState,
-  type HqVoucherModalState,
+import type {
+  HqGrantPackModalState,
+  HqLicModalState,
+  HqMfaModalState,
+  HqNewPackModalState,
+  HqOrgModalState,
+  HqTeacherModalState,
+  HqVoucherModalState,
 } from './HqModals';
+const HqModals = React.lazy(() =>
+  import('./HqModals').then((m) => ({ default: m.HqModals })),
+);
 
 export const HqAdminApp: React.FC = () => {
   const [desktopBlockReason, setDesktopBlockReason] = useState<DesktopGuardReason>(() =>
@@ -399,6 +411,8 @@ export const HqAdminApp: React.FC = () => {
 
         <main className="min-w-0 flex-1 overflow-y-auto px-6 py-6 lg:px-8">
           <div className="mx-auto w-full max-w-[1440px]">
+            <Suspense fallback={<div className="py-12 text-center text-sm text-[#64748B]">正在载入控制台模块…</div>}>
+            {(tab === 'overview' || tab === 'orgs' || tab === 'licenses') && (
             <HqTabsPrimary
               tab={tab}
               overview={overview}
@@ -580,7 +594,9 @@ export const HqAdminApp: React.FC = () => {
                 })
               }
             />
+            )}
 
+            {(tab === 'vouchers' || tab === 'teachers' || tab === 'packs' || tab === 'logs') && (
             <HqTabsSecondary
               tab={tab}
               orgs={orgs}
@@ -675,7 +691,9 @@ export const HqAdminApp: React.FC = () => {
               }
               onRefresh={() => void refreshAll()}
             />
+            )}
 
+            {(tab === 'control' || tab === 'vault') && (
             <HqCloudControlVaultTab
               tab={tab}
               controlData={controlData}
@@ -683,21 +701,29 @@ export const HqAdminApp: React.FC = () => {
               onRefresh={refreshAll}
               onNotify={notify}
             />
+            )}
 
+            {tab === 'monitor' && (
             <HqMonitorDashboardTab
               active={tab === 'monitor'}
               initialFullscreen={initialMonitorFullscreen}
               onSwitchTab={setTab}
             />
+            )}
 
+            {tab === 'analytics' && (
             <HqAnalyticsTab
               active={tab === 'analytics'}
               onNotify={notify}
             />
+            )}
+            </Suspense>
           </div>
         </main>
       </div>
 
+      {Boolean(orgModal || licModal || voucherModal || teacherModal || grantPackModal || newPackModal || mfaModal || showKeyModal) && (
+      <Suspense fallback={null}>
       <HqModals
         orgs={orgs}
         packs={packs}
@@ -722,6 +748,8 @@ export const HqAdminApp: React.FC = () => {
         refreshAll={refreshAll}
         notify={notify}
       />
+      </Suspense>
+      )}
 
       <ConfirmDialog
         open={Boolean(confirmState)}

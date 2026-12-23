@@ -548,6 +548,39 @@ impl ArenaDb {
         map
     }
 
+    pub fn get_student_name_map_for_class(&self, class_id: &str) -> HashMap<String, String> {
+        let key = self.get_config().master_key_hex;
+        let conn = self.conn.lock().unwrap();
+        let mut map = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT student_no, name_enc FROM students WHERE class_id = ?1") {
+            if let Ok(rows) = stmt.query_map(params![class_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for pair in rows.flatten() {
+                    let dec = decrypt_string(&pair.1, &key).unwrap_or_else(|_| "[密钥不匹配]".to_string());
+                    map.insert(pair.0, dec);
+                }
+            }
+        }
+        map
+    }
+
+    pub fn get_student_name_map_for_nos(&self, student_nos: &[String]) -> HashMap<String, String> {
+        if student_nos.is_empty() {
+            return HashMap::new();
+        }
+        let key = self.get_config().master_key_hex;
+        let conn = self.conn.lock().unwrap();
+        let mut map = HashMap::with_capacity(student_nos.len());
+        if let Ok(mut stmt) = conn.prepare("SELECT name_enc FROM students WHERE student_no = ?1") {
+            for sno in student_nos {
+                if let Ok(Some(name_enc)) = stmt.query_row(params![sno], |r| r.get::<_, String>(0)).optional() {
+                    let dec = decrypt_string(&name_enc, &key).unwrap_or_else(|_| "[密钥不匹配]".to_string());
+                    map.insert(sno.clone(), dec);
+                }
+            }
+        }
+        map
+    }
+
     pub fn get_all_student_sensitive_strings(&self) -> Vec<String> {
         let map = self.get_student_name_map();
         let mut out = Vec::with_capacity(map.len() * 2);

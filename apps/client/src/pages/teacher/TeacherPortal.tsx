@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BLOCK_CATALOG,
   BLOCK_CATEGORIES,
@@ -121,15 +121,33 @@ import {
   type StudentRow,
   type TeacherTab,
 } from './teacher-types';
-import { TeacherClassesTab } from './TeacherClassesTab';
-import { TeacherLibraryTab } from './TeacherLibraryTab';
-import { TeacherPrepTab } from './TeacherPrepTab';
-import { TeacherClassroomTab } from './TeacherClassroomTab';
-import { TeacherPortfolioTab } from './TeacherPortfolioTab';
-import { TeacherBatchSettingsTab } from './TeacherBatchSettingsTab';
-import { TeacherLabOpsTab } from './TeacherLabOpsTab';
-import { TeacherLectureModal } from './TeacherLectureModal';
-import { TeacherModals } from './TeacherModals';
+const TeacherClassesTab = React.lazy(() =>
+  import('./TeacherClassesTab').then((m) => ({ default: m.TeacherClassesTab })),
+);
+const TeacherLibraryTab = React.lazy(() =>
+  import('./TeacherLibraryTab').then((m) => ({ default: m.TeacherLibraryTab })),
+);
+const TeacherPrepTab = React.lazy(() =>
+  import('./TeacherPrepTab').then((m) => ({ default: m.TeacherPrepTab })),
+);
+const TeacherClassroomTab = React.lazy(() =>
+  import('./TeacherClassroomTab').then((m) => ({ default: m.TeacherClassroomTab })),
+);
+const TeacherPortfolioTab = React.lazy(() =>
+  import('./TeacherPortfolioTab').then((m) => ({ default: m.TeacherPortfolioTab })),
+);
+const TeacherBatchSettingsTab = React.lazy(() =>
+  import('./TeacherBatchSettingsTab').then((m) => ({ default: m.TeacherBatchSettingsTab })),
+);
+const TeacherLabOpsTab = React.lazy(() =>
+  import('./TeacherLabOpsTab').then((m) => ({ default: m.TeacherLabOpsTab })),
+);
+const TeacherLectureModal = React.lazy(() =>
+  import('./TeacherLectureModal').then((m) => ({ default: m.TeacherLectureModal })),
+);
+const TeacherModals = React.lazy(() =>
+  import('./TeacherModals').then((m) => ({ default: m.TeacherModals })),
+);
 
 
 export type TeacherPortalCtx = ReturnType<typeof useTeacherPortalState>['portalCtx'];
@@ -1244,18 +1262,22 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             }
             return null;
           })()}
-          {tab === 'classes' && <TeacherClassesTab ctx={portalCtx} />}
-          {tab === 'library' && <TeacherLibraryTab ctx={portalCtx} />}
-          {tab === 'prep' && <TeacherPrepTab ctx={portalCtx} />}
-          {tab === 'classroom' && <TeacherClassroomTab ctx={portalCtx} />}
-          {tab === 'portfolio' && <TeacherPortfolioTab ctx={portalCtx} />}
-          {tab === 'lab_ops' && <TeacherLabOpsTab onNotify={portalCtx.notify} />}
-          {(tab === 'batch' || tab === 'settings') && <TeacherBatchSettingsTab ctx={portalCtx} />}
+          <Suspense fallback={<div className="py-12 text-center text-sm text-[#64748B]">正在加载模块…</div>}>
+            {tab === 'classes' && <TeacherClassesTab ctx={portalCtx} />}
+            {tab === 'library' && <TeacherLibraryTab ctx={portalCtx} />}
+            {tab === 'prep' && <TeacherPrepTab ctx={portalCtx} />}
+            {tab === 'classroom' && <TeacherClassroomTab ctx={portalCtx} />}
+            {tab === 'portfolio' && <TeacherPortfolioTab ctx={portalCtx} />}
+            {tab === 'lab_ops' && <TeacherLabOpsTab onNotify={portalCtx.notify} />}
+            {(tab === 'batch' || tab === 'settings') && <TeacherBatchSettingsTab ctx={portalCtx} />}
+          </Suspense>
         </main>
       </div>
 
-      <TeacherModals ctx={portalCtx} />
-      <TeacherLectureModal ctx={portalCtx} />
+      <Suspense fallback={null}>
+        <TeacherModals ctx={portalCtx} />
+        <TeacherLectureModal ctx={portalCtx} />
+      </Suspense>
 
       <ConfirmDialog
         open={Boolean(confirmState)}

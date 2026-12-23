@@ -87,7 +87,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
 
   // Auto-rotation & pinned seat replay state
   const [autoRotateIdx, setAutoRotateIdx] = useState(0);
-  const [rotateProgress, setRotateProgress] = useState(0);
+  const rotateBarRef = useRef<HTMLDivElement | null>(null);
   const [pinnedSeatNo, setPinnedSeatNo] = useState<number | null>(null);
   const [pinnedReplay, setPinnedReplay] = useState<SeatReplayResponse | null>(null);
   const [pinnedLoading, setPinnedLoading] = useState(false);
@@ -229,27 +229,29 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => conn.close();
   }, [token, data?.session?.session_id, fetchLive, refreshPinnedSeat]);
 
-  // Smooth auto-rotate progress bar & rotation every 14s when not pinned
+  // Smooth auto-rotate progress bar via direct DOM ref (avoids 5Hz full-tree React re-renders)
   useEffect(() => {
     const count = data?.featured_runs?.length ?? 0;
     if (pinnedSeatNo !== null || count <= 1) {
-      setRotateProgress(0);
+      if (rotateBarRef.current) rotateBarRef.current.style.width = '0%';
       return;
     }
     const start = Date.now();
+    if (rotateBarRef.current) rotateBarRef.current.style.width = '0%';
     const tick = window.setInterval(() => {
       const elapsed = Date.now() - start;
       if (elapsed >= AUTO_ROTATE_MS) {
         setAutoRotateIdx((prev) => (prev + 1) % count);
-      } else {
-        setRotateProgress(Math.min(100, (elapsed / AUTO_ROTATE_MS) * 100));
+      } else if (rotateBarRef.current) {
+        rotateBarRef.current.style.width = `${Math.min(100, (elapsed / AUTO_ROTATE_MS) * 100).toFixed(1)}%`;
       }
     }, 200);
     return () => window.clearInterval(tick);
   }, [pinnedSeatNo, data?.featured_runs?.length, autoRotateIdx]);
 
-  const handleSelectSeat = async (seatNo: number) => {
-    if (!token || !data?.session) return;
+  const handleSelectSeat = useCallback(async (seatNo: number) => {
+    const sid = data?.session?.session_id;
+    if (!token || !sid) return;
     if (pinnedSeatNo === seatNo) {
       setPinnedSeatNo(null);
       setPinnedReplay(null);
@@ -260,7 +262,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     setReplayT(0);
     try {
       const res = await apiRequest<SeatReplayResponse>(
-        `/api/v1/sessions/${data.session.session_id}/replay?seat_no=${seatNo}`,
+        `/api/v1/sessions/${sid}/replay?seat_no=${seatNo}`,
         { tokenOverride: token },
       );
       setPinnedReplay(res);
@@ -269,7 +271,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     } finally {
       setPinnedLoading(false);
     }
-  };
+  }, [token, data?.session?.session_id, pinnedSeatNo, setReplayT]);
 
   // Resolve active 3D showcase subject
   const activeSubject = useMemo(() => {
@@ -399,14 +401,26 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => cancelAnimationFrame(raf);
   }, [simResult, replayPlaying, replaySpeed]);
 
-  // Real-time executing blockId & reached waypoints synced to replayT
+  // Real-time executing blockId & reached waypoints synced to replayT (binary search O(log N))
   const activeBlockId = useMemo(() => {
-    if (!simResult) return null;
-    let found: string | null = null;
-    for (const f of simResult.frames) {
-      if (f.t <= replayT && f.blockId) found = f.blockId;
+    const frames = simResult?.frames;
+    if (!frames || frames.length === 0) return null;
+    let lo = 0;
+    let hi = frames.length - 1;
+    let upper = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (frames[mid].t <= replayT) {
+        upper = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
-    return found;
+    for (let i = upper; i >= 0; i--) {
+      if (frames[i].blockId) return frames[i].blockId ?? null;
+    }
+    return null;
   }, [simResult, replayT]);
 
   const reachedAnchorIds = useMemo(() => {
@@ -936,8 +950,9 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                   {!activeSubject?.isPinned && featuredCount > 1 && (
                     <div className="hidden h-1 w-20 overflow-hidden rounded-full bg-white/10 sm:block" title="自动轮播倒计时">
                       <div
+                        ref={rotateBarRef}
                         className="h-full rounded-full bg-[#EA5B18] transition-[width] duration-200"
-                        style={{ width: `${rotateProgress}%` }}
+                        style={{ width: '0%' }}
                       />
                     </div>
                   )}

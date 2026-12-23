@@ -131,7 +131,15 @@ export class ArenaDatabase {
 
     const isNew = !fs.existsSync(this.dbPath);
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA cache_size = -16000;
+      PRAGMA mmap_size = 67108864;
+    `);
     this.initSchema();
 
     const cfgCount = (this.db.prepare('SELECT COUNT(*) as c FROM server_config').get() as { c: number }).c;
@@ -545,6 +553,28 @@ export class ArenaDatabase {
     const map = new Map<string, string>();
     for (const r of rows) {
       map.set(r.student_no, this.decryptStudentName(r.name_enc));
+    }
+    return map;
+  }
+
+  public getStudentNameMapForClass(classId: string): Map<string, string> {
+    const rows = this.db
+      .prepare('SELECT student_no, name_enc FROM students WHERE class_id = ?')
+      .all(classId) as Array<{ student_no: string; name_enc: string }>;
+    const map = new Map<string, string>();
+    for (const r of rows) {
+      map.set(r.student_no, this.decryptStudentName(r.name_enc));
+    }
+    return map;
+  }
+
+  public getStudentNameMapForNos(studentNos: string[]): Map<string, string> {
+    const map = new Map<string, string>();
+    if (studentNos.length === 0) return map;
+    const stmt = this.db.prepare('SELECT name_enc FROM students WHERE student_no = ?');
+    for (const sno of studentNos) {
+      const row = stmt.get(sno) as { name_enc: string } | undefined;
+      if (row) map.set(sno, this.decryptStudentName(row.name_enc));
     }
     return map;
   }

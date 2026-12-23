@@ -28,10 +28,27 @@ export default defineConfig({
     },
   },
   build: {
+    target: 'esnext',
+    sourcemap: false,
     outDir: path.resolve(__dirname, '../hq-admin-server/src/main/resources/static'),
     emptyOutDir: true,
     rollupOptions: {
       input: path.resolve(__dirname, 'hq-admin.html'),
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('/node_modules/element-china-area-data/')) return 'china-regions';
+          if (normalized.includes('/node_modules/lucide-react/')) return 'lucide';
+          if (
+            normalized.includes('/node_modules/react/') ||
+            normalized.includes('/node_modules/react-dom/') ||
+            normalized.includes('/node_modules/scheduler/')
+          ) {
+            return 'react';
+          }
+          return undefined;
+        },
+      },
     },
   },
 });

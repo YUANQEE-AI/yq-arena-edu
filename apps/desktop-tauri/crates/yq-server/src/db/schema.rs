@@ -349,5 +349,22 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     add_col("seat_registry", "binding_source", "binding_source TEXT DEFAULT 'ip'")?;
     add_col("classes", "billing_mode", "billing_mode TEXT")?;
     add_col("classes", "meter_settled", "meter_settled INTEGER NOT NULL DEFAULT 0")?;
+
+    conn.execute_batch(
+        r#"
+      CREATE INDEX IF NOT EXISTS idx_sessions_status_started ON sessions(status, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_students_class_id ON students(class_id);
+      CREATE INDEX IF NOT EXISTS idx_lesson_plans_class_id ON lesson_plans(class_id);
+      CREATE INDEX IF NOT EXISTS idx_works_session_unit ON works(session_id, unit_id);
+      CREATE INDEX IF NOT EXISTS idx_run_records_session_unit_started ON run_records(session_id, unit_id, started_at);
+      CREATE INDEX IF NOT EXISTS idx_run_records_session_seat_unit ON run_records(session_id, seat_no, unit_id, started_at);
+      CREATE INDEX IF NOT EXISTS idx_help_records_session_status ON help_records(session_id, status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_evaluations_class_id ON evaluations(class_id);
+      CREATE INDEX IF NOT EXISTS idx_meter_ledger_session_seat ON meter_ledger(session_id, seat_no, entry_type);
+      CREATE INDEX IF NOT EXISTS idx_afterschool_class_student ON afterschool_attendance(class_id, student_no, credited);
+      CREATE INDEX IF NOT EXISTS idx_seat_registry_device_token ON seat_registry(device_token);
+      CREATE INDEX IF NOT EXISTS idx_seat_registry_ip_address ON seat_registry(ip_address);
+    "#,
+    )?;
     Ok(())
 }

@@ -98,7 +98,13 @@ impl ArenaDb {
         let is_new = !db_path.exists();
         let conn = Connection::open(&db_path).map_err(|e| format!("open sqlite failed: {e}"))?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -16000;
+             PRAGMA mmap_size = 67108864;",
         )
         .map_err(|e| format!("sqlite pragma failed: {e}"))?;
 

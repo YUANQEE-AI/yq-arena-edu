@@ -203,7 +203,6 @@ impl ArenaDb {
     ) -> Option<(Vec<Value>, Vec<Value>, Value, String)> {
         let cfg = self.get_config();
         let seat_capacity = self.get_seat_capacity();
-        let name_map = self.get_student_name_map();
         let conn = self.conn.lock().unwrap();
 
         let ses: Option<DashboardSessionRow> = conn
@@ -224,6 +223,19 @@ impl ArenaDb {
                 |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
             )
             .ok()?;
+
+        let mut name_map: HashMap<String, String> = HashMap::new();
+        if !is_batch && display_mode != "student_no" {
+            if let Ok(mut stmt) = conn.prepare("SELECT student_no, name_enc FROM students WHERE class_id = ?1") {
+                if let Ok(rows) = stmt.query_map(params![&class_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                    for (sno, name_enc) in rows.flatten() {
+                        let dec = crate::crypto::decrypt_string(&name_enc, &cfg.master_key_hex)
+                            .unwrap_or_else(|_| "[密钥不匹配]".to_string());
+                        name_map.insert(sno, dec);
+                    }
+                }
+            }
+        }
 
         let (_, _, units_json) = read_session_plan(&conn, session_id).ok()?;
         let plan_units: Vec<Value> = serde_json::from_str(&units_json).unwrap_or_default();

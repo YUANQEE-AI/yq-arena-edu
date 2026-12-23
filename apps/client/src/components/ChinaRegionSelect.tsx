@@ -1,5 +1,19 @@
-import React, { useMemo } from 'react';
-import { regionData, type DataItem } from 'element-china-area-data';
+import React, { useEffect, useMemo, useState } from 'react';
+import type { DataItem } from 'element-china-area-data';
+
+let cachedRegionData: DataItem[] | null = null;
+let regionDataPromise: Promise<DataItem[]> | null = null;
+
+function loadRegionData(): Promise<DataItem[]> {
+  if (cachedRegionData) return Promise.resolve(cachedRegionData);
+  if (!regionDataPromise) {
+    regionDataPromise = import('element-china-area-data').then((mod) => {
+      cachedRegionData = mod.regionData;
+      return mod.regionData;
+    });
+  }
+  return regionDataPromise;
+}
 
 export interface ChinaRegionSelectProps {
   value: string;
@@ -41,7 +55,10 @@ function formatRegion(province?: DataItem, city?: DataItem, district?: DataItem)
   return parts.join(' · ');
 }
 
-function parseSelection(rawValue: string): {
+function parseSelection(
+  regionData: DataItem[],
+  rawValue: string,
+): {
   provinceCode: string;
   cityCode: string;
   districtCode: string;
@@ -104,26 +121,59 @@ export const ChinaRegionSelect: React.FC<ChinaRegionSelectProps> = ({
   className = '',
   size = 'md',
 }) => {
-  const selection = useMemo(() => parseSelection(value), [value]);
-  const province = useMemo(
-    () => regionData.find((p) => p.value === selection.provinceCode) ?? regionData[0],
-    [selection.provinceCode],
+  const [regionData, setRegionData] = useState<DataItem[] | null>(cachedRegionData);
+
+  useEffect(() => {
+    if (regionData) return;
+    let cancelled = false;
+    void loadRegionData().then((data) => {
+      if (!cancelled) setRegionData(data);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [regionData]);
+
+  const selection = useMemo(
+    () => (regionData && regionData.length > 0 ? parseSelection(regionData, value) : null),
+    [regionData, value],
   );
-  const cities = province.children ?? [];
+  const province = useMemo(
+    () => (regionData && selection ? regionData.find((p) => p.value === selection.provinceCode) ?? regionData[0] : undefined),
+    [regionData, selection],
+  );
+  const cities = province?.children ?? [];
   const city = useMemo(
-    () => cities.find((c) => c.value === selection.cityCode) ?? cities[0],
-    [cities, selection.cityCode],
+    () => (selection ? cities.find((c) => c.value === selection.cityCode) ?? cities[0] : undefined),
+    [cities, selection],
   );
   const districts = city?.children ?? [];
   const district = useMemo(
-    () => districts.find((d) => d.value === selection.districtCode) ?? districts[0],
-    [districts, selection.districtCode],
+    () => (selection ? districts.find((d) => d.value === selection.districtCode) ?? districts[0] : undefined),
+    [districts, selection],
   );
 
   const selectCls =
     size === 'sm'
       ? 'w-full min-w-0 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] disabled:bg-[#F1F5F9] disabled:text-[#94A3B8]'
       : 'w-full min-w-0 rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] disabled:bg-[#F1F5F9] disabled:text-[#94A3B8]';
+
+  if (!regionData || !province) {
+    const parts = (value || '广东省 · 深圳市 · 南山区').split(/\s*·\s*/);
+    return (
+      <div className={`grid grid-cols-3 gap-2 ${className}`}>
+        <select aria-label="省份 / 直辖市" disabled className={selectCls}>
+          <option>{parts[0] || '加载省份…'}</option>
+        </select>
+        <select aria-label="城市 / 州 / 盟" disabled className={selectCls}>
+          <option>{parts[1] || '加载城市…'}</option>
+        </select>
+        <select aria-label="区 / 县 / 县级市" disabled className={selectCls}>
+          <option>{parts[2] || '加载区县…'}</option>
+        </select>
+      </div>
+    );
+  }
 
   const handleProvinceChange = (nextCode: string) => {
     const nextProv = regionData.find((p) => p.value === nextCode);

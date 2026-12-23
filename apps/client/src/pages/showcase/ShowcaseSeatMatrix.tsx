@@ -28,7 +28,7 @@ export interface ShowcaseSeatMatrixProps {
   onSelectSeat: (seatNo: number) => void;
 }
 
-export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = ({
+export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = React.memo(({
   data,
   seats,
   seatStats,
@@ -277,4 +277,4 @@ export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = ({
               )}
             </div>
           </section>
-);
+));

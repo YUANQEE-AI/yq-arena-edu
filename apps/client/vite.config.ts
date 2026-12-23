@@ -27,9 +27,11 @@ function precompressAssetsPlugin(): Plugin {
   };
 }
 
+const isDesktopBuild = process.env.VITE_DESKTOP_BUILD === '1' || process.env.VITE_TAURI_BUILD === '1';
+
 export default defineConfig({
-  base: process.env.VITE_DESKTOP_BUILD === '1' || process.env.VITE_TAURI_BUILD === '1' ? './' : '/',
-  plugins: [react(), tailwindcss(), precompressAssetsPlugin()],
+  base: isDesktopBuild ? './' : '/',
+  plugins: isDesktopBuild ? [react(), tailwindcss()] : [react(), tailwindcss(), precompressAssetsPlugin()],
   resolve: {
     dedupe: ['three'],
     alias: {
@@ -66,6 +68,7 @@ export default defineConfig({
           if (normalized.includes('/node_modules/@sparkjsdev/spark/')) return 'spark';
           if (normalized.includes('/node_modules/three/')) return 'three';
           if (normalized.includes('/node_modules/blockly/')) return 'blockly';
+          if (normalized.includes('/node_modules/element-china-area-data/')) return 'china-regions';
           if (
             normalized.includes('/node_modules/react/') ||
             normalized.includes('/node_modules/react-dom/') ||

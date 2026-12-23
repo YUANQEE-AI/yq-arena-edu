@@ -40,7 +40,10 @@ import type { ArenaDatabase } from '../db.js';
     const blackScreenSeatSet = new Set(JSON.parse(String(session.black_screen_seats_json || '[]')) as number[]);
     const inputLockedAll = Boolean(session.input_locked);
     const inputLockedSeatSet = new Set(JSON.parse(String(session.input_locked_seats_json || '[]')) as number[]);
-    const nameMap = host.getStudentNameMap();
+    const nameMap =
+      isBatch || displayMode === 'student_no'
+        ? new Map<string, string>()
+        : host.getStudentNameMapForClass(String(session.class_id));
 
     const baseSeatRows = host.db
       .prepare('SELECT seat_no, student_nos_json FROM seat_maps WHERE class_id = ?')

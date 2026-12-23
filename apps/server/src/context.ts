@@ -128,7 +128,22 @@ export function createServerContext(db: ArenaDatabase) {
     }
   };
 
-  const broadcastDashboard = (sessionId: string) => {
+  const DASHBOARD_COALESCE_MS = 100;
+  const lastDashboardPushAt = new Map<string, number>();
+  const pendingDashboardTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const hasDashboardWatchers = (): boolean => {
+    for (const c of wsClients) {
+      if ((c.role === 'teacher' || c.role === 'showcase') && c.socket.readyState === 1) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const flushDashboardNow = (sessionId: string) => {
+    if (!hasDashboardWatchers()) return;
+    lastDashboardPushAt.set(sessionId, Date.now());
     let dash: ReturnType<ArenaDatabase['buildDashboard']>;
     try {
       const online = getOnlineSeatsMap(sessionId);
@@ -164,6 +179,29 @@ export function createServerContext(db: ArenaDatabase) {
         safeWsSend(c, raw);
       }
     }
+  };
+
+  const broadcastDashboard = (sessionId: string) => {
+    if (!hasDashboardWatchers()) return;
+    const now = Date.now();
+    const last = lastDashboardPushAt.get(sessionId) ?? 0;
+    const elapsed = now - last;
+    if (elapsed >= DASHBOARD_COALESCE_MS) {
+      const existing = pendingDashboardTimers.get(sessionId);
+      if (existing) {
+        clearTimeout(existing);
+        pendingDashboardTimers.delete(sessionId);
+      }
+      flushDashboardNow(sessionId);
+      return;
+    }
+    if (pendingDashboardTimers.has(sessionId)) return;
+    const timer = setTimeout(() => {
+      pendingDashboardTimers.delete(sessionId);
+      flushDashboardNow(sessionId);
+    }, Math.max(10, DASHBOARD_COALESCE_MS - elapsed));
+    timer.unref?.();
+    pendingDashboardTimers.set(sessionId, timer);
   };
 
   const broadcastToShowcaseAndTeachers = (payload: ClassroomPushEvent) => {
@@ -221,8 +259,13 @@ export function createServerContext(db: ArenaDatabase) {
       nos = row ? JSON.parse(row.student_nos_json) : [];
     }
     const present = nos.filter((n) => !absent.has(n)).slice(0, 2);
-    const nameMap = db.getStudentNameMap();
-    const displayNames = present.map((n) => (displayMode === 'student_no' ? n : (nameMap.get(n) ?? n)));
+    const displayNames =
+      displayMode === 'student_no' || present.length === 0
+        ? [...present]
+        : (() => {
+            const nameMap = db.getStudentNameMapForNos(present);
+            return present.map((n) => nameMap.get(n) ?? n);
+          })();
     return { studentNos: present, displayNames, displayMode, isBatch: false };
   };
 

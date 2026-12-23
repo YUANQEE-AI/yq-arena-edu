@@ -72,13 +72,12 @@ pub fn build_router(
     static_client_dir: Option<PathBuf>,
     embedded_asset_resolver: Option<EmbeddedAssetFn>,
 ) -> Router {
-    let ver_state = state.clone();
+    let app_version_hdr = HeaderValue::from_str(&state.db.get_config().server_version).ok();
     let app_ver_mw = move |req: Request<axum::body::Body>, next: Next| {
-        let st = ver_state.clone();
+        let ver_hdr = app_version_hdr.clone();
         async move {
             let mut resp: Response = next.run(req).await;
-            let ver = st.db.get_config().server_version;
-            if let Ok(hv) = HeaderValue::from_str(&ver) {
+            if let Some(hv) = ver_hdr {
                 resp.headers_mut().insert("x-app-version", hv);
             }
             resp
@@ -125,18 +124,31 @@ pub fn build_router(
                 }
                 let trimmed = raw_path.trim_start_matches('/');
                 let rel_path = if trimmed.is_empty() { "index.html" } else { trimmed };
-                let hit = resolver(rel_path).or_else(|| {
-                    let last_seg = rel_path.rsplit('/').next().unwrap_or(rel_path);
-                    if !last_seg.contains('.') {
-                        resolver("index.html")
-                    } else {
-                        None
+                let (resolved_path, hit) = match resolver(rel_path) {
+                    Some(v) => (rel_path, Some(v)),
+                    None => {
+                        let last_seg = rel_path.rsplit('/').next().unwrap_or(rel_path);
+                        if !last_seg.contains('.') {
+                            ("index.html", resolver("index.html"))
+                        } else {
+                            (rel_path, None)
+                        }
                     }
-                });
+                };
                 if let Some((bytes, mime)) = hit {
+                    let cache_ctrl = if resolved_path == "index.html" {
+                        "no-cache, no-store, must-revalidate"
+                    } else if resolved_path.starts_with("assets/") {
+                        "public, max-age=31536000, immutable"
+                    } else {
+                        "public, max-age=3600"
+                    };
                     (
                         StatusCode::OK,
-                        [(axum::http::header::CONTENT_TYPE, mime)],
+                        [
+                            (axum::http::header::CONTENT_TYPE, mime),
+                            (axum::http::header::CACHE_CONTROL, cache_ctrl.to_string()),
+                        ],
                         bytes,
                     )
                         .into_response()

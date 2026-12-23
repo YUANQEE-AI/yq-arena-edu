@@ -13,7 +13,10 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
+
+const DASHBOARD_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
 pub struct SeatClaim {
@@ -45,6 +48,8 @@ pub struct RuntimeTrackers {
     pub focus_state_by_session: HashMap<String, HashMap<i64, FocusState>>,
     pub guard_state_by_session: HashMap<String, HashMap<i64, GuardState>>,
     pub class_code_failures: HashMap<String, (i64, i64)>,
+    pub last_dashboard_push: HashMap<String, Instant>,
+    pub pending_dashboard_sessions: HashSet<String>,
 }
 
 impl Default for RuntimeTrackers {
@@ -57,6 +62,8 @@ impl Default for RuntimeTrackers {
             focus_state_by_session: HashMap::new(),
             guard_state_by_session: HashMap::new(),
             class_code_failures: HashMap::new(),
+            last_dashboard_push: HashMap::new(),
+            pending_dashboard_sessions: HashSet::new(),
         }
     }
 }
@@ -260,8 +267,64 @@ impl AppState {
     }
 
     pub fn broadcast_dashboard(&self, session_id: &str) {
+        let should_run_now = {
+            let mut t = self.trackers.lock().unwrap();
+            let has_watchers = t
+                .ws_clients
+                .values()
+                .any(|c| c.role == "teacher" || c.role == "showcase");
+            if !has_watchers {
+                return;
+            }
+            let now = Instant::now();
+            let recent = t
+                .last_dashboard_push
+                .get(session_id)
+                .is_some_and(|prev| now.duration_since(*prev) < DASHBOARD_COALESCE_INTERVAL);
+            if recent {
+                let newly_scheduled = t.pending_dashboard_sessions.insert(session_id.to_string());
+                if newly_scheduled {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let st = self.clone();
+                        let sid = session_id.to_string();
+                        handle.spawn(async move {
+                            tokio::time::sleep(DASHBOARD_COALESCE_INTERVAL).await;
+                            let should_flush = {
+                                let mut tr = st.trackers.lock().unwrap();
+                                tr.pending_dashboard_sessions.remove(&sid)
+                            };
+                            if should_flush {
+                                st.flush_dashboard_now(&sid);
+                            }
+                        });
+                        return;
+                    }
+                    // Fallback outside Tokio runtime: flush immediately
+                    t.pending_dashboard_sessions.remove(session_id);
+                } else {
+                    return;
+                }
+            }
+            t.last_dashboard_push.insert(session_id.to_string(), now);
+            t.pending_dashboard_sessions.remove(session_id);
+            true
+        };
+        if should_run_now {
+            self.flush_dashboard_now(session_id);
+        }
+    }
+
+    fn flush_dashboard_now(&self, session_id: &str) {
         let (online, running, focus_map, guard_map, agent_seats) = {
-            let t = self.trackers.lock().unwrap();
+            let mut t = self.trackers.lock().unwrap();
+            let has_watchers = t
+                .ws_clients
+                .values()
+                .any(|c| c.role == "teacher" || c.role == "showcase");
+            if !has_watchers {
+                return;
+            }
+            t.last_dashboard_push.insert(session_id.to_string(), Instant::now());
             let mut online = HashMap::new();
             if let Some(claims) = t.active_seat_claims.get(session_id) {
                 for (sno, info) in claims {
@@ -456,17 +519,15 @@ impl AppState {
             .filter(|n| !absent.contains(n))
             .take(2)
             .collect();
-        let name_map = self.db.get_student_name_map();
-        let display_names = present
-            .iter()
-            .map(|n| {
-                if display_mode == "student_no" {
-                    n.clone()
-                } else {
-                    name_map.get(n).cloned().unwrap_or_else(|| n.clone())
-                }
-            })
-            .collect();
+        let display_names = if display_mode == "student_no" || present.is_empty() {
+            present.clone()
+        } else {
+            let name_map = self.db.get_student_name_map_for_nos(&present);
+            present
+                .iter()
+                .map(|n| name_map.get(n).cloned().unwrap_or_else(|| n.clone()))
+                .collect()
+        };
         (present, display_names, display_mode, false)
     }
 
