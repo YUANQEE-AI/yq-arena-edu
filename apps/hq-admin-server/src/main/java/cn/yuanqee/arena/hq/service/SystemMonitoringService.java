@@ -447,7 +447,7 @@ public class SystemMonitoringService {
         m.put("max_pg_connections", maxPgConn);
         m.put("hikari", hikari);
         m.put("read_write_split", topologyHolder.getReadWriteSplitTelemetry());
-        m.put("encrypted_tables", 10);
+        m.put("encrypted_tables", VaultMaintenanceService.ENCRYPTED_TABLE_COUNT);
         m.put("disk_plaintext_files", 0);
         m.put("vault_files", vaultFiles);
         m.put("vault_encrypted_bytes", vaultBytes);

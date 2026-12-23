@@ -179,7 +179,7 @@ public class LicenseVoucherService {
                 org, licenseType, studentSeats, teacherAccounts, packIds,
                 StringSupport.trimToEmpty(body.serviceStartDate()), StringSupport.trimToEmpty(body.serviceEndDate()), StringSupport.trimToEmpty(body.expireAt()),
                 StringSupport.trimToEmpty(body.watermarkText()), StringSupport.trimToEmpty(body.countryCode()), StringSupport.trimToEmpty(body.locale()), StringSupport.trimToEmpty(body.tierLabel()),
-                actor.username()
+                actor.username(), actor.role()
         );
         return Map.of("ok", true, "license", serializeLicense(rec));
     }
@@ -199,6 +199,30 @@ public class LicenseVoucherService {
             String locale,
             String tierLabel,
             String actor
+    ) {
+        return issueLicense(
+                org, licenseType, studentSeats, teacherAccounts, packIds,
+                serviceStartDate, serviceEndDate, expireAt, watermarkText,
+                countryCode, locale, tierLabel, actor, "hq_admin"
+        );
+    }
+
+    @Transactional
+    public LicenseRecord issueLicense(
+            Organization org,
+            String licenseType,
+            int studentSeats,
+            int teacherAccounts,
+            List<String> packIds,
+            String serviceStartDate,
+            String serviceEndDate,
+            String expireAt,
+            String watermarkText,
+            String countryCode,
+            String locale,
+            String tierLabel,
+            String actor,
+            String actorRole
     ) {
         Organization lockedOrg = orgRepo.findByIdForUpdate(org.getOrgId()).orElse(org);
         String now = auditChainService.nowIso();
@@ -280,7 +304,8 @@ public class LicenseVoucherService {
                 "application/json",
                 saved.getSignedJson().getBytes(StandardCharsets.UTF_8)
         );
-        auditChainService.logAudit(lockedOrg.getOrgId(), lockedOrg.getSchoolName(), actor, "hq_admin", "issue_license",
+        auditChainService.logAudit(lockedOrg.getOrgId(), lockedOrg.getSchoolName(), actor,
+                (actorRole != null && !actorRole.isBlank()) ? actorRole : "hq_admin", "issue_license",
                 "签发授权 " + licId + "（" + sku + " / " + rec.getStudentSeats() + " 席 / "
                         + rec.getTeacherAccounts() + " 教师 / " + packObjs.size() + " 课程包，密文入库）");
         redisMiddleware.evictBusinessCaches();
@@ -317,7 +342,7 @@ public class LicenseVoucherService {
         }
 
         LicenseRecord saved = resignLicense(
-                rec, actor.username(), "renew_license",
+                rec, actor.username(), actor.role(), "renew_license",
                 "续期/调整授权 " + licenseId + "（" + rec.getStudentSeats() + " 席，服务期至 " + rec.getServiceEndDate() + "）"
         );
         return Map.of("ok", true, "license", serializeLicense(saved));
@@ -325,6 +350,11 @@ public class LicenseVoucherService {
 
     @Transactional
     public LicenseRecord resignLicense(LicenseRecord rec, String actor, String action, String detail) {
+        return resignLicense(rec, actor, "hq_admin", action, detail);
+    }
+
+    @Transactional
+    public LicenseRecord resignLicense(LicenseRecord rec, String actor, String actorRole, String action, String detail) {
         List<Map<String, String>> packObjs = parsePacksJson(rec.getAuthorizedPacksJson());
         try {
             rec.setSignedJson(buildSignedLicenseJson(rec, packObjs));
@@ -342,7 +372,8 @@ public class LicenseVoucherService {
                 "application/json",
                 saved.getSignedJson().getBytes(StandardCharsets.UTF_8)
         );
-        auditChainService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor, "hq_admin", action, detail);
+        auditChainService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor,
+                (actorRole != null && !actorRole.isBlank()) ? actorRole : "hq_admin", action, detail);
         redisMiddleware.evictBusinessCaches();
         return saved;
     }
@@ -411,13 +442,19 @@ public class LicenseVoucherService {
         Organization org = orgRepo.findById(body.orgId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效单位"));
         PointVoucher v = issueVoucher(
-                org, body.points(), StringSupport.trimToEmpty(body.tierLabel()), StringSupport.trimToEmpty(body.note()), actor.username()
+                org, body.points(), StringSupport.trimToEmpty(body.tierLabel()), StringSupport.trimToEmpty(body.note()),
+                actor.username(), actor.role()
         );
         return Map.of("ok", true, "voucher", v, "point_balance", org.getPointBalance());
     }
 
     @Transactional
     public PointVoucher issueVoucher(Organization org, int points, String tierLabel, String note, String actor) {
+        return issueVoucher(org, points, tierLabel, note, actor, "hq_admin");
+    }
+
+    @Transactional
+    public PointVoucher issueVoucher(Organization org, int points, String tierLabel, String note, String actor, String actorRole) {
         Organization lockedOrg = orgRepo.findByIdForUpdate(org.getOrgId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效单位"));
         int safePoints = Math.max(1, Math.min(100_000, points));
@@ -487,10 +524,89 @@ public class LicenseVoucherService {
         entry.setCreatedAt(now);
         ledgerRepo.save(entry);
 
-        auditChainService.logAudit(lockedOrg.getOrgId(), lockedOrg.getSchoolName(), actor, "hq_admin", "issue_voucher",
+        auditChainService.logAudit(lockedOrg.getOrgId(), lockedOrg.getSchoolName(), actor,
+                (actorRole != null && !actorRole.isBlank()) ? actorRole : "hq_admin", "issue_voucher",
                 "为「" + lockedOrg.getSchoolName() + "」签发点卡 " + voucherId + "（+" + safePoints + " 点，当前余额 " + lockedOrg.getPointBalance() + " 点）");
         redisMiddleware.evictBusinessCaches();
         return v;
+    }
+
+    /**
+     * Atomically and idempotently reconciles EDU-Y1 metered point consumption reported by a school node.
+     */
+    @Transactional
+    public Map<String, Object> consumeMeteredPoints(
+            Organization org,
+            int points,
+            String batchId,
+            String billingMode,
+            String detail,
+            String actor
+    ) {
+        Organization lockedOrg = orgRepo.findByIdForUpdate(org.getOrgId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作单位不存在"));
+        String normBatch = StringSupport.trimToEmpty(batchId);
+        if (normBatch.isEmpty()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "缺少幂等核销批次号 batch_id");
+        }
+        Optional<MeterLedgerEntry> existing = ledgerRepo.findByOrgIdAndExternalBatchId(lockedOrg.getOrgId(), normBatch);
+        if (existing.isPresent()) {
+            MeterLedgerEntry e = existing.get();
+            Map<String, Object> replay = new LinkedHashMap<>();
+            replay.put("ok", true);
+            replay.put("idempotent_replay", true);
+            replay.put("entry_id", e.getEntryId());
+            replay.put("batch_id", normBatch);
+            replay.put("point_balance", lockedOrg.getPointBalance());
+            replay.put("total_recharged_points", lockedOrg.getTotalRechargedPoints());
+            replay.put("total_consumed_points", lockedOrg.getTotalConsumedPoints());
+            return replay;
+        }
+        if (points <= 0) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "扣减点数必须大于 0");
+        }
+        if (lockedOrg.getPointBalance() < points) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    "单位点数余额不足（当前结余 " + lockedOrg.getPointBalance() + " 点，本次核销需 " + points + " 点）");
+        }
+
+        String now = auditChainService.nowIso();
+        lockedOrg.setPointBalance(lockedOrg.getPointBalance() - points);
+        lockedOrg.setTotalConsumedPoints(lockedOrg.getTotalConsumedPoints() + points);
+        lockedOrg.setUpdatedAt(now);
+        orgRepo.saveAndFlush(lockedOrg);
+
+        MeterLedgerEntry entry = new MeterLedgerEntry();
+        entry.setEntryId("LED-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
+        entry.setOrgId(lockedOrg.getOrgId());
+        entry.setSchoolName(lockedOrg.getSchoolName());
+        entry.setEntryType("consume");
+        entry.setDeltaPoints(-points);
+        entry.setBalanceAfter(lockedOrg.getPointBalance());
+        entry.setBillingMode(!StringSupport.trimToEmpty(billingMode).isEmpty() ? StringSupport.trimToEmpty(billingMode) : "school_consume");
+        entry.setExternalBatchId(normBatch);
+        entry.setDetail(!StringSupport.trimToEmpty(detail).isEmpty()
+                ? StringSupport.trimToEmpty(detail)
+                : ("校端核销批次 " + normBatch + "（-" + points + " 点）"));
+        entry.setActor(actor != null && !actor.isBlank() ? actor : "school_node");
+        entry.setCreatedAt(now);
+        ledgerRepo.saveAndFlush(entry);
+
+        auditChainService.logAudit(lockedOrg.getOrgId(), lockedOrg.getSchoolName(),
+                entry.getActor(), "system", "consume_points",
+                "校端核销计次点数 -" + points + " 点（批次 " + normBatch + "，结余 " + lockedOrg.getPointBalance() + " 点）");
+        redisMiddleware.evictBusinessCaches();
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("idempotent_replay", false);
+        resp.put("entry_id", entry.getEntryId());
+        resp.put("batch_id", normBatch);
+        resp.put("deducted_points", points);
+        resp.put("point_balance", lockedOrg.getPointBalance());
+        resp.put("total_recharged_points", lockedOrg.getTotalRechargedPoints());
+        resp.put("total_consumed_points", lockedOrg.getTotalConsumedPoints());
+        return resp;
     }
 
     public PointVoucher getVoucherRecord(String voucherId) {

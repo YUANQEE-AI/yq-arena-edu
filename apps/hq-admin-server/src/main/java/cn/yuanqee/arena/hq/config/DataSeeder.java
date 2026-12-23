@@ -6,15 +6,25 @@ import cn.yuanqee.arena.hq.repository.*;
 import cn.yuanqee.arena.hq.security.HqRole;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
+import net.javacrumbs.shedlock.core.LockConfiguration;
+import net.javacrumbs.shedlock.core.LockProvider;
+import net.javacrumbs.shedlock.core.SimpleLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 
 @Component
 public class DataSeeder implements CommandLineRunner {
+
+    private static final Logger log = LoggerFactory.getLogger(DataSeeder.class);
 
     private final HqAdminUserRepository adminRepo;
     private final OrganizationRepository orgRepo;
@@ -23,7 +33,11 @@ public class DataSeeder implements CommandLineRunner {
     private final CryptoService cryptoService;
     private final DbEncryptionEngine encryptionEngine;
     private final HqPlatformService platformService;
+    private final LockProvider lockProvider;
     private final boolean seedDemo;
+    private final String bootstrapAdminUsername;
+    private final String bootstrapAdminPassword;
+    private final boolean requireStrongBootstrapPassword;
 
     public DataSeeder(
             HqAdminUserRepository adminRepo,
@@ -33,7 +47,11 @@ public class DataSeeder implements CommandLineRunner {
             CryptoService cryptoService,
             DbEncryptionEngine encryptionEngine,
             HqPlatformService platformService,
-            @Value("${yq.hq.seed-demo:true}") boolean seedDemo
+            LockProvider lockProvider,
+            @Value("${yq.hq.seed-demo:false}") boolean seedDemo,
+            @Value("${yq.hq.bootstrap.super-admin-username:admin}") String bootstrapAdminUsername,
+            @Value("${yq.hq.bootstrap.super-admin-password:}") String bootstrapAdminPassword,
+            @Value("${yq.hq.bootstrap.require-strong-password:true}") boolean requireStrongBootstrapPassword
     ) {
         this.adminRepo = adminRepo;
         this.orgRepo = orgRepo;
@@ -42,32 +60,78 @@ public class DataSeeder implements CommandLineRunner {
         this.cryptoService = cryptoService;
         this.encryptionEngine = encryptionEngine;
         this.platformService = platformService;
+        this.lockProvider = lockProvider;
         this.seedDemo = seedDemo;
+        this.bootstrapAdminUsername = (bootstrapAdminUsername == null || bootstrapAdminUsername.isBlank())
+                ? "admin" : bootstrapAdminUsername.trim();
+        this.bootstrapAdminPassword = bootstrapAdminPassword != null ? bootstrapAdminPassword.trim() : "";
+        this.requireStrongBootstrapPassword = requireStrongBootstrapPassword;
     }
 
     @Override
     public void run(String... args) {
-        seedAdmins();
-        seedCoursePacks();
-        if (seedDemo && orgRepo.count() == 0) {
-            seedSampleOrganizations();
+        // Distributed startup lock prevents multi-replica HA nodes from racing on initial seeding
+        Optional<SimpleLock> lockOpt = lockProvider.lock(new LockConfiguration(
+                Instant.now(), "hq_data_seeder_init", Duration.ofSeconds(60), Duration.ofSeconds(2)
+        ));
+        if (lockOpt.isEmpty()) {
+            log.info("Another HA replica is currently running DataSeeder; skipping duplicate startup seed");
+            return;
         }
-        backfillMissingDeviceSecrets();
+        SimpleLock lock = lockOpt.get();
+        try {
+            seedAdmins();
+            seedCoursePacks();
+            if (seedDemo && orgRepo.count() == 0) {
+                seedSampleOrganizations();
+            }
+            backfillMissingDeviceSecrets();
+        } finally {
+            lock.unlock();
+        }
     }
 
     private void seedAdmins() {
         String now = platformService.nowIso();
-        ensureAdmin("hq_super_01", "admin", "总部超级管理员", HqRole.SUPER_ADMIN.code(), "admin123", now);
-        ensureAdmin("hq_lic_02", "hqadmin", "商务授权专员", HqRole.LICENSE_MANAGER.code(), "hqadmin123", now);
         if (seedDemo) {
-            ensureAdmin("hq_ops_03", "opsadmin", "云控运维巡检员", HqRole.OPS_OPERATOR.code(), "opsadmin123", now);
-            ensureAdmin("hq_aud_04", "auditor", "安全合规审计员", HqRole.AUDITOR.code(), "auditor123", now);
+            log.warn("YQ_HQ_SEED_DEMO=true: seeding demo RBAC accounts (DO NOT enable in production!)");
+            ensureAdmin("hq_super_01", "admin", "总部超级管理员", HqRole.SUPER_ADMIN.code(), "admin123", false, now);
+            ensureAdmin("hq_lic_02", "hqadmin", "商务授权专员", HqRole.LICENSE_MANAGER.code(), "hqadmin123", false, now);
+            ensureAdmin("hq_ops_03", "opsadmin", "云控运维巡检员", HqRole.OPS_OPERATOR.code(), "opsadmin123", false, now);
+            ensureAdmin("hq_aud_04", "auditor", "安全合规审计员", HqRole.AUDITOR.code(), "auditor123", false, now);
+            return;
+        }
+
+        // Production mode: NEVER seed hardcoded weak credentials.
+        if (adminRepo.count() == 0) {
+            if (bootstrapAdminPassword.isEmpty()) {
+                throw new IllegalStateException(
+                        "Production bootstrap blocked: hq_admin_users is empty and YQ_HQ_SEED_DEMO=false. "
+                                + "Set YQ_HQ_BOOTSTRAP_ADMIN_PASSWORD (min 12 chars) for initial SUPER_ADMIN setup."
+                );
+            }
+            if (requireStrongBootstrapPassword && bootstrapAdminPassword.length() < 12) {
+                throw new IllegalStateException(
+                        "Production bootstrap blocked: YQ_HQ_BOOTSTRAP_ADMIN_PASSWORD must be at least 12 characters."
+                );
+            }
+            ensureAdmin("hq_super_01", bootstrapAdminUsername, "总部超级管理员",
+                    HqRole.SUPER_ADMIN.code(), bootstrapAdminPassword, true, now);
+            log.info("Bootstrapped initial production SUPER_ADMIN account '{}' (must_change_password=true)", bootstrapAdminUsername);
+        } else {
+            // Normalize legacy role values without altering existing production passwords
+            for (HqAdminUser existing : adminRepo.findAll()) {
+                if ("hq_admin".equals(existing.getRole())) {
+                    existing.setRole(HqRole.SUPER_ADMIN.code());
+                    existing.setUpdatedAt(now);
+                    adminRepo.save(existing);
+                }
+            }
         }
     }
 
-    private void ensureAdmin(String uid, String username, String displayName, String role, String pwd, String now) {
-        String hash = cryptoService.blindIndex("admin_user", username);
-        var existing = adminRepo.findByUsernameHash(hash);
+    private void ensureAdmin(String uid, String username, String displayName, String role, String pwd, boolean mustChangePwd, String now) {
+        var existing = adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username));
         if (existing.isEmpty()) {
             HqAdminUser u = new HqAdminUser();
             u.setUid(uid);
@@ -76,6 +140,7 @@ public class DataSeeder implements CommandLineRunner {
             u.setRole(role);
             u.setPasswordHash(cryptoService.hashPassword(pwd));
             u.setActive(true);
+            u.setMustChangePassword(mustChangePwd);
             u.setCreatedAt(now);
             u.setUpdatedAt(now);
             adminRepo.save(u);

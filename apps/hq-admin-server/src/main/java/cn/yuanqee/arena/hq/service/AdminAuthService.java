@@ -80,11 +80,13 @@ public class AdminAuthService {
             throw new BusinessException(ErrorCode.ACCOUNT_LOCKED, "密码连续输错次数过多，请 " + redisLockSec + " 秒后再试");
         }
 
-        HqAdminUser user = adminRepo.findByUsernameHash(usernameHash)
+        HqAdminUser user = adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username))
                 .filter(HqAdminUser::isActive)
                 .orElseThrow(() -> {
+                    // Constant-time PBKDF2 work + generic message prevents username enumeration
+                    cryptoService.verifyDummyPassword(password);
                     redisMiddleware.recordLoginFailure(usernameHash);
-                    return new BusinessException(ErrorCode.UNAUTHORIZED, "账号不存在或已停用");
+                    return new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
                 });
 
         if (user.getLockedUntil() != null) {
@@ -98,15 +100,7 @@ public class AdminAuthService {
         }
 
         if (!cryptoService.verifyPassword(password, user.getPasswordHash())) {
-            int fails = user.getFailedAttempts() + 1;
-            user.setFailedAttempts(fails);
-            if (fails >= 5) {
-                user.setLockedUntil(Instant.now().plusSeconds(300).toString());
-            }
-            user.setUpdatedAt(auditChainService.nowIso());
-            adminRepo.save(user);
-            redisMiddleware.recordLoginFailure(usernameHash);
-            auditChainService.logAudit(null, "总部平台", username, user.getRole(), "login_failed", "登录失败（第 " + fails + " 次）");
+            recordAuthFailure(user, usernameHash, username, "login_failed", "登录密码校验失败");
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
         }
 
@@ -114,9 +108,14 @@ public class AdminAuthService {
             if (body.totpCode() == null || body.totpCode().isBlank()) {
                 throw new BusinessException(ErrorCode.MFA_REQUIRED, "该账号已启用双因素认证，请输入认证器中的 6 位动态口令");
             }
-            if (!totpService.verifyCode(user.getMfaSecret(), body.totpCode())) {
-                auditChainService.logAudit(null, "总部平台", username, user.getRole(), "mfa_failed", "登录双因素动态口令校验失败");
+            OptionalLong matchedStep = totpService.verifyCodeAndReturnStep(user.getMfaSecret(), body.totpCode());
+            if (matchedStep.isEmpty()) {
+                recordAuthFailure(user, usernameHash, username, "mfa_failed", "登录双因素动态口令校验失败");
                 throw new BusinessException(ErrorCode.MFA_REQUIRED, "动态口令无效或已过期，请核对时间后重试");
+            }
+            if (!redisMiddleware.consumeTotpStep(user.getUid(), matchedStep.getAsLong())) {
+                recordAuthFailure(user, usernameHash, username, "mfa_replay", "检测到重复使用同一时间片动态口令");
+                throw new BusinessException(ErrorCode.MFA_REQUIRED, "该动态口令已被使用，请等待认证器刷新下一个 6 位口令");
             }
         }
 
@@ -133,20 +132,34 @@ public class AdminAuthService {
         auditChainService.logAudit(null, "总部平台", user.getUsername(), role.code(), "login",
                 "登录总部多单位授权管理后台（角色：" + role.label() + (user.isMfaEnabled() ? "，MFA 已核验" : "") + "）");
 
+        Map<String, Object> userMap = new LinkedHashMap<>();
+        userMap.put("uid", user.getUid());
+        userMap.put("username", user.getUsername());
+        userMap.put("display_name", user.getDisplayName());
+        userMap.put("role", role.code());
+        userMap.put("role_label", role.label());
+        userMap.put("mfa_enabled", user.isMfaEnabled());
+        userMap.put("must_change_password", user.isMustChangePassword());
+
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
         resp.put("token", accessToken);
         resp.put("refresh_token", refreshToken);
         resp.put("expires_in", 7200);
-        resp.put("user", Map.of(
-                "uid", user.getUid(),
-                "username", user.getUsername(),
-                "display_name", user.getDisplayName(),
-                "role", role.code(),
-                "role_label", role.label(),
-                "mfa_enabled", user.isMfaEnabled()
-        ));
+        resp.put("user", userMap);
         return resp;
+    }
+
+    private void recordAuthFailure(HqAdminUser user, String usernameHash, String username, String action, String detailPrefix) {
+        int fails = user.getFailedAttempts() + 1;
+        user.setFailedAttempts(fails);
+        if (fails >= 5) {
+            user.setLockedUntil(Instant.now().plusSeconds(300).toString());
+        }
+        user.setUpdatedAt(auditChainService.nowIso());
+        adminRepo.save(user);
+        redisMiddleware.recordLoginFailure(usernameHash);
+        auditChainService.logAudit(null, "总部平台", username, user.getRole(), action, detailPrefix + "（第 " + fails + " 次）");
     }
 
     public Map<String, Object> refresh(RefreshTokenRequest body) {
@@ -166,19 +179,21 @@ public class AdminAuthService {
         String nextRefresh = cryptoService.issueRefreshToken(user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
         redisMiddleware.registerSessionPair(nextAccess, nextRefresh, user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
 
+        Map<String, Object> userMap = new LinkedHashMap<>();
+        userMap.put("uid", user.getUid());
+        userMap.put("username", sessionData.getOrDefault("username", user.getUsername()));
+        userMap.put("display_name", user.getDisplayName());
+        userMap.put("role", role.code());
+        userMap.put("role_label", role.label());
+        userMap.put("mfa_enabled", user.isMfaEnabled());
+        userMap.put("must_change_password", user.isMustChangePassword());
+
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
         resp.put("token", nextAccess);
         resp.put("refresh_token", nextRefresh);
         resp.put("expires_in", 7200);
-        resp.put("user", Map.of(
-                "uid", user.getUid(),
-                "username", sessionData.getOrDefault("username", user.getUsername()),
-                "display_name", user.getDisplayName(),
-                "role", role.code(),
-                "role_label", role.label(),
-                "mfa_enabled", user.isMfaEnabled()
-        ));
+        resp.put("user", userMap);
         return resp;
     }
 
@@ -190,19 +205,18 @@ public class AdminAuthService {
 
     public Map<String, Object> me(CryptoService.TokenClaims c) {
         HqRole role = HqRole.fromCode(c.role());
-        boolean mfaEnabled = adminRepo.findById(c.uid()).map(HqAdminUser::isMfaEnabled).orElse(false);
-        return Map.of(
-                "ok", true,
-                "user", Map.of(
-                        "uid", c.uid(),
-                        "username", c.username(),
-                        "display_name", c.displayName(),
-                        "role", role.code(),
-                        "role_label", role.label(),
-                        "mfa_enabled", mfaEnabled
-                ),
-                "version", version
-        );
+        Optional<HqAdminUser> optUser = adminRepo.findById(c.uid());
+        boolean mfaEnabled = optUser.map(HqAdminUser::isMfaEnabled).orElse(false);
+        boolean mustChangePwd = optUser.map(HqAdminUser::isMustChangePassword).orElse(false);
+        Map<String, Object> userMap = new LinkedHashMap<>();
+        userMap.put("uid", c.uid());
+        userMap.put("username", c.username());
+        userMap.put("display_name", c.displayName());
+        userMap.put("role", role.code());
+        userMap.put("role_label", role.label());
+        userMap.put("mfa_enabled", mfaEnabled);
+        userMap.put("must_change_password", mustChangePwd);
+        return Map.of("ok", true, "user", userMap, "version", version);
     }
 
     public Map<String, Object> setupMfa(CryptoService.TokenClaims c) {
@@ -262,12 +276,13 @@ public class AdminAuthService {
 
     @Transactional
     public Map<String, Object> changePassword(CryptoService.TokenClaims c, ChangePasswordRequest body) {
-        HqAdminUser user = adminRepo.findByUsernameHash(cryptoService.blindIndex("admin_user", c.username()))
+        HqAdminUser user = adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", c.username()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
         if (!cryptoService.verifyPassword(body.oldPassword(), user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "当前密码不正确");
         }
         user.setPasswordHash(cryptoService.hashPassword(body.newPassword()));
+        user.setMustChangePassword(false);
         user.setUpdatedAt(auditChainService.nowIso());
         adminRepo.save(user);
         redisMiddleware.revokeAllUserSessions(user.getUid());
@@ -301,8 +316,7 @@ public class AdminAuthService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "无效角色，仅支持 super_admin / license_manager / ops_operator / auditor");
         }
         String username = body.username().trim();
-        String hash = cryptoService.blindIndex("admin_user", username);
-        if (adminRepo.findByUsernameHash(hash).isPresent()) {
+        if (adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username)).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "管理员账号已存在：" + username);
         }
         HqRole role = HqRole.fromCode(body.role());
@@ -330,6 +344,7 @@ public class AdminAuthService {
         if (actor.uid().equals(uid) && Boolean.FALSE.equals(body.active())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "不可停用当前登录的超级管理员账号");
         }
+        boolean shouldRevokeSessions = false;
         if (body.displayName() != null && !body.displayName().isBlank()) {
             u.setDisplayName(body.displayName().trim());
         }
@@ -337,12 +352,16 @@ public class AdminAuthService {
             if (!HqRole.isValidCode(body.role())) {
                 throw new BusinessException(ErrorCode.BAD_REQUEST, "无效角色类型");
             }
-            u.setRole(HqRole.normalizeCode(body.role()));
+            String nextRole = HqRole.normalizeCode(body.role());
+            if (!nextRole.equals(u.getRole())) {
+                u.setRole(nextRole);
+                shouldRevokeSessions = true;
+            }
         }
         if (body.active() != null) {
             u.setActive(body.active());
             if (!body.active()) {
-                redisMiddleware.revokeAllUserSessions(u.getUid());
+                shouldRevokeSessions = true;
             }
         }
         if (body.resetPassword() != null && !body.resetPassword().isBlank()) {
@@ -350,10 +369,13 @@ public class AdminAuthService {
                 throw new BusinessException(ErrorCode.BAD_REQUEST, "新密码至少需要 6 位");
             }
             u.setPasswordHash(cryptoService.hashPassword(body.resetPassword()));
-            redisMiddleware.revokeAllUserSessions(u.getUid());
+            shouldRevokeSessions = true;
         }
         u.setUpdatedAt(auditChainService.nowIso());
         adminRepo.save(u);
+        if (shouldRevokeSessions) {
+            redisMiddleware.revokeAllUserSessions(u.getUid());
+        }
         auditChainService.logAudit(null, "总部平台", actor.username(), actor.role(),
                 "update_admin_user", "更新总部管理员 " + u.getUsername() + "（角色：" + u.getRole() + "，状态：" + (u.isActive() ? "启用" : "停用") + "）");
         return Map.of("ok", true);

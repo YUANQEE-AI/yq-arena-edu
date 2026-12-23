@@ -1,5 +1,7 @@
 package cn.yuanqee.arena.hq.crypto;
 
+import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -42,12 +44,19 @@ public class DbEncryptionEngine {
 
     private final DerivedKeySet activeKeys;
     private final List<DerivedKeySet> decryptionRing;
+    private final byte[] dedicatedBlindIndexKey;
     private final SecureRandom secureRandom = new SecureRandom();
 
+    public DbEncryptionEngine(String masterPassphrase, String prevPassphrase, String keyVersion) {
+        this(masterPassphrase, prevPassphrase, keyVersion, "");
+    }
+
+    @Autowired
     public DbEncryptionEngine(
             @Value("${yq.hq.db-encryption-key:}") String masterPassphrase,
             @Value("${yq.hq.db-encryption-key-prev:}") String prevPassphrase,
-            @Value("${yq.hq.db-encryption-key-version:v1}") String keyVersion
+            @Value("${yq.hq.db-encryption-key-version:v1}") String keyVersion,
+            @Value("${yq.hq.db-blind-index-key:}") String dedicatedBlindIndexPassphrase
     ) {
         if (masterPassphrase == null || masterPassphrase.trim().length() < 8) {
             throw new IllegalStateException(
@@ -65,6 +74,16 @@ public class DbEncryptionEngine {
             ring.add(deriveKeySet(prevPassphrase.trim(), prevVer));
         }
         this.decryptionRing = Collections.unmodifiableList(ring);
+        this.dedicatedBlindIndexKey = (dedicatedBlindIndexPassphrase != null && dedicatedBlindIndexPassphrase.trim().length() >= 8)
+                ? deriveSubkey(dedicatedBlindIndexPassphrase.trim(), "yq-hq-pg-dedicated-blind-index-hmac-v1")
+                : null;
+        if (activeInstance == null) {
+            activeInstance = this;
+        }
+    }
+
+    @PostConstruct
+    void registerActiveSpringInstance() {
         activeInstance = this;
     }
 
@@ -187,10 +206,44 @@ public class DbEncryptionEngine {
         if (value == null) {
             return null;
         }
+        byte[] key = dedicatedBlindIndexKey != null ? dedicatedBlindIndexKey : activeKeys.blindIndexKey();
+        return computeBlindIndex(domain, value, key);
+    }
+
+    /**
+     * Returns all valid blind-index candidates across active + previous key versions (and optional dedicated pepper),
+     * preventing lookup/login lockouts during zero-downtime key rotation before full re-encryption completes.
+     */
+    public List<String> blindIndexCandidates(String domain, String value) {
+        if (value == null) {
+            return List.of();
+        }
+        LinkedHashSet<String> hashes = new LinkedHashSet<>();
+        if (dedicatedBlindIndexKey != null) {
+            hashes.add(computeBlindIndex(domain, value, dedicatedBlindIndexKey));
+        }
+        for (DerivedKeySet ks : decryptionRing) {
+            hashes.add(computeBlindIndex(domain, value, ks.blindIndexKey()));
+        }
+        return new ArrayList<>(hashes);
+    }
+
+    /**
+     * Decrypts a stored ciphertext using the key ring and re-encrypts it with the currently active key version.
+     */
+    public String reEncryptString(String storedCiphertext) {
+        if (storedCiphertext == null) {
+            return null;
+        }
+        String plain = decryptString(storedCiphertext);
+        return encryptString(plain);
+    }
+
+    private static String computeBlindIndex(String domain, String value, byte[] hmacKey) {
         try {
             String normalized = domain + ":" + value.trim().toLowerCase();
             Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(activeKeys.blindIndexKey(), "HmacSHA256"));
+            mac.init(new SecretKeySpec(hmacKey, "HmacSHA256"));
             byte[] digest = mac.doFinal(normalized.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
         } catch (Exception e) {

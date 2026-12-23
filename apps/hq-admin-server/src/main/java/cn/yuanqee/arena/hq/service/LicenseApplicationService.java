@@ -74,6 +74,7 @@ public class LicenseApplicationService {
     public Map<String, Object> submitApplication(LicenseApplyRequest body) {
         String serial = body.serverSerial().trim().toUpperCase();
         String serialHash = cryptoService.blindIndex("server_serial", serial);
+        List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serial);
         String now = auditChainService.nowIso();
 
         String reqType = normalizeLicenseType(body.requestedLicenseType());
@@ -94,13 +95,14 @@ public class LicenseApplicationService {
                 : StringSupport.trimToEmpty(body.orgType());
 
         LicenseApplication app = appRepo
-                .findFirstByServerSerialHashAndStatusOrderByCreatedAtDesc(serialHash, "pending")
+                .findFirstByServerSerialHashInAndStatusOrderByCreatedAtDesc(serialCandidates, "pending")
                 .orElseGet(() -> {
                     LicenseApplication fresh = new LicenseApplication();
                     fresh.setApplicationId("APP-" + LocalDate.now().getYear() + "-"
                             + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase());
                     fresh.setServerSerial(serial);
                     fresh.setServerSerialHash(serialHash);
+                    fresh.setPendingSerialHash(serialHash);
                     fresh.setStatus("pending");
                     fresh.setCreatedAt(now);
                     return fresh;
@@ -149,8 +151,8 @@ public class LicenseApplicationService {
         if (serial.isEmpty()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "缺少 server_serial 参数");
         }
-        String serialHash = cryptoService.blindIndex("server_serial", serial);
-        Optional<Organization> optOrg = orgRepo.findByServerSerialHash(serialHash);
+        List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serial);
+        Optional<Organization> optOrg = orgRepo.findFirstByServerSerialHashIn(serialCandidates);
         boolean registered = optOrg.isPresent();
         boolean hasActiveLicense = false;
         String activeLicenseId = null;
@@ -162,7 +164,7 @@ public class LicenseApplicationService {
             }
         }
 
-        Optional<LicenseApplication> latest = appRepo.findFirstByServerSerialHashOrderByCreatedAtDesc(serialHash);
+        Optional<LicenseApplication> latest = appRepo.findFirstByServerSerialHashInOrderByCreatedAtDesc(serialCandidates);
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
         resp.put("server_serial", serial);
@@ -212,7 +214,7 @@ public class LicenseApplicationService {
             ApproveLicenseApplicationRequest body,
             CryptoService.TokenClaims actor
     ) {
-        LicenseApplication app = appRepo.findById(applicationId)
+        LicenseApplication app = appRepo.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "许可申请记录不存在"));
         if (!"pending".equalsIgnoreCase(app.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该申请已处理（当前状态：" + app.getStatus() + "）");
@@ -221,8 +223,9 @@ public class LicenseApplicationService {
         String now = auditChainService.nowIso();
         String serial = app.getServerSerial().trim().toUpperCase();
         String serialHash = cryptoService.blindIndex("server_serial", serial);
+        List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serial);
 
-        Organization org = orgRepo.findByServerSerialHash(serialHash).orElse(null);
+        Organization org = orgRepo.findFirstByServerSerialHashIn(serialCandidates).orElse(null);
         if (org == null) {
             org = new Organization();
             org.setOrgId("org_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
@@ -277,7 +280,8 @@ public class LicenseApplicationService {
                 org.getCountryCode(),
                 "zh-CN",
                 body != null ? StringSupport.trimToEmpty(body.tierLabel()) : "",
-                actor.username()
+                actor.username(),
+                actor.role()
         );
 
         boolean autoPush = body == null || !Boolean.FALSE.equals(body.autoPush());
@@ -287,7 +291,8 @@ public class LicenseApplicationService {
                     org,
                     "PUSH_LICENSE",
                     Map.of("application_id", app.getApplicationId()),
-                    actor.username()
+                    actor.username(),
+                    actor.role()
             );
         }
 
@@ -296,6 +301,7 @@ public class LicenseApplicationService {
                 : ("已审批建档并签发 " + lic.getSku() + " 授权" + (autoPush ? "，已入队自动推送" : ""));
 
         app.setStatus("approved");
+        app.setPendingSerialHash(null);
         app.setOrgId(org.getOrgId());
         app.setIssuedLicenseId(lic.getLicenseId());
         app.setReviewedBy(actor.username());
@@ -332,7 +338,7 @@ public class LicenseApplicationService {
             RejectLicenseApplicationRequest body,
             CryptoService.TokenClaims actor
     ) {
-        LicenseApplication app = appRepo.findById(applicationId)
+        LicenseApplication app = appRepo.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "许可申请记录不存在"));
         if (!"pending".equalsIgnoreCase(app.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该申请已处理（当前状态：" + app.getStatus() + "）");
@@ -342,6 +348,7 @@ public class LicenseApplicationService {
                 ? StringSupport.trimToEmpty(body.reviewNote())
                 : "资料待补充或序列号核验未通过，请联系元企科技客服";
         app.setStatus("rejected");
+        app.setPendingSerialHash(null);
         app.setReviewNote(reason);
         app.setReviewedBy(actor.username());
         app.setReviewedAt(now);

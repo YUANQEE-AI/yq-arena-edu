@@ -29,10 +29,16 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);
 
     private final RateLimitService rateLimitService;
+    private final ClientIpResolver clientIpResolver;
     private final ObjectMapper objectMapper;
 
-    public RateLimitFilter(RateLimitService rateLimitService, ObjectMapper objectMapper) {
+    public RateLimitFilter(
+            RateLimitService rateLimitService,
+            ClientIpResolver clientIpResolver,
+            ObjectMapper objectMapper
+    ) {
         this.rateLimitService = rateLimitService;
+        this.clientIpResolver = clientIpResolver;
         this.objectMapper = objectMapper;
     }
 
@@ -53,7 +59,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return;
         }
 
-        String clientIp = resolveClientIp(request);
+        String clientIp = clientIpResolver.resolve(request);
         RateLimitService.RateLimitResult res = rateLimitService.tryConsume(tier, clientIp);
 
         response.setHeader("X-Rate-Limit-Remaining", String.valueOf(res.remainingTokens()));
@@ -89,18 +95,20 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (apiIdx < 0) return null;
         String apiPath = uri.substring(apiIdx);
 
-        // Apply tiered limits to public self-service license application endpoints before online exemption
+        // Apply tiered limits to public self-service license application & school online endpoints
         if (apiPath.equals("/api/v1/online/license-apply")) {
             return RateLimitService.Tier.AUTH;
         }
         if (apiPath.equals("/api/v1/online/license-apply/status")) {
             return RateLimitService.Tier.API_GENERAL;
         }
-        // Exempt lightweight health probes, monitor polling & school online channel (uses dedicated serial limiter)
+        if (apiPath.startsWith("/api/v1/online/")) {
+            return RateLimitService.Tier.DEVICE_ONLINE;
+        }
+        // Exempt lightweight health probes & monitor polling
         if (apiPath.equals("/api/v1/health")
                 || apiPath.equals("/api/v1/public-key")
-                || apiPath.equals("/api/v1/monitor/snapshot")
-                || apiPath.startsWith("/api/v1/online/")) {
+                || apiPath.equals("/api/v1/monitor/snapshot")) {
             return null;
         }
         if (apiPath.equals("/api/v1/auth/login") || apiPath.equals("/api/v1/auth/refresh")) {
@@ -114,13 +122,5 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return RateLimitService.Tier.HEAVY;
         }
         return RateLimitService.Tier.API_GENERAL;
-    }
-
-    private static String resolveClientIp(HttpServletRequest req) {
-        String realIp = req.getHeader("X-Real-IP");
-        if (realIp != null && !realIp.isBlank()) return realIp.trim();
-        String fwd = req.getHeader("X-Forwarded-For");
-        if (fwd != null && !fwd.isBlank()) return fwd.split(",")[0].trim();
-        return req.getRemoteAddr() != null ? req.getRemoteAddr() : "127.0.0.1";
     }
 }

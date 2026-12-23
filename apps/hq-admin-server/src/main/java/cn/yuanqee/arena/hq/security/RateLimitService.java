@@ -1,6 +1,8 @@
 package cn.yuanqee.arena.hq.security;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
 import io.github.bucket4j.BucketConfiguration;
@@ -31,7 +33,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -47,7 +48,8 @@ public class RateLimitService {
     public enum Tier {
         AUTH,
         HEAVY,
-        API_GENERAL
+        API_GENERAL,
+        DEVICE_ONLINE
     }
 
     public record RateLimitResult(boolean allowed, long remainingTokens, long retryAfterSeconds, Tier tier) {}
@@ -58,13 +60,17 @@ public class RateLimitService {
     private final long authPerMin;
     private final long heavyPerMin;
     private final long generalPerMin;
+    private final long deviceOnlinePerMin;
 
     private StatefulRedisConnection<byte[], byte[]> standaloneConn;
     private StatefulRedisClusterConnection<byte[], byte[]> clusterConn;
     private ProxyManager<byte[]> redisProxyManager;
     private volatile String activeBackend = "bucket4j-local";
 
-    private final ConcurrentHashMap<String, Bucket> localBuckets = new ConcurrentHashMap<>();
+    private final Cache<String, Bucket> localBuckets = Caffeine.newBuilder()
+            .maximumSize(20_000)
+            .expireAfterAccess(Duration.ofMinutes(5))
+            .build();
     private final AtomicLong blockedTotal = new AtomicLong();
 
     public RateLimitService(
@@ -73,7 +79,8 @@ public class RateLimitService {
             @Value("${yq.hq.redis-enabled:true}") boolean redisEnabled,
             @Value("${yq.hq.rate-limit.auth-per-min:25}") long authPerMin,
             @Value("${yq.hq.rate-limit.heavy-per-min:30}") long heavyPerMin,
-            @Value("${yq.hq.rate-limit.general-per-min:240}") long generalPerMin
+            @Value("${yq.hq.rate-limit.general-per-min:240}") long generalPerMin,
+            @Value("${yq.hq.rate-limit.device-online-per-min:180}") long deviceOnlinePerMin
     ) {
         this.redisConnectionFactoryProvider = redisConnectionFactoryProvider;
         this.enabled = enabled;
@@ -81,6 +88,7 @@ public class RateLimitService {
         this.authPerMin = Math.max(1, authPerMin);
         this.heavyPerMin = Math.max(1, heavyPerMin);
         this.generalPerMin = Math.max(1, generalPerMin);
+        this.deviceOnlinePerMin = Math.max(1, deviceOnlinePerMin);
     }
 
     @PostConstruct
@@ -200,10 +208,7 @@ public class RateLimitService {
     }
 
     private ConsumptionProbe consumeLocal(String keyHash, BucketConfiguration cfg) {
-        if (localBuckets.size() > 10_000) {
-            localBuckets.clear();
-        }
-        Bucket bucket = localBuckets.computeIfAbsent(keyHash, k -> {
+        Bucket bucket = localBuckets.get(keyHash, k -> {
             var builder = Bucket.builder();
             for (Bandwidth bw : cfg.getBandwidths()) {
                 builder.addLimit(bw);
@@ -227,6 +232,7 @@ public class RateLimitService {
             case AUTH -> authPerMin;
             case HEAVY -> heavyPerMin;
             case API_GENERAL -> generalPerMin;
+            case DEVICE_ONLINE -> deviceOnlinePerMin;
         };
     }
 
@@ -238,7 +244,8 @@ public class RateLimitService {
         m.put("policies", Map.of(
                 "auth_per_min", authPerMin,
                 "heavy_per_min", heavyPerMin,
-                "general_per_min", generalPerMin
+                "general_per_min", generalPerMin,
+                "device_online_per_min", deviceOnlinePerMin
         ));
         return m;
     }

@@ -30,11 +30,17 @@ yq:
     db-encryption-key-version: v1
     redis-enabled: false
     seed-demo: true
+    security:
+      openapi-public: false
+      redis-auth-fail-closed: true
+      cors-allowed-origins: https://edu.arena.yuanqee.cn,http://127.0.0.1:5173
+      trusted-proxies: 127.0.0.1,::1,0:0:0:0:0:0:0:1
     rate-limit:
       enabled: true
       auth-per-min: 50
       heavy-per-min: 5
       general-per-min: 500
+      device-online-per-min: 500
     alert:
       enabled: true
       cooldown-minutes: 5

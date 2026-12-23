@@ -15,7 +15,7 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react';
-import { buildHqDownloadUrl, hqRequest } from './hq-api';
+import { downloadHqFile, hqRequest } from './hq-api';
 import type { HqAnalyticsOrgQueryResp, HqAnalyticsSummaryResp } from './hq-types';
 
 interface HqAnalyticsTabProps {
@@ -141,20 +141,22 @@ export const HqAnalyticsTab: React.FC<HqAnalyticsTabProps> = ({ active, onNotify
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             刷新统计
           </button>
-          <a
-            href={buildHqDownloadUrl(`/analytics/export?${exportQueryString}`)}
+          <button
+            type="button"
+            onClick={() => void downloadHqFile(`/analytics/export?${exportQueryString}`, 'yq_arena_analytics.csv').catch((err) => onNotify(err instanceof Error ? err.message : '导出失败', 'warn'))}
             className="yq-btn-secondary"
           >
             <Download className="h-4 w-4" />
             导出 CSV
-          </a>
-          <a
-            href={buildHqDownloadUrl(`/analytics/export-xlsx?${exportQueryString}`)}
+          </button>
+          <button
+            type="button"
+            onClick={() => void downloadHqFile(`/analytics/export-xlsx?${exportQueryString}`, 'yq_arena_analytics.xlsx').catch((err) => onNotify(err instanceof Error ? err.message : '导出失败', 'warn'))}
             className="yq-btn-primary"
           >
             <FileSpreadsheet className="h-4 w-4" />
             导出 Excel (.xlsx)
-          </a>
+          </button>
         </div>
       </div>
 

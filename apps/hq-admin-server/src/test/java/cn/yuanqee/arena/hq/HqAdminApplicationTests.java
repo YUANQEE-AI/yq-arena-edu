@@ -106,9 +106,9 @@ class HqAdminApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("UP"));
 
+        // OpenAPI spec is restricted by default in production (unauthenticated -> 401)
         mockMvc.perform(get("/v3/api-docs"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.openapi").isNotEmpty());
+                .andExpect(status().isUnauthorized());
 
         // 2. Verify raw SQL columns & BYTEA files are 100% encrypted (ZERO plaintext!)
         List<Map<String, Object>> rawOrgs = jdbcTemplate.queryForList(
@@ -175,6 +175,11 @@ class HqAdminApplicationTests {
                 .andExpect(status().isForbidden());
         mockMvc.perform(get("/actuator/metrics").header("Authorization", "Bearer " + opsToken))
                 .andExpect(status().isOk());
+        mockMvc.perform(get("/v3/api-docs").header("Authorization", "Bearer " + auditorToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/v3/api-docs").header("Authorization", "Bearer " + opsToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.openapi").isNotEmpty());
         mockMvc.perform(get("/api/v1/admin-users").header("Authorization", "Bearer " + superToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.users.length()").value(4));
@@ -974,5 +979,233 @@ class HqAdminApplicationTests {
             }
         }
         assertThat(foundSynced).isTrue();
+    }
+
+    @Test
+    void p0EnterpriseHardeningSecurityKeyRotationMeterConsumeAndConcurrentApprovalWork() throws Exception {
+        String superToken = login("admin", "admin123").path("token").asText();
+
+        // 1. Query-string ?token= authentication MUST be rejected (prevents URL/log token leakage)
+        mockMvc.perform(get("/api/v1/auth/me").param("token", superToken))
+                .andExpect(status().isUnauthorized());
+
+        // 2. Security response headers MUST be present
+        mockMvc.perform(get("/api/v1/health"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Frame-Options", "DENY"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Referrer-Policy", "strict-origin-when-cross-origin"))
+                .andExpect(header().exists("Content-Security-Policy"));
+
+        // 3. Anti-enumeration login error message must be identical for unknown user vs wrong password
+        MvcResult unknownUserRes = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"no_such_user_xyz\",\"password\":\"wrongpass123\"}"))
+                .andExpect(status().isUnauthorized())
+                .andReturn();
+        MvcResult badPassRes = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"admin\",\"password\":\"wrongpass123\"}"))
+                .andExpect(status().isUnauthorized())
+                .andReturn();
+        assertThat(objectMapper.readTree(unknownUserRes.getResponse().getContentAsString()).path("message").asText())
+                .isEqualTo(objectMapper.readTree(badPassRes.getResponse().getContentAsString()).path("message").asText());
+
+        // 4. Untrusted direct peer spoofing X-Real-IP MUST NOT bypass rate limit
+        for (int i = 0; i < 5; i++) {
+            final int idx = i;
+            mockMvc.perform(get("/api/v1/audit-logs/export")
+                            .header("Authorization", "Bearer " + superToken)
+                            .header("X-Real-IP", "198.51.100." + (idx + 1))
+                            .with(req -> {
+                                req.setRemoteAddr("203.0.113.99");
+                                return req;
+                            }))
+                    .andExpect(status().isOk());
+        }
+        mockMvc.perform(get("/api/v1/audit-logs/export")
+                        .header("Authorization", "Bearer " + superToken)
+                        .header("X-Real-IP", "198.51.100.250")
+                        .with(req -> {
+                            req.setRemoteAddr("203.0.113.99");
+                            return req;
+                        }))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code").value("RATE_LIMITED"));
+
+        // 5. Role demotion immediately revokes active sessions + TOTP same-step replay blocked
+        MvcResult createAdminRes = mockMvc.perform(post("/api/v1/admin-users")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"p0_sec_user\",\"display_name\":\"P0测试员\",\"role\":\"ops_operator\",\"password\":\"P0SecPass#2026\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String tempUid = objectMapper.readTree(createAdminRes.getResponse().getContentAsString()).path("uid").asText();
+        String tempToken = login("p0_sec_user", "P0SecPass#2026").path("token").asText();
+
+        // Enable MFA and verify same-step replay is rejected
+        MvcResult mfaSetup = mockMvc.perform(post("/api/v1/auth/mfa/setup")
+                        .header("Authorization", "Bearer " + tempToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        String mfaSecret = objectMapper.readTree(mfaSetup.getResponse().getContentAsString()).path("secret").asText();
+        String otp = totpService.generateCode(mfaSecret, Instant.now().getEpochSecond());
+        mockMvc.perform(post("/api/v1/auth/mfa/enable")
+                        .header("Authorization", "Bearer " + tempToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"secret\":\"" + mfaSecret + "\",\"code\":\"" + otp + "\"}"))
+                .andExpect(status().isOk());
+
+        MvcResult mfaFirstLogin = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"p0_sec_user\",\"password\":\"P0SecPass#2026\",\"totp_code\":\"" + otp + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String mfaToken = objectMapper.readTree(mfaFirstLogin.getResponse().getContentAsString()).path("token").asText();
+
+        // Replaying exact same TOTP code in the same 30s window must fail
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"p0_sec_user\",\"password\":\"P0SecPass#2026\",\"totp_code\":\"" + otp + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("MFA_REQUIRED"));
+
+        // Demoting role from ops_operator -> auditor must instantly invalidate mfaToken
+        mockMvc.perform(patch("/api/v1/admin-users/" + tempUid)
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"auditor\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + mfaToken))
+                .andExpect(status().isUnauthorized());
+
+        // 6. EDU-Y1 metered point consumption closed-loop (HMAC verified + idempotent by batch_id + overdraft guard)
+        Organization org = organizationRepository.findAllByOrderByCreatedAtDesc().get(0);
+        licenseVoucherService.issueVoucher(org, 100, "P0核销测试充值", "test", "admin");
+        Organization refreshedOrg = organizationRepository.findById(org.getOrgId()).orElseThrow();
+        int balanceBefore = refreshedOrg.getPointBalance();
+        String batchId = "BATCH-P0-" + UUID.randomUUID().toString().substring(0, 8);
+        String consumeJson = objectMapper.writeValueAsString(Map.of(
+                "server_serial", refreshedOrg.getServerSerial(),
+                "batch_id", batchId,
+                "points", 30,
+                "billing_mode", "seat_session",
+                "detail", "P0 闭环扣点测试"
+        ));
+        String tsMeter = String.valueOf(Instant.now().getEpochSecond());
+        String nonce1 = "nonce-meter-1-" + UUID.randomUUID().toString().substring(0, 8);
+        String sig1 = encryptionEngine.signDeviceHmac(refreshedOrg.getDeviceSecret(),
+                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce1 + "\n" + refreshedOrg.getServerSerial().toUpperCase());
+        mockMvc.perform(post("/api/v1/online/meter-consume")
+                        .header("X-YQ-Timestamp", tsMeter)
+                        .header("X-YQ-Nonce", nonce1)
+                        .header("X-YQ-Signature", sig1)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(consumeJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.device_auth_verified").value(true))
+                .andExpect(jsonPath("$.idempotent_replay").value(false))
+                .andExpect(jsonPath("$.point_balance").value(balanceBefore - 30));
+
+        // Replaying same batch_id with fresh HMAC nonce returns idempotent_replay=true without double-deducting
+        String nonce2 = "nonce-meter-2-" + UUID.randomUUID().toString().substring(0, 8);
+        String sig2 = encryptionEngine.signDeviceHmac(refreshedOrg.getDeviceSecret(),
+                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce2 + "\n" + refreshedOrg.getServerSerial().toUpperCase());
+        mockMvc.perform(post("/api/v1/online/meter-consume")
+                        .header("X-YQ-Timestamp", tsMeter)
+                        .header("X-YQ-Nonce", nonce2)
+                        .header("X-YQ-Signature", sig2)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(consumeJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotent_replay").value(true))
+                .andExpect(jsonPath("$.point_balance").value(balanceBefore - 30));
+
+        // Overdraft attempt is rejected with 400
+        String nonce3 = "nonce-meter-3-" + UUID.randomUUID().toString().substring(0, 8);
+        String sig3 = encryptionEngine.signDeviceHmac(refreshedOrg.getDeviceSecret(),
+                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce3 + "\n" + refreshedOrg.getServerSerial().toUpperCase());
+        String overdraftJson = objectMapper.writeValueAsString(Map.of(
+                "server_serial", refreshedOrg.getServerSerial(),
+                "batch_id", "BATCH-OVER-" + UUID.randomUUID().toString().substring(0, 8),
+                "points", balanceBefore + 500
+        ));
+        mockMvc.perform(post("/api/v1/online/meter-consume")
+                        .header("X-YQ-Timestamp", tsMeter)
+                        .header("X-YQ-Nonce", nonce3)
+                        .header("X-YQ-Signature", sig3)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(overdraftJson))
+                .andExpect(status().isBadRequest());
+
+        // 7. Concurrent license application approvals: strictly 1 succeeds, others fail cleanly
+        String concSerial = "YQSRV-CONC-9901";
+        MvcResult concApply = mockMvc.perform(post("/api/v1/online/license-apply")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"" + concSerial + "\",\"school_name\":\"并发审批实验校\",\"region\":\"广东省深圳市\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String concAppId = objectMapper.readTree(concApply.getResponse().getContentAsString()).path("application_id").asText();
+
+        int approveThreads = 4;
+        int succeededApprovals = 0;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(approveThreads);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Integer>> futures = new ArrayList<>();
+            for (int i = 0; i < approveThreads; i++) {
+                final int idx = i;
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return mockMvc.perform(post("/api/v1/license-applications/" + concAppId + "/approve")
+                                    .header("Authorization", "Bearer " + superToken)
+                                    .header("Idempotency-Key", "conc-approve-" + idx)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"license_type\":\"perpetual\",\"student_seats\":45}"))
+                            .andReturn().getResponse().getStatus();
+                }));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<Integer> f : futures) {
+                if (f.get() == 200) succeededApprovals++;
+            }
+        }
+        assertThat(succeededApprovals).isEqualTo(1);
+
+        // 8. Guaranteed raw JDBC key rotation re-encrypts all 11 tables (including vouchers, audit_logs, applications)
+        Map<String, Object> voucherRowBefore = jdbcTemplate.queryForMap(
+                "SELECT voucher_id, note FROM hq_vouchers WHERE note IS NOT NULL LIMIT 1"
+        );
+        String targetVoucherId = String.valueOf(voucherRowBefore.get("voucher_id"));
+        String rawVoucherNoteBefore = String.valueOf(voucherRowBefore.get("note"));
+        Map<String, Object> auditRowBefore = jdbcTemplate.queryForMap(
+                "SELECT log_id, detail FROM hq_audit_logs ORDER BY created_at DESC LIMIT 1"
+        );
+        String targetLogId = String.valueOf(auditRowBefore.get("log_id"));
+        String rawAuditDetailBefore = String.valueOf(auditRowBefore.get("detail"));
+
+        mockMvc.perform(post("/api/v1/vault/rotate-encryption")
+                        .header("Authorization", "Bearer " + superToken)
+                        .header("X-Real-IP", "10.99.0.66")
+                        .header("Idempotency-Key", "p0-rotate-verify"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.encrypted_tables").value(11));
+
+        String rawVoucherNoteAfter = jdbcTemplate.queryForObject(
+                "SELECT note FROM hq_vouchers WHERE voucher_id = ?", String.class, targetVoucherId
+        );
+        String rawAuditDetailAfter = jdbcTemplate.queryForObject(
+                "SELECT detail FROM hq_audit_logs WHERE log_id = ?", String.class, targetLogId
+        );
+        assertThat(rawVoucherNoteAfter).startsWith("ENC:v1:").isNotEqualTo(rawVoucherNoteBefore);
+        assertThat(rawAuditDetailAfter).startsWith("ENC:v1:").isNotEqualTo(rawAuditDetailBefore);
+
+        // Audit hash chain remains 100% intact after re-encrypting hq_audit_logs
+        mockMvc.perform(get("/api/v1/audit-logs/verify-chain")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.intact").value(true));
     }
 }

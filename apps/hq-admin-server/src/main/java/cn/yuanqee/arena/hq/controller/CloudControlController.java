@@ -6,6 +6,7 @@ import cn.yuanqee.arena.hq.dto.HqDtos.DispatchCommandRequest;
 import cn.yuanqee.arena.hq.security.AuthRequestContext;
 import cn.yuanqee.arena.hq.service.DeviceHeartbeatService;
 import cn.yuanqee.arena.hq.service.VaultMaintenanceService;
+import cn.yuanqee.arena.hq.util.StringSupport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -104,7 +105,7 @@ public class CloudControlController {
     public ResponseEntity<byte[]> downloadVaultFile(@PathVariable String fileId) {
         VaultMaintenanceService.VaultDownload file = vaultMaintenanceService.loadDownloadableVaultFile(fileId);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.fileName() + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(file.fileName()))
                 .contentType(MediaType.parseMediaType(file.mimeType()))
                 .body(file.bytes());
     }

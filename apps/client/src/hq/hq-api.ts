@@ -156,8 +156,61 @@ export async function hqRequest<T>(
   return parsed as T;
 }
 
-export function buildHqDownloadUrl(path: string): string {
+function extractDownloadFilename(contentDisposition: string | null, fallback: string): string {
+  if (!contentDisposition) return fallback;
+  const starMatch = contentDisposition.match(/filename\*=UTF-8''([^;\r\n]+)/i);
+  if (starMatch?.[1]) {
+    try {
+      return decodeURIComponent(starMatch[1].trim());
+    } catch {
+      return starMatch[1].trim();
+    }
+  }
+  const plainMatch = contentDisposition.match(/filename="?([^";\r\n]+)"?/i);
+  return plainMatch?.[1]?.trim() || fallback;
+}
+
+/**
+ * Authenticated file download using Authorization: Bearer header (never leaks tokens in URL query strings).
+ * Supports transparent single-use Refresh Token rotation on 401.
+ */
+export async function downloadHqFile(
+  path: string,
+  fallbackFilename = 'download.bin',
+  _retried = false,
+): Promise<void> {
+  const headers: Record<string, string> = {};
   const token = getHqToken();
-  const sep = path.includes('?') ? '&' : '?';
-  return token ? `${HQ_API_BASE}${path}${sep}token=${encodeURIComponent(token)}` : `${HQ_API_BASE}${path}`;
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const resp = await fetch(`${HQ_API_BASE}${path}`, { method: 'GET', headers });
+  if (resp.status === 401 && !_retried) {
+    const refreshed = await tryRotateRefreshToken();
+    if (refreshed) {
+      return downloadHqFile(path, fallbackFilename, true);
+    }
+  }
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    let msg = `下载失败（HTTP ${resp.status}）`;
+    try {
+      const parsed = text ? (JSON.parse(text) as { message?: string }) : {};
+      if (parsed.message) msg = parsed.message;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new HqApiError(msg, resp.status);
+  }
+
+  const blob = await resp.blob();
+  const filename = extractDownloadFilename(resp.headers.get('Content-Disposition'), fallbackFilename);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

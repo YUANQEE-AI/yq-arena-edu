@@ -51,27 +51,36 @@ public class TotpService {
     }
 
     public boolean verifyCode(String base32Secret, String candidateCode) {
-        return verifyCodeAt(base32Secret, candidateCode, Instant.now().getEpochSecond());
+        return verifyCodeAndReturnStep(base32Secret, candidateCode, Instant.now().getEpochSecond()).isPresent();
     }
 
     public boolean verifyCodeAt(String base32Secret, String candidateCode, long epochSeconds) {
+        return verifyCodeAndReturnStep(base32Secret, candidateCode, epochSeconds).isPresent();
+    }
+
+    public java.util.OptionalLong verifyCodeAndReturnStep(String base32Secret, String candidateCode) {
+        return verifyCodeAndReturnStep(base32Secret, candidateCode, Instant.now().getEpochSecond());
+    }
+
+    public java.util.OptionalLong verifyCodeAndReturnStep(String base32Secret, String candidateCode, long epochSeconds) {
         if (base32Secret == null || base32Secret.isBlank() || candidateCode == null) {
-            return false;
+            return java.util.OptionalLong.empty();
         }
         String clean = candidateCode.replaceAll("\\s+", "");
         if (!clean.matches("\\d{6}")) {
-            return false;
+            return java.util.OptionalLong.empty();
         }
         byte[] candidateBytes = clean.getBytes(StandardCharsets.US_ASCII);
         long step = epochSeconds / TIME_STEP_SECONDS;
-        // Allow ±1 step (±30s) clock skew tolerance
+        // Allow ±1 step (±30s) clock skew tolerance and return matched step for replay protection
         for (long delta = -1; delta <= 1; delta++) {
-            String expected = generateCodeForStep(base32Secret, step + delta);
+            long candidateStep = step + delta;
+            String expected = generateCodeForStep(base32Secret, candidateStep);
             if (MessageDigest.isEqual(candidateBytes, expected.getBytes(StandardCharsets.US_ASCII))) {
-                return true;
+                return java.util.OptionalLong.of(candidateStep);
             }
         }
-        return false;
+        return java.util.OptionalLong.empty();
     }
 
     public String generateCode(String base32Secret, long epochSeconds) {

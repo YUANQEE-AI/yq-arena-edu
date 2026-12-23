@@ -2,6 +2,7 @@ package cn.yuanqee.arena.hq.service;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.dto.HqDtos.DispatchCommandRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.MeterConsumeRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
 import cn.yuanqee.arena.hq.entity.CloudControlCommand;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
@@ -54,6 +55,7 @@ public class DeviceHeartbeatService {
     private final LicenseVoucherService licenseVoucherService;
     private final ObjectMapper objectMapper;
     private final long heartbeatDbPersistIntervalSeconds;
+    private final boolean requireHmacForTeacherRoster;
 
     public DeviceHeartbeatService(
             OrganizationRepository orgRepo,
@@ -66,7 +68,8 @@ public class DeviceHeartbeatService {
             AuditChainService auditChainService,
             LicenseVoucherService licenseVoucherService,
             ObjectMapper objectMapper,
-            @Value("${yq.hq.heartbeat.db-persist-interval-seconds:120}") long heartbeatDbPersistIntervalSeconds
+            @Value("${yq.hq.heartbeat.db-persist-interval-seconds:120}") long heartbeatDbPersistIntervalSeconds,
+            @Value("${yq.hq.security.require-hmac-for-teacher-roster:false}") boolean requireHmacForTeacherRoster
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -79,6 +82,7 @@ public class DeviceHeartbeatService {
         this.licenseVoucherService = licenseVoucherService;
         this.objectMapper = objectMapper;
         this.heartbeatDbPersistIntervalSeconds = Math.max(0L, heartbeatDbPersistIntervalSeconds);
+        this.requireHmacForTeacherRoster = requireHmacForTeacherRoster;
     }
 
     public record DeviceAuthHeaders(
@@ -184,7 +188,7 @@ public class DeviceHeartbeatService {
                 continue;
             }
             try {
-                CloudControlCommand cmd = dispatchControlCommand(org, commandType, payload, actor.username());
+                CloudControlCommand cmd = dispatchControlCommand(org, commandType, payload, actor.username(), actor.role());
                 dispatched.add(serializeCommand(cmd));
             } catch (IllegalArgumentException ex) {
                 errors.add(org.getSchoolName() + "：" + ex.getMessage());
@@ -227,6 +231,17 @@ public class DeviceHeartbeatService {
             String commandType,
             Map<String, Object> payload,
             String actor
+    ) {
+        return dispatchControlCommand(org, commandType, payload, actor, "hq_admin");
+    }
+
+    @Transactional
+    public CloudControlCommand dispatchControlCommand(
+            Organization org,
+            String commandType,
+            Map<String, Object> payload,
+            String actor,
+            String actorRole
     ) {
         String normType = commandType != null ? commandType.trim().toUpperCase() : "";
         if (!ALLOWED_COMMANDS.contains(normType)) {
@@ -287,7 +302,8 @@ public class DeviceHeartbeatService {
         cmd.setIssuedAt(now);
         CloudControlCommand saved = commandRepo.save(cmd);
 
-        auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor, "hq_admin", "cloud_control_" + normType.toLowerCase(),
+        auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor,
+                (actorRole != null && !actorRole.isBlank()) ? actorRole : "hq_admin", "cloud_control_" + normType.toLowerCase(),
                 "向「" + org.getSchoolName() + "」（" + org.getServerSerial() + "）派发云端控制指令 "
                         + normType + "（" + saved.getCommandId() + "）");
         redisMiddleware.evictBusinessCaches();
@@ -312,10 +328,11 @@ public class DeviceHeartbeatService {
         if (cmd == null) {
             return Map.of("ok", false, "message", "控制指令不存在");
         }
-        String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
-        if (!serialHash.equals(cmd.getServerSerialHash())) {
+        List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serverSerial);
+        if (!serialCandidates.contains(cmd.getServerSerialHash())) {
             return Map.of("ok", false, "message", "设备序列号不匹配，拒绝回执");
         }
+        String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
         Organization org = orgRepo.findById(cmd.getOrgId()).orElse(null);
         boolean hmacVerified = org != null && verifyDeviceAuth(org, serialHash, authHeaders);
 
@@ -357,6 +374,7 @@ public class DeviceHeartbeatService {
     ) {
         String now = auditChainService.nowIso();
         String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
+        List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serverSerial);
         if (!redisMiddleware.allowSchoolHeartbeat(serialHash)) {
             Map<String, Object> rateLimited = new LinkedHashMap<>();
             rateLimited.put("ok", false);
@@ -364,7 +382,7 @@ public class DeviceHeartbeatService {
             rateLimited.put("message", "校端心跳请求过于频繁，请稍后再试");
             return rateLimited;
         }
-        Optional<Organization> optOrg = orgRepo.findByServerSerialHash(serialHash);
+        Optional<Organization> optOrg = orgRepo.findFirstByServerSerialHashIn(serialCandidates);
         if (optOrg.isEmpty()) {
             Map<String, Object> notFound = new LinkedHashMap<>();
             notFound.put("ok", false);
@@ -400,10 +418,11 @@ public class DeviceHeartbeatService {
         Map<String, Object> eval = licenseVoucherService.evaluateLicense(lic);
         boolean orgSuspended = !"active".equalsIgnoreCase(org.getStatus()) || org.isCloudLocked();
 
-        Map<String, Object> signedTeacherRoster = orgSuspended ? null : buildSignedTeacherRoster(org, now);
+        boolean allowRoster = !orgSuspended && (hmacVerified || (!requireHmacForTeacherRoster && !"strict_hmac".equalsIgnoreCase(org.getDeviceAuthMode())));
+        Map<String, Object> signedTeacherRoster = allowRoster ? buildSignedTeacherRoster(org, now) : null;
 
-        List<CloudControlCommand> waiting = commandRepo.findByServerSerialHashAndStatusInOrderByIssuedAtAsc(
-                serialHash, List.of("pending", "delivered")
+        List<CloudControlCommand> waiting = commandRepo.findByServerSerialHashInAndStatusInOrderByIssuedAtAsc(
+                serialCandidates, List.of("pending", "delivered")
         );
         List<Map<String, Object>> pendingCmds = new ArrayList<>();
         for (CloudControlCommand cmd : waiting) {
@@ -472,6 +491,8 @@ public class DeviceHeartbeatService {
         resp.put("license_eval", eval);
         if (signedTeacherRoster != null) {
             resp.put("signed_teacher_roster", signedTeacherRoster);
+        } else if (!orgSuspended && requireHmacForTeacherRoster && !hmacVerified) {
+            resp.put("roster_requires_hmac", true);
         }
 
         if (lic != null) {
@@ -510,6 +531,28 @@ public class DeviceHeartbeatService {
                             + (pendingCmds.isEmpty() ? "" : "，下发 " + pendingCmds.size() + " 条云控指令") + "）");
         }
         return resp;
+    }
+
+    /**
+     * Reconciles EDU-Y1 metered point consumption reported by a school node with device HMAC auth & idempotency.
+     */
+    @Transactional
+    public Map<String, Object> handleMeterConsume(MeterConsumeRequest body, DeviceAuthHeaders authHeaders) {
+        String serial = body.serverSerial().trim().toUpperCase();
+        String serialHash = cryptoService.blindIndex("server_serial", serial);
+        List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serial);
+        if (!redisMiddleware.allowSchoolHeartbeat(serialHash)) {
+            return Map.of("ok", false, "rate_limited", true, "message", "校端请求过于频繁，请稍后再试");
+        }
+        Organization org = orgRepo.findFirstByServerSerialHashIn(serialCandidates)
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "该设备序列号尚未在总部多单位管理平台登记"));
+        boolean hmacVerified = verifyDeviceAuth(org, serialHash, authHeaders);
+        Map<String, Object> result = new LinkedHashMap<>(licenseVoucherService.consumeMeteredPoints(
+                org, body.points(), body.batchId(), body.billingMode(), body.detail(), "school_node"
+        ));
+        result.put("device_auth_verified", hmacVerified);
+        result.put("org_id", org.getOrgId());
+        return result;
     }
 
     private boolean hasNewLicenseSignature(String signedLicense, String installedSignature) {

@@ -15,6 +15,9 @@ public class LicenseApplication {
     @Column(name = "server_serial_hash", nullable = false, length = 64)
     private String serverSerialHash;
 
+    @Column(name = "pending_serial_hash", length = 64)
+    private String pendingSerialHash;
+
     @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "server_serial", nullable = false, columnDefinition = "TEXT")
     private String serverSerial;
@@ -94,18 +97,25 @@ public class LicenseApplication {
     @Column(name = "updated_at", nullable = false, length = 40)
     private String updatedAt;
 
+    @Version
+    @Column(name = "version", nullable = false)
+    private long version = 0L;
+
     @PrePersist
     @PreUpdate
     public void syncBlindIndexes() {
         if (this.serverSerial != null) {
             this.serverSerialHash = DbEncryptionEngine.current().blindIndex("server_serial", this.serverSerial);
         }
+        this.pendingSerialHash = "pending".equalsIgnoreCase(this.status) ? this.serverSerialHash : null;
     }
 
     public String getApplicationId() { return applicationId; }
     public void setApplicationId(String applicationId) { this.applicationId = applicationId; }
     public String getServerSerialHash() { return serverSerialHash; }
     public void setServerSerialHash(String serverSerialHash) { this.serverSerialHash = serverSerialHash; }
+    public String getPendingSerialHash() { return pendingSerialHash; }
+    public void setPendingSerialHash(String pendingSerialHash) { this.pendingSerialHash = pendingSerialHash; }
     public String getServerSerial() { return serverSerial; }
     public void setServerSerial(String serverSerial) { this.serverSerial = serverSerial; }
     public String getSchoolName() { return schoolName; }
@@ -150,4 +160,6 @@ public class LicenseApplication {
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(String updatedAt) { this.updatedAt = updatedAt; }
+    public long getVersion() { return version; }
+    public void setVersion(long version) { this.version = version; }
 }

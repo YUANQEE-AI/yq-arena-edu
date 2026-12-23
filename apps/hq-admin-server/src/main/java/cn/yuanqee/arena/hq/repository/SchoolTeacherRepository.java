@@ -14,6 +14,7 @@ public interface SchoolTeacherRepository extends JpaRepository<SchoolTeacher, St
     List<SchoolTeacher> findByOrgIdOrderByCreatedAtAsc(String orgId);
     long countByOrgIdAndActiveTrue(String orgId);
     Optional<SchoolTeacher> findByOrgIdAndUsernameHash(String orgId, String usernameHash);
+    Optional<SchoolTeacher> findFirstByOrgIdAndUsernameHashIn(String orgId, Collection<String> usernameHashes);
 
     @Query("SELECT t.orgId, COUNT(t) FROM SchoolTeacher t WHERE t.active = true GROUP BY t.orgId")
     List<Object[]> countActiveGroupedByOrg();

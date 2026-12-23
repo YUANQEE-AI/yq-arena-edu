@@ -1,6 +1,7 @@
 package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.service.AuditChainService;
+import cn.yuanqee.arena.hq.util.StringSupport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.HttpHeaders;
@@ -49,7 +50,7 @@ public class AuditLogController {
     public ResponseEntity<byte[]> exportAuditLogsCsv() {
         byte[] csv = auditChainService.exportAuditLogsCsv();
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"yq_hq_audit_logs.csv\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition("yq_hq_audit_logs.csv"))
                 .header(HttpHeaders.CONTENT_TYPE, "text/csv; charset=utf-8")
                 .body(csv);
     }

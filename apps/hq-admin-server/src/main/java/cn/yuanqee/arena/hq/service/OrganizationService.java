@@ -239,10 +239,10 @@ public class OrganizationService {
         if (orgCode.isEmpty()) {
             orgCode = "ORG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase();
         }
-        if (orgRepo.findByServerSerialHash(cryptoService.blindIndex("server_serial", serverSerial)).isPresent()) {
+        if (orgRepo.findFirstByServerSerialHashIn(cryptoService.blindIndexCandidates("server_serial", serverSerial)).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "该服务器序列号已被其他单位绑定：" + serverSerial);
         }
-        if (orgRepo.findByOrgCodeHash(cryptoService.blindIndex("org_code", orgCode)).isPresent()) {
+        if (orgRepo.findFirstByOrgCodeHashIn(cryptoService.blindIndexCandidates("org_code", orgCode)).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "单位编码已存在：" + orgCode);
         }
 
@@ -287,7 +287,7 @@ public class OrganizationService {
         if (!StringSupport.trimToEmpty(body.venueName()).isEmpty()) org.setVenueName(StringSupport.trimToEmpty(body.venueName()));
         String serial = StringSupport.trimToEmpty(body.serverSerial()).toUpperCase();
         if (!serial.isEmpty() && !serial.equals(org.getServerSerial())) {
-            if (orgRepo.findByServerSerialHash(cryptoService.blindIndex("server_serial", serial)).isPresent()) {
+            if (orgRepo.findFirstByServerSerialHashIn(cryptoService.blindIndexCandidates("server_serial", serial)).isPresent()) {
                 throw new BusinessException(ErrorCode.CONFLICT, "该设备序列号已被其他单位绑定");
             }
             org.setServerSerial(serial);

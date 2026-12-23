@@ -226,6 +226,25 @@ public final class HqDtos {
             String message
     ) {}
 
+    public record MeterConsumeRequest(
+            @JsonProperty("server_serial")
+            @NotBlank(message = "缺少 server_serial 参数")
+            String serverSerial,
+            @JsonProperty("batch_id")
+            @NotBlank(message = "缺少幂等批次号 batch_id")
+            @Size(min = 4, max = 96, message = "batch_id 长度须为 4-96 位")
+            String batchId,
+            @NotNull(message = "请提供扣减点数")
+            @Min(value = 1, message = "扣减点数最少 1 点")
+            @Max(value = 100_000, message = "单次扣减点数不超过 100000 点")
+            Integer points,
+            @JsonProperty("billing_mode")
+            @Size(max = 32)
+            String billingMode,
+            @Size(max = 500)
+            String detail
+    ) {}
+
     public record LicenseApplyRequest(
             @JsonProperty("server_serial")
             @NotBlank(message = "缺少本机设备序列号")

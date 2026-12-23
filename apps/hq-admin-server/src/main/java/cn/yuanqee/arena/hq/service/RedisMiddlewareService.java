@@ -15,6 +15,8 @@ import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -45,6 +47,7 @@ public class RedisMiddlewareService {
     private static final String PREFIX_LOGIN_LOCK = "yq:hq:ratelimit:login:lock:";
     private static final String PREFIX_HB_RATE = "yq:hq:ratelimit:hb:";
     private static final String PREFIX_NONCE = "yq:hq:nonce:";
+    private static final String PREFIX_TOTP_USED = "yq:hq:totp:used:";
     private static final String PREFIX_IDEMPOTENT = "yq:hq:idemp:";
     private static final String PREFIX_ALERT_COOLDOWN = "yq:hq:alert:cool:";
     private static final String PREFIX_NODE_ONLINE = "yq:hq:node:online:";
@@ -61,6 +64,7 @@ public class RedisMiddlewareService {
     private static final Duration LOGIN_FAIL_WINDOW = Duration.ofMinutes(15);
     private static final Duration LOGIN_LOCK_TTL = Duration.ofMinutes(5);
     private static final Duration NONCE_TTL = Duration.ofSeconds(310);
+    private static final Duration TOTP_USED_TTL = Duration.ofSeconds(120);
     private static final int HEARTBEAT_MAX_PER_MINUTE = 120;
 
     private final StringRedisTemplate redis;
@@ -69,13 +73,16 @@ public class RedisMiddlewareService {
     private final LocalL1CacheService localL1Cache;
     private final CircuitBreaker redisCircuitBreaker;
     private final boolean redisEnabled;
+    private final boolean redisAuthFailClosed;
     private final String instanceId = UUID.randomUUID().toString().substring(0, 8);
 
-    // Isolated in-memory fallbacks for unit tests (when redis-enabled=false)
+    // Isolated in-memory fallbacks for unit tests (when redis-enabled=false) and bounded local idempotency fallback
     private final Set<String> fallbackActiveSessions = ConcurrentHashMap.newKeySet();
     private final Set<String> fallbackRevokedSessions = ConcurrentHashMap.newKeySet();
+    private final Map<String, Set<String>> fallbackUserAccessSessions = new ConcurrentHashMap<>();
     private final Map<String, Map<String, String>> fallbackRefreshSessions = new ConcurrentHashMap<>();
     private final Map<String, Long> fallbackNonces = new ConcurrentHashMap<>();
+    private final Map<String, Long> fallbackTotpSteps = new ConcurrentHashMap<>();
     private final Map<String, Long> fallbackIdempLocks = new ConcurrentHashMap<>();
     private final Map<String, Long> fallbackAlertCooldowns = new ConcurrentHashMap<>();
     private final Deque<Map<String, Object>> recentPubSubEvents = new ConcurrentLinkedDeque<>();
@@ -84,6 +91,7 @@ public class RedisMiddlewareService {
     private final AtomicLong pubSubPublished = new AtomicLong();
     private final AtomicLong pubSubReceived = new AtomicLong();
     private final AtomicLong idempotencyBlocked = new AtomicLong();
+    private final AtomicLong sessionFailClosedTotal = new AtomicLong();
 
     public RedisMiddlewareService(
             ObjectProvider<StringRedisTemplate> redisProvider,
@@ -91,7 +99,8 @@ public class RedisMiddlewareService {
             ObjectMapper objectMapper,
             LocalL1CacheService localL1Cache,
             CircuitBreakerRegistry circuitBreakerRegistry,
-            @Value("${yq.hq.redis-enabled:true}") boolean redisEnabled
+            @Value("${yq.hq.redis-enabled:true}") boolean redisEnabled,
+            @Value("${yq.hq.security.redis-auth-fail-closed:true}") boolean redisAuthFailClosed
     ) {
         this.redis = redisProvider.getIfAvailable();
         this.encryptionEngine = encryptionEngine;
@@ -99,6 +108,7 @@ public class RedisMiddlewareService {
         this.localL1Cache = localL1Cache;
         this.redisCircuitBreaker = circuitBreakerRegistry.circuitBreaker("redis");
         this.redisEnabled = redisEnabled && this.redis != null;
+        this.redisAuthFailClosed = redisAuthFailClosed;
     }
 
     public boolean isEnabled() {
@@ -127,6 +137,7 @@ public class RedisMiddlewareService {
         if (!redisEnabled) {
             fallbackRevokedSessions.remove(accessHash);
             fallbackActiveSessions.add(accessHash);
+            fallbackUserAccessSessions.computeIfAbsent(uid, k -> ConcurrentHashMap.newKeySet()).add(accessHash);
             fallbackRefreshSessions.put(refreshHash, sessionPayload);
             return;
         }
@@ -141,8 +152,12 @@ public class RedisMiddlewareService {
             redis.opsForSet().add(userSetKey, "A:" + accessHash, "R:" + refreshHash);
             redis.expire(userSetKey, REFRESH_SESSION_TTL);
         } catch (Exception e) {
-            log.warn("Redis registerSessionPair fallback: {}", e.getMessage());
+            log.error("Redis registerSessionPair failed: {}", e.getMessage());
+            if (redisAuthFailClosed) {
+                throw new IllegalStateException("会话存储服务暂不可用，请稍后重试", e);
+            }
             fallbackActiveSessions.add(accessHash);
+            fallbackUserAccessSessions.computeIfAbsent(uid, k -> ConcurrentHashMap.newKeySet()).add(accessHash);
             fallbackRefreshSessions.put(refreshHash, sessionPayload);
         }
     }
@@ -151,16 +166,26 @@ public class RedisMiddlewareService {
         if (token == null || token.isBlank()) return false;
         String tokenHash = tokenHash(token);
         if (!redisEnabled) {
-            return !fallbackRevokedSessions.contains(tokenHash);
+            return fallbackActiveSessions.contains(tokenHash) && !fallbackRevokedSessions.contains(tokenHash);
         }
         try {
             Boolean exists = redisCircuitBreaker.executeSupplier(() -> redis.hasKey(PREFIX_SESSION + tokenHash));
             return Boolean.TRUE.equals(exists);
         } catch (CallNotPermittedException open) {
-            return !fallbackRevokedSessions.contains(tokenHash);
+            if (redisAuthFailClosed) {
+                sessionFailClosedTotal.incrementAndGet();
+                log.error("Redis circuit breaker OPEN: failing closed on session check");
+                return false;
+            }
+            return fallbackActiveSessions.contains(tokenHash) && !fallbackRevokedSessions.contains(tokenHash);
         } catch (Exception e) {
+            if (redisAuthFailClosed) {
+                sessionFailClosedTotal.incrementAndGet();
+                log.error("Redis isSessionActive error: failing closed: {}", e.getMessage());
+                return false;
+            }
             log.warn("Redis isSessionActive fallback: {}", e.getMessage());
-            return !fallbackRevokedSessions.contains(tokenHash);
+            return fallbackActiveSessions.contains(tokenHash) && !fallbackRevokedSessions.contains(tokenHash);
         }
     }
 
@@ -227,8 +252,13 @@ public class RedisMiddlewareService {
 
     public void revokeAllUserSessions(String uid) {
         if (uid == null || uid.isBlank()) return;
+        Set<String> localHashes = fallbackUserAccessSessions.remove(uid);
+        if (localHashes != null) {
+            fallbackActiveSessions.removeAll(localHashes);
+            fallbackRevokedSessions.addAll(localHashes);
+        }
+        fallbackRefreshSessions.entrySet().removeIf(e -> uid.equals(e.getValue().get("uid")));
         if (!redisEnabled) {
-            fallbackRefreshSessions.entrySet().removeIf(e -> uid.equals(e.getValue().get("uid")));
             return;
         }
         try {
@@ -327,8 +357,38 @@ public class RedisMiddlewareService {
             Boolean firstUse = redis.opsForValue().setIfAbsent(PREFIX_NONCE + nonceHash, "1", NONCE_TTL);
             return Boolean.TRUE.equals(firstUse);
         } catch (Exception e) {
-            log.warn("Redis consumeDeviceNonce fallback: {}", e.getMessage());
-            return true;
+            log.error("Redis consumeDeviceNonce failed: {}", e.getMessage());
+            if (redisAuthFailClosed) {
+                return false;
+            }
+            long now = System.currentTimeMillis();
+            if (fallbackNonces.size() > 20_000) fallbackNonces.entrySet().removeIf(en -> en.getValue() < now);
+            return fallbackNonces.putIfAbsent(nonceHash, now + NONCE_TTL.toMillis()) == null;
+        }
+    }
+
+    /**
+     * Prevents TOTP same-step code replay within the ±30s validity window (RFC 6238).
+     */
+    public boolean consumeTotpStep(String uid, long timeStep) {
+        if (uid == null || uid.isBlank()) return false;
+        String stepHash = DbEncryptionEngine.sha256Hex((uid + ":" + timeStep).getBytes(StandardCharsets.UTF_8));
+        if (!redisEnabled) {
+            long now = System.currentTimeMillis();
+            fallbackTotpSteps.entrySet().removeIf(e -> e.getValue() < now);
+            return fallbackTotpSteps.putIfAbsent(stepHash, now + TOTP_USED_TTL.toMillis()) == null;
+        }
+        try {
+            Boolean firstUse = redis.opsForValue().setIfAbsent(PREFIX_TOTP_USED + stepHash, "1", TOTP_USED_TTL);
+            return Boolean.TRUE.equals(firstUse);
+        } catch (Exception e) {
+            log.error("Redis consumeTotpStep failed: {}", e.getMessage());
+            if (redisAuthFailClosed) {
+                return false;
+            }
+            long now = System.currentTimeMillis();
+            fallbackTotpSteps.entrySet().removeIf(en -> en.getValue() < now);
+            return fallbackTotpSteps.putIfAbsent(stepHash, now + TOTP_USED_TTL.toMillis()) == null;
         }
     }
 
@@ -353,8 +413,12 @@ public class RedisMiddlewareService {
             }
             return true;
         } catch (Exception e) {
-            log.warn("Redis acquireIdempotencyLock fallback: {}", e.getMessage());
-            return true;
+            log.warn("Redis acquireIdempotencyLock falling back to local lock: {}", e.getMessage());
+            long now = System.currentTimeMillis();
+            if (fallbackIdempLocks.size() > 10_000) fallbackIdempLocks.entrySet().removeIf(en -> en.getValue() < now);
+            boolean acquired = fallbackIdempLocks.putIfAbsent(keyHash, now + ttl.toMillis()) == null;
+            if (!acquired) idempotencyBlocked.incrementAndGet();
+            return acquired;
         }
     }
 
@@ -476,6 +540,19 @@ public class RedisMiddlewareService {
     }
 
     public long evictBusinessCaches() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    evictBusinessCachesNow();
+                }
+            });
+            return 0L;
+        }
+        return evictBusinessCachesNow();
+    }
+
+    private long evictBusinessCachesNow() {
         localL1Cache.evictBusinessCachesLocal();
         if (!redisEnabled) return 0L;
         try {
@@ -539,6 +616,19 @@ public class RedisMiddlewareService {
     // ==================== 5. 云端控制 Pub/Sub 事件总线 ====================
 
     public void publishControlEvent(String eventType, String orgId, String commandId, String summary) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    publishControlEventNow(eventType, orgId, commandId, summary);
+                }
+            });
+            return;
+        }
+        publishControlEventNow(eventType, orgId, commandId, summary);
+    }
+
+    private void publishControlEventNow(String eventType, String orgId, String commandId, String summary) {
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("event_type", eventType);
         event.put("org_id", orgId);
@@ -590,6 +680,8 @@ public class RedisMiddlewareService {
         m.put("channel", CONTROL_CHANNEL);
         m.put("scan_mode", "ZSET_INDEXED_O_LOG_N");
         m.put("encrypted_values", true);
+        m.put("auth_fail_closed", redisAuthFailClosed);
+        m.put("session_fail_closed_total", sessionFailClosedTotal.get());
         m.put("cache_hits", cacheHits.get());
         m.put("cache_misses", cacheMisses.get());
         m.put("pubsub_published", pubSubPublished.get());

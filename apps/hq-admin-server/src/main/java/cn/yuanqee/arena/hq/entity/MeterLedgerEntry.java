@@ -30,6 +30,9 @@ public class MeterLedgerEntry {
     @Column(name = "billing_mode", length = 32)
     private String billingMode;
 
+    @Column(name = "external_batch_id", length = 96)
+    private String externalBatchId;
+
     @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "detail", columnDefinition = "TEXT")
     private String detail;
@@ -55,6 +58,8 @@ public class MeterLedgerEntry {
     public void setBalanceAfter(int balanceAfter) { this.balanceAfter = balanceAfter; }
     public String getBillingMode() { return billingMode; }
     public void setBillingMode(String billingMode) { this.billingMode = billingMode; }
+    public String getExternalBatchId() { return externalBatchId; }
+    public void setExternalBatchId(String externalBatchId) { this.externalBatchId = externalBatchId; }
     public String getDetail() { return detail; }
     public void setDetail(String detail) { this.detail = detail; }
     public String getActor() { return actor; }

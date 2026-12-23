@@ -10,6 +10,7 @@ import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.PointVoucher;
 import cn.yuanqee.arena.hq.security.AuthRequestContext;
 import cn.yuanqee.arena.hq.service.LicenseVoucherService;
+import cn.yuanqee.arena.hq.util.StringSupport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -100,7 +101,7 @@ public class LicenseVoucherController {
         LicenseRecord rec = licenseVoucherService.getLicenseRecord(licenseId);
         String filename = rec.getLicenseId() + "_" + rec.getServerSerial() + ".yqlic.json";
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(filename))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(rec.getSignedJson().getBytes(StandardCharsets.UTF_8));
     }
@@ -131,7 +132,7 @@ public class LicenseVoucherController {
         PointVoucher v = licenseVoucherService.getVoucherRecord(voucherId);
         String filename = v.getVoucherId() + "_" + v.getServerSerial() + ".yqvoucher.json";
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(filename))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(v.getSignedJson().getBytes(StandardCharsets.UTF_8));
     }

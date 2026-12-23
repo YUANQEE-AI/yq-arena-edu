@@ -4,6 +4,7 @@ import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -16,6 +17,7 @@ import org.springframework.security.config.annotation.web.configurers.AbstractHt
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -26,12 +28,18 @@ import java.util.Map;
 @EnableMethodSecurity
 public class SecurityConfig {
 
+    private static final String CSP_POLICY =
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                    + "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+                    + "frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             CryptoService cryptoService,
             RedisMiddlewareService redisMiddleware,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            @Value("${yq.hq.security.openapi-public:false}") boolean openapiPublic
     ) throws Exception {
         BearerTokenAuthenticationFilter bearerFilter =
                 new BearerTokenAuthenticationFilter(cryptoService, redisMiddleware);
@@ -43,26 +51,39 @@ public class SecurityConfig {
                 .formLogin(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        // Public API endpoints & school device channel (device HMAC verified inside controller)
-                        .requestMatchers(
-                                "/api/v1/health",
-                                "/api/v1/public-key",
-                                "/api/v1/auth/login",
-                                "/api/v1/auth/refresh",
-                                "/api/v1/online/**"
-                        ).permitAll()
-                        // OpenAPI / Swagger UI documentation
-                        .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
-                        // Actuator probes public, metrics/prometheus restricted to SUPER_ADMIN & OPS_OPERATOR
-                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
-                        .requestMatchers("/actuator/**").hasAnyRole("SUPER_ADMIN", "OPS_OPERATOR")
-                        // All other HQ REST APIs require valid Redis-backed Bearer authentication + @PreAuthorize RBAC
-                        .requestMatchers("/api/v1/**").authenticated()
-                        // SPA frontend assets & client-side routes
-                        .anyRequest().permitAll()
+                .headers(headers -> headers
+                        .contentTypeOptions(Customizer.withDefaults())
+                        .frameOptions(frame -> frame.deny())
+                        .referrerPolicy(ref -> ref.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
+                        .permissionsPolicyHeader(pp -> pp.policy("camera=(), microphone=(), geolocation=()"))
+                        .httpStrictTransportSecurity(hsts -> hsts.includeSubDomains(true).maxAgeInSeconds(31536000))
+                        .contentSecurityPolicy(csp -> csp.policyDirectives(CSP_POLICY))
                 )
+                .authorizeHttpRequests(auth -> {
+                    auth.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                            // Public API endpoints & school device channel (device HMAC verified inside controller)
+                            .requestMatchers(
+                                    "/api/v1/health",
+                                    "/api/v1/public-key",
+                                    "/api/v1/auth/login",
+                                    "/api/v1/auth/refresh",
+                                    "/api/v1/online/**"
+                            ).permitAll();
+                    // OpenAPI / Swagger UI documentation (restricted by default in production)
+                    if (openapiPublic) {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    } else {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
+                                .hasAnyRole("SUPER_ADMIN", "OPS_OPERATOR");
+                    }
+                    // Actuator probes public, metrics/prometheus restricted to SUPER_ADMIN & OPS_OPERATOR
+                    auth.requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                            .requestMatchers("/actuator/**").hasAnyRole("SUPER_ADMIN", "OPS_OPERATOR")
+                            // All other HQ REST APIs require valid Redis-backed Bearer authentication + @PreAuthorize RBAC
+                            .requestMatchers("/api/v1/**").authenticated()
+                            // SPA frontend assets & client-side routes
+                            .anyRequest().permitAll();
+                })
                 .addFilterBefore(bearerFilter, UsernamePasswordAuthenticationFilter.class)
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((req, res, authEx) -> {

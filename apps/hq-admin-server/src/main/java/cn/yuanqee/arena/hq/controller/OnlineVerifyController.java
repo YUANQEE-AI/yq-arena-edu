@@ -2,6 +2,7 @@ package cn.yuanqee.arena.hq.controller;
 
 import cn.yuanqee.arena.hq.dto.HqDtos.CommandAckRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.LicenseApplyRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.MeterConsumeRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.SchoolHeartbeatRequest;
 import cn.yuanqee.arena.hq.service.DeviceHeartbeatService;
 import cn.yuanqee.arena.hq.service.LicenseApplicationService;
@@ -99,6 +100,28 @@ public class OnlineVerifyController {
         );
         if (Boolean.FALSE.equals(result.get("ok"))) {
             return ResponseEntity.badRequest().body(result);
+        }
+        return ResponseEntity.ok(result);
+    }
+
+    @PostMapping("/meter-consume")
+    @Operation(summary = "校端上报 EDU-Y1 计次点数消耗对账（按 batch_id 严格幂等扣点，支持 HMAC 防重放签名）")
+    public ResponseEntity<Map<String, Object>> meterConsume(
+            HttpServletRequest req,
+            @Valid @RequestBody MeterConsumeRequest body
+    ) {
+        Map<String, Object> result = deviceHeartbeatService.handleMeterConsume(
+                body,
+                new DeviceHeartbeatService.DeviceAuthHeaders(
+                        req.getMethod(),
+                        "/api/v1/online/meter-consume",
+                        req.getHeader(HDR_TIMESTAMP),
+                        req.getHeader(HDR_NONCE),
+                        req.getHeader(HDR_SIGNATURE)
+                )
+        );
+        if (Boolean.TRUE.equals(result.get("rate_limited"))) {
+            return ResponseEntity.status(429).body(result);
         }
         return ResponseEntity.ok(result);
     }

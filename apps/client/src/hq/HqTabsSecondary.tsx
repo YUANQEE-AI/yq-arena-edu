@@ -16,7 +16,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { StatusPill } from '../components/AppChrome';
-import { buildHqDownloadUrl, hqRequest } from './hq-api';
+import { downloadHqFile, hqRequest } from './hq-api';
 import type {
   HqAuditChainVerifyResp,
   HqAuditLog,
@@ -153,13 +153,14 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
                       {v.issuedAt.slice(0, 19).replace('T', ' ')} · 经办人 {v.issuedBy}
                     </div>
                   </div>
-                  <a
-                    href={buildHqDownloadUrl(`/vouchers/${v.voucherId}/download`)}
+                  <button
+                    type="button"
+                    onClick={() => void downloadHqFile(`/vouchers/${v.voucherId}/download`, `${v.voucherId}_${v.serverSerial}.yqvoucher.json`)}
                     className="yq-btn-secondary yq-btn-sm shrink-0"
                   >
                     <Download className="h-3.5 w-3.5 text-[#0E3386]" />
                     下载点卡
-                  </a>
+                  </button>
                 </div>
               ))}
               {vouchers.length === 0 && <div className="p-8 text-center text-sm text-[#64748B]">暂无点卡签发记录</div>}
@@ -412,10 +413,14 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
               <RefreshCw className="h-4 w-4" />
               刷新
             </button>
-            <a href={buildHqDownloadUrl('/audit-logs/export')} className="yq-btn-primary">
+            <button
+              type="button"
+              onClick={() => void downloadHqFile('/audit-logs/export', 'yq_hq_audit_logs.csv')}
+              className="yq-btn-primary"
+            >
               <Download className="h-4 w-4" />
               导出审计 CSV
-            </a>
+            </button>
           </div>
         </div>
 

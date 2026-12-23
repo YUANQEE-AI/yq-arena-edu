@@ -1,38 +1,29 @@
 package cn.yuanqee.arena.hq.service;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
-import cn.yuanqee.arena.hq.entity.*;
+import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
-import cn.yuanqee.arena.hq.repository.*;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.jpa.repository.JpaRepository;
+import cn.yuanqee.arena.hq.repository.EncryptedDataFileRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
 
 /**
- * Encrypted database vault telemetry, online master-key rotation, Redis cache flush, and safe file downloads.
+ * Encrypted database vault telemetry, guaranteed online master-key rotation across all 11 encrypted tables
+ * plus encrypted file blobs (including blind-index re-keying), Redis cache flush, and safe file downloads.
  */
 @Service
 public class VaultMaintenanceService {
 
-    private final HqAdminUserRepository adminRepo;
-    private final OrganizationRepository orgRepo;
-    private final LicenseRecordRepository licenseRepo;
-    private final PointVoucherRepository voucherRepo;
-    private final MeterLedgerRepository ledgerRepo;
-    private final SchoolTeacherRepository teacherRepo;
-    private final CoursePackRepository packRepo;
-    private final CloudControlCommandRepository commandRepo;
-    private final AsyncOutboxRepository outboxRepo;
+    public static final int ENCRYPTED_TABLE_COUNT = 11;
+
     private final EncryptedDataFileRepository fileRepo;
     private final DbEncryptionEngine encryptionEngine;
     private final EncryptedFileVaultService fileVault;
@@ -42,15 +33,6 @@ public class VaultMaintenanceService {
     private final TransactionTemplate txTemplate;
 
     public VaultMaintenanceService(
-            HqAdminUserRepository adminRepo,
-            OrganizationRepository orgRepo,
-            LicenseRecordRepository licenseRepo,
-            PointVoucherRepository voucherRepo,
-            MeterLedgerRepository ledgerRepo,
-            SchoolTeacherRepository teacherRepo,
-            CoursePackRepository packRepo,
-            CloudControlCommandRepository commandRepo,
-            AsyncOutboxRepository outboxRepo,
             EncryptedDataFileRepository fileRepo,
             DbEncryptionEngine encryptionEngine,
             EncryptedFileVaultService fileVault,
@@ -59,15 +41,6 @@ public class VaultMaintenanceService {
             JdbcTemplate jdbcTemplate,
             PlatformTransactionManager txManager
     ) {
-        this.adminRepo = adminRepo;
-        this.orgRepo = orgRepo;
-        this.licenseRepo = licenseRepo;
-        this.voucherRepo = voucherRepo;
-        this.ledgerRepo = ledgerRepo;
-        this.teacherRepo = teacherRepo;
-        this.packRepo = packRepo;
-        this.commandRepo = commandRepo;
-        this.outboxRepo = outboxRepo;
         this.fileRepo = fileRepo;
         this.encryptionEngine = encryptionEngine;
         this.fileVault = fileVault;
@@ -79,10 +52,12 @@ public class VaultMaintenanceService {
 
     public record VaultDownload(String fileName, String mimeType, byte[] bytes) {}
 
+    private record BlindIndexSpec(String hashColumn, String domain, String sourceEncryptedColumn) {}
+
     public Map<String, Object> buildVaultStatus() {
         String dbEngine = "PostgreSQL 16 (Docker)";
         boolean pgcryptoEnabled = false;
-        String flywayVersion = "V2";
+        String flywayVersion = "V7";
         try {
             String ver = jdbcTemplate.queryForObject("SELECT version()", String.class);
             if (ver != null) {
@@ -118,7 +93,7 @@ public class VaultMaintenanceService {
         m.put("key_rotation_ready", fileVault.hasPreviousKey());
         m.put("key_fingerprint", fileVault.getKeyFingerprint());
         m.put("disk_plaintext_files", 0);
-        m.put("encrypted_tables", 10);
+        m.put("encrypted_tables", ENCRYPTED_TABLE_COUNT);
         m.put("total_vault_files", files.size());
         m.put("total_encrypted_bytes", totalEncryptedBytes);
         m.put("signing_key_files", fileRepo.countByFileCategory("signing_key"));
@@ -151,55 +126,176 @@ public class VaultMaintenanceService {
         return Map.of("ok", true, "evicted", evicted, "message", "已清空 Redis 业务缓存");
     }
 
+    /**
+     * Guaranteed online re-encryption across all 11 encrypted tables (explicit JDBC UPDATEs bypassing
+     * Hibernate no-op dirty checking, plus active blind-index recalculation) and all vault binary blobs.
+     */
     public Map<String, Object> rotateAllEncryptedData(String actor) {
-        String now = auditChainService.nowIso();
         int rows = 0;
-        rows += reEncryptBatched(adminRepo, u -> u.setUpdatedAt(now));
-        rows += reEncryptBatched(orgRepo, o -> o.setUpdatedAt(now));
-        rows += reEncryptBatched(licenseRepo, l -> l.setUpdatedAt(now));
-        rows += reEncryptBatched(voucherRepo, v -> v.setNote(v.getNote()));
-        rows += reEncryptBatched(ledgerRepo, m -> m.setDetail(m.getDetail()));
-        rows += reEncryptBatched(teacherRepo, t -> t.setUpdatedAt(now));
-        rows += reEncryptBatched(packRepo, p -> p.setPublishedAt(p.getPublishedAt()));
-        rows += reEncryptBatched(commandRepo, c -> c.setPayloadJson(c.getPayloadJson()));
-        rows += reEncryptBatched(outboxRepo, ev -> ev.setUpdatedAt(now));
+        rows += reEncryptTableRaw("hq_admin_users", "uid",
+                List.of("username", "display_name", "mfa_secret"),
+                List.of(new BlindIndexSpec("username_hash", "admin_user", "username")),
+                false);
+        rows += reEncryptTableRaw("hq_organizations", "org_id",
+                List.of("org_code", "school_name", "region", "venue_name", "server_serial",
+                        "device_secret", "contact_name", "contact_phone",
+                        "cloud_lock_reason", "cloud_announcement", "notes"),
+                List.of(
+                        new BlindIndexSpec("org_code_hash", "org_code", "org_code"),
+                        new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")
+                ),
+                false);
+        rows += reEncryptTableRaw("hq_licenses", "license_id",
+                List.of("school_name", "venue_name", "server_serial", "tier_label",
+                        "authorized_packs_json", "watermark_text", "revoked_reason",
+                        "signed_json", "issued_by"),
+                List.of(),
+                false);
+        rows += reEncryptTableRaw("hq_vouchers", "voucher_id",
+                List.of("school_name", "server_serial", "tier_label", "note", "signed_json", "issued_by"),
+                List.of(),
+                false);
+        rows += reEncryptTableRaw("hq_meter_ledger", "entry_id",
+                List.of("school_name", "detail", "actor"),
+                List.of(),
+                false);
+        rows += reEncryptTableRaw("hq_school_teachers", "uid",
+                List.of("school_name", "username", "display_name", "subject", "phone"),
+                List.of(new BlindIndexSpec("username_hash", "school_teacher", "username")),
+                false);
+        rows += reEncryptTableRaw("hq_course_packs", "pack_id",
+                List.of("name", "grade_band", "description"),
+                List.of(),
+                false);
+        rows += reEncryptTableRaw("hq_audit_logs", "log_id",
+                List.of("school_name", "actor", "detail"),
+                List.of(),
+                false);
+        rows += reEncryptTableRaw("hq_control_commands", "command_id",
+                List.of("school_name", "server_serial", "payload_json", "issued_by", "ack_message"),
+                List.of(new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")),
+                false);
+        rows += reEncryptTableRaw("hq_async_outbox", "event_id",
+                List.of("title", "payload_json", "last_error"),
+                List.of(),
+                false);
+        rows += reEncryptTableRaw("hq_license_applications", "application_id",
+                List.of("server_serial", "school_name", "venue_name", "region",
+                        "contact_name", "contact_phone", "requested_packs_json",
+                        "note", "review_note", "reviewed_by"),
+                List.of(new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")),
+                true);
+
         int files = fileVault.reEncryptAllVaultFiles();
         redisMiddleware.evictBusinessCaches();
         auditChainService.logAudit(null, "总部平台", actor, "super_admin", "rotate_encryption_key",
-                "执行在线全库重加密（目标密钥版本 " + encryptionEngine.getActiveKeyVersion() + "，重加密 " + rows + " 条记录与 " + files + " 份密文文件）");
+                "执行在线全库重加密（目标密钥版本 " + encryptionEngine.getActiveKeyVersion()
+                        + "，覆盖全部 " + ENCRYPTED_TABLE_COUNT + " 张密文表共 " + rows + " 条记录与 " + files + " 份密文文件）");
         return Map.of(
                 "ok", true,
                 "key_version", encryptionEngine.getActiveKeyVersion(),
                 "key_fingerprint", encryptionEngine.getKeyFingerprint(),
+                "encrypted_tables", ENCRYPTED_TABLE_COUNT,
                 "re_encrypted_records", rows,
                 "re_encrypted_files", files,
-                "message", "已完成全库 " + rows + " 条业务记录与 " + files + " 份密文文件的在线重加密"
+                "message", "已完成全库 " + ENCRYPTED_TABLE_COUNT + " 张表 " + rows + " 条业务记录与 " + files + " 份密文文件的在线重加密"
         );
     }
 
-    private <T> int reEncryptBatched(JpaRepository<T, ?> repo, Consumer<T> touch) {
-        final int pageSize = 200;
-        int pageNum = 0;
+    private int reEncryptTableRaw(
+            String tableName,
+            String pkColumn,
+            List<String> encryptedColumns,
+            List<BlindIndexSpec> blindIndexes,
+            boolean syncPendingSerialHash
+    ) {
+        final int batchSize = 200;
+        StringBuilder selectCols = new StringBuilder(pkColumn);
+        for (String col : encryptedColumns) {
+            selectCols.append(", ").append(col);
+        }
+        if (syncPendingSerialHash) {
+            selectCols.append(", status");
+        }
+
+        StringBuilder updateSql = new StringBuilder("UPDATE ").append(tableName).append(" SET ");
+        List<String> setClauses = new ArrayList<>();
+        for (String col : encryptedColumns) {
+            setClauses.add(col + " = ?");
+        }
+        for (BlindIndexSpec spec : blindIndexes) {
+            setClauses.add(spec.hashColumn() + " = ?");
+        }
+        if (syncPendingSerialHash) {
+            setClauses.add("pending_serial_hash = ?");
+        }
+        updateSql.append(String.join(", ", setClauses)).append(" WHERE ").append(pkColumn).append(" = ?");
+        final String finalUpdateSql = updateSql.toString();
+
         int total = 0;
+        String lastPk = null;
         while (true) {
-            final int currentPage = pageNum;
-            Integer batchResult = txTemplate.execute(status -> {
-                Page<T> page = repo.findAll(PageRequest.of(currentPage, pageSize));
-                for (T item : page.getContent()) {
-                    touch.accept(item);
-                    repo.save(item);
+            final String cursor = lastPk;
+            List<Map<String, Object>> rows = txTemplate.execute(status -> {
+                List<Map<String, Object>> batch;
+                if (cursor == null) {
+                    batch = jdbcTemplate.queryForList(
+                            "SELECT " + selectCols + " FROM " + tableName + " ORDER BY " + pkColumn + " ASC LIMIT " + batchSize
+                    );
+                } else {
+                    batch = jdbcTemplate.queryForList(
+                            "SELECT " + selectCols + " FROM " + tableName + " WHERE " + pkColumn + " > ? ORDER BY " + pkColumn + " ASC LIMIT " + batchSize,
+                            cursor
+                    );
                 }
-                repo.flush();
-                int size = page.getContent().size();
-                return page.hasNext() ? size : -size - 1;
+                if (batch.isEmpty()) {
+                    return batch;
+                }
+                List<Object[]> batchArgs = new ArrayList<>(batch.size());
+                for (Map<String, Object> row : batch) {
+                    String pkVal = String.valueOf(row.get(pkColumn));
+                    Map<String, String> decryptedByCol = new LinkedHashMap<>();
+                    List<Object> params = new ArrayList<>(setClauses.size() + 1);
+                    for (String col : encryptedColumns) {
+                        Object rawVal = row.get(col);
+                        if (rawVal == null) {
+                            params.add(null);
+                            decryptedByCol.put(col, null);
+                        } else {
+                            String plain = encryptionEngine.decryptString(String.valueOf(rawVal));
+                            decryptedByCol.put(col, plain);
+                            params.add(encryptionEngine.encryptString(plain));
+                        }
+                    }
+                    String latestSerialHash = null;
+                    for (BlindIndexSpec spec : blindIndexes) {
+                        String plain = decryptedByCol.get(spec.sourceEncryptedColumn());
+                        String hash = plain != null ? encryptionEngine.blindIndex(spec.domain(), plain) : null;
+                        params.add(hash);
+                        if ("server_serial_hash".equals(spec.hashColumn())) {
+                            latestSerialHash = hash;
+                        }
+                    }
+                    if (syncPendingSerialHash) {
+                        Object st = row.get("status");
+                        boolean isPending = st != null && "pending".equalsIgnoreCase(String.valueOf(st));
+                        params.add(isPending ? latestSerialHash : null);
+                    }
+                    params.add(pkVal);
+                    batchArgs.add(params.toArray());
+                }
+                jdbcTemplate.batchUpdate(finalUpdateSql, batchArgs);
+                return batch;
             });
-            if (batchResult == null) break;
-            if (batchResult < 0) {
-                total += (-batchResult - 1);
+
+            if (rows == null || rows.isEmpty()) {
                 break;
             }
-            total += batchResult;
-            pageNum++;
+            total += rows.size();
+            lastPk = String.valueOf(rows.get(rows.size() - 1).get(pkColumn));
+            if (rows.size() < batchSize) {
+                break;
+            }
         }
         return total;
     }

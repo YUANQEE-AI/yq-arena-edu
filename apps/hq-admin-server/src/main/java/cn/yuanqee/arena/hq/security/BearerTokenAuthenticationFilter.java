@@ -59,11 +59,8 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
     private String extractToken(HttpServletRequest request) {
         String auth = request.getHeader("Authorization");
         if (auth != null && auth.startsWith("Bearer ")) {
-            return auth.substring(7).trim();
-        }
-        String qToken = request.getParameter("token");
-        if (qToken != null && !qToken.isBlank()) {
-            return qToken.trim();
+            String token = auth.substring(7).trim();
+            return token.isEmpty() ? null : token;
         }
         return null;
     }

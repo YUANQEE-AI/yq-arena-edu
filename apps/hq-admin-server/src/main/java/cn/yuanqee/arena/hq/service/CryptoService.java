@@ -4,6 +4,9 @@ import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
+import net.javacrumbs.shedlock.core.LockConfiguration;
+import net.javacrumbs.shedlock.core.LockProvider;
+import net.javacrumbs.shedlock.core.SimpleLock;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
@@ -14,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 
@@ -31,55 +35,89 @@ public class CryptoService {
     private final ObjectMapper objectMapper;
     private final DbEncryptionEngine encryptionEngine;
     private final EncryptedFileVaultService fileVault;
+    private final LockProvider lockProvider;
     private final SecureRandom secureRandom = new SecureRandom();
 
     private PrivateKey edPrivateKey;
     private PublicKey edPublicKey;
     private String publicKeyPem;
     private byte[] tokenSecret;
+    private String dummyPasswordHash;
 
     public CryptoService(
             ObjectMapper objectMapper,
             DbEncryptionEngine encryptionEngine,
-            EncryptedFileVaultService fileVault
+            EncryptedFileVaultService fileVault,
+            LockProvider lockProvider
     ) {
         this.objectMapper = objectMapper;
         this.encryptionEngine = encryptionEngine;
         this.fileVault = fileVault;
+        this.lockProvider = lockProvider;
     }
 
     @PostConstruct
     public void init() throws Exception {
         this.tokenSecret = encryptionEngine.getTokenHmacKeyBytes();
+        this.dummyPasswordHash = hashPassword("yq-dummy-timing-guard-" + UUID.randomUUID());
 
+        if (tryLoadStoredKeypair()) {
+            return;
+        }
+
+        // Distributed cold-start lock prevents multi-replica HA nodes from generating conflicting Ed25519 keypairs
+        for (int attempt = 0; attempt < 20; attempt++) {
+            Optional<SimpleLock> lockOpt = lockProvider.lock(new LockConfiguration(
+                    Instant.now(), "hq_crypto_keypair_init", Duration.ofSeconds(30), Duration.ofSeconds(1)
+            ));
+            if (lockOpt.isPresent()) {
+                SimpleLock lock = lockOpt.get();
+                try {
+                    if (tryLoadStoredKeypair()) {
+                        return;
+                    }
+                    KeyPairGenerator kpg = KeyPairGenerator.getInstance("Ed25519");
+                    KeyPair kp = kpg.generateKeyPair();
+                    this.edPrivateKey = kp.getPrivate();
+                    this.edPublicKey = kp.getPublic();
+                    String privPem = toPem("PRIVATE KEY", edPrivateKey.getEncoded());
+                    String pubPem = toPem("PUBLIC KEY", edPublicKey.getEncoded());
+                    fileVault.storeEncryptedFile(
+                            PRIV_KEY_FILE_ID, "signing_key", null, "hq_signing_private",
+                            "hq_signing_private.pem", "application/x-pem-file",
+                            privPem.getBytes(StandardCharsets.UTF_8)
+                    );
+                    fileVault.storeEncryptedFile(
+                            PUB_KEY_FILE_ID, "signing_key", null, "hq_signing_public",
+                            "hq_signing_public.pem", "application/x-pem-file",
+                            pubPem.getBytes(StandardCharsets.UTF_8)
+                    );
+                    this.publicKeyPem = pubPem;
+                    return;
+                } finally {
+                    lock.unlock();
+                }
+            }
+            Thread.sleep(250L);
+            if (tryLoadStoredKeypair()) {
+                return;
+            }
+        }
+        throw new IllegalStateException("Timed out waiting for distributed Ed25519 keypair initialization lock");
+    }
+
+    private boolean tryLoadStoredKeypair() throws Exception {
         Optional<byte[]> storedPriv = fileVault.loadDecryptedBytes(PRIV_KEY_FILE_ID);
         Optional<byte[]> storedPub = fileVault.loadDecryptedBytes(PUB_KEY_FILE_ID);
-
         if (storedPriv.isPresent() && storedPub.isPresent()) {
             String privPem = new String(storedPriv.get(), StandardCharsets.UTF_8);
             String pubPem = new String(storedPub.get(), StandardCharsets.UTF_8);
             this.edPrivateKey = loadPrivateKeyPem(privPem);
             this.edPublicKey = loadPublicKeyPem(pubPem);
             this.publicKeyPem = pubPem;
-        } else {
-            KeyPairGenerator kpg = KeyPairGenerator.getInstance("Ed25519");
-            KeyPair kp = kpg.generateKeyPair();
-            this.edPrivateKey = kp.getPrivate();
-            this.edPublicKey = kp.getPublic();
-            String privPem = toPem("PRIVATE KEY", edPrivateKey.getEncoded());
-            String pubPem = toPem("PUBLIC KEY", edPublicKey.getEncoded());
-            fileVault.storeEncryptedFile(
-                    PRIV_KEY_FILE_ID, "signing_key", null, "hq_signing_private",
-                    "hq_signing_private.pem", "application/x-pem-file",
-                    privPem.getBytes(StandardCharsets.UTF_8)
-            );
-            fileVault.storeEncryptedFile(
-                    PUB_KEY_FILE_ID, "signing_key", null, "hq_signing_public",
-                    "hq_signing_public.pem", "application/x-pem-file",
-                    pubPem.getBytes(StandardCharsets.UTF_8)
-            );
-            this.publicKeyPem = pubPem;
+            return true;
         }
+        return false;
     }
 
     public String getPublicKeyPem() {
@@ -88,6 +126,14 @@ public class CryptoService {
 
     public String blindIndex(String domain, String value) {
         return encryptionEngine.blindIndex(domain, value);
+    }
+
+    public List<String> blindIndexCandidates(String domain, String value) {
+        return encryptionEngine.blindIndexCandidates(domain, value);
+    }
+
+    public void verifyDummyPassword(String rawPassword) {
+        verifyPassword(rawPassword != null ? rawPassword : "", dummyPasswordHash);
     }
 
     public String hashPassword(String rawPassword) {

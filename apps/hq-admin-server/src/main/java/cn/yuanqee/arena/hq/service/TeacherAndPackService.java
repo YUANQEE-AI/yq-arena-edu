@@ -102,7 +102,7 @@ public class TeacherAndPackService {
         Organization org = orgRepo.findByIdForUpdate(orgId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择所属学校/单位"));
 
-        if (teacherRepo.findByOrgIdAndUsernameHash(orgId, cryptoService.blindIndex("school_teacher", username)).isPresent()) {
+        if (teacherRepo.findFirstByOrgIdAndUsernameHashIn(orgId, cryptoService.blindIndexCandidates("school_teacher", username)).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "该学校下已存在相同登录账号");
         }
 
@@ -128,7 +128,7 @@ public class TeacherAndPackService {
         t.setCreatedAt(now);
         t.setUpdatedAt(now);
         teacherRepo.saveAndFlush(t);
-        deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "create_teacher", "username", username), actor.username());
+        deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "create_teacher", "username", username), actor.username(), actor.role());
         redisMiddleware.evictBusinessCaches();
 
         auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), actor.username(), actor.role(),
@@ -162,7 +162,7 @@ public class TeacherAndPackService {
         t.setUpdatedAt(auditChainService.nowIso());
         teacherRepo.saveAndFlush(t);
         orgRepo.findById(t.getOrgId()).ifPresent(org ->
-                deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "update_teacher", "username", t.getUsername()), actor.username()));
+                deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "update_teacher", "username", t.getUsername()), actor.username(), actor.role()));
         redisMiddleware.evictBusinessCaches();
 
         auditChainService.logAudit(t.getOrgId(), t.getSchoolName(), actor.username(), actor.role(),
@@ -178,7 +178,7 @@ public class TeacherAndPackService {
         teacherRepo.delete(t);
         teacherRepo.flush();
         orgRepo.findById(t.getOrgId()).ifPresent(org ->
-                deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "delete_teacher", "username", t.getUsername()), actor.username()));
+                deviceHeartbeatService.dispatchControlCommand(org, "SYNC_TEACHERS", Map.of("reason", "delete_teacher", "username", t.getUsername()), actor.username(), actor.role()));
         redisMiddleware.evictBusinessCaches();
         auditChainService.logAudit(t.getOrgId(), t.getSchoolName(), actor.username(), actor.role(),
                 "delete_teacher", "删除单位「" + t.getSchoolName() + "」教师账号：" + t.getUsername());
@@ -261,7 +261,7 @@ public class TeacherAndPackService {
                 try {
                     lic.setAuthorizedPacksJson(objectMapper.writeValueAsString(packs));
                 } catch (Exception ignored) {}
-                licenseVoucherService.resignLicense(lic, actor.username(), "grant_pack",
+                licenseVoucherService.resignLicense(lic, actor.username(), actor.role(), "grant_pack",
                         "向「" + lic.getSchoolName() + "」追加授权课程包：" + pack.getName() + "（v" + pack.getVersion() + "）");
                 updated++;
             }

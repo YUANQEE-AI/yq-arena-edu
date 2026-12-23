@@ -4,6 +4,7 @@ import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.security.AuthRequestContext;
+import cn.yuanqee.arena.hq.security.ClientIpResolver;
 import cn.yuanqee.arena.hq.security.TraceIdFilter;
 import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
@@ -41,15 +42,18 @@ public class IdempotencyAndAuditAspect {
 
     private final RedisMiddlewareService redisMiddleware;
     private final AuditChainService auditChainService;
+    private final ClientIpResolver clientIpResolver;
     private final ObjectMapper objectMapper;
 
     public IdempotencyAndAuditAspect(
             RedisMiddlewareService redisMiddleware,
             AuditChainService auditChainService,
+            ClientIpResolver clientIpResolver,
             ObjectMapper objectMapper
     ) {
         this.redisMiddleware = redisMiddleware;
         this.auditChainService = auditChainService;
+        this.clientIpResolver = clientIpResolver;
         this.objectMapper = objectMapper;
     }
 
@@ -61,7 +65,7 @@ public class IdempotencyAndAuditAspect {
         }
 
         CryptoService.TokenClaims claims = AuthRequestContext.currentClaims(req);
-        String actorKey = claims != null ? claims.uid() : resolveClientIp(req);
+        String actorKey = claims != null ? claims.uid() : clientIpResolver.resolve(req);
         String explicitKey = req.getHeader(HEADER_IDEMPOTENCY_KEY);
 
         String lockKey;
@@ -148,13 +152,5 @@ public class IdempotencyAndAuditAspect {
             return sra.getRequest();
         }
         return null;
-    }
-
-    private static String resolveClientIp(HttpServletRequest req) {
-        String realIp = req.getHeader("X-Real-IP");
-        if (realIp != null && !realIp.isBlank()) return realIp.trim();
-        String fwd = req.getHeader("X-Forwarded-For");
-        if (fwd != null && !fwd.isBlank()) return fwd.split(",")[0].trim();
-        return req.getRemoteAddr() != null ? req.getRemoteAddr() : "unknown";
     }
 }

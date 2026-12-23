@@ -20,7 +20,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { StatusPill } from '../components/AppChrome';
-import { buildHqDownloadUrl } from './hq-api';
+import { downloadHqFile } from './hq-api';
 import type { HqLicense, HqLicenseApplication, HqOrganization, HqOverviewResp, HqTab } from './hq-types';
 
 export const ORG_TYPE_LABELS: Record<string, string> = {
@@ -793,14 +793,15 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          <a
-                            href={buildHqDownloadUrl(`/licenses/${lic.license_id}/download`)}
+                          <button
+                            type="button"
+                            onClick={() => void downloadHqFile(`/licenses/${lic.license_id}/download`, `${lic.license_id}_${lic.server_serial}.json`)}
                             className="yq-btn-secondary yq-btn-sm"
                             title="下载数字签名离线授权凭证"
                           >
                             <Download className="h-3.5 w-3.5 text-[#0E3386]" />
                             签名文件
-                          </a>
+                          </button>
                           {lic.is_current && (
                             <>
                               <button

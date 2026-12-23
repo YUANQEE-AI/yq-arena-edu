@@ -5,6 +5,7 @@ import cn.yuanqee.arena.hq.analytics.AnalyticsDtos.OrgDynamicQueryRequest;
 import cn.yuanqee.arena.hq.analytics.AnalyticsExportService;
 import cn.yuanqee.arena.hq.analytics.AnalyticsReportService;
 import cn.yuanqee.arena.hq.aop.AuditAction;
+import cn.yuanqee.arena.hq.util.StringSupport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -72,7 +73,7 @@ public class AnalyticsController {
         byte[] csv = analyticsExportService.exportAnalyticsCsv(filter);
         String filename = "yq_arena_analytics_" + LocalDate.now() + ".csv";
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(filename))
                 .header(HttpHeaders.CONTENT_TYPE, "text/csv; charset=utf-8")
                 .body(csv);
     }
@@ -99,7 +100,7 @@ public class AnalyticsController {
         byte[] xlsx = analyticsExportService.exportAnalyticsExcel(filter);
         String filename = "yq_arena_analytics_" + LocalDate.now() + ".xlsx";
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(filename))
                 .contentType(MediaType.parseMediaType(XLSX_MEDIA_TYPE))
                 .body(xlsx);
     }

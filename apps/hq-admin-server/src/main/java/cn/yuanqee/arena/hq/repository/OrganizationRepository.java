@@ -10,12 +10,15 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 public interface OrganizationRepository extends JpaRepository<Organization, String>, JpaSpecificationExecutor<Organization> {
     Optional<Organization> findByServerSerialHash(String serverSerialHash);
+    Optional<Organization> findFirstByServerSerialHashIn(Collection<String> serverSerialHashes);
     Optional<Organization> findByOrgCodeHash(String orgCodeHash);
+    Optional<Organization> findFirstByOrgCodeHashIn(Collection<String> orgCodeHashes);
     List<Organization> findAllByOrderByCreatedAtDesc();
     Page<Organization> findAllByOrderByCreatedAtDesc(Pageable pageable);
     Page<Organization> findByStatusOrderByCreatedAtDesc(String status, Pageable pageable);
