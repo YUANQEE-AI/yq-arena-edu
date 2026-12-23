@@ -2,12 +2,10 @@
 # YQ Arena OS 具身智能教育实训平台 (v2.0.0)
 # Ubuntu Server 24.04 LTS / openEuler / Kylin 校内无外网一体机多阶段 Docker 镜像
 
-FROM node:22-bookworm-slim AS builder
+FROM oven/bun:1-debian AS builder
 WORKDIR /app
 
-RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
-
-COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY package.json bun.lock tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/sim-engine/package.json packages/sim-engine/
 COPY packages/curriculum/package.json packages/curriculum/
@@ -15,18 +13,18 @@ COPY apps/server/package.json apps/server/
 COPY apps/client/package.json apps/client/
 COPY apps/tools/package.json apps/tools/
 
-RUN pnpm install --frozen-lockfile
+RUN bun install --frozen-lockfile
 
 COPY packages packages
 COPY apps/server apps/server
 COPY apps/client apps/client
 COPY apps/tools apps/tools
 
-RUN pnpm --filter @yq-edu/shared build \
- && pnpm --filter @yq-edu/sim-engine build \
- && pnpm --filter @yq-edu/curriculum build \
- && pnpm --filter @yq-edu/server build \
- && pnpm --filter @yq-edu/client build
+RUN bun run --filter @yq-edu/shared build \
+ && bun run --filter @yq-edu/sim-engine build \
+ && bun run --filter @yq-edu/curriculum build \
+ && bun run --filter @yq-edu/server build \
+ && bun run --filter @yq-edu/client build
 
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
@@ -40,7 +38,7 @@ ENV NODE_ENV=production \
     YQ_STATIC_CLIENT_DIR=/app/apps/client/dist
 
 # 最小化依赖：仅保留运行期 Node 22 与 workspace 构建产物（零厂商私钥、零测试样本）
-COPY --from=builder /app/package.json /app/pnpm-workspace.yaml ./
+COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages/shared/package.json ./packages/shared/
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
@@ -50,7 +48,6 @@ COPY --from=builder /app/packages/curriculum/package.json ./packages/curriculum/
 COPY --from=builder /app/packages/curriculum/dist ./packages/curriculum/dist
 COPY --from=builder /app/apps/server/package.json ./apps/server/
 COPY --from=builder /app/apps/server/dist ./apps/server/dist
-COPY --from=builder /app/apps/server/node_modules ./apps/server/node_modules
 COPY --from=builder /app/apps/client/dist ./apps/client/dist
 
 RUN mkdir -p /data/nvme /data/backup

@@ -5,6 +5,7 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
     "license": "tsx src/license-tool.ts",
     "unit": "tsx src/unit-tool.ts"
   },

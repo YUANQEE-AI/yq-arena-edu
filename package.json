@@ -4,33 +4,42 @@
   "private": true,
   "description": "YQ Arena OS 具身智能教育实训平台（V2.0）— 纯浏览器免安装、45 席整班、四大商业化授权与大屏展演看板",
   "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/server",
+    "apps/client",
+    "apps/tools"
+  ],
+  "trustedDependencies": [
+    "esbuild"
+  ],
   "scripts": {
-    "dev": "concurrently -n SERVER,CLIENT -c blue,green \"pnpm --filter @yq-edu/server dev\" \"pnpm --filter @yq-edu/client dev\"",
-    "dev:server": "pnpm --filter @yq-edu/server dev",
+    "dev": "concurrently -n SERVER,CLIENT -c blue,green \"bun run --filter @yq-edu/server dev\" \"bun run --filter @yq-edu/client dev\"",
+    "dev:server": "bun run --filter @yq-edu/server dev",
     "dev:server:fresh": "node scripts/run-server-fresh.mjs",
-    "dev:client": "pnpm --filter @yq-edu/client dev",
+    "dev:client": "bun run --filter @yq-edu/client dev",
     "dev:desktop": "node scripts/dev-desktop.mjs",
-    "start:desktop": "node -e \"const fs=require('node:fs'),{spawnSync}=require('node:child_process');const p='apps/desktop-tauri/target/release/yq-arena-desktop.exe';if(!fs.existsSync(p)){console.error('请先执行 pnpm release:win 构建 Tauri 2 桌面端');process.exit(1);}spawnSync(p,{stdio:'inherit'});\"",
-    "desktop:install": "npm --prefix apps/desktop-tauri install",
+    "start:desktop": "node -e \"const fs=require('node:fs'),{spawnSync}=require('node:child_process');const p='apps/desktop-tauri/target/release/yq-arena-desktop.exe';if(!fs.existsSync(p)){console.error('请先执行 bun run release:win 构建 Tauri 2 桌面端');process.exit(1);}spawnSync(p,{stdio:'inherit'});\"",
+    "desktop:install": "bun install --cwd apps/desktop-tauri",
     "desktop:build-guard": "node scripts/build-win-guard.mjs",
     "desktop:dist:win": "node scripts/release-win.mjs",
     "release:win": "node scripts/release-win.mjs",
-    "tauri:export-catalog": "tsx scripts/export-rust-catalog.mjs",
-    "tauri:dev": "npm --prefix apps/desktop-tauri run dev",
-    "tauri:build": "npm --prefix apps/desktop-tauri run build",
+    "tauri:export-catalog": "bunx tsx scripts/export-rust-catalog.mjs",
+    "tauri:dev": "bun run --cwd apps/desktop-tauri dev",
+    "tauri:build": "bun run --cwd apps/desktop-tauri build",
     "release:win:tauri": "node scripts/release-win.mjs",
-    "build": "pnpm --filter @yq-edu/shared build && pnpm --filter @yq-edu/sim-engine build && pnpm --filter @yq-edu/curriculum build && pnpm --filter @yq-edu/server build && pnpm --filter @yq-edu/client build && pnpm --filter @yq-edu/tools build",
-    "start": "pnpm --filter @yq-edu/server start",
+    "build": "bun run --filter @yq-edu/shared build && bun run --filter @yq-edu/sim-engine build && bun run --filter @yq-edu/curriculum build && bun run --filter @yq-edu/server build && bun run --filter @yq-edu/client build && bun run --filter @yq-edu/tools build",
+    "start": "bun run --filter @yq-edu/server start",
     "test": "vitest run",
     "test:watch": "vitest",
-    "tools:validate-units": "pnpm --filter @yq-edu/tools exec tsx src/unit-tool.ts validate-all",
-    "tools:consistency": "pnpm --filter @yq-edu/tools exec tsx src/unit-tool.ts consistency-all",
-    "tools:keygen": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts keygen",
-    "tools:issue": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts issue",
-    "tools:voucher": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts voucher",
-    "tools:ledger": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts ledger",
-    "tools:issue-samples": "pnpm --filter @yq-edu/tools exec tsx src/license-tool.ts generate-samples",
-    "typecheck": "pnpm -r exec tsc --noEmit"
+    "tools:validate-units": "bun run --cwd apps/tools unit validate-all",
+    "tools:consistency": "bun run --cwd apps/tools unit consistency-all",
+    "tools:keygen": "bun run --cwd apps/tools license keygen",
+    "tools:issue": "bun run --cwd apps/tools license issue",
+    "tools:voucher": "bun run --cwd apps/tools license voucher",
+    "tools:ledger": "bun run --cwd apps/tools license ledger",
+    "tools:issue-samples": "bun run --cwd apps/tools license generate-samples",
+    "typecheck": "bun run --filter '*' typecheck"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
@@ -41,6 +50,6 @@
   },
   "engines": {
     "node": ">=22.13.0",
-    "pnpm": ">=9.0.0"
+    "bun": ">=1.2.0"
   }
 }

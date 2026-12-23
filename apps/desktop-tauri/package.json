@@ -10,8 +10,5 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.5.0"
-  },
-  "dependencies": {
-    "yq-arena-os-edu": "file:../.."
   }
 }

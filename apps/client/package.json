@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "build:hq": "vite build --config vite.hq.config.ts",
-    "preview": "vite preview --port 5173"
+    "preview": "vite preview --port 5173",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@fontsource/archivo": "^5.3.1",

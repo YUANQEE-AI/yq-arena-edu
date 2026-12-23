@@ -56,7 +56,7 @@ yq-arena-os-edu/
 
 ### 环境要求
 - **Node.js** `>= 22.13.0`（Node 服务端使用内置 `node:sqlite`）
-- **pnpm** `>= 9.0.0`
+- **Bun** `>= 1.2.0`（Workspaces 依赖管理与脚本执行）
 - 如需本地编译 **Tauri 2 Windows 桌面客户端**，另需 **Rust 工具链**（`cargo` / `rustc`）与 **Windows WebView2** 运行时
 
 ### 常用启动命令
@@ -65,26 +65,26 @@ yq-arena-os-edu/
 cd yq-arena-os-edu
 
 # 1. 安装依赖
-pnpm install
+bun install
 
 # 2. 全量编译（shared / sim-engine / curriculum / server / client / tools）
-pnpm build
+bun run build
 
 # 3. 启动单进程校内服务器（同时托管 API、WebSocket 与已构建客户端）
-pnpm start
+bun run start
 # 默认访问 http://127.0.0.1:8780
 
 # 开发热更新模式（前后端并行，浏览器访问 http://127.0.0.1:5173）
-pnpm dev
+bun run dev
 
 # 测试出厂首次设置向导模式（SV-02，一次性初始密码 YQ-INIT-2027，跨平台兼容）
-pnpm dev:server:fresh
+bun run dev:server:fresh
 
 # Windows Tauri 2 + 纯 Rust 内置服务端桌面客户端
-pnpm desktop:install     # 首次安装 Tauri 2 CLI 依赖
-pnpm dev:desktop         # 启动前端热更新 + Tauri 2 桌面端（内置纯 Rust 服务端）
-pnpm release:win         # 在 apps/desktop-tauri/dist-installers 生成教师端、学生端安装包与 SHA256SUMS.txt
-pnpm start:desktop       # 启动已构建的 Release 教师端（yq-arena-desktop.exe）
+bun run desktop:install     # 首次安装 Tauri 2 CLI 依赖
+bun run dev:desktop         # 启动前端热更新 + Tauri 2 桌面端（内置纯 Rust 服务端）
+bun run release:win         # 在 apps/desktop-tauri/dist-installers 生成教师端、学生端安装包与 SHA256SUMS.txt
+bun run start:desktop       # 启动已构建的 Release 教师端（yq-arena-desktop.exe）
 
 # 容器部署（根目录已提供 Dockerfile 与 docker-compose.yml）
 docker compose up -d
@@ -106,11 +106,11 @@ docker compose up -d
 
 ```bash
 # 全工作区 TypeScript 严格类型检查
-pnpm typecheck
+bun run typecheck
 
-# 运行全部 8 个测试文件 / 62 项 Vitest 自动化测试
-# （含 RT-03 48 单元 × 10 次确定性、设备守卫、45 席并发、商业计次与安全红线、Rust Parity E2E）
-pnpm test
+# 运行全部 9 个测试文件 / 73 项 Vitest 自动化测试
+# （含 RT-03 48 单元 × 10 次确定性、多语言校验、设备守卫、45 席并发、商业计次与安全红线、Rust Parity E2E）
+bun run test
 
 # Rust 桌面端与内置服务端静态检查 + 单元测试（9 项）
 cd apps/desktop-tauri
@@ -119,15 +119,15 @@ cargo test --workspace
 cd ../..
 
 # 内部课程准入与一致性校验工具
-pnpm tools:validate-units     # Schema、安全/课标/版权与低年级字表检查
-pnpm tools:consistency        # 48 单元 × 10 次重复确定性与对照校验
+bun run tools:validate-units     # Schema、安全/课标/版权与低年级字表检查
+bun run tools:consistency        # 48 单元 × 10 次重复确定性与对照校验
 
 # 内部授权与充值包签发 CLI
-pnpm tools:issue-samples      # 生成签名测试授权/充值/更新示例包
-pnpm tools:keygen             # 生成厂商 Ed25519 密钥对
-pnpm tools:issue              # 签发授权文件 (.yqlic.json)
-pnpm tools:voucher            # 签发离线充值包 (.yqvoucher.json)
-pnpm tools:ledger             # 查看签发追溯台账
+bun run tools:issue-samples      # 生成签名测试授权/充值/更新示例包
+bun run tools:keygen             # 生成厂商 Ed25519 密钥对
+bun run tools:issue              # 签发授权文件 (.yqlic.json)
+bun run tools:voucher            # 签发离线充值包 (.yqvoucher.json)
+bun run tools:ledger             # 查看签发追溯台账
 ```
 
 ## 五、交付与参考文档

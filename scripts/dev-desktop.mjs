@@ -7,23 +7,24 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const tauriDir = path.join(rootDir, 'apps', 'desktop-tauri');
 const isWin = process.platform === 'win32';
-const pnpmCmd = isWin ? 'pnpm.cmd' : 'pnpm';
-const npmCmd = isWin ? 'npm.cmd' : 'npm';
+const bunCmd = 'bun';
 
 const tauriCliDir = path.join(tauriDir, 'node_modules', '@tauri-apps', 'cli');
 if (!fs.existsSync(tauriCliDir)) {
-  console.error('未检测到 Tauri 2 CLI 依赖，请先执行：pnpm desktop:install');
+  console.error('未检测到 Tauri 2 CLI 依赖，请先执行：bun run desktop:install');
   process.exit(1);
 }
 
 const cargoBin = path.join(process.env.USERPROFILE || '', '.cargo', 'bin');
-const envPath = fs.existsSync(cargoBin)
-  ? `${cargoBin}${path.delimiter}${process.env.PATH || ''}`
+const bunBin = path.join(process.env.USERPROFILE || '', '.bun', 'bin');
+const extraBins = [bunBin, cargoBin].filter((dir) => fs.existsSync(dir));
+const envPath = extraBins.length > 0
+  ? `${extraBins.join(path.delimiter)}${path.delimiter}${process.env.PATH || ''}`
   : process.env.PATH || '';
 
 const catalogPath = path.join(tauriDir, 'crates', 'yq-server', 'assets', 'catalog-bundle.json');
 if (!fs.existsSync(catalogPath)) {
-  execSync(`${pnpmCmd} exec tsx scripts/export-rust-catalog.mjs`, {
+  execSync(`${bunCmd} x tsx scripts/export-rust-catalog.mjs`, {
     cwd: rootDir,
     stdio: 'inherit',
     env: { ...process.env, PATH: envPath },
@@ -85,7 +86,7 @@ process.on('SIGTERM', () => {
   process.exit(0);
 });
 
-spawnManaged(pnpmCmd, ['--filter', '@yq-edu/client', 'dev']);
+spawnManaged(bunCmd, ['run', '--filter', '@yq-edu/client', 'dev']);
 
 const cliReady = await waitForHttp(clientUrl);
 if (!cliReady) {
@@ -95,7 +96,7 @@ if (!cliReady) {
 }
 
 console.log(`正在启动 Tauri 2 桌面客户端（热更新前端：${clientUrl}，内置纯 Rust 服务端自动拉起或复用 8780）...`);
-const desktopProc = spawnManaged(npmCmd, ['--prefix', 'apps/desktop-tauri', 'run', 'dev'], {
+const desktopProc = spawnManaged(bunCmd, ['run', '--cwd', 'apps/desktop-tauri', 'dev'], {
   env: {
     YQ_CLIENT_URL: clientUrl,
   },

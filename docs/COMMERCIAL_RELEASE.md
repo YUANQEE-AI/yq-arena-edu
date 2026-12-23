@@ -6,9 +6,9 @@
 
 ## 一、商业版与开发演示版的核心差异
 
-| 特性 | 正式商业版（安装包默认 `YQ_MODE=production`） | 开发演示模式（`pnpm dev` / `pnpm start`） |
+| 特性 | 正式商业版（安装包默认 `YQ_MODE=production`） | 开发演示模式（`bun run dev` / `bun run start`） |
 |---|---|---|
-| **运行依赖** | **零依赖**（Tauri 2 + 系统 WebView2 + 进程内纯 Rust `yq-server`，零 `node.exe`） | 需本机 Node.js 22 + pnpm |
+| **运行依赖** | **零依赖**（Tauri 2 + 系统 WebView2 + 进程内纯 Rust `yq-server`，零 `node.exe`） | 需本机 Node.js 22 + Bun |
 | **设备序列号** | 基于客户电脑 `MachineGuid` 确定性派生唯一 `YQSRV-XXXX-XXXX`，防跨机盗用 | 固定测试序列号 `YQSRV-24A7-0091` |
 | **厂商签名密钥** | 客户安装包**仅内嵌 Ed25519 公钥**，严禁携带私钥 | 本地自动生成测试密钥对 |
 | **初始登录与激活** | 首次运行生成随机高熵一次性初始密码，强制走首次设置向导修改密码（≥8 位）并导入正版 `.yqlic.json` | 预置 `admin/admin123`、`teacher/teacher123` 与演示班级 |
@@ -20,14 +20,14 @@
 
 ### 1. 生成并离线妥善保管厂商 Ed25519 主密钥对（仅首次或密钥轮换时执行）
 ```bash
-pnpm tools:keygen
+bun run tools:keygen
 ```
 - 私钥保存在 `vendor-secrets/vendor_ed25519_private.pem`（已加入 `.gitignore`，严禁上传仓库或随安装包分发，建议离线加密备份）。
 - 公钥自动写入 `apps/server/src/vendor-public-key.ts` 并编入商业版安装包。
 
 ### 2. 一键构建 Windows 正式商业安装包与校验清单
 ```bash
-pnpm release:win
+bun run release:win
 ```
 该命令自动完成：
 1. 导出课程目录与预计算结果至 `apps/desktop-tauri/crates/yq-server/assets/catalog-bundle.json`；
@@ -36,20 +36,20 @@ pnpm release:win
 4. 在 `apps/desktop-tauri/dist-installers` 生成 `YQ Arena 教师端_2.0.0_x64-setup.exe`、`YQ Arena 学生端_2.0.0_x64-setup.exe` 和 `SHA256SUMS.txt`。
 
 > **可选：Windows 正版代码签名（消除 SmartScreen 未知发布者提示）**  
-> 在 Tauri 2 配置与构建机中配置 Authenticode 签名证书（`signtool`）后执行 `pnpm release:win`，即可对主程序与 NSIS 安装器完成签名。
+> 在 Tauri 2 配置与构建机中配置 Authenticode 签名证书（`signtool`）后执行 `bun run release:win`，即可对主程序与 NSIS 安装器完成签名。
 
 ### 3. 为购买或试用的客户签发专属离线授权文件（`.yqlic.json`）
 客户安装并打开软件后，在首页/向导页复制其电脑唯一**设备序列号**（如 `YQSRV-8F3A-C219`）发给元企运营，运营使用离线签发工具生成绑定该机器的授权文件：
 
 ```bash
 # 签发 40 席位正式商业授权（1 年服务期）
-pnpm tools:issue -- --serial YQSRV-8F3A-C219 --school "深圳南山科技实验小学" --venue "科创实验室 1" --seats 40 --teachers 3 --packs "PACK-BASE-1.0,PACK-SCN-PARK-1.0,PACK-BOT-MICRODUCK-1.0,PACK-BOT-FENGHUOLUN-1.0"
+bun run tools:issue -- --serial YQSRV-8F3A-C219 --school "深圳南山科技实验小学" --venue "科创实验室 1" --seats 40 --teachers 3 --packs "PACK-BASE-1.0,PACK-SCN-PARK-1.0,PACK-BOT-MICRODUCK-1.0,PACK-BOT-FENGHUOLUN-1.0"
 
 # 或签发 30 天限时评估试用授权
-pnpm tools:issue -- --serial YQSRV-8F3A-C219 --school "某试点学校" --seats 20 --teachers 1 --trial-days 30
+bun run tools:issue -- --serial YQSRV-8F3A-C219 --school "某试点学校" --seats 20 --teachers 1 --trial-days 30
 
 # 查看历史签发审计台账
-pnpm tools:ledger
+bun run tools:ledger
 ```
 
 ---

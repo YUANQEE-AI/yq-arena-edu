@@ -67,7 +67,7 @@ docker compose --env-file .env up -d
 
 ```bash
 # 仓库根目录构建总部 SPA 至 src/main/resources/static/
-pnpm --filter @yq-edu/client build:hq
+bun run --filter @yq-edu/client build:hq
 
 # 使用 Gradle 执行 JUnit 5 企业级全链路测试并打包可执行 JAR
 cd apps/hq-admin-server

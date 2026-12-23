@@ -13,7 +13,7 @@
 
 | 能力域 | 选用组件 | 协议 | 选型理由（对比替代方案） |
 |---|---|---|---|
-| **Monorepo 管理** | pnpm Workspaces + TypeScript 5.8 | MIT / Apache-2.0 | 严格依赖隔离、前后端与仿真内核直接共享 Zod Schema 与确定性引擎代码 |
+| **Monorepo 管理** | Bun Workspaces + TypeScript 5.8 | MIT / Apache-2.0 | 严格依赖隔离、极速依赖安装与脚本执行，前后端与仿真内核直接共享 Zod Schema 与确定性引擎代码 |
 | **前端框架与样式** | React 19 + Vite 6 + Tailwind CSS v4 + Lucide | MIT / ISC | 构建极快（~1.6s），无运行时样式开销；支持静态单包托管于校内服务器 |
 | **图形化积木编辑器** | **Google Blockly v11 (`zelos` 渲染器)** | Apache-2.0 | PRD `NF-09` 明确点名；内置 60 步撤销/重做、拖拽吸附、高亮 API 与自定义主题；所有 `media` 资产已本地化 |
 | **3D 轻量仿真视窗** | **Three.js (WebGL) + 自动 2D Canvas 降级** | MIT | 程序化低多边形 PBR 几何体，无需下载百 MB 级 `.glb` 资产，在集显下稳定 55–60 FPS；支持机器人前置相机真实截图 |

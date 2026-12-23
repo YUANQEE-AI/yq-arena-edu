@@ -40,7 +40,7 @@ function writeEmbeddedPublicKeyTs(pubPem: string): void {
  * 元企科技官方发布 Ed25519 验签公钥（只读内嵌于商业版校内服务端）
  * - 商业版客户端/校内服务端仅持有此公钥用于校验 .yqlic.json / .yqpack.json / .yqupd.json
  * - 对应的 Ed25519 私钥仅保存在厂商离线环境 vendor-secrets/vendor_ed25519_private.pem（严禁打包分发）
- * - 可通过 pnpm tools:keygen 重新轮换生成发布密钥对
+ * - 可通过 bun run tools:keygen 重新轮换生成发布密钥对
  */
 export const EMBEDDED_VENDOR_PUBLIC_KEY_PEM = \`${escaped}
 \`;
@@ -343,11 +343,11 @@ if (cmd === 'keygen') {
   console.log(`✅ 已生成示例扩展授权：${out}`);
 } else {
   console.log(`用法（PRD V2.0）：
-  pnpm tools:keygen [--force]
-  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --type perpetual --school "暨大未来小学" --venue "科创教室1" --seats 45 --teachers 3
-  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --type subscription --expire 2027-12-31 --school "某某小学" --seats 45
-  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --type metered --school "某研学基地" --seats 45
-  pnpm tools:issue -- --serial YQSRV-XXXX-XXXX --type demo --watermark "演示专用 · 珠海某某科技授权演示"
-  pnpm tools:voucher -- --serial YQSRV-XXXX-XXXX --points 1000
-  pnpm tools:ledger`);
+  bun run tools:keygen [--force]
+  bun run tools:issue -- --serial YQSRV-XXXX-XXXX --type perpetual --school "暨大未来小学" --venue "科创教室1" --seats 45 --teachers 3
+  bun run tools:issue -- --serial YQSRV-XXXX-XXXX --type subscription --expire 2027-12-31 --school "某某小学" --seats 45
+  bun run tools:issue -- --serial YQSRV-XXXX-XXXX --type metered --school "某研学基地" --seats 45
+  bun run tools:issue -- --serial YQSRV-XXXX-XXXX --type demo --watermark "演示专用 · 珠海某某科技授权演示"
+  bun run tools:voucher -- --serial YQSRV-XXXX-XXXX --points 1000
+  bun run tools:ledger`);
 }

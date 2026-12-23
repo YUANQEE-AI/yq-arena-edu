@@ -1,7 +1,7 @@
 # Dependencies
 node_modules/
 **/node_modules/
-.pnpm-store/
+.bun-cache/
 
 # Build outputs
 dist/
@@ -52,7 +52,7 @@ __pycache__/
 Thumbs.db
 *.log
 npm-debug.log*
-pnpm-debug.log*
+bun-debug.log*
 .idea/
 .vscode/*
 !.vscode/extensions.json

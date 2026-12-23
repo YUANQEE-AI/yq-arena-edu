@@ -134,7 +134,7 @@ impl EmbeddedServerManager {
             return self.get_status().await;
         }
         let local_url = format!("http://127.0.0.1:{}", self.port);
-        // Reuse already running server (e.g. dev mode pnpm dev on 8780)
+        // Reuse already running server (e.g. dev mode bun run dev on 8780)
         if check_server_health(&local_url, 700).await {
             return self.get_status().await;
         }

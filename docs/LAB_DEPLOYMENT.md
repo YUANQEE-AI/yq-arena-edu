@@ -45,6 +45,6 @@
 
 ```bash
 cd yq-arena-os-edu
-pnpm desktop:install   # 首次安装 @tauri-apps/cli
-pnpm release:win       # 在 apps/desktop-tauri/dist-installers 生成两份 NSIS 安装包和校验清单
+bun run desktop:install   # 首次安装 @tauri-apps/cli
+bun run release:win       # 在 apps/desktop-tauri/dist-installers 生成两份 NSIS 安装包和校验清单
 ```
