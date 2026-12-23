@@ -97,6 +97,7 @@ import {
   STUDENT_MASCOTS,
   WorkspaceModuleFallback,
 } from './student-helpers';
+import { useI18n } from '../../i18n';
 import { ExitConfirmModal, PauseOverlay } from './StudentOverlays';
 import type {
   CapturedPhoto,
@@ -163,18 +164,19 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
   setCodeStep,
   setScreen,
 }) => {
+    const { tx, tErr, tUnit, tDyn, messages } = useI18n();
     const activeSes = identify?.active_session;
     const seatNumStr = identify?.seat_no ? String(identify.seat_no).padStart(2, '0') : '--';
     return (
       <div className="flex h-screen flex-col yq-page-canvas">
         <AppTopBar
-          roleLabel="学生端"
+          roleLabel={messages.roles.student}
           connected={wsConnected && !startError}
           onGoHome={onGoHome}
           rightSlot={
             demoMode ? (
               <label className="flex items-center gap-1.5 text-xs text-[#475569]">
-                <span>模拟机位:</span>
+                <span>{tx('模拟机位:', 'Posto simulado:', 'Simulated seat:', '模擬機位:')}</span>
                 <Select
                   value={simSeatMac}
                   onValueChange={(next) => {
@@ -186,12 +188,12 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="00:1A:2B:07:01:07">07 号座（张同学 李同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:01">01 号座（王同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:02">02 号座（赵同学 钱同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:05">05 号座（吴同学）</SelectItem>
-                    <SelectItem value="00:1A:2B:07:01:13">19 号座（空座位）</SelectItem>
-                    <SelectItem value="FF:FF:FF:00:00:99">未登记电脑（需班级码/认座）</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:07">{tx('07 号座（张同学 李同学）', 'Lugar 07 (Zhang · Li)', 'Seat 07 (Zhang & Li)')}</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:01">{tx('01 号座（王同学）', 'Lugar 01 (Wang)', 'Seat 01 (Wang)')}</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:02">{tx('02 号座（赵同学 钱同学）', 'Lugar 02 (Zhao · Qian)', 'Seat 02 (Zhao & Qian)')}</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:05">{tx('05 号座（吴同学）', 'Lugar 05 (Wu)', 'Seat 05 (Wu)')}</SelectItem>
+                    <SelectItem value="00:1A:2B:07:01:13">{tx('19 号座（空座位）', 'Lugar 19 (Vazio)', 'Seat 19 (Empty)')}</SelectItem>
+                    <SelectItem value="FF:FF:FF:00:00:99">{tx('未登记电脑（需班级码/认座）', 'PC não registado (código/lugar)', 'Unregistered PC (code/claim)', '未登記電腦（需班級碼/認座）')}</SelectItem>
                   </SelectContent>
                 </Select>
               </label>
@@ -214,7 +216,7 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
               }`}
             >
               <Hand className="h-5 w-5" />
-              {helpActive ? '已举手' : '举手求助'}
+              {helpActive ? tx('已举手', 'Mão levantada', 'Hand Raised') : messages.student.raiseHand}
             </button>
           )}
 
@@ -222,8 +224,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
             <div className="flex w-full max-w-[780px] flex-col items-center text-center">
               <SeatSwipeCheckin
                 seatNo={seatNumStr}
-                planTitle={activeSes.plan_title}
-                unitTitle={activeSes.unit_title}
+                planTitle={tDyn(activeSes.plan_title)}
+                unitTitle={tUnit(activeSes.unit_id, activeSes.unit_title)}
                 studentNames={activeSes.display_names}
                 onVerified={() => {
                   if (identify?.seat_no) {
@@ -241,7 +243,9 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                 }`}
               >
                 <Hand className="h-4 w-4 shrink-0" />
-                {helpActive ? '已举手 · 等老师过来' : '不是我？举手求助'}
+                {helpActive
+                  ? tx('已举手 · 等老师过来', 'Mão levantada · Aguarda o professor', 'Hand raised · Wait for teacher')
+                  : tx('不是我？举手求助', 'Não és tu? Pedir ajuda', 'Not you? Raise hand')}
               </button>
               {startError && (
                 <div className="mt-4 rounded-xl bg-[#FFF3EC] px-4 py-2.5 text-[16px] font-bold text-[#9A3412]">
@@ -261,16 +265,22 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                     className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                   />
                   <div className="text-[20px] font-semibold text-[#475569]">
-                    {activeSes.plan_title} · {activeSes.unit_title}
+                    {tDyn(activeSes.plan_title)} · {tUnit(activeSes.unit_id, activeSes.unit_title)}
                   </div>
                   <div className="mt-5 text-[58px] font-black leading-none tracking-tight text-[#0F172A]">
-                    {seatNumStr} 号座位
+                    {tx(`${seatNumStr} 号座位`, `Lugar ${seatNumStr}`, `Seat ${seatNumStr}`)}
                   </div>
                   <div className="mt-8 rounded-2xl border-2 border-[#EA5B18]/50 bg-[#FFF3EC] p-5">
                     <div className="text-[22px] font-bold text-[#9A3412]">
-                      {formatErrorMessage('E105', 'student')}
+                      {tErr('E105', 'student')}
                     </div>
-                    <div className="mt-1 text-base text-[#7C2D12]">本座位暂未安排学生，请举手告诉老师</div>
+                    <div className="mt-1 text-base text-[#7C2D12]">
+                      {tx(
+                        '本座位暂未安排学生，请举手告诉老师',
+                        'Nenhum aluno atribuído a este lugar. Levanta a mão e avisa o professor.',
+                        'No student is assigned to this seat yet. Raise your hand to tell the teacher.',
+                      )}
+                    </div>
                   </div>
                 </>
               ) : identify && !identify.registered ? (
@@ -284,10 +294,18 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                       className="mx-auto mb-2 h-24 w-24 object-contain select-none"
                     />
                     <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-xs font-bold text-[#0E3386]">
-                      机房认座模式
+                      {tx('机房认座模式', 'Modo de Atribuição de Lugar', 'Lab Seat Claim Mode', '機房認座模式')}
                     </div>
-                    <div className="mt-3 text-[26px] font-extrabold text-[#0F172A]">请点一下你面前的座位号</div>
-                    <p className="mt-1.5 text-sm text-[#475569]">点选后本机浏览器会记住座位号，下次直接进入</p>
+                    <div className="mt-3 text-[26px] font-extrabold text-[#0F172A]">
+                      {tx('请点一下你面前的座位号', 'Toca no número do teu lugar', 'Tap the seat number in front of you')}
+                    </div>
+                    <p className="mt-1.5 text-sm text-[#475569]">
+                      {tx(
+                        '点选后本机浏览器会记住座位号，下次直接进入',
+                        'Este navegador guarda o teu lugar para entrares diretamente da próxima vez.',
+                        'This browser will remember your seat number for next time.',
+                      )}
+                    </p>
                     <div className="mt-5 grid max-h-[260px] grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-9">
                       {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => (
                         <button
@@ -311,8 +329,16 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                       decoding="async"
                       className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                     />
-                    <div className="text-[28px] font-extrabold text-[#0F172A]">这台电脑还没绑定座位</div>
-                    <p className="mt-3 text-[19px] text-[#475569]">请点下面按钮，用老师给的 4 位班级码选座进入</p>
+                    <div className="text-[28px] font-extrabold text-[#0F172A]">
+                      {tx('这台电脑还没绑定座位', 'Este computador ainda não tem lugar', 'This PC is not bound to a seat', '這台電腦還沒綁定座位')}
+                    </div>
+                    <p className="mt-3 text-[19px] text-[#475569]">
+                      {tx(
+                        '请点下面按钮，用老师给的 4 位班级码选座进入',
+                        'Clica abaixo e usa o código de 4 dígitos do professor para entrar.',
+                        'Click below and enter the 4-digit class code from your teacher.',
+                      )}
+                    </p>
                     <button
                       type="button"
                       onClick={() => {
@@ -325,7 +351,7 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                       }}
                       className="mt-8 inline-flex min-h-[60px] items-center justify-center rounded-2xl bg-[#EA5B18] px-10 text-[22px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
                     >
-                      用班级码进入
+                      {messages.student.enterByCode}
                     </button>
                   </>
                 )
@@ -338,16 +364,23 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                     decoding="async"
                     className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                   />
-                  <div className="text-[44px] font-black text-[#0F172A]">{seatNumStr} 号座位</div>
+                  <div className="text-[44px] font-black text-[#0F172A]">
+                    {tx(`${seatNumStr} 号座位`, `Lugar ${seatNumStr}`, `Seat ${seatNumStr}`)}
+                  </div>
                   <p className="mt-4 text-[20px] font-semibold text-[#475569]">
-                    {startError || '等老师开课后，这里会自动出现开始按钮'}
+                    {startError ||
+                      tx(
+                        '等老师开课后，这里会自动出现开始按钮',
+                        'Assim que o professor iniciar a aula, o botão de início aparecerá aqui.',
+                        'Once the teacher starts class, the start button will appear here automatically.',
+                      )}
                   </p>
                   <button
                     type="button"
                     onClick={() => void refreshIdentify(simSeatMac, simMacManual)}
                     className="student-btn mt-7 rounded-2xl border-2 border-[#E2E8F0] bg-[#F3F6FA] px-7 font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
                   >
-                    再看一次
+                    {tx('再看一次', 'Verificar novamente', 'Check Again')}
                   </button>
                 </>
               )}
@@ -373,7 +406,7 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
             }}
             className="student-btn absolute right-6 bottom-6 rounded-2xl border-2 border-[#E2E8F0] bg-white px-6 font-bold text-[#334155] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
           >
-            用班级码进入
+            {messages.student.enterByCode}
           </button>
         </div>
       </div>

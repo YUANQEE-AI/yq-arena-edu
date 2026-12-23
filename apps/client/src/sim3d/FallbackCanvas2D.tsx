@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import type { SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
 import { COLOR_HEX, interpolateFrame } from './sim-math';
+import { useI18n } from '../i18n';
 
 export function FallbackCanvas2D({
   scene,
@@ -16,6 +17,7 @@ export function FallbackCanvas2D({
   currentTime: number;
   collisionPos?: [number, number, number] | null;
 }) {
+  const { locale, tAnchor } = useI18n();
   const ref = useRef<HTMLCanvasElement | null>(null);
   useEffect(() => {
     const c = ref.current;
@@ -84,8 +86,9 @@ export function FallbackCanvas2D({
         ctx.fill();
         ctx.stroke();
       }
+      const localizedLabel = tAnchor(a.label);
       ctx.font = 'bold 13px "PingFang SC", "Microsoft YaHei", sans-serif';
-      const tw = ctx.measureText(a.label).width + 14;
+      const tw = ctx.measureText(localizedLabel).width + 14;
       ctx.fillStyle = 'rgba(255,255,255,0.92)';
       ctx.beginPath();
       ctx.roundRect(px - tw / 2, py - 30, tw, 20, 10);
@@ -95,7 +98,7 @@ export function FallbackCanvas2D({
       ctx.stroke();
       ctx.fillStyle = '#0F172A';
       ctx.textAlign = 'center';
-      ctx.fillText(a.label, px, py - 15.5);
+      ctx.fillText(localizedLabel, px, py - 15.5);
     }
 
     const cur = interpolateFrame(frames, currentTime);
@@ -116,7 +119,7 @@ export function FallbackCanvas2D({
       ctx.arc(toX(collisionPos[0]), toY(collisionPos[2]), 20, 0, Math.PI * 2);
       ctx.stroke();
     }
-  }, [scene, taskAnchors, frames, currentTime, collisionPos]);
+  }, [scene, taskAnchors, frames, currentTime, collisionPos, locale, tAnchor]);
 
   return <canvas ref={ref} width={640} height={420} className="w-full h-full object-contain" />;
 }

@@ -1,17 +1,18 @@
 /**
- * ST-03 / 表 4-2 / NF-06：离线自然人声点读引擎
+ * ST-03 / 表 4-2 / NF-06：离线自然人声点读引擎（支持简体中文 / 繁體中文 / Português / English）
  *
  * 播放优先级（全程 100% 本地局域网，零外网请求）：
- *   1. 显式传入的单元包预录音频 `options.audioUrl`（task.assets.tts_audio）
- *   2. 内置离线神经网络人声语音包 `/audio/tts/manifest.json`（支持整句直连、动态时长拼接、任务卡多段自然停顿拼接）
+ *   1. 显式传入的单元包预录音频 `options.audioUrl`（仅中文模式）
+ *   2. 内置离线神经网络人声语音包 `/audio/tts/manifest.json`（简体中文优先；繁中若本机无离线繁体人声亦可回退）
  *   3. 本机系统离线语音合成（AVSpeechSynthesizer / SAPI5）：
- *      - 自动等待 voiceschanged 事件，解决冷启动取不到音色的问题
- *      - 严格屏蔽 macOS Eloquence 机械/搞怪音色（Eddy/Flo/Grandma/Grandpa/Reed/Rocko/Sandy/Shelley 等）
- *      - 仅使用 localService 本地离线音色，按自然度评分优选 Enhanced / Premium / Natural / Tingting / Meijia
- *      - 默认 pitch = 1.0 不做失真变调，彻底移除旧版朗读前的刺耳正弦波提示音
+ *      - 自动按当前界面语言（zh-CN / zh-TW / pt-PT / en-US）优选对应本地离线音色
+ *      - 严格屏蔽 macOS Eloquence 机械/搞怪音色
+ *      - 仅使用 localService === true 本地离线音色，确保零外网请求
  */
 
+import { getLocaleMeta, type Locale } from '@yq-edu/shared';
 import { getAudioPrefs } from './audio-prefs';
+import { getSavedLocale } from './locale';
 
 export interface PrerecordedVoiceMeta {
   id: string;
@@ -42,6 +43,7 @@ export interface RankedSystemVoice {
 export interface SpeakOptions {
   audioUrl?: string | null;
   rate?: number;
+  locale?: Locale;
   /** 覆盖偏好里的语音模式（例如设置面板试听系统语音时） */
   forceMode?: 'prerecorded' | 'system';
   /** 覆盖预录人声音色 ID */
@@ -186,24 +188,46 @@ function isRoboticVoiceName(name: string): boolean {
   return ROBOTIC_VOICE_BLOCKLIST.some((bad) => lower.includes(bad));
 }
 
-function scoreZhVoice(v: SpeechSynthesisVoice): { score: number; qualityTag: string } {
+function voiceMatchesLocale(langRaw: string, locale: Locale): boolean {
+  const lang = langRaw.toLowerCase().replace('_', '-');
+  if (locale === 'zh-CN' || locale === 'zh-TW') return lang.startsWith('zh');
+  if (locale === 'pt-PT') return lang.startsWith('pt');
+  return lang.startsWith('en');
+}
+
+function scoreSystemVoice(v: SpeechSynthesisVoice, locale: Locale): { score: number; qualityTag: string } {
   const name = v.name.toLowerCase();
   const uri = (v.voiceURI || '').toLowerCase();
   const lang = v.lang.toLowerCase().replace('_', '-');
   let score = 0;
-  let qualityTag = '标准';
+  let qualityTag = '';
 
-  if (lang === 'zh-cn' || lang.startsWith('zh-hans')) score += 45;
-  else if (lang === 'zh-tw' || lang.startsWith('zh-hant')) score += 28;
-  else if (lang === 'zh-hk') score += 16;
-  else if (lang.startsWith('zh')) score += 12;
+  if (locale === 'zh-CN') {
+    if (lang === 'zh-cn' || lang.startsWith('zh-hans')) score += 45;
+    else if (lang === 'zh-tw' || lang.startsWith('zh-hant')) score += 28;
+    else if (lang === 'zh-hk') score += 16;
+    else if (lang.startsWith('zh')) score += 12;
+  } else if (locale === 'zh-TW') {
+    if (lang === 'zh-tw' || lang.startsWith('zh-hant')) score += 52;
+    else if (lang === 'zh-hk' || lang === 'zh-mo') score += 36;
+    else if (lang === 'zh-cn' || lang.startsWith('zh-hans')) score += 22;
+    else if (lang.startsWith('zh')) score += 12;
+  } else if (locale === 'pt-PT') {
+    if (lang === 'pt-pt') score += 52;
+    else if (lang === 'pt-br') score += 34;
+    else if (lang.startsWith('pt')) score += 24;
+  } else {
+    if (lang === 'en-us') score += 48;
+    else if (lang === 'en-gb') score += 40;
+    else if (lang.startsWith('en')) score += 26;
+  }
 
   if (name.includes('natural') || name.includes('neural') || uri.includes('neural')) {
     score += 85;
-    qualityTag = '神经网络';
+    qualityTag = 'Neural';
   } else if (name.includes('premium') || uri.includes('premium')) {
     score += 75;
-    qualityTag = '高保真';
+    qualityTag = 'Premium';
   } else if (
     name.includes('enhanced') ||
     uri.includes('enhanced') ||
@@ -211,54 +235,65 @@ function scoreZhVoice(v: SpeechSynthesisVoice): { score: number; qualityTag: str
     name.includes('优化')
   ) {
     score += 62;
-    qualityTag = '增强人声';
+    qualityTag = 'Enhanced';
   } else if (name.includes('siri') || uri.includes('siri')) {
     score += 58;
-    qualityTag = 'Siri 人声';
+    qualityTag = 'Siri';
   }
 
-  if (/xiaoxiao|xiaoyi|yunxi|yunjian|yunyang|xiaochen|xiaohan|xiaomeng|xiaomo|xiaoxuan/.test(name)) {
-    score += 60;
-    if (qualityTag === '标准') qualityTag = '自然人声';
-  } else if (/tingting|ting-ting|婷婷/.test(name)) {
-    score += 42;
-  } else if (/meijia|mei-jia|美佳|lili|yu-shu|shanshan|sinji|善怡|binbin|han/.test(name)) {
-    score += 34;
-  } else if (/yaoyao|kangkang/.test(name)) {
-    score += 24;
-  } else if (/huihui/.test(name)) {
-    score += 10;
+  if (locale === 'zh-CN' || locale === 'zh-TW') {
+    if (/xiaoxiao|xiaoyi|yunxi|yunjian|yunyang|hsiaochen|hsiaoyu|yunjhe|hiugaai|wanlung/.test(name)) {
+      score += 60;
+    } else if (/tingting|ting-ting|婷婷|meijia|mei-jia|美佳/.test(name)) {
+      score += 42;
+    } else if (/lili|yu-shu|shanshan|sinji|善怡|binbin|han|yating|hanhan|zhiwei/.test(name)) {
+      score += 34;
+    } else if (/yaoyao|kangkang/.test(name)) {
+      score += 24;
+    } else if (/huihui/.test(name)) {
+      score += 10;
+    }
+  } else if (locale === 'pt-PT') {
+    if (/raquel|duarte|joana|catarina|helia|cristiano|francisca|antonio/.test(name)) {
+      score += 48;
+    }
+  } else {
+    if (/aria|jenny|guy|samantha|ava|allison|zira|david|mark|sonia|libby/.test(name)) {
+      score += 42;
+    }
   }
 
   if (v.localService) score += 10;
   if (isRoboticVoiceName(name)) {
     score -= 200;
-    qualityTag = '机械音（已自动跳过）';
+    qualityTag = 'Robotic';
   }
 
   return { score, qualityTag };
 }
 
-/** 列出当前浏览器/系统可用的本地离线中文人声（已按自然度降序，默认剔除机械音色） */
-export function getRankedZhVoices(includeRobotic = false): RankedSystemVoice[] {
+/** 列出当前浏览器/系统可用的本地离线人声（按指定语言匹配并按自然度降序） */
+export function getRankedSystemVoices(
+  locale: Locale = getSavedLocale(),
+  includeRobotic = false,
+): RankedSystemVoice[] {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
   const all = window.speechSynthesis.getVoices();
-  // NF-06 离线合规：仅使用 localService === true 的本地语音，避免 Chrome 调用远端 TTS 服务器
-  const zhLocal = all.filter((v) => v.lang.toLowerCase().startsWith('zh') && v.localService);
-  const pool = zhLocal.length > 0 ? zhLocal : [];
+  // NF-06 离线合规：仅使用 localService === true 的本地语音
+  const localPool = all.filter((v) => v.localService && voiceMatchesLocale(v.lang, locale));
 
   const dedup = new Map<string, RankedSystemVoice>();
-  for (const v of pool) {
+  for (const v of localPool) {
     const robotic = isRoboticVoiceName(v.name);
     if (robotic && !includeRobotic) continue;
-    const { score, qualityTag } = scoreZhVoice(v);
-    const cleanName = v.name.replace(/\s*\(中文（中国大陆）\)/g, '').replace(/\s*\(Chinese.*?\)/gi, '');
-    const region = v.lang.toLowerCase().includes('tw')
-      ? '台湾'
-      : v.lang.toLowerCase().includes('hk')
-        ? '粤语'
-        : '普通话';
-    const label = `${cleanName} · ${region}${qualityTag !== '标准' ? `（${qualityTag}）` : ''}`;
+    const { score, qualityTag } = scoreSystemVoice(v, locale);
+    const cleanName = v.name
+      .replace(/\s*\(中文（中国大陆）\)/g, '')
+      .replace(/\s*\(Chinese.*?\)/gi, '')
+      .replace(/\s*\(Portuguese.*?\)/gi, '')
+      .replace(/\s*\(English.*?\)/gi, '');
+    const langTag = v.lang.replace('_', '-');
+    const label = `${cleanName} · ${langTag}${qualityTag ? ` (${qualityTag})` : ''}`;
     const key = v.voiceURI || `${v.name}_${v.lang}`;
     const existing = dedup.get(key);
     if (!existing || score > existing.score) {
@@ -269,14 +304,22 @@ export function getRankedZhVoices(includeRobotic = false): RankedSystemVoice[] {
   return [...dedup.values()].sort((a, b) => b.score - a.score);
 }
 
+/** Backward-compatible alias */
+export function getRankedZhVoices(includeRobotic = false): RankedSystemVoice[] {
+  return getRankedSystemVoices(getSavedLocale(), includeRobotic);
+}
+
 /** 等待浏览器加载完成系统语音列表（最多等待 350ms） */
-export function waitForSystemVoices(timeoutMs = 350): Promise<RankedSystemVoice[]> {
+export function waitForSystemVoices(
+  timeoutMs = 350,
+  locale: Locale = getSavedLocale(),
+): Promise<RankedSystemVoice[]> {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     return Promise.resolve([]);
   }
   const initial = window.speechSynthesis.getVoices();
   if (initial.length > 0) {
-    return Promise.resolve(getRankedZhVoices(false));
+    return Promise.resolve(getRankedSystemVoices(locale, false));
   }
   return new Promise((resolve) => {
     let settled = false;
@@ -284,7 +327,7 @@ export function waitForSystemVoices(timeoutMs = 350): Promise<RankedSystemVoice[
       if (settled) return;
       settled = true;
       window.speechSynthesis.removeEventListener?.('voiceschanged', done);
-      resolve(getRankedZhVoices(false));
+      resolve(getRankedSystemVoices(locale, false));
     };
     window.speechSynthesis.addEventListener?.('voiceschanged', done);
     window.setTimeout(done, timeoutMs);
@@ -404,7 +447,6 @@ function playAudioSequence(
       const audio = new Audio(item.url);
       audio.preload = 'auto';
       audio.playbackRate = rate;
-      // 保持人声原音高，变速不发尖、不机械
       const pitchAware = audio as HTMLAudioElement & {
         preservesPitch?: boolean;
         webkitPreservesPitch?: boolean;
@@ -464,6 +506,7 @@ async function speakViaSystemVoice(
   token: number,
   rate: number,
   preferredUri: string,
+  locale: Locale,
   onStart: () => void,
   onDone: () => void,
 ): Promise<void> {
@@ -477,13 +520,13 @@ async function speakViaSystemVoice(
     return;
   }
 
-  const ranked = await waitForSystemVoices(350);
+  const ranked = await waitForSystemVoices(350, locale);
   if (token !== playToken) return;
 
   try {
     const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = 'zh-CN';
-    // 系统语音略偏快，乘以 0.94 更贴合小学生清晰听感；pitch 保持 1.0 避免金属变调
+    const targetLang = getLocaleMeta(locale).speechLang;
+    utter.lang = targetLang;
     utter.rate = Math.min(1.25, Math.max(0.75, rate * 0.94));
     utter.pitch = 1.0;
 
@@ -493,7 +536,7 @@ async function speakViaSystemVoice(
 
     if (chosen) {
       utter.voice = chosen;
-      utter.lang = chosen.lang || 'zh-CN';
+      utter.lang = chosen.lang || targetLang;
     }
 
     let ended = false;
@@ -515,7 +558,6 @@ async function speakViaSystemVoice(
 
     onStart();
     window.speechSynthesis.speak(utter);
-    // 兜底：防止个别浏览器静默策略不触发 onend
     safetyTimer = window.setTimeout(finish, Math.max(2800, Math.round((text.length * 380) / rate)));
   } catch {
     onDone();
@@ -532,10 +574,12 @@ export function speakOffline(text: string, options?: SpeakOptions): void {
 
   const token = playToken;
   const prefs = getAudioPrefs();
+  const locale = options?.locale ?? getSavedLocale();
   const rate = options?.rate ?? prefs.rate;
   const mode = options?.forceMode ?? prefs.voiceMode;
   const voiceId = options?.voiceId ?? prefs.prerecordedVoiceId;
   const sysUri = options?.systemVoiceUri ?? prefs.systemVoiceUri;
+  const useChinesePrerecorded = locale === 'zh-CN' || locale === 'zh-TW';
 
   let finished = false;
   let started = false;
@@ -559,8 +603,8 @@ export function speakOffline(text: string, options?: SpeakOptions): void {
   const run = async () => {
     if (token !== playToken) return;
 
-    // 1) 单元包显式 tts_audio
-    if (options?.audioUrl && mode === 'prerecorded') {
+    // 1) 单元包显式 tts_audio（仅中文预录音频包）
+    if (useChinesePrerecorded && options?.audioUrl && mode === 'prerecorded') {
       playAudioSequence(
         [{ url: options.audioUrl, pauseAfterMs: 0 }],
         token,
@@ -580,23 +624,23 @@ export function speakOffline(text: string, options?: SpeakOptions): void {
   const runPrerecordedOrSystem = async () => {
     if (token !== playToken) return;
 
-    // 2) 内置离线自然人声语音包
-    if (mode === 'prerecorded') {
+    // 2) 内置离线自然人声语音包（简体中文优先；葡文/英文直接使用本机对应语言离线语音）
+    if (useChinesePrerecorded && mode === 'prerecorded') {
       const manifest = await loadVoiceManifest();
       if (token !== playToken) return;
       if (manifest) {
         const playlist = resolvePrerecordedPlaylist(clean, manifest, voiceId);
         if (playlist && playlist.length > 0) {
           playAudioSequence(playlist, token, rate, notifyStart, notifyEnd, () => {
-            void speakViaSystemVoice(clean, token, rate, sysUri, notifyStart, notifyEnd);
+            void speakViaSystemVoice(clean, token, rate, sysUri, locale, notifyStart, notifyEnd);
           });
           return;
         }
       }
     }
 
-    // 3) 优选本地离线系统人声
-    await speakViaSystemVoice(clean, token, rate, sysUri, notifyStart, notifyEnd);
+    // 3) 优选本地离线系统人声（自动匹配 zh-CN / zh-TW / pt-PT / en-US）
+    await speakViaSystemVoice(clean, token, rate, sysUri, locale, notifyStart, notifyEnd);
   };
 
   if (options?.delayMs && options.delayMs > 0) {

@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Bot,
   CheckCircle2,
-  Globe,
   MonitorPlay,
   Presentation,
   RefreshCw,
@@ -13,8 +12,9 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { APP_VERSION, formatErrorMessage, tLicenseType, type Locale } from '@yq-edu/shared';
-import { useUiLocale } from '../utils/locale';
+import { APP_VERSION, tLicenseType, type Locale } from '@yq-edu/shared';
+import { useI18n } from '../i18n';
+import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import {
   apiRequest,
   getDesktopBridge,
@@ -93,7 +93,7 @@ export const LandingPage: React.FC<{
   const [hostStatus, setHostStatus] = useState<DesktopHostStatus | null>(null);
   const desktopMode = isDesktopClient();
   const teacherDesktop = getDesktopBridge()?.edition === 'teacher';
-  const { locale, setLocale, messages } = useUiLocale();
+  const { locale, messages, tx, tErr, tDyn } = useI18n();
   const heroStageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -151,7 +151,6 @@ export const LandingPage: React.FC<{
     setErrorMsg(null);
     const desktop = getDesktopBridge();
     try {
-      // 若在 Tauri 2 桌面端，首次无固定地址或点击“重新发现”时执行局域网 UDP 广播与本机探测（SV-03）
       if (desktop && !teacherDesktop && (forceRediscover || !getRawConfiguredServerUrl())) {
         const found = await desktop.discoverServer();
         if (found?.url) setServerBaseUrl(found.url);
@@ -173,7 +172,6 @@ export const LandingPage: React.FC<{
         }
       }
     } catch {
-      // 若保存的旧局域网地址已失效，桌面端自动触发一次局域网重探测
       if (desktop && !teacherDesktop && !forceRediscover && getRawConfiguredServerUrl()) {
         try {
           const found = await desktop.discoverServer();
@@ -191,7 +189,7 @@ export const LandingPage: React.FC<{
         }
       }
       setInfo(null);
-      setErrorMsg(formatErrorMessage('E101', 'staff'));
+      setErrorMsg(tErr('E101', 'staff'));
     } finally {
       setLoading(false);
     }
@@ -219,7 +217,7 @@ export const LandingPage: React.FC<{
       });
       setInfo(res);
     } catch {
-      setErrorMsg('切换学校失败，请检查网络连接后重试');
+      setErrorMsg(tx('切换学校失败，请检查网络连接后重试', 'Falha ao mudar de escola. Verifica a rede e tenta novamente.', 'Failed to switch school. Check network and retry.'));
     } finally {
       setSwitchingSchool(false);
     }
@@ -235,6 +233,7 @@ export const LandingPage: React.FC<{
   }, [info, isDemo]);
 
   const needsSetup = info && (!info.setup_completed || !info.has_valid_license);
+  const seatsCount = info?.seat_capacity ?? 45;
 
   return (
     <div
@@ -244,7 +243,6 @@ export const LandingPage: React.FC<{
           : 'yq-landing-atmosphere relative flex min-h-screen flex-col overflow-x-hidden text-[#0F172A]'
       }
     >
-      {/* 顶部通透液态玻璃导航条：桌面端隐去重复品牌标志，只保留紧凑工具栏 */}
       <header
         className={`yq-reveal-1 relative z-20 flex w-full shrink-0 items-center justify-between gap-3 px-5 sm:px-8 xl:px-10 ${
           desktopMode ? 'h-11' : 'h-14 2xl:grid 2xl:grid-cols-[1fr_auto_1fr] 2xl:px-12'
@@ -253,35 +251,36 @@ export const LandingPage: React.FC<{
         <div className="flex min-w-0 items-center gap-3 2xl:justify-self-start">
           {desktopMode ? (
             <span className="truncate text-xs font-semibold text-[#475569]">
-              {info?.setup_completed ? `${info.school_name} · ${info.venue_name}` : '欢迎使用 · 请选择工作区或完成初始化'}
+              {info?.setup_completed
+                ? `${tDyn(info.school_name)} · ${tDyn(info.venue_name)}`
+                : tx('欢迎使用 · 请选择工作区或完成初始化', 'Bem-vindo · Escolhe um espaço ou conclui a configuração', 'Welcome · Select a workspace or complete setup')}
             </span>
           ) : (
             <>
               <img
                 src={`${import.meta.env.BASE_URL}logo-school.png`}
-                alt="YuanQee.AI 元企科技 | 机器人学校"
+                alt={messages.brand.name}
                 decoding="async"
                 className="h-6 w-auto shrink-0 object-contain sm:h-7"
               />
               <span className="hidden h-3.5 w-px shrink-0 bg-[#0F172A]/18 sm:inline-block" />
               <span className="truncate text-xs font-semibold text-[#475569] sm:text-[13px]">
-                {messages.brand.name} · {locale === 'en-US' ? 'Web' : '网页版'}{' '}
+                {messages.brand.name} · {tx('网页版', 'Web', 'Web')}{' '}
                 <span className="yq-font-archivo font-bold tabular-nums text-[#0F172A]">v{APP_VERSION}</span>
               </span>
             </>
           )}
         </div>
 
-        {/* 中央磨砂胶囊能力摘要栏 */}
         <div className="hidden items-center gap-2.5 rounded-full bg-white/50 px-4 py-1.5 text-[11.5px] font-medium text-[#475569] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(255,255,255,0.5),0_8px_20px_-14px_rgba(15,23,42,0.14)] backdrop-blur-md xl:flex 2xl:justify-self-center 2xl:gap-3 2xl:text-xs">
           <span className="font-semibold text-[#0F172A] tabular-nums">
-            {locale === 'en-US' ? `${info?.seat_capacity ?? 45} Seats · 48 Units` : `${info?.seat_capacity ?? 45} 席 · 48 个单元`}
+            {tx(`${seatsCount} 席 · 48 个单元`, `${seatsCount} Lugares · 48 Unidades`, `${seatsCount} Seats · 48 Units`)}
           </span>
           <span className="h-3 w-px bg-[#0F172A]/16" aria-hidden="true" />
-          <span>Go2 · SO-101 · MicroDuck · 风火轮</span>
+          <span>Go2 · SO-101 · MicroDuck · {tx('风火轮', 'FengHuoLun', 'FengHuoLun')}</span>
           <span className="h-3 w-px bg-[#0F172A]/16" aria-hidden="true" />
           <span className="rounded-full bg-[#E9F5EE]/85 px-2 py-0.5 text-[11px] font-semibold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.14)] tabular-nums">
-            {locale === 'en-US' ? 'Campus LAN' : '校内局域网'}
+            {tx('校内局域网', 'Rede Local Escolar', 'Campus LAN')}
           </span>
         </div>
 
@@ -291,17 +290,9 @@ export const LandingPage: React.FC<{
             onClick={() => onSelectRole('admin', info)}
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/65 px-3 py-1.5 text-xs font-bold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1)] backdrop-blur-md transition hover:bg-white hover:text-[#0E3386] cursor-pointer"
           >
-            <span>{locale === 'en-US' ? 'School Admin' : '学校管理端'}</span>
+            <span>{tx('学校管理端', 'Admin Escolar', 'School Admin')}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setLocale(locale === 'zh-CN' ? 'en-US' : 'zh-CN')}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/65 px-3 py-1.5 text-xs font-bold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1)] backdrop-blur-md transition hover:bg-white hover:text-[#0E3386] cursor-pointer"
-            title="Switch Language / 切换界面语言"
-          >
-            <Globe className="size-3.5 text-[#0E3386]" />
-            <span>{locale === 'zh-CN' ? 'EN' : '中文'}</span>
-          </button>
+          <LanguageSwitcher variant="pill" />
           <button
             type="button"
             onClick={() => {
@@ -311,13 +302,16 @@ export const LandingPage: React.FC<{
             className="group inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/65 px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1),0_6px_16px_-8px_rgba(15,23,42,0.14)] backdrop-blur-md transition duration-200 hover:bg-[#EA5B18] hover:text-white hover:shadow-[0_8px_18px_-6px_rgba(234,91,24,0.42)] active:scale-[0.98] cursor-pointer"
           >
             <Settings2 className="size-3.5 text-[#EA5B18] transition-colors group-hover:text-white" />
-            <span>{locale === 'en-US' ? 'Server Settings' : teacherDesktop ? '教师主机设置' : '服务器地址设置'}</span>
+            <span>
+              {teacherDesktop
+                ? tx('教师主机设置', 'Definições do Servidor', 'Host Settings')
+                : tx('服务器地址设置', 'Endereço do Servidor', 'Server Settings')}
+            </span>
           </button>
         </div>
       </header>
 
       <main className="relative z-10 flex w-full flex-1 flex-col">
-        {/* 首屏核心弹性展示区：严格分层（z-0 最底层光球与轻量微件 -> z-10 标题与无裁切双手 -> z-20 液态玻璃卡片） */}
         <div
           ref={heroStageRef}
           onPointerMove={handleHeroPointerMove}
@@ -326,7 +320,6 @@ export const LandingPage: React.FC<{
             desktopMode ? 'min-h-0 flex-1 justify-center pb-2' : 'md:min-h-[calc(100dvh-3.5rem)] md:justify-evenly md:pb-2'
           }`}
         >
-          {/* z-0 底层柔和天光玻璃球视差场 */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 bottom-2 z-0 mx-auto h-[280px] w-full max-w-6xl select-none"
@@ -338,7 +331,6 @@ export const LandingPage: React.FC<{
             <div className="yq-orb-parallax-a absolute right-[1.5%] bottom-0 hidden aspect-square size-32 rounded-full bg-[radial-gradient(circle_at_36%_30%,rgba(255,255,255,0.72),rgba(253,186,116,0.28)_54%,rgba(234,91,24,0.1)_80%,transparent)] shadow-[inset_0_2px_12px_rgba(255,255,255,0.75)] blur-[7px] md:block" />
           </div>
 
-          {/* ================= 1. 居中主视觉（z-10）：大标题 + 无裁切超宽全幅双臂 ================= */}
           <section className="yq-reveal-2 relative z-10 flex flex-1 flex-col items-center justify-center pt-3 text-center sm:pt-4 lg:pt-5">
             <div className="relative z-20 mx-auto max-w-4xl px-5 md:px-10">
               <h1 className="yq-display-headline text-[clamp(28px,3.5vw,52px)] font-extrabold leading-[1.08] text-[#0F172A]">
@@ -346,24 +338,28 @@ export const LandingPage: React.FC<{
                 <span className="text-[#EA5B18]">{messages.brand.subtitle}</span>
               </h1>
               <p className="mx-auto mt-2 max-w-2xl text-balance text-[13px] font-medium leading-relaxed text-[#475569] sm:text-sm">
-                {locale === 'en-US'
-                  ? 'Browser-based 3D robotics training platform for school classrooms, running on the local campus network.'
-                  : '面向中小学教室的机器人三维仿真与编程实训平台'}
+                {tx(
+                  '面向中小学教室的机器人三维仿真与编程实训平台',
+                  'Plataforma de simulação robótica 3D e programação visual para salas de aula em rede local.',
+                  'Browser-based 3D robotics training platform for school classrooms, running on the local campus network.',
+                )}
               </p>
 
-              {/* < xl 视口下在副标题下方展示能力摘要 */}
               <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs font-medium text-[#475569] xl:hidden">
-                <span className="font-semibold text-[#0F172A] tabular-nums">6 大 3D 场景 · 48 个单元</span>
+                <span className="font-semibold text-[#0F172A] tabular-nums">
+                  {tx('6 大 3D 场景 · 48 个单元', '6 Cenários 3D · 48 Unidades', '6 3D Scenes · 48 Units')}
+                </span>
                 <span className="text-[#94A3B8]" aria-hidden="true">|</span>
-                <span>Go2 四足 · SO-101 机械臂 · MicroDuck · 风火轮</span>
+                <span>
+                  Go2 · SO-101 · MicroDuck · {tx('风火轮', 'FengHuoLun', 'FengHuoLun')}
+                </span>
                 <span className="text-[#94A3B8]" aria-hidden="true">|</span>
                 <span className="rounded-full bg-white/85 px-2 py-0.5 font-semibold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.14)] tabular-nums">
-                  校内局域网运行
+                  {tx('校内局域网运行', 'Rede Local Escolar', 'Campus LAN Ready')}
                 </span>
               </div>
             </div>
 
-            {/* 中心超宽幅双臂视觉舞台：保持完整原比例 w-full h-auto，不裁切任何手指或手腕 */}
             <div className="relative z-10 -mt-3 w-full select-none sm:-mt-8 lg:-mt-14 xl:-mt-[72px] 2xl:-mt-[96px]">
               <div className="yq-hands-mask relative w-full">
                 <img
@@ -378,23 +374,27 @@ export const LandingPage: React.FC<{
             </div>
           </section>
 
-          {/* ================= 2. 紧随双臂下方的三张液态磨砂玻璃卡片（z-20 位于最顶层） ================= */}
           <div className="relative z-20 mx-auto -mt-4 w-full max-w-6xl shrink-0 px-5 pb-4 sm:-mt-8 lg:-mt-10 xl:-mt-12 2xl:-mt-16 md:px-10">
-            {/* 总部云端公告 / 远程锁定横幅 */}
             {info?.cloud_policy?.locked && (
               <div className="mb-3 flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB]/95 px-4 py-2.5 text-xs font-bold text-[#B91C1C] backdrop-blur-xs">
                 <AlertTriangle className="size-4 shrink-0" />
-                <span>总部远程服务通知：{info.cloud_policy.lock_reason || '本校新开课服务已暂时暂停，请联系管理员核实'}</span>
+                <span>
+                  {tx('总部远程服务通知：', 'Aviso da Sede: ', 'HQ Service Notice: ')}
+                  {tDyn(info.cloud_policy.lock_reason) ||
+                    tx('本校新开课服务已暂时暂停，请联系管理员核实', 'A abertura de novas aulas está temporariamente suspensa. Contacta o administrador.', 'Starting new classes is temporarily paused. Please contact your administrator.')}
+                </span>
               </div>
             )}
             {info?.cloud_policy?.announcement && (
               <div className="mb-3 flex flex-wrap items-center gap-2.5 rounded-2xl border border-[#C5D6F5] bg-[#EAEFFA]/92 px-4 py-2.5 text-xs font-bold text-[#0E3386] backdrop-blur-xs">
                 <Sparkles className="size-4 shrink-0 text-[#0E3386]" />
-                <span>总部通知：{info.cloud_policy.announcement}</span>
+                <span>
+                  {tx('总部通知：', 'Comunicado: ', 'Announcement: ')}
+                  {tDyn(info.cloud_policy.announcement)}
+                </span>
               </div>
             )}
 
-            {/* 首次设置向导提示（SV-02 / E109） */}
             {needsSetup && (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#F4C4AC] bg-[#FFF6F0]/95 px-5 py-3.5 shadow-xs backdrop-blur-xs">
                 <div className="space-y-1.5">
@@ -402,21 +402,29 @@ export const LandingPage: React.FC<{
                     <AlertTriangle className="size-4.5 shrink-0 text-[#EA5B18]" />
                     <span className="text-sm font-black text-[#9A3412]">
                       {info.setup_completed
-                        ? `机房已建档，尚待填写序列号激活授权（${info.server_serial}）`
-                        : `全新教师主机尚未初始化（本机序列号：${info.server_serial}）`}
+                        ? tx(
+                            `机房已建档，尚待填写序列号激活授权（${info.server_serial}）`,
+                            `Sala registada; falta ativar a licença com o n.º de série (${info.server_serial})`,
+                            `Lab profile saved; license activation pending (${info.server_serial})`,
+                          )
+                        : tx(
+                            `全新教师主机尚未初始化（本机序列号：${info.server_serial}）`,
+                            `Servidor docente ainda não inicializado (N.º de série: ${info.server_serial})`,
+                            `New teacher host not yet initialized (Serial: ${info.server_serial})`,
+                          )}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
                     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${info.setup_completed ? 'bg-[#E9F5EE] text-[#1D5C3B]' : 'bg-[#EA5B18] text-white'}`}>
-                      {info.setup_completed ? <CheckCircle2 className="size-3" /> : '1'} 机房建档
+                      {info.setup_completed ? <CheckCircle2 className="size-3" /> : '1'} {tx('机房建档', 'Registo da Sala', 'Lab Profile')}
                     </span>
                     <span className="text-[#CBD5E1]">→</span>
                     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${info.has_valid_license ? 'bg-[#E9F5EE] text-[#1D5C3B]' : info.setup_completed ? 'bg-[#EA5B18] text-white' : 'bg-white text-[#64748B] ring-1 ring-[#E2E8F0]'}`}>
-                      {info.has_valid_license ? <CheckCircle2 className="size-3" /> : '2'} 填写序列号申请与激活
+                      {info.has_valid_license ? <CheckCircle2 className="size-3" /> : '2'} {tx('填写序列号申请与激活', 'Ativar Licença', 'Activate License')}
                     </span>
                     <span className="text-[#CBD5E1]">→</span>
                     <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[#64748B] ring-1 ring-[#E2E8F0]">
-                      3 教师开课
+                      3 {tx('教师开课', 'Iniciar Aula', 'Start Teaching')}
                     </span>
                   </div>
                 </div>
@@ -425,7 +433,9 @@ export const LandingPage: React.FC<{
                   onClick={() => onSelectRole('wizard', info)}
                   className="yq-btn-action rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
                 >
-                  {info.setup_completed ? '继续填写序列号申请授权 →' : '开始 4 步初始化引导 →'}
+                  {info.setup_completed
+                    ? tx('继续填写序列号申请授权 →', 'Continuar ativação de licença →', 'Continue License Activation →')
+                    : tx('开始 4 步初始化引导 →', 'Iniciar configuração (4 passos) →', 'Start 4-Step Setup Wizard →')}
                 </button>
               </div>
             )}
@@ -439,18 +449,30 @@ export const LandingPage: React.FC<{
                     Icon: Bot,
                     iconCls: 'bg-[#FFF3EC] text-[#EA5B18] ring-[#F4C4AC]/70',
                     accentBar: 'from-[#F57232] to-[#EA5B18]',
-                    title: '小学学生端',
-                    desc: '按机位或 4 位班级码免键入座，通过积木编排与 3D 仿真完成对比实验与原理测验。',
-                    tags: ['积木编排', '3D 实景仿真', '双屏回放'],
-                    action: '进入小学学生端',
+                    title: tx('学生实训端', 'Portal do Aluno', 'Student Portal', '學生實訓端'),
+                    desc: tx(
+                      '按机位或 4 位班级码免键入座，通过积木编排与 3D 仿真完成对比实验与原理测验。',
+                      'Entrada rápida por posto ou código de 4 dígitos, com programação por blocos, simulação 3D e questionários.',
+                      'Seat-bound or 4-digit class code entry with visual blocks, 3D simulation, comparison labs, and quizzes.',
+                    ),
+                    tags: [
+                      tx('积木编排', 'Blocos Visuais', 'Visual Blocks'),
+                      tx('3D 实景仿真', 'Simulação 3D', '3D Simulation'),
+                      tx('双屏回放', 'Comparação 3D', 'Split Replay'),
+                    ],
+                    action: tx('进入学生端', 'Entrar como Aluno', 'Open Student Portal'),
                     badge: info?.active_session ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9F5EE]/90 px-2.5 py-1 text-[11px] font-bold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.18)] backdrop-blur-md tabular-nums">
                         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#16A34A]" />
-                        正在上课 · 码 {info.active_session.class_code}
+                        {tx(
+                          `正在上课 · 码 ${info.active_session.class_code}`,
+                          `Aula ativa · Cód. ${info.active_session.class_code}`,
+                          `Live Class · Code ${info.active_session.class_code}`,
+                        )}
                       </span>
                     ) : (
                       <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">
-                        等待开课
+                        {tx('等待开课', 'A aguardar aula', 'Waiting for Class')}
                       </span>
                     ),
                   },
@@ -460,13 +482,21 @@ export const LandingPage: React.FC<{
                     Icon: Presentation,
                     iconCls: 'bg-[#EAEFFA] text-[#0E3386] ring-[#C5D6F5]/80',
                     accentBar: 'from-[#1D4ED8] to-[#0E3386]',
-                    title: '教师端（科创档）',
-                    desc: '花名册排座、48 节配套课程备课、45 席实时管控看板、大屏讲评与机房运维管理。',
-                    tags: ['45 席管控', '课程导学', '机房运维'],
-                    action: '教师身份登录',
+                    title: tx('教师端（科创档）', 'Portal do Professor', 'Teacher Portal'),
+                    desc: tx(
+                      '花名册排座、48 节配套课程备课、45 席实时管控看板、大屏讲评与机房运维管理。',
+                      'Gestão de turmas e lugares, 48 unidades curriculares, painel de controlo em tempo real e gestão da sala.',
+                      'Roster & seating, 48-unit lesson prep, live 45-seat classroom control, big-screen reviews, and lab ops.',
+                    ),
+                    tags: [
+                      tx('45 席管控', 'Controlo 45 Lugares', '45-Seat Control'),
+                      tx('课程导学', 'Currículo Guiado', 'Guided Lessons'),
+                      tx('机房运维', 'Gestão da Sala', 'Lab Ops'),
+                    ],
+                    action: tx('教师身份登录', 'Entrar como Professor', 'Teacher Sign In'),
                     badge: (
                       <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">
-                        教师控制台 · 账号登录
+                        {tx('教师控制台 · 账号登录', 'Consola · Início de sessão', 'Console · Account Login')}
                       </span>
                     ),
                   },
@@ -476,13 +506,21 @@ export const LandingPage: React.FC<{
                     Icon: MonitorPlay,
                     iconCls: 'bg-[#ECFDF5] text-[#0F766E] ring-[#A7F3D0]/80',
                     accentBar: 'from-[#0D9488] to-[#0E3386]',
-                    title: '大屏展演看板',
-                    desc: '面向教室大屏与科技节视察的 45 席实时展演看板，自动轮播学生 3D 成果与进度数据。',
-                    tags: ['45 席大屏', '成果轮播', '课堂展演'],
-                    action: '打开大屏看板',
+                    title: tx('大屏展演看板', 'Ecrã de Exposição', 'Classroom Showcase'),
+                    desc: tx(
+                      '面向教室大屏与科技节视察的 45 席实时展演看板，自动轮播学生 3D 成果与进度数据。',
+                      'Painel em tempo real para o ecrã da sala com rotação automática dos resultados 3D e progresso dos alunos.',
+                      'Live 45-seat showcase display for classroom projectors with auto-rotating student 3D demos and progress.',
+                    ),
+                    tags: [
+                      tx('45 席大屏', 'Ecrã 45 Lugares', '45-Seat Display'),
+                      tx('成果轮播', 'Rotação 3D', '3D Highlights'),
+                      tx('课堂展演', 'Apresentação', 'Live Showcase'),
+                    ],
+                    action: tx('打开大屏看板', 'Abrir Ecrã da Sala', 'Open Showcase Display'),
                     badge: (
                       <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#0F766E] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,118,110,0.14)] backdrop-blur-md">
-                        教师或管理员登录 · 大屏模式
+                        {tx('教师或管理员登录 · 大屏模式', 'Docente/Admin · Modo Ecrã', 'Staff Login · Display Mode')}
                       </span>
                     ),
                   },
@@ -545,9 +583,7 @@ export const LandingPage: React.FC<{
           </div>
         </div>
 
-      {/* ================= 3. 首屏下方的校内服务器状态栏与核心组件通栏 ================= */}
       <div className="relative z-20 mx-auto w-full max-w-6xl px-5 pb-7 pt-2 md:px-10">
-        {/* 校内服务器实时状态条（IF-01 / SV-03） */}
         <section className="yq-reveal-4">
           <div
             onPointerMove={updateSpotlight}
@@ -556,12 +592,14 @@ export const LandingPage: React.FC<{
             <div className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
               <span className="inline-flex items-center gap-1.5 font-bold tracking-wider text-[#334155]">
                 <Server className="size-3.5 text-[#0F172A]" />
-                校内服务器
+                {tx('校内服务器', 'Servidor Escolar', 'Campus Server')}
               </span>
               <span className="hidden h-3 w-px bg-[#0F172A]/15 sm:inline-block" aria-hidden="true" />
 
               {loading ? (
-                <span className="text-[#475569]">正在局域网自动发现服务器…</span>
+                <span className="text-[#475569]">
+                  {tx('正在局域网自动发现服务器…', 'A detetar servidor na rede local…', 'Discovering campus server on LAN…')}
+                </span>
               ) : info ? (
                 <>
                   <div className="inline-flex items-center gap-1.5">
@@ -574,7 +612,7 @@ export const LandingPage: React.FC<{
                           onValueChange={(val) => void handleSwitchSchool(val)}
                         >
                           <SelectTrigger
-                            aria-label="切换学校"
+                            aria-label={tx('切换学校', 'Mudar escola', 'Switch school')}
                             size="sm"
                             className="rounded-full border border-[#CFE6D8] bg-[#E9F5EE]/90 px-2.5 py-0.5 text-xs font-bold text-[#1D5C3B] shadow-[inset_0_1px_0_rgba(255,255,255,0.85)]"
                           >
@@ -583,25 +621,27 @@ export const LandingPage: React.FC<{
                           <SelectContent>
                             {schoolOptions.map((name) => (
                               <SelectItem key={name} value={name}>
-                                {name}
+                                {tDyn(name)}
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
                         {switchingSchool && (
                           <span className="rounded-full bg-[#EAEFFA] px-2 py-0.5 text-[10px] font-semibold text-[#0E3386]">
-                            切换中…
+                            {tx('切换中…', 'A mudar…', 'Switching…')}
                           </span>
                         )}
                       </>
                     ) : (
                       <span className="rounded-full border border-[#CFE6D8] bg-[#E9F5EE]/90 px-2.5 py-0.5 text-xs font-bold text-[#1D5C3B]">
-                        {info.setup_completed ? info.school_name : '待激活 · 请完成首次设置'}
+                        {info.setup_completed
+                          ? tDyn(info.school_name)
+                          : tx('待激活 · 请完成首次设置', 'Por ativar · Conclui a configuração', 'Pending · Complete Setup')}
                       </span>
                     )}
                   </div>
                   <span className="text-[#475569] tabular-nums">
-                    {info.venue_name} · 序列号 {info.server_serial}
+                    {tDyn(info.venue_name)} · {tx('序列号', 'Série', 'Serial')} {info.server_serial}
                   </span>
                   <span className="rounded-md bg-white/65 px-2 py-0.5 font-mono font-semibold text-[#0F172A] tabular-nums">
                     v{info.server_version}
@@ -611,14 +651,14 @@ export const LandingPage: React.FC<{
                       {tLicenseType(info.license_type, locale)}
                     </span>
                   )}
-                  <span className="text-[#475569]">{info.curriculum_version_label}</span>
+                  <span className="text-[#475569]">{tDyn(info.curriculum_version_label)}</span>
                   {errorMsg && <span className="font-medium text-[#EA5B18]">{errorMsg}</span>}
                 </>
               ) : (
                 <>
                   <span className="inline-flex items-center gap-1.5 font-bold text-[#EA5B18]">
                     <WifiOff className="size-3.5 shrink-0" />
-                    <span>未连接到服务器</span>
+                    <span>{tx('未连接到服务器', 'Sem ligação ao servidor', 'Server Disconnected')}</span>
                   </span>
                   <span className="text-[#475569]">{errorMsg}</span>
                   <button
@@ -629,7 +669,7 @@ export const LandingPage: React.FC<{
                     }}
                     className="font-bold text-[#0F172A] underline underline-offset-4 hover:text-[#EA5B18] cursor-pointer"
                   >
-                    手工填写服务器地址
+                    {tx('手工填写服务器地址', 'Introduzir endereço manualmente', 'Enter server URL manually')}
                   </button>
                 </>
               )}
@@ -641,57 +681,66 @@ export const LandingPage: React.FC<{
               className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded-full bg-white/60 px-3 py-1 text-xs font-bold text-[#1E293B] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.1)] backdrop-blur-md transition hover:bg-[#EA5B18] hover:text-white active:scale-95 cursor-pointer"
             >
               <RefreshCw className={`size-3 transition-transform ${loading ? 'animate-spin' : ''}`} />
-              重新发现
+              {tx('重新发现', 'Redetetar', 'Rediscover')}
             </button>
           </div>
         </section>
 
-        {/* 底部系统亮点分隔栏 */}
         <section className="yq-reveal-4 mt-5 space-y-2.5">
           <div className="flex items-center gap-3 px-2">
             <span className="h-px flex-1 bg-[#0F172A]/12" aria-hidden="true" />
             <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wider text-[#334155]">
               <Sparkles className="size-3.5 text-[#EA5B18]" />
-              <span>系统亮点</span>
+              <span>{tx('系统亮点', 'Destaques do Sistema', 'Platform Highlights')}</span>
             </div>
             <span className="h-px flex-1 bg-[#0F172A]/12" aria-hidden="true" />
           </div>
 
           <footer className="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1.5 px-2 text-xs text-[#475569]">
-            <span>图形积木零门槛编程</span>
+            <span>{tx('图形积木零门槛编程', 'Blocos visuais acessíveis', 'Zero-barrier block coding')}</span>
             <span className="hidden text-[#94A3B8] sm:inline" aria-hidden="true">|</span>
-            <span>普通电脑流畅 3D 仿真</span>
+            <span>{tx('普通电脑流畅 3D 仿真', 'Simulação 3D fluida em PCs escolares', 'Smooth 3D sim on school PCs')}</span>
             <span className="hidden text-[#94A3B8] sm:inline" aria-hidden="true">|</span>
-            <span>离线自然人声点读</span>
+            <span>{tx('离线自然人声点读', 'Leitura por voz offline', 'Offline voice read-aloud')}</span>
             <span className="hidden text-[#94A3B8] sm:inline" aria-hidden="true">|</span>
-            <span>大屏即时 3D 投屏讲评</span>
+            <span>{tx('大屏即时 3D 投屏讲评', 'Revisão instantânea 3D no ecrã', 'Live 3D big-screen review')}</span>
             <span className="hidden text-[#94A3B8] sm:inline" aria-hidden="true">|</span>
-            <span>数据不出校隐私保护</span>
+            <span>{tx('数据不出校隐私保护', 'Dados locais com privacidade', 'Local-first campus privacy')}</span>
             <span className="hidden text-[#94A3B8] sm:inline" aria-hidden="true">|</span>
-            <span className="font-semibold text-[#0F172A]">珠海元企科技有限公司 © 2026</span>
+            <span className="font-semibold text-[#0F172A]">{messages.brand.company} © 2026</span>
           </footer>
         </section>
       </div>
       </main>
 
-      {/* 手工填写服务器地址弹窗（SV-03 / E101） */}
       {showAddrModal && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl ring-1 ring-black/5">
-            <h3 className="text-lg font-black text-[#0F172A]">{teacherDesktop ? '教师主机设置' : '服务器地址设置'}</h3>
+            <h3 className="text-lg font-black text-[#0F172A]">
+              {teacherDesktop
+                ? tx('教师主机设置', 'Definições do Servidor Docente', 'Teacher Host Settings')
+                : tx('服务器地址设置', 'Endereço do Servidor', 'Server Address Settings')}
+            </h3>
             <p className="mt-1 text-sm text-[#475569]">
-              {teacherDesktop ? '学生端通过下方的局域网地址连接这台教师主机。' : '可指定校内服务器局域网地址，留空则使用默认地址。'}
+              {teacherDesktop
+                ? tx('学生端通过下方的局域网地址连接这台教师主机。', 'Os postos de aluno ligam-se a este servidor docente usando o endereço LAN abaixo.', 'Student terminals connect to this teacher host using the LAN address below.')
+                : tx('可指定校内服务器局域网地址，留空则使用默认地址。', 'Especifica o endereço LAN do servidor escolar, ou deixa vazio para usar o predefinido.', 'Specify the campus server LAN URL, or leave blank to use default.')}
             </p>
             <div className="mt-3 space-y-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
               <div>
-                客户端形态：<span className="font-bold text-[#0F172A]">{desktopMode ? '桌面客户端' : '桌面浏览器'}</span>
+                {tx('客户端形态：', 'Modo de cliente: ', 'Client mode: ')}
+                <span className="font-bold text-[#0F172A]">
+                  {desktopMode ? tx('桌面客户端', 'Aplicação Desktop', 'Desktop App') : tx('桌面浏览器', 'Navegador Web', 'Web Browser')}
+                </span>
               </div>
               <div className="truncate">
-                当前连接目标：<span className="font-mono font-semibold text-[#0F172A]">{getServerBaseUrl() || window.location.origin}</span>
+                {tx('当前连接目标：', 'Servidor atual: ', 'Current target: ')}
+                <span className="font-mono font-semibold text-[#0F172A]">{getServerBaseUrl() || window.location.origin}</span>
               </div>
               {cacheDir && (
                 <div className="truncate" title={cacheDir}>
-                  离线缓存目录：<span className="font-mono text-[#334155]">{cacheDir}</span>
+                  {tx('离线缓存目录：', 'Diretório de cache: ', 'Offline cache dir: ')}
+                  <span className="font-mono text-[#334155]">{cacheDir}</span>
                 </div>
               )}
             </div>
@@ -700,17 +749,21 @@ export const LandingPage: React.FC<{
                 {hostStatus.mode === 'host' && (
                   <div className="mt-2 space-y-1 text-[11px] text-[#475569]">
                     <div>
-                      内置服务状态：
+                      {tx('内置服务状态：', 'Serviço integrado: ', 'Bundled server: ')}
                       <span className={hostStatus.running ? 'font-bold text-[#1D5C3B]' : 'font-bold text-[#EA5B18]'}>
-                        {hostStatus.running ? '运行中（同局域网浏览器与客户端均可连接）' : '未运行'}
+                        {hostStatus.running
+                          ? tx('运行中（同局域网浏览器与客户端均可连接）', 'Ativo (acessível na rede local)', 'Running (reachable on LAN)')
+                          : tx('未运行', 'Parado', 'Stopped')}
                       </span>
                     </div>
                     <div className="truncate">
-                      局域网网页/机位访问：<span className="font-mono font-semibold text-[#0F172A]">{hostStatus.lanUrl}</span>
+                      {tx('局域网网页/机位访问：', 'Acesso LAN: ', 'LAN access URL: ')}
+                      <span className="font-mono font-semibold text-[#0F172A]">{hostStatus.lanUrl}</span>
                     </div>
                     {hostStatus.firstRunOtp && (
                       <div className="mt-1.5 rounded-lg border border-[#F4C4AC] bg-[#FFF3EC] px-2.5 py-1.5 text-[#9A3412]">
-                        本机首次初始化一次性密码：<span className="font-mono font-extrabold select-all">{hostStatus.firstRunOtp}</span>
+                        {tx('本机首次初始化一次性密码：', 'Código inicial único: ', 'First-run setup OTP: ')}
+                        <span className="font-mono font-extrabold select-all">{hostStatus.firstRunOtp}</span>
                       </div>
                     )}
                   </div>
@@ -720,11 +773,13 @@ export const LandingPage: React.FC<{
             {desktopMode && autoLaunch?.supported && (
               <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[#0F172A]">开机自动启动</div>
+                  <div className="text-xs font-bold text-[#0F172A]">
+                    {tx('开机自动启动', 'Arranque automático', 'Launch at Login')}
+                  </div>
                   <div className="mt-0.5 text-[11px] text-[#475569]">
                     {autoLaunch.openAtLogin
-                      ? '已开启：Windows 登录后自动打开客户端（免管理员权限）'
-                      : '已关闭：仅手动通过桌面图标启动'}
+                      ? tx('已开启：Windows 登录后自动打开客户端（免管理员权限）', 'Ativo: inicia automaticamente ao entrar no Windows', 'Enabled: opens automatically on Windows sign-in')
+                      : tx('已关闭：仅手动通过桌面图标启动', 'Inativo: iniciar manualmente a partir do ambiente de trabalho', 'Disabled: launch manually from desktop shortcut')}
                   </div>
                 </div>
                 <button
@@ -745,41 +800,47 @@ export const LandingPage: React.FC<{
                 </button>
               </div>
             )}
-            {!teacherDesktop && <input
-              type="text"
-              value={addrInput}
-              onChange={(e) => setAddrInput(e.target.value)}
-              placeholder="例如 http://192.168.1.100:8780"
-              className="mt-3 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3183] focus:bg-white"
-            />}
+            {!teacherDesktop && (
+              <input
+                type="text"
+                value={addrInput}
+                onChange={(e) => setAddrInput(e.target.value)}
+                placeholder={tx('例如 http://192.168.1.100:8780', 'Ex.: http://192.168.1.100:8780', 'e.g. http://192.168.1.100:8780')}
+                className="mt-3 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3183] focus:bg-white"
+              />
+            )}
             <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-              {!teacherDesktop && <button
-                type="button"
-                onClick={() => {
-                  setAddrInput('');
-                  setServerBaseUrl('');
-                  setShowAddrModal(false);
-                  void discover(true);
-                }}
-                className="rounded-xl border border-[#CBD5E1] px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
-              >
-                恢复自动发现
-              </button>}
+              {!teacherDesktop && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddrInput('');
+                    setServerBaseUrl('');
+                    setShowAddrModal(false);
+                    void discover(true);
+                  }}
+                  className="rounded-xl border border-[#CBD5E1] px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
+                >
+                  {tx('恢复自动发现', 'Deteção automática', 'Auto-discover')}
+                </button>
+              )}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setShowAddrModal(false)}
                   className="rounded-xl border border-[#CBD5E1] px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
                 >
-                  {teacherDesktop ? '完成' : '取消'}
+                  {teacherDesktop ? tx('完成', 'Concluído', 'Done') : tx('取消', 'Cancelar', 'Cancel')}
                 </button>
-                {!teacherDesktop && <button
-                  type="button"
-                  onClick={handleSaveAddress}
-                  className="yq-btn-action rounded-xl px-4 py-2 text-sm font-bold cursor-pointer"
-                >
-                  保存并连接
-                </button>}
+                {!teacherDesktop && (
+                  <button
+                    type="button"
+                    onClick={handleSaveAddress}
+                    className="yq-btn-action rounded-xl px-4 py-2 text-sm font-bold cursor-pointer"
+                  >
+                    {tx('保存并连接', 'Guardar e Ligar', 'Save & Connect')}
+                  </button>
+                )}
               </div>
             </div>
           </div>

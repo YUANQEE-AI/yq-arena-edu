@@ -3,6 +3,7 @@ import {
   APP_VERSION,
   BLOCK_CATALOG,
   DEFAULT_STUDENT_SEATS,
+  ERROR_CATALOG,
   formatErrorMessage,
   MAX_STUDENT_SEATS,
   programToPythonLines,
@@ -156,8 +157,15 @@ import { StudentReplayScreen } from './StudentReplayScreen';
 import { StudentResultModal } from './StudentResultModal';
 import { StudentLessonDrawer } from './StudentLessonDrawer';
 import { StudentWorkspaceHeader } from './StudentWorkspaceHeader';
-import { StudentPythonMirror, StudentSimControlsBar } from './StudentSimControlsBar';
+import { StudentSimControlsBar, StudentPythonMirror } from './StudentSimControlsBar';
 import { StudentParamSliders } from './StudentParamSliders';
+import {
+  getSavedLocale,
+  localizeDynamicText,
+  localizeUnitTitle,
+  pickLocaleText,
+  useI18n,
+} from '../../i18n';
 
 export type { StudentPreviewInput };
 
@@ -167,6 +175,38 @@ const ipConfusedImg = STUDENT_MASCOTS.confused;
 const ipEncourageImg = STUDENT_MASCOTS.encourage;
 const ipWaitImg = STUDENT_MASCOTS.wait;
 
+type SavedStatusState =
+  | { kind: 'auto' }
+  | { kind: 'pending_draft' }
+  | { kind: 'submitted' }
+  | { kind: 'synced' }
+  | { kind: 'stale' }
+  | { kind: 'submitted_server' }
+  | { kind: 'saved_at'; time: string }
+  | { kind: 'submitted_locked' }
+  | { kind: 'ended' }
+  | { kind: 'cached_local' }
+  | { kind: 'flushed'; count: number }
+  | { kind: 'flushed_submitted' }
+  | { kind: 'server_submitted' }
+  | { kind: 'teacher_reset' }
+  | { kind: 'ended_auto_submit' }
+  | { kind: 'returned' };
+
+const txLive = (zh: string, pt: string, en: string, tw?: string): string =>
+  pickLocaleText(getSavedLocale(), zh, pt, en, tw);
+
+const tErrLive = (code: ErrorCode, vars?: Record<string, string | number>): string =>
+  formatErrorMessage(code, 'student', vars, getSavedLocale());
+
+const localizeApiErrorLive = (err: ApiError): string => {
+  const loc = getSavedLocale();
+  if (err.code && err.code in ERROR_CATALOG) {
+    return formatErrorMessage(err.code as ErrorCode, 'student', undefined, loc);
+  }
+  return localizeDynamicText(err.message, loc);
+};
+
 export const StudentFlow: React.FC<{
   onGoHome: () => void;
   /** 教师端单元/备课预览模式（TE-07：与学生端完全一致的运行体验） */
@@ -175,6 +215,7 @@ export const StudentFlow: React.FC<{
   onClassroomLockChange?: (locked: boolean) => void;
 }> = ({ onGoHome, preview, onClassroomLockChange }) => {
   const isPreview = Boolean(preview);
+  const { locale, tx, tUnit, tScene, tBlock, tAnchor, tLevel, tRobot, tDyn } = useI18n();
 
   const [screen, setScreen] = useState<StudentScreen>(isPreview ? 'task_card' : 'start');
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
@@ -214,10 +255,10 @@ export const StudentFlow: React.FC<{
       claim_token: 'preview',
       session_id: 'preview_session',
       class_id: 'preview',
-      class_name: '教师预览',
-      plan_title: '单元预览模式',
+      class_name: txLive('教师预览', 'Pré-visualização', 'Teacher Preview'),
+      plan_title: txLive('单元预览模式', 'Pré-visualização da Unidade', 'Unit Preview Mode'),
       seat_no: 0,
-      display_names: ['教师预览'],
+      display_names: [txLive('教师预览', 'Pré-visualização', 'Teacher Preview')],
       display_mode: 'name',
       is_batch: false,
       paused: false,
@@ -260,7 +301,44 @@ export const StudentFlow: React.FC<{
       workClockRef.current = parsed;
     }
   }, []);
-  const [lastSavedText, setLastSavedText] = useState<string>('已自动保存');
+  const [savedStatus, setSavedStatus] = useState<SavedStatusState>({ kind: 'auto' });
+  const lastSavedText = useMemo(() => {
+    switch (savedStatus.kind) {
+      case 'pending_draft':
+        return tx('有本机暂存待补传', 'Rascunho local pendente', 'Local draft pending sync', '有本機暫存待補傳');
+      case 'submitted':
+        return tx('已提交', 'Submetido', 'Submitted');
+      case 'synced':
+        return tx('已同步到服务器', 'Sincronizado', 'Synced to server', '已同步到伺服器');
+      case 'stale':
+        return tx('服务器已有更新的作品版本', 'Existe versão mais recente no servidor', 'Newer version on server', '伺服器已有更新的作品版本');
+      case 'submitted_server':
+        return tx('已提交到老师电脑', 'Enviado ao professor', 'Submitted to teacher');
+      case 'saved_at':
+        return tx(`已保存 ${savedStatus.time}`, `Guardado ${savedStatus.time}`, `Saved ${savedStatus.time}`, `已儲存 ${savedStatus.time}`);
+      case 'submitted_locked':
+        return tx('作品已提交（如需修改请老师退回）', 'Submetido (pede devolução para editar)', 'Submitted (ask teacher to return)');
+      case 'ended':
+        return tx('当前课堂已结束', 'Aula terminada', 'Class has ended');
+      case 'cached_local':
+        return tx('已暂存本机，连上后自动补传', 'Guardado local · sincroniza ao ligar', 'Saved locally; will sync online');
+      case 'flushed':
+        return tx(`已补传 ${savedStatus.count} 条记录`, `${savedStatus.count} registo(s) sincronizado(s)`, `Synced ${savedStatus.count} item(s)`);
+      case 'flushed_submitted':
+        return tx('已补传并提交到老师电脑', 'Sincronizado e submetido', 'Synced & submitted');
+      case 'server_submitted':
+        return tx('服务器上的作品已提交', 'Trabalho já submetido no servidor', 'Already submitted on server', '伺服器上的作品已提交');
+      case 'teacher_reset':
+        return tx('老师已重置编辑区', 'Editor reposto pelo professor', 'Workspace reset by teacher', '老師已重設編輯區');
+      case 'ended_auto_submit':
+        return tx('下课自动提交', 'Submetido no fim da aula', 'Auto-submitted at class end');
+      case 'returned':
+        return tx('老师已退回，可继续修改', 'Devolvido · podes continuar a editar', 'Returned · ready to edit');
+      case 'auto':
+      default:
+        return tx('已自动保存', 'Guardado automaticamente', 'Auto-saved', '已自動儲存');
+    }
+  }, [savedStatus, tx]);
   const [helpActive, setHelpActive] = useState(false);
   const [classPaused, setClassPaused] = useState(false);
   const [focusLocked, setFocusLocked] = useState(false);
@@ -297,7 +375,22 @@ export const StudentFlow: React.FC<{
   const handleViewportTelemetry = useCallback((info: { loadTimeMs: number; fps: number }) => {
     telemetryRef.current = info;
   }, []);
-  const [stepStatusText, setStepStatusText] = useState<string | null>(null);
+  const [stepState, setStepState] = useState<{ index: number; total: number; blockType: string | null } | null>(null);
+  const stepStatusText = useMemo(() => {
+    if (!stepState) return null;
+    const label = stepState.blockType
+      ? tBlock(stepState.blockType)
+      : tx('执行步骤', 'Ação', 'Step', '執行步驟');
+    return tx(
+      `单步 ${stepState.index}/${stepState.total} · ${label}`,
+      `Passo ${stepState.index}/${stepState.total} · ${label}`,
+      `Step ${stepState.index}/${stepState.total} · ${label}`,
+      `單步 ${stepState.index}/${stepState.total} · ${label}`,
+    );
+  }, [stepState, tBlock, tx]);
+  const setStepStatusText = useCallback((v: string | null) => {
+    if (!v) setStepState(null);
+  }, []);
   const [copiedPy, setCopiedPy] = useState(false);
   const stepStopTimeRef = useRef<number | null>(null);
   const pyScrollRef = useRef<HTMLDivElement | null>(null);
@@ -506,9 +599,20 @@ export const StudentFlow: React.FC<{
       setActiveQuizIdx(0);
       setPinnedBrainStage(null);
       setShowLessonDrawer(false);
-      showToast(`已切换演示单元：${r.task.title}`, 'ok');
+      const locTitle = localizeUnitTitle(r.task.unit_id, r.task.title, getSavedLocale());
+      showToast(
+        txLive(`已切换演示单元：${locTitle}`, `Unidade de demonstração: ${locTitle}`, `Switched demo unit: ${locTitle}`),
+        'ok',
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '演示切课失败', 'warn');
+      showToast(
+        err instanceof ApiError
+          ? localizeApiErrorLive(err)
+          : err instanceof Error
+            ? localizeDynamicText(err.message, getSavedLocale())
+            : txLive('演示切课失败', 'Falha ao mudar de unidade', 'Failed to switch demo unit'),
+        'warn',
+      );
     } finally {
       setSwitchingDemoUnit(false);
     }
@@ -543,7 +647,7 @@ export const StudentFlow: React.FC<{
       if (resp.seat_no) setPickedSeat(resp.seat_no);
     } catch {
       setIdentify(null);
-      setStartError(formatErrorMessage('E101', 'student'));
+      setStartError(tErrLive('E101'));
     }
   }, [isPreview, demoMode]);
 
@@ -559,10 +663,25 @@ export const StudentFlow: React.FC<{
       });
       if (r.device_token) setBrowserDeviceToken(r.device_token);
       setPickedSeat(r.seat_no);
-      showToast(`已记住这台电脑是 ${String(r.seat_no).padStart(2, '0')} 号座位`, 'ok');
+      const seatPad = String(r.seat_no).padStart(2, '0');
+      showToast(
+        txLive(
+          `已记住这台电脑是 ${seatPad} 号座位`,
+          `Este PC foi guardado como Lugar ${seatPad}`,
+          `Remembered this PC as Seat ${seatPad}`,
+          `已記住這台電腦是 ${seatPad} 號座位`,
+        ),
+        'ok',
+      );
       await refreshIdentify(simSeatMac, false);
     } catch (err) {
-      setStartError(err instanceof Error ? err.message : '机房认座失败');
+      setStartError(
+        err instanceof ApiError
+          ? localizeApiErrorLive(err)
+          : err instanceof Error
+            ? localizeDynamicText(err.message, getSavedLocale())
+            : txLive('机房认座失败', 'Falha ao registar o lugar', 'Failed to claim seat'),
+      );
     } finally {
       setClaimingSeat(false);
     }
@@ -595,7 +714,7 @@ export const StudentFlow: React.FC<{
     setFocusLocked(Boolean(data.focus_locked));
     setSeatLocked(Boolean(data.seat_locked));
     setBlackScreen(Boolean(data.black_screen));
-    setBlackScreenMsg(data.black_screen ? '请抬头看老师 · 课堂肃静模式' : '');
+    setBlackScreenMsg('');
     setInputLocked(Boolean(data.input_locked));
     setPowerNotice(null);
     setHelpActive(data.help_active);
@@ -643,18 +762,18 @@ export const StudentFlow: React.FC<{
       setParams({ ...defaultParams, ...localDraft.params });
       restoredWeights = localDraft.weights;
       setWorkStatus('pending_sync');
-      setLastSavedText('有本机暂存待补传');
+      setSavedStatus({ kind: 'pending_draft' });
     } else if (data.work) {
       setProgram(data.work.program);
       setParams({ ...defaultParams, ...data.work.params });
       restoredWeights = data.work.weights;
       setWorkStatus(data.work.status);
-      setLastSavedText(data.work.status === 'submitted' ? '已提交' : '已同步到服务器');
+      setSavedStatus(data.work.status === 'submitted' ? { kind: 'submitted' } : { kind: 'synced' });
     } else {
       setProgram(data.initial_program);
       setParams(defaultParams);
       setWorkStatus('editing');
-      setLastSavedText('已自动保存');
+      setSavedStatus({ kind: 'auto' });
     }
 
     if (data.task.scoring.metrics.length > 0) {
@@ -699,7 +818,7 @@ export const StudentFlow: React.FC<{
         if (err.code === 'E106' && err.data?.retry_after_s) {
           setLockCountdown(Number(err.data.retry_after_s));
         }
-        const msg = err.message;
+        const msg = localizeApiErrorLive(err);
         if (screen === 'code_entry') {
           setCodeError(msg);
           if (err.status === 409 || err.code === 'E102') {
@@ -710,7 +829,7 @@ export const StudentFlow: React.FC<{
         }
         speakAuto(msg);
       } else {
-        const msg = formatErrorMessage('E101', 'student');
+        const msg = tErrLive('E101');
         if (screen === 'code_entry') setCodeError(msg);
         else setStartError(msg);
       }
@@ -761,16 +880,31 @@ export const StudentFlow: React.FC<{
         attempt.submit = false;
         setWorkStatus(res.status);
         if (res.skipped_stale) {
-          setLastSavedText('服务器已有更新的作品版本');
-          if (submitting) showToast('本次提交未覆盖服务器上的作品，请核对后重试', 'warn');
+          setSavedStatus({ kind: 'stale' });
+          if (submitting) {
+            showToast(
+              txLive(
+                '本次提交未覆盖服务器上的作品，请核对后重试',
+                'A submissão não substituiu a versão mais recente no servidor. Verifica e tenta novamente.',
+                'Submission did not overwrite a newer version on the server. Please check and retry.',
+                '本次提交未覆蓋伺服器上的作品，請核對後重試',
+              ),
+              'warn',
+            );
+          }
           return;
         }
-        setLastSavedText(res.status === 'submitted' ? '已提交到老师电脑' : `已保存 ${new Date().toTimeString().slice(0, 5)}`);
+        setSavedStatus(
+          res.status === 'submitted'
+            ? { kind: 'submitted_server' }
+            : { kind: 'saved_at', time: new Date().toTimeString().slice(0, 5) },
+        );
         if (submitting && res.status === 'submitted') {
           setShowResultModal(false);
           setScreen('submitted');
-          showToast('作品已提交', 'ok');
-          speakAuto('作品已提交', { delayMs: 220 });
+          const subMsg = txLive('作品已提交', 'Trabalho submetido', 'Work submitted');
+          showToast(subMsg, 'ok');
+          speakAuto(subMsg, { delayMs: 220 });
         }
       } catch (err) {
         if (latestWorkWriteRef.current !== attempt) return;
@@ -781,19 +915,19 @@ export const StudentFlow: React.FC<{
           attempt.submit = false;
           if (err.status === 409) {
             setWorkStatus('submitted');
-            setLastSavedText('作品已提交（如需修改请老师退回）');
+            setSavedStatus({ kind: 'submitted_locked' });
           } else {
-            setLastSavedText('当前课堂已结束');
+            setSavedStatus({ kind: 'ended' });
           }
-          showToast(err.message, 'info');
+          showToast(localizeApiErrorLive(err), 'info');
           return;
         }
         setWorkStatus('pending_sync');
-        setLastSavedText('已暂存本机，连上后自动补传');
+        setSavedStatus({ kind: 'cached_local' });
         const unsynced = await getUnsyncedDrafts().catch(() => []);
         const runs = await getPendingRuns().catch(() => []);
         setPendingCount(unsynced.length + runs.length);
-        showToast(formatErrorMessage('E301', 'student'), 'warn');
+        showToast(tErrLive('E301'), 'warn');
       }
     },
     [ctx, isPreview, weights, showToast],
@@ -841,9 +975,17 @@ export const StudentFlow: React.FC<{
         if (res.status === 'submitted' && isActiveDraft(d)) {
           activeSubmission = { draft: d, accepted: !res.skipped_stale };
         } else if (res.skipped_stale && d.submit && isActiveDraft(d)) {
-          showToast('离线提交未覆盖服务器上的较新作品，请核对后重试', 'warn');
+          showToast(
+            txLive(
+              '离线提交未覆盖服务器上的较新作品，请核对后重试',
+              'A submissão offline não substituiu a versão mais recente no servidor.',
+              'Offline submission did not overwrite a newer version on the server.',
+              '離線提交未覆蓋伺服器上的較新作品，請核對後重試',
+            ),
+            'warn',
+          );
           setWorkStatus((status) => status === 'pending_sync' ? 'editing' : status);
-          setLastSavedText('服务器已有更新的作品版本');
+          setSavedStatus({ kind: 'stale' });
         }
       } catch (err) {
         if (err instanceof ApiError && (err.status === 409 || err.status === 404 || err.status === 400)) {
@@ -882,14 +1024,22 @@ export const StudentFlow: React.FC<{
     if (activeSubmission && isActiveDraft(activeSubmission.draft) &&
       (latestWrite?.key !== activeSubmission.draft.key || latestWrite.savedAt === activeSubmission.draft.saved_at)) {
       setWorkStatus('submitted');
-      setLastSavedText(activeSubmission.accepted ? '已补传并提交到老师电脑' : '服务器上的作品已提交');
+      setSavedStatus(activeSubmission.accepted ? { kind: 'flushed_submitted' } : { kind: 'server_submitted' });
       if (activeSubmission.draft.submit) setScreen('submitted');
     } else if (flushed > 0) {
       setWorkStatus((s) => (s === 'pending_sync' ? 'editing' : s));
-      setLastSavedText(`已补传 ${flushed} 条记录`);
+      setSavedStatus({ kind: 'flushed', count: flushed });
     }
     if (flushed > 0) {
-      showToast(`重新连上啦，已自动补传 ${flushed} 条记录`, 'ok');
+      showToast(
+        txLive(
+          `重新连上啦，已自动补传 ${flushed} 条记录`,
+          `Ligação restabelecida! ${flushed} registo(s) sincronizado(s).`,
+          `Back online! Synced ${flushed} saved item(s).`,
+          `重新連上啦，已自動補傳 ${flushed} 條記錄`,
+        ),
+        'ok',
+      );
     }
   }, [isPreview, showToast]);
 
@@ -986,7 +1136,9 @@ export const StudentFlow: React.FC<{
           const locked = Boolean(msg.locked);
           setFocusLocked(locked);
           showToast(
-            locked ? '老师已开启课堂专注模式（防切出）' : '老师已解除课堂防脱离锁定',
+            locked
+              ? txLive('老师已开启课堂专注模式（防切出）', 'O professor ativou o modo de foco da aula', 'Teacher enabled classroom focus mode')
+              : txLive('老师已解除课堂防脱离锁定', 'O professor desativou o bloqueio de foco', 'Teacher unlocked classroom focus mode'),
             locked ? 'info' : 'ok',
           );
         } else if (ev === 'seat_lock' && Number(msg.seat_no) === curCtx.seat_no) {
@@ -995,33 +1147,64 @@ export const StudentFlow: React.FC<{
           if (locked) setIsPausedRun(true);
           else setIsPausedRun(false);
           showToast(
-            locked ? '老师已锁定你的座位，请抬头看老师' : '老师已解锁你的座位，可以继续操作',
+            locked
+              ? txLive('老师已锁定你的座位，请抬头看老师', 'O professor bloqueou o teu lugar. Olha para o professor.', 'Teacher locked your seat. Look up at the teacher.')
+              : txLive('老师已解锁你的座位，可以继续操作', 'O teu lugar foi desbloqueado. Podes continuar.', 'Your seat is unlocked. You may continue.'),
             locked ? 'warn' : 'ok',
           );
         } else if (ev === 'black_screen' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
           const enabled = Boolean(msg.enabled);
           setBlackScreen(enabled);
-          setBlackScreenMsg(enabled ? String(msg.message ?? '请抬头看老师 · 课堂肃静模式') : '');
+          setBlackScreenMsg(enabled ? String(msg.message ?? '') : '');
           if (enabled) setIsPausedRun(true);
           else setIsPausedRun(false);
-          showToast(enabled ? '老师已开启课堂肃静黑屏' : '老师已解除课堂黑屏', enabled ? 'warn' : 'ok');
+          showToast(
+            enabled
+              ? txLive('老师已开启课堂肃静黑屏', 'O professor ativou o ecrã de atenção', 'Teacher turned on attention black screen', '老師已開啟課堂肅靜黑屏')
+              : txLive('老师已解除课堂黑屏', 'O professor desativou o ecrã preto', 'Teacher cleared the black screen', '老師已解除課堂黑屏'),
+            enabled ? 'warn' : 'ok',
+          );
         } else if (ev === 'input_lock' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
           const locked = Boolean(msg.locked);
           setInputLocked(locked);
           if (locked) setIsPausedRun(true);
           else setIsPausedRun(false);
-          showToast(locked ? '老师已锁定键鼠操作，请专心听讲' : '老师已解锁键鼠操作', locked ? 'warn' : 'ok');
+          showToast(
+            locked
+              ? txLive('老师已锁定键鼠操作，请专心听讲', 'Teclado e rato bloqueados pelo professor. Presta atenção.', 'Keyboard & mouse locked by teacher. Please pay attention.', '老師已鎖定鍵鼠操作，請專心聽講')
+              : txLive('老师已解锁键鼠操作', 'Teclado e rato desbloqueados pelo professor', 'Keyboard & mouse unlocked by teacher', '老師已解鎖鍵鼠操作'),
+            locked ? 'warn' : 'ok',
+          );
         } else if (ev === 'power_action' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
           const mode = String(msg.mode ?? '') as 'reboot' | 'shutdown' | 'cancel';
           const delayS = Number(msg.delay_s ?? 10);
           void getDesktopBridge()?.executePowerAction?.(mode, delayS).catch(() => {});
           if (mode === 'cancel') {
             setPowerNotice(null);
-            showToast('老师已取消终端定时重启/关机指令', 'ok');
+            showToast(
+              txLive(
+                '老师已取消终端定时重启/关机指令',
+                'O professor cancelou o reinício/encerramento agendado',
+                'Teacher canceled scheduled restart/shutdown',
+                '老師已取消終端定時重啟/關機指令',
+              ),
+              'ok',
+            );
           } else if (mode === 'reboot' || mode === 'shutdown') {
             setPowerNotice({ mode, delayS });
             showToast(
-              `收到教师端系统指令：终端将在 ${delayS} 秒后${mode === 'reboot' ? '重启' : '关机'}`,
+              mode === 'reboot'
+                ? txLive(
+                    `收到教师端系统指令：终端将在 ${delayS} 秒后重启`,
+                    `Comando docente: o PC reinicia em ${delayS} s`,
+                    `Teacher command: PC will restart in ${delayS}s`,
+                    `收到教師端系統指令：終端將在 ${delayS} 秒後重新啟動`,
+                  )
+                : txLive(
+                    `收到教师端系统指令：终端将在 ${delayS} 秒后关机`,
+                    `Comando docente: o PC desliga em ${delayS} s`,
+                    `Teacher command: PC will shut down in ${delayS}s`,
+                  ),
               'warn',
             );
           }
@@ -1031,15 +1214,20 @@ export const StudentFlow: React.FC<{
           setShowClearConfirm(false);
           setShowSubmitConfirm(false);
           setScreen((prev) => (prev === 'task_card' || prev === 'replay' ? 'workspace' : prev));
-          showToast('老师已将你唤回当前课堂任务！', 'warn');
-          speakAuto('老师正在呼唤你回到当前任务');
+          showToast(
+            txLive('老师已将你唤回当前课堂任务！', 'O professor chamou-te de volta à tarefa atual!', 'Teacher recalled you to the current task!'),
+            'warn',
+          );
+          speakAuto(
+            txLive('老师正在呼唤你回到当前任务', 'O professor está a chamar-te de volta à tarefa', 'Your teacher is calling you back to the task'),
+          );
         } else if (ev === 'reset_all') {
           setIsPlaying(false);
           setIsPausedRun(false);
           setPlayTime(0);
           setSimResult(null);
           setShowResultModal(false);
-          showToast(formatErrorMessage('E207', 'student'), 'info');
+          showToast(tErrLive('E207'), 'info');
         } else if (ev === 'clear_all') {
           bumpWorkClock(typeof msg.ts === 'string' ? msg.ts : null);
           latestWorkWriteRef.current = null;
@@ -1050,10 +1238,17 @@ export const StudentFlow: React.FC<{
           setShowResultModal(false);
           setProgram(curCtx.initial_program);
           setWorkStatus('editing');
-          setLastSavedText('老师已重置编辑区');
+          setSavedStatus({ kind: 'teacher_reset' });
           setScreen((prev) => (prev === 'submitted' || prev === 'replay' ? 'workspace' : prev));
           editorRef.current?.loadProgram(curCtx.initial_program);
-          showToast('老师清空了编辑区（已自动备份快照）', 'info');
+          showToast(
+            txLive(
+              '老师清空了编辑区（已自动备份快照）',
+              'O professor limpou o editor (cópia de segurança guardada)',
+              'Teacher cleared the workspace (backup saved)',
+            ),
+            'info',
+          );
         } else if (ev === 'dispatch_unit') {
           const saveBeforeSwitch =
             workStatusRef.current === 'submitted'
@@ -1061,7 +1256,7 @@ export const StudentFlow: React.FC<{
               : persistWorkRef.current(latestProgRef.current, latestParamsRef.current, false);
           void saveBeforeSwitch.finally(() => {
             void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
-            showToast('老师下发了新任务！', 'ok');
+            showToast(txLive('老师下发了新任务！', 'O professor enviou uma nova tarefa!', 'New task dispatched by teacher!'), 'ok');
           });
         } else if (ev === 'session_started') {
           if (sessionEndedRef.current || (msg.session_id && String(msg.session_id) !== curCtx.session_id)) {
@@ -1076,7 +1271,10 @@ export const StudentFlow: React.FC<{
             setCtx(null);
             setScreen('start');
             void refreshIdentifyRef.current();
-            showToast('老师已开启新课堂，请进入新任务', 'ok');
+            showToast(
+              txLive('老师已开启新课堂，请进入新任务', 'O professor iniciou uma nova aula. Entra na nova tarefa.', 'Teacher started a new class. Join the new task.'),
+              'ok',
+            );
           }
         } else if (ev === 'session_ended') {
           setIsPlaying(false);
@@ -1087,20 +1285,38 @@ export const StudentFlow: React.FC<{
           setPowerNotice(null);
           setSessionEnded(true);
           setWorkStatus('submitted');
-          setLastSavedText('下课自动提交');
+          setSavedStatus({ kind: 'ended_auto_submit' });
           setShowResultModal(false);
           setScreen('submitted');
-          showToast('下课啦，作品已自动提交并保存', 'ok');
+          showToast(
+            txLive(
+              '下课啦，作品已自动提交并保存',
+              'Aula terminada! Trabalho submetido e guardado automaticamente.',
+              'Class ended — your work was auto-submitted and saved.',
+              '下課啦，作品已自動提交並儲存',
+            ),
+            'ok',
+          );
         } else if (ev === 'work_returned' && Number(msg.seat_no) === curCtx.seat_no) {
           bumpWorkClock(typeof msg.ts === 'string' ? msg.ts : null);
           setWorkStatus('returned');
           setHelpActive(false);
-          setLastSavedText('老师已退回，可继续修改');
+          setSavedStatus({ kind: 'returned' });
           setScreen('workspace');
-          showToast('老师退回了作品，可继续优化后再提交', 'info');
+          showToast(
+            txLive(
+              '老师退回了作品，可继续优化后再提交',
+              'O professor devolveu o trabalho. Podes melhorá-lo e voltar a submeter.',
+              'Teacher returned your work. Improve and resubmit.',
+            ),
+            'info',
+          );
         } else if (ev === 'help_resolved' && Number(msg.seat_no) === curCtx.seat_no) {
           setHelpActive(false);
-          showToast('老师已处理你的求助', 'ok');
+          showToast(
+            txLive('老师已处理你的求助', 'O professor atendeu o teu pedido de ajuda', 'Teacher resolved your help request'),
+            'ok',
+          );
         } else if (ev === 'seating_updated') {
           void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
         }
@@ -1165,7 +1381,14 @@ export const StudentFlow: React.FC<{
         setSeatLocked(false);
         setBlackScreen(false);
         setInputLocked(false);
-        showToast('已通过教师现场应急组合键解除全部系统级锁定', 'info');
+        showToast(
+          txLive(
+            '已通过教师现场应急组合键解除全部系统级锁定',
+            'Bloqueio do sistema desativado pela combinação de emergência',
+            'All system locks released via emergency shortcut',
+          ),
+          'info',
+        );
       }
     });
     return () => {
@@ -1229,7 +1452,7 @@ export const StudentFlow: React.FC<{
     setSimOfflineState(next);
     if (next) {
       setWsConnected(false);
-      showToast(formatErrorMessage('E301', 'student'), 'warn');
+      showToast(tErrLive('E301'), 'warn');
     } else {
       void flushOfflineQueue();
     }
@@ -1240,13 +1463,21 @@ export const StudentFlow: React.FC<{
     const next = !helpActive;
     setHelpActive(next);
     if (isPreview) {
-      showToast(next ? '（预览）已亮起求助灯' : '（预览）已取消求助', 'info');
+      showToast(
+        next
+          ? txLive('（预览）已亮起求助灯', '(Pré-visualização) Pedido de ajuda ativado', '(Preview) Help beacon turned on')
+          : txLive('（预览）已取消求助', '(Pré-visualização) Pedido de ajuda cancelado', '(Preview) Help beacon cleared'),
+        'info',
+      );
       return;
     }
     const sid = ctx?.session_id ?? identify?.active_session?.session_id ?? identify?.active_session_id ?? undefined;
     const sno = ctx?.seat_no ?? identify?.seat_no ?? (screen === 'code_entry' ? pickedSeat : undefined);
     if (!sid || !sno) {
-      showToast('已举手，请等老师过来', 'info');
+      showToast(
+        txLive('已举手，请等老师过来', 'Mão levantada. Aguarda pelo professor.', 'Hand raised — wait for your teacher.'),
+        'info',
+      );
       return;
     }
     try {
@@ -1254,9 +1485,21 @@ export const StudentFlow: React.FC<{
         method: 'POST',
         body: { session_id: sid, seat_no: sno, active: next, unit_id: ctx?.task.unit_id },
       });
-      showToast(next ? '已告诉老师，请稍等' : '已取消举手', next ? 'ok' : 'info');
+      showToast(
+        next
+          ? txLive('已告诉老师，请稍等', 'Professor avisado! Aguarda um momento.', 'Teacher notified — please wait.')
+          : txLive('已取消举手', 'Pedido de ajuda cancelado', 'Hand lowered'),
+        next ? 'ok' : 'info',
+      );
     } catch {
-      showToast('暂时没连上老师电脑，请直接举手', 'warn');
+      showToast(
+        txLive(
+          '暂时没连上老师电脑，请直接举手',
+          'Sem ligação ao PC do professor. Levanta a mão diretamente.',
+          "Can't reach teacher's PC — raise your hand directly.",
+        ),
+        'warn',
+      );
     }
   };
 
@@ -1419,7 +1662,10 @@ export const StudentFlow: React.FC<{
     setIsPlaying(true);
     setIsPausedRun(false);
     setShowResultModal(false);
-    showToast(`正在重放（用时 ${rec.duration_s} 秒）`, 'info');
+    showToast(
+      txLive(`正在重放（用时 ${rec.duration_s} 秒）`, `A reproduzir (${rec.duration_s}s)`, `Replaying (${rec.duration_s}s)`),
+      'info',
+    );
   };
 
   // 仿真时间步回放驱动（1x / 2x / 4x 仅影响播放速率，判定 100% 不变 RT-10）
@@ -1455,7 +1701,7 @@ export const StudentFlow: React.FC<{
         wsRef.current?.send({ type: 'running_state', running: false });
         if (simResult.outcome === 'completed') playSuccessChord();
         else playGentleRetrySound();
-        const msg = formatErrorMessage(simResult.errorCode, 'student');
+        const msg = formatErrorMessage(simResult.errorCode, 'student', undefined, getSavedLocale());
         speakAuto(msg, { delayMs: 320 });
         return;
       }
@@ -1520,19 +1766,26 @@ export const StudentFlow: React.FC<{
     if (!recentEv) {
       setActiveOverlayLabel(null);
     } else if (recentEv.type === 'photo') {
-      setActiveOverlayLabel(`📷 已在${recentEv.label ?? ''}拍照`);
+      const lbl = recentEv.label ? tAnchor(recentEv.label) : '';
+      setActiveOverlayLabel(
+        tx(`📷 已在${lbl}拍照`, `📷 Foto tirada${lbl ? ` em ${lbl}` : ''}`, `📷 Photo taken${lbl ? ` at ${lbl}` : ''}`),
+      );
     } else if (recentEv.type === 'load_cargo') {
-      setActiveOverlayLabel(`📦 已在${recentEv.label ?? '装货点'}装货`);
+      const lbl = tAnchor(recentEv.label ?? '装货点');
+      setActiveOverlayLabel(tx(`📦 已在${lbl}装货`, `📦 Carga carregada em ${lbl}`, `📦 Loaded cargo at ${lbl}`));
     } else if (recentEv.type === 'unload_cargo') {
-      setActiveOverlayLabel(`✅ 已在${recentEv.label ?? '卸货点'}卸货`);
+      const lbl = tAnchor(recentEv.label ?? '卸货点');
+      setActiveOverlayLabel(tx(`✅ 已在${lbl}卸货`, `✅ Carga descarregada em ${lbl}`, `✅ Unloaded cargo at ${lbl}`));
     } else if (recentEv.type === 'pick') {
-      setActiveOverlayLabel(`🤖 已抓起${recentEv.label ?? '物体'}`);
+      const lbl = recentEv.label ? tAnchor(recentEv.label) : tx('物体', 'objeto', 'object');
+      setActiveOverlayLabel(tx(`🤖 已抓起${lbl}`, `🤖 Agarrado: ${lbl}`, `🤖 Picked up ${lbl}`));
     } else if (recentEv.type === 'place') {
-      setActiveOverlayLabel(`✅ 已放到${recentEv.label ?? '目标区'}`);
+      const lbl = recentEv.label ? tAnchor(recentEv.label) : tx('目标区', 'zona alvo', 'target zone');
+      setActiveOverlayLabel(tx(`✅ 已放到${lbl}`, `✅ Pousado em ${lbl}`, `✅ Placed at ${lbl}`));
     } else {
-      setActiveOverlayLabel(recentEv.detail ?? recentEv.label ?? null);
+      setActiveOverlayLabel(tDyn(recentEv.detail ?? recentEv.label ?? null) || null);
     }
-  }, [simResult, isPlaying, playTime]);
+  }, [simResult, isPlaying, playTime, locale, tx, tAnchor, tDyn]);
 
   // W05 双屏同步回放计算
   const bestRun = useMemo(() => {
@@ -1599,7 +1852,7 @@ export const StudentFlow: React.FC<{
   }, [showPython, highlightedBlockId]);
 
   const computeStepSegments = (res: SimExecutionResult) => {
-    const segs: Array<{ blockId: string; startT: number; endT: number; label: string }> = [];
+    const segs: Array<{ blockId: string; startT: number; endT: number; blockType: string | null }> = [];
     for (const f of res.frames) {
       if (!f.blockId) continue;
       const last = segs[segs.length - 1];
@@ -1607,8 +1860,7 @@ export const StudentFlow: React.FC<{
         last.endT = f.t;
       } else {
         const bType = findBlockTypeById(program.blocks, f.blockId);
-        const label = bType ? (BLOCK_CATALOG[bType as BlockType]?.label ?? bType) : '执行步骤';
-        segs.push({ blockId: f.blockId, startT: f.t, endT: f.t, label });
+        segs.push({ blockId: f.blockId, startT: f.t, endT: f.t, blockType: bType });
       }
     }
     return segs;
@@ -1638,13 +1890,13 @@ export const StudentFlow: React.FC<{
     if (nextIdx >= 0) {
       const seg = segs[nextIdx];
       stepStopTimeRef.current = seg.endT;
-      setStepStatusText(`单步 ${nextIdx + 1}/${segs.length} · ${seg.label}`);
+      setStepState({ index: nextIdx + 1, total: segs.length, blockType: seg.blockType });
       setSelectedBlockId(seg.blockId);
       setIsPlaying(true);
       setIsPausedRun(false);
     } else {
       stepStopTimeRef.current = null;
-      setStepStatusText(null);
+      setStepState(null);
       setIsPlaying(true);
       setIsPausedRun(false);
     }
@@ -1661,13 +1913,13 @@ export const StudentFlow: React.FC<{
         : 'draft';
     const pyText = pythonLines.map((x) => x.line).join('\n');
     return {
-      className: ctx.class_name,
+      className: isPreview ? tx('教师预览', 'Pré-visualização', 'Teacher Preview') : ctx.class_name,
       seatNo: ctx.seat_no,
-      studentNames: ctx.display_names,
+      studentNames: isPreview ? [tx('教师预览', 'Pré-visualização', 'Teacher Preview')] : ctx.display_names,
       unitId: ctx.task.unit_id,
-      unitTitle: ctx.task.title,
-      sceneName: ctx.scene.name,
-      robotName: ctx.task.robot.model_id,
+      unitTitle: tUnit(ctx.task.unit_id, ctx.task.title),
+      sceneName: tScene(ctx.task.scene.scene_id, ctx.scene.name),
+      robotName: tRobot(ctx.task.robot.model_id).name,
       outcome: out,
       durationS: sim?.durationS ?? targetRun?.duration_s ?? 0,
       autoScore: sim?.autoScore ?? targetRun?.auto_score ?? 80,
@@ -1961,10 +2213,14 @@ export const StudentFlow: React.FC<{
       <AppTopBar
         roleLabel={
           isPreview
-            ? '教师预览（学生视角）'
-            : `学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座（${ctx.display_names.join(' ')}）`
+            ? tx('教师预览（学生视角）', 'Pré-visualização (Vista Aluno)', 'Teacher Preview (Student View)')
+            : tx(
+                `学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座（${ctx.display_names.join(' ')}）`,
+                `Aluno · Lugar ${String(ctx.seat_no).padStart(2, '0')} (${ctx.display_names.join(' ')})`,
+                `Student · Seat ${String(ctx.seat_no).padStart(2, '0')} (${ctx.display_names.join(' ')})`,
+              )
         }
-        subtitle={`第 ${ctx.level} 档 · ${lastSavedText}`}
+        subtitle={`${tLevel(ctx.level).title} · ${lastSavedText}`}
         connected={wsConnected && !simOffline}
         onGoHome={
           isPreview
@@ -1979,9 +2235,11 @@ export const StudentFlow: React.FC<{
           <div className="flex items-center gap-2">
             {ctx.license_type === 'demo' && demoKitUnits.length > 0 && (
               <div className="flex items-center gap-1.5 rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] px-2 py-1">
-                <span className="hidden text-[11px] font-extrabold text-[#9A3412] sm:inline">切换单元:</span>
+                <span className="hidden text-[11px] font-extrabold text-[#9A3412] sm:inline">
+                  {tx('切换单元:', 'Unidade:', 'Unit:')}
+                </span>
                 <select
-                  aria-label="切换实训单元"
+                  aria-label={tx('切换实训单元', 'Mudar unidade de treino', 'Switch training unit')}
                   disabled={switchingDemoUnit}
                   value={ctx.task.unit_id}
                   onChange={(e) => void handleSwitchDemoUnit(e.target.value)}
@@ -1989,7 +2247,7 @@ export const StudentFlow: React.FC<{
                 >
                   {demoKitUnits.map((u) => (
                     <option key={u.unit_id} value={u.unit_id}>
-                      [{u.scene_name}] {u.title} ({u.model_id})
+                      [{tScene(u.scene_id, u.scene_name)}] {tUnit(u.unit_id, u.title)} ({u.model_id})
                     </option>
                   ))}
                 </select>
@@ -2000,11 +2258,11 @@ export const StudentFlow: React.FC<{
                       if (!ctx.reference_program) return;
                       editorRef.current?.loadProgram(ctx.reference_program);
                       setProgram(ctx.reference_program);
-                      showToast('已载入参考程序', 'ok');
+                      showToast(tx('已载入参考程序', 'Programa de referência carregado', 'Reference program loaded', '已載入參考程式'), 'ok');
                     }}
                     className="rounded-lg bg-[#EA5B18] px-2 py-0.5 text-[11px] font-bold text-white hover:bg-[#D44D0F] cursor-pointer whitespace-nowrap"
                   >
-                    满分程序
+                    {tx('满分程序', 'Solução', 'Ref Code', '滿分程式')}
                   </button>
                 )}
               </div>
@@ -2015,13 +2273,13 @@ export const StudentFlow: React.FC<{
                 onClick={() => setScreen('submitted')}
                 className="rounded-xl bg-[#236B46] px-3 py-1 text-xs font-bold text-white hover:bg-[#1D5C3B] cursor-pointer whitespace-nowrap"
               >
-                返回提交成果页
+                {tx('返回提交成果页', 'Ver Resumo', 'View Submitted')}
               </button>
             )}
             {antiEscapeActive && (
               <StatusPill tone="blue">
                 <ShieldCheck className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">专注课堂中</span>
+                <span className="hidden sm:inline">{tx('专注课堂中', 'Modo Foco', 'Focus Mode')}</span>
               </StatusPill>
             )}
             <AudioSettingsPopover />
@@ -2065,7 +2323,9 @@ export const StudentFlow: React.FC<{
           style={{ '--split-pct': `${splitPct}%` } as React.CSSProperties}
         >
           <div className="flex-1 min-h-0">
-            <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入积木编辑器..." />}>
+            <React.Suspense
+              fallback={<WorkspaceModuleFallback label={tx('正在载入积木编辑器...', 'A carregar editor de blocos...', 'Loading block editor...')} />}
+            >
               <BlocklyEditor
                 ref={editorRef}
                 unitId={ctx.task.unit_id}
@@ -2094,7 +2354,12 @@ export const StudentFlow: React.FC<{
         <div
           onPointerDown={startSplitDrag}
           onDoubleClick={() => setSplitPct(51)}
-          title="左右拖拽调整编辑区与 3D 视窗宽度（双击恢复默认）"
+          title={tx(
+            '左右拖拽调整编辑区与 3D 视窗宽度（双击恢复默认）',
+            'Arrasta para redimensionar os painéis (duplo clique repõe)',
+            'Drag to resize panels (double-click to reset)',
+            '左右拖拽調整編輯區與 3D 視窗寬度（雙擊恢復預設）',
+          )}
           className="group hidden lg:flex w-3 shrink-0 cursor-col-resize items-center justify-center"
         >
           <div className="h-12 w-1 rounded-full bg-[#CBD5E1] transition group-hover:h-20 group-hover:bg-[#0E3386]" />
@@ -2107,34 +2372,36 @@ export const StudentFlow: React.FC<{
             const stageDisplay = isPlaying ? activeBrainStage : (pinnedBrainStage ?? activeBrainStage);
             const stageDetail =
               stageDisplay === 'see'
-                ? lesson.loop_breakdown.see
+                ? tDyn(lesson.loop_breakdown.see)
                 : stageDisplay === 'think'
-                  ? lesson.loop_breakdown.think
+                  ? tDyn(lesson.loop_breakdown.think)
                   : stageDisplay === 'act'
-                    ? lesson.loop_breakdown.act
+                    ? tDyn(lesson.loop_breakdown.act)
                     : null;
             return (
               <div className="shrink-0 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white/95 shadow-2xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
                   <div className="flex items-center gap-1.5">
-                    <span className="hidden text-[11px] font-extrabold text-[#64748B] sm:inline">机器人大脑</span>
+                    <span className="hidden text-[11px] font-extrabold text-[#64748B] sm:inline">
+                      {tx('机器人大脑', 'Cérebro do Robô', 'Robot Brain')}
+                    </span>
                     {(
                       [
                         {
                           id: 'see' as const,
-                          label: '看 · 感知',
+                          label: tx('看 · 感知', 'Ver · Perceção', 'See · Sense'),
                           icon: Eye,
                           activeCls: 'border-[#3B82F6] bg-[#EFF6FF] text-[#1D4ED8] shadow-xs',
                         },
                         {
                           id: 'think' as const,
-                          label: '想 · 决策',
+                          label: tx('想 · 决策', 'Pensar · Decisão', 'Think · Decide'),
                           icon: Cpu,
                           activeCls: 'border-[#8B5CF6] bg-[#F5F3FF] text-[#6D28D9] shadow-xs',
                         },
                         {
                           id: 'act' as const,
-                          label: '动 · 执行',
+                          label: tx('动 · 执行', 'Agir · Ação', 'Act · Execute'),
                           icon: Zap,
                           activeCls: 'border-[#EA5B18] bg-[#FFF7ED] text-[#C2410C] shadow-xs',
                         },
@@ -2150,7 +2417,7 @@ export const StudentFlow: React.FC<{
                               playTapSound();
                               setPinnedBrainStage((cur) => (cur === lamp.id ? null : lamp.id));
                             }}
-                            title="点击查看本课该阶段原理说明"
+                            title={tx('点击查看本课该阶段原理说明', 'Clica para ver o princípio desta fase', 'Click to view this stage principle')}
                             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-extrabold transition cursor-pointer ${
                               on
                                 ? lamp.activeCls
@@ -2167,12 +2434,12 @@ export const StudentFlow: React.FC<{
                   </div>
                   <span className="hidden truncate text-[11px] font-semibold text-[#64748B] xl:inline">
                     {activeBrainStage === 'see'
-                      ? '实时：感知环境与安全检测'
+                      ? tx('实时：感知环境与安全检测', 'Em curso: perceção e segurança', 'Live: sensing & safety check')
                       : activeBrainStage === 'think'
-                        ? '实时：条件与循环决策中'
+                        ? tx('实时：条件与循环决策中', 'Em curso: lógica e decisão', 'Live: logic & decision making')
                         : activeBrainStage === 'act'
-                          ? '实时：执行移动或作业动作'
-                          : '点击查看本课原理'}
+                          ? tx('实时：执行移动或作业动作', 'Em curso: movimento e execução', 'Live: motion & action')
+                          : tx('点击查看本课原理', 'Clica para ver os princípios', 'Click to view principles')}
                   </span>
                 </div>
                 {pinnedBrainStage && stageDetail && (
@@ -2190,12 +2457,12 @@ export const StudentFlow: React.FC<{
                         }}
                         className="text-[11px] font-extrabold text-[#0E3386] hover:underline cursor-pointer"
                       >
-                        展开原理
+                        {tx('展开原理', 'Ver mais', 'Details')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setPinnedBrainStage(null)}
-                        aria-label="收起提示"
+                        aria-label={tx('收起提示', 'Ocultar dica', 'Collapse tip')}
                         className="rounded p-0.5 text-[#94A3B8] hover:bg-white hover:text-[#475569] cursor-pointer"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -2208,7 +2475,9 @@ export const StudentFlow: React.FC<{
           })()}
           <div className={`grid flex-1 min-h-0 gap-2.5 ${showPython ? 'grid-rows-2' : 'grid-rows-1'}`}>
             <div className="min-h-0">
-              <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入 3D 仿真视口..." />}>
+              <React.Suspense
+                fallback={<WorkspaceModuleFallback label={tx('正在载入 3D 仿真视口...', 'A carregar simulador 3D...', 'Loading 3D simulator...')} />}
+              >
                 <SimViewport3D
                   ref={viewportRef}
                   scene={ctx.scene}
@@ -2341,8 +2610,16 @@ export const StudentFlow: React.FC<{
               decoding="async"
               className="mx-auto mb-2 h-36 w-36 object-contain select-none"
             />
-            <h3 id="yq-clear-confirm-title" className="text-[24px] font-black text-[#0F172A]">要清空积木吗？</h3>
-            <p className="mt-2 text-[18px] text-[#475569]">清空后会只留下「开始任务」</p>
+            <h3 id="yq-clear-confirm-title" className="text-[24px] font-black text-[#0F172A]">
+              {tx('要清空积木吗？', 'Limpar todos os blocos?', 'Clear all blocks?')}
+            </h3>
+            <p className="mt-2 text-[18px] text-[#475569]">
+              {tx(
+                '清空后会只留下「开始任务」',
+                'Apenas o bloco «Iniciar tarefa» será mantido.',
+                'Only the "Start task" block will remain.',
+              )}
+            </p>
             <div className="yq-btn-group mt-6 flex gap-3">
               <button
                 type="button"
@@ -2350,7 +2627,7 @@ export const StudentFlow: React.FC<{
                 onClick={() => setShowClearConfirm(false)}
                 className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
               >
-                先不清空
+                {tx('先不清空', 'Cancelar', 'Keep Blocks')}
               </button>
               <button
                 type="button"
@@ -2360,7 +2637,7 @@ export const StudentFlow: React.FC<{
                 }}
                 className="yq-btn-danger student-btn flex-1 rounded-2xl font-bold cursor-pointer"
               >
-                确定清空
+                {tx('确定清空', 'Limpar', 'Clear')}
               </button>
             </div>
           </div>
@@ -2391,8 +2668,16 @@ export const StudentFlow: React.FC<{
               decoding="async"
               className="mx-auto mb-2 h-36 w-36 object-contain select-none"
             />
-            <h3 id="yq-submit-confirm-title" className="text-[24px] font-black text-[#0F172A]">准备好交作品了吗？</h3>
-            <p className="mt-2 text-[18px] text-[#475569]">提交后本节课不能再改，需要修改可以请老师退回。</p>
+            <h3 id="yq-submit-confirm-title" className="text-[24px] font-black text-[#0F172A]">
+              {tx('准备好交作品了吗？', 'Pronto para submeter?', 'Ready to submit?')}
+            </h3>
+            <p className="mt-2 text-[18px] text-[#475569]">
+              {tx(
+                '提交后本节课不能再改，需要修改可以请老师退回。',
+                'Após submeter, não poderás editar nesta aula. Pede ao professor para devolver se precisares.',
+                "You can't edit after submitting. Ask your teacher to return it if needed.",
+              )}
+            </p>
             <div className="yq-btn-group mt-6 flex gap-3">
               <button
                 type="button"
@@ -2400,7 +2685,7 @@ export const StudentFlow: React.FC<{
                 onClick={() => setShowSubmitConfirm(false)}
                 className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
               >
-                再改一改
+                {tx('再改一改', 'Continuar a editar', 'Keep Editing')}
               </button>
               <button
                 type="button"
@@ -2411,7 +2696,7 @@ export const StudentFlow: React.FC<{
                 }}
                 className="yq-btn-primary student-btn flex-1 rounded-2xl font-extrabold cursor-pointer"
               >
-                确定提交
+                {tx('确定提交', 'Submeter', 'Submit Now')}
               </button>
             </div>
           </div>

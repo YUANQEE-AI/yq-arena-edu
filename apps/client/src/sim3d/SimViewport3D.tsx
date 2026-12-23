@@ -6,6 +6,7 @@ import type { RobotModelId, SceneAnchor, TrajectoryFrame } from '@yq-edu/shared'
 import type { SceneDefinition } from '@yq-edu/sim-engine';
 import { Eye, Compass, Move3D, RotateCcw, Radar } from 'lucide-react';
 import { RubberSegment } from '../components/RubberSegment';
+import { localizeAnchorLabel, pickLocaleText, useI18n } from '../i18n';
 import {
   createGroundPbrSet,
   createSkyGradientTexture,
@@ -63,8 +64,12 @@ export const SimViewport3D = React.memo(
     },
     ref,
   ) {
+    const { locale, t, tx, tScene } = useI18n();
     const containerRef = useRef<HTMLDivElement | null>(null);
     const labelsContainerRef = useRef<HTMLDivElement | null>(null);
+    const labelMetaRef = useRef<
+      Array<{ entry: LabelAnchorEntry; raw: string; isCollision?: boolean; textEl?: HTMLSpanElement; domLbl?: { measured: boolean } }>
+    >([]);
     const sensorHudRef = useRef<HTMLDivElement | null>(null);
     const timerHudRef = useRef<HTMLDivElement | null>(null);
     const progressBarRef = useRef<HTMLDivElement | null>(null);
@@ -96,6 +101,7 @@ export const SimViewport3D = React.memo(
       reachedAnchorIds: reachedAnchorIds ?? [],
       photoFlashActive,
       sensorsEnabled,
+      locale,
     });
     liveRef.current = {
       frames,
@@ -113,6 +119,7 @@ export const SimViewport3D = React.memo(
       reachedAnchorIds: reachedAnchorIds ?? [],
       photoFlashActive,
       sensorsEnabled,
+      locale,
     };
 
     const onTelemetryRef = useRef(onTelemetry);
@@ -368,7 +375,10 @@ export const SimViewport3D = React.memo(
           threeScene.add(cube);
           dynamicObjectMeshes.set(a.id, cube);
 
-          registerWorldLabel(cube, a.label, [0, 0.055, 0], labelEntries, {
+          const labelMetaList = labelMetaRef.current;
+          const lblText = localizeAnchorLabel(a.label, liveRef.current.locale);
+          const beforeLen = labelEntries.length;
+          registerWorldLabel(cube, lblText, [0, 0.055, 0], labelEntries, {
             bg: '#FFFFFF',
             fg: '#0F172A',
             border: col,
@@ -376,6 +386,9 @@ export const SimViewport3D = React.memo(
             priority: 2,
             kind: 'point',
           });
+          if (labelEntries.length > beforeLen) {
+            labelMetaList.push({ entry: labelEntries[labelEntries.length - 1], raw: a.label });
+          }
         } else if (a.type === 'target' && isTable) {
           const col = a.color ? (COLOR_HEX[a.color] ?? '#0E3386') : '#0E3386';
           const trayBase = new THREE.Mesh(
@@ -397,7 +410,9 @@ export const SimViewport3D = React.memo(
             threeScene.add(wall);
           }
 
-          registerWorldLabel(threeScene, a.label, [ax, 0.055, az], labelEntries, {
+          const lblText = localizeAnchorLabel(a.label, liveRef.current.locale);
+          const beforeLen = labelEntries.length;
+          registerWorldLabel(threeScene, lblText, [ax, 0.055, az], labelEntries, {
             bg: '#FFFFFF',
             fg: '#0F172A',
             border: col,
@@ -405,6 +420,9 @@ export const SimViewport3D = React.memo(
             priority: 1,
             kind: 'point',
           });
+          if (labelEntries.length > beforeLen) {
+            labelMetaRef.current.push({ entry: labelEntries[labelEntries.length - 1], raw: a.label });
+          }
         } else {
           const colorMap: Record<string, string> = {
             start: '#0E3386',
@@ -449,7 +467,9 @@ export const SimViewport3D = React.memo(
 
           if (!isTable || a.id !== 'start') {
             const zBias = !isTable && a.type === 'start' ? 0.48 : 0;
-            registerWorldLabel(threeScene, a.label, [ax, isTable ? 0.068 : 0.72, az + zBias], labelEntries, {
+            const lblText = localizeAnchorLabel(a.label, liveRef.current.locale);
+            const beforeLen = labelEntries.length;
+            registerWorldLabel(threeScene, lblText, [ax, isTable ? 0.068 : 0.72, az + zBias], labelEntries, {
               bg: a.type === 'start' ? '#0E3386' : '#FFFFFF',
               fg: a.type === 'start' ? '#FFFFFF' : '#0F172A',
               border: col,
@@ -457,6 +477,9 @@ export const SimViewport3D = React.memo(
               priority: a.type === 'start' ? 3 : 2,
               kind: 'point',
             });
+            if (labelEntries.length > beforeLen) {
+              labelMetaRef.current.push({ entry: labelEntries[labelEntries.length - 1], raw: a.label });
+            }
           }
         }
       }
@@ -607,14 +630,24 @@ export const SimViewport3D = React.memo(
       colRing.rotation.x = -Math.PI / 2;
       colRing.position.y = 0.05;
       collisionMarker.add(colRing);
-      registerWorldLabel(collisionMarker, '碰撞位置', [0, isTable ? 0.11 : 0.96, 0], labelEntries, {
-        bg: '#FEECEB',
-        fg: '#B91C1C',
-        border: '#DC2626',
-        accentDot: '#DC2626',
-        priority: 5,
-        kind: 'alert',
-      });
+      const colLblBefore = labelEntries.length;
+      registerWorldLabel(
+        collisionMarker,
+        pickLocaleText(liveRef.current.locale, '碰撞位置', 'Colisão', 'Collision'),
+        [0, isTable ? 0.11 : 0.96, 0],
+        labelEntries,
+        {
+          bg: '#FEECEB',
+          fg: '#B91C1C',
+          border: '#DC2626',
+          accentDot: '#DC2626',
+          priority: 5,
+          kind: 'alert',
+        },
+      );
+      if (labelEntries.length > colLblBefore) {
+        labelMetaRef.current.push({ entry: labelEntries[labelEntries.length - 1], raw: '碰撞位置', isCollision: true });
+      }
       collisionMarker.visible = false;
       threeScene.add(collisionMarker);
 
@@ -696,7 +729,13 @@ export const SimViewport3D = React.memo(
           el.appendChild(tip);
 
           labelHost.appendChild(el);
-          domLabels.push({ entry, el, w: 68, h: 24, measured: false, shown: false, lastTx: NaN, lastTy: NaN });
+          const domLbl = { entry, el, w: 68, h: 24, measured: false, shown: false, lastTx: NaN, lastTy: NaN };
+          domLabels.push(domLbl);
+          const meta = labelMetaRef.current.find((m) => m.entry === entry);
+          if (meta) {
+            meta.textEl = txt;
+            meta.domLbl = domLbl;
+          }
         }
       }
 
@@ -1020,7 +1059,12 @@ export const SimViewport3D = React.memo(
             const pulse = 1 + Math.sin(nowMs * 0.008) * 0.18;
             armSpotRing.scale.set(pulse, pulse, 1);
             const hCm = Math.max(0, end[1] * 100);
-            const nextTxt = `激光对准高度 ${hCm.toFixed(1)} cm`;
+            const nextTxt = pickLocaleText(
+              cur.locale,
+              `激光对准高度 ${hCm.toFixed(1)} cm`,
+              `Laser altura ${hCm.toFixed(1)} cm`,
+              `Laser height ${hCm.toFixed(1)} cm`,
+            );
             if (hudEl && nextTxt !== lastHudText) {
               lastHudText = nextTxt;
               hudEl.textContent = nextTxt;
@@ -1099,12 +1143,32 @@ export const SimViewport3D = React.memo(
             }
 
             const nextTxt = isCollided
-              ? `碰撞触发 · 最近障碍 ${minDist.toFixed(2)} m`
+              ? pickLocaleText(
+                  cur.locale,
+                  `碰撞触发 · 最近障碍 ${minDist.toFixed(2)} m`,
+                  `Colisão · obstáculo ${minDist.toFixed(2)} m`,
+                  `Collision · obstacle ${minDist.toFixed(2)} m`,
+                )
               : isWarn
-                ? `避障预警 · 最近障碍 ${minDist.toFixed(2)} m (安全 ${sd.toFixed(1)} m)`
+                ? pickLocaleText(
+                    cur.locale,
+                    `避障预警 · 最近障碍 ${minDist.toFixed(2)} m (安全 ${sd.toFixed(1)} m)`,
+                    `Aviso · obstáculo ${minDist.toFixed(2)} m (seg. ${sd.toFixed(1)} m)`,
+                    `Alert · obstacle ${minDist.toFixed(2)} m (safe ${sd.toFixed(1)} m)`,
+                  )
                 : Number.isFinite(minDist) && minDist < 9
-                  ? `雷达测距 ${minDist.toFixed(2)} m · 安全`
-                  : `雷达扫描中 · 安全`;
+                  ? pickLocaleText(
+                      cur.locale,
+                      `雷达测距 ${minDist.toFixed(2)} m · 安全`,
+                      `LiDAR ${minDist.toFixed(2)} m · Seguro`,
+                      `LiDAR ${minDist.toFixed(2)} m · Safe`,
+                    )
+                  : pickLocaleText(
+                      cur.locale,
+                      '雷达扫描中 · 安全',
+                      'LiDAR ativo · Seguro',
+                      'LiDAR scanning · Safe',
+                    );
             if (hudEl && nextTxt !== lastHudText) {
               lastHudText = nextTxt;
               hudEl.textContent = nextTxt;
@@ -1481,12 +1545,26 @@ export const SimViewport3D = React.memo(
         if (labelHost) {
           labelHost.replaceChildren();
         }
+        labelMetaRef.current = [];
         threeApiRef.current = null;
       };
     }, [scene.sceneId, modelId, JSON.stringify(taskAnchors), splatUrl, compact]);
 
+    // Update projected 3D label DOM text in-place when language switches (zero WebGL teardown)
+    useEffect(() => {
+      for (const item of labelMetaRef.current) {
+        const nextText = item.isCollision
+          ? pickLocaleText(locale, '碰撞位置', 'Colisão', 'Collision')
+          : localizeAnchorLabel(item.raw, locale);
+        item.entry.text = nextText;
+        if (item.textEl) item.textEl.textContent = nextText;
+        if (item.domLbl) item.domLbl.measured = false;
+      }
+    }, [locale]);
+
     void plannedKey;
     const progressPct = totalDurationS > 0 ? Math.min(100, (currentTime / totalDurationS) * 100) : 0;
+    const localizedSceneName = tScene(scene.sceneId, scene.name);
 
     return (
       <div className="relative h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#E2E8F0] shadow-[0_1px_2px_rgba(20,20,20,0.04)] select-none">
@@ -1516,7 +1594,7 @@ export const SimViewport3D = React.memo(
           <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5">
             {showFpsBadge && (
               <span className="pointer-events-none rounded-lg bg-[#16202A]/82 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
-                {isNarrow ? scene.name : `${scene.name} · 3D 仿真`}
+                {isNarrow ? localizedSceneName : `${localizedSceneName} · ${tx('3D 仿真', 'Simulação 3D', '3D Sim')}`}
               </span>
             )}
             <button
@@ -1527,10 +1605,10 @@ export const SimViewport3D = React.memo(
                   ? 'bg-emerald-600/90 text-white shadow-xs hover:bg-emerald-600'
                   : 'bg-[#16202A]/72 text-slate-200 hover:bg-[#16202A]/90'
               }`}
-              title={sensorsEnabled ? '隐藏 3D 传感器扫描' : '显示 3D 传感器扫描'}
+              title={sensorsEnabled ? tx('隐藏 3D 传感器扫描', 'Ocultar sensores 3D', 'Hide 3D sensors') : tx('显示 3D 传感器扫描', 'Mostrar sensores 3D', 'Show 3D sensors')}
             >
               <Radar className="h-3.5 w-3.5" />
-              传感器
+              {t('sim.sensors')}
             </button>
           </div>
         )}
@@ -1544,12 +1622,14 @@ export const SimViewport3D = React.memo(
                 data-tone="ok"
                 className="rounded-lg bg-[#16202A]/85 px-2.5 py-1 font-mono text-[11px] font-bold text-emerald-300 backdrop-blur-md data-[tone=warn]:bg-[#9A3412]/90 data-[tone=warn]:text-amber-100 data-[tone=red]:bg-red-700/90 data-[tone=red]:text-white data-[tone=info]:text-cyan-200"
               >
-                {scene.mode === 'tabletop' ? '激光对准就绪' : '雷达扫描中 · 安全'}
+                {scene.mode === 'tabletop'
+                  ? tx('激光对准就绪', 'Laser pronto', 'Laser ready')
+                  : tx('雷达扫描中 · 安全', 'LiDAR ativo · Seguro', 'LiDAR scanning · Safe')}
               </div>
             )}
             {routeHasWarning && !isPlaying && (
               <div className="rounded-full border border-[#F4C4AC] bg-[#FFF3EC]/95 px-3 py-1 text-xs font-bold text-[#9A3412] shadow-xs">
-                ⚠ 橙色虚线经过障碍物，注意绕行
+                ⚠ {t('sim.routeWarn')}
               </div>
             )}
             {totalDurationS > 0 && frames.length > 0 && (
@@ -1571,20 +1651,20 @@ export const SimViewport3D = React.memo(
                 type="button"
                 onClick={() => setMode('follow')}
                 className="inline-flex h-8 items-center gap-1 rounded-full border border-[#E2E8F0] bg-white/92 px-2.5 text-xs font-bold text-[#0E3386] shadow-sm backdrop-blur-sm transition hover:bg-[#EAEFFA] cursor-pointer"
-                title="一键回到默认跟随视角"
+                title={t('sim.resetCam')}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                复位
+                {tx('复位', 'Repor', 'Reset')}
               </button>
             )}
             <RubberSegment
-              aria-label="3D 视角切换"
+              aria-label={tx('3D 视角切换', 'Câmara 3D', '3D camera view')}
               value={cameraMode}
               onChange={(v) => setMode(v as CameraMode)}
               items={[
-                { value: 'follow', label: '跟随', icon: <Eye className="h-3.5 w-3.5" /> },
-                { value: 'top', label: '俯视', icon: <Compass className="h-3.5 w-3.5" /> },
-                { value: 'free', label: '自由', icon: <Move3D className="h-3.5 w-3.5" /> },
+                { value: 'follow', label: t('sim.camFollow'), icon: <Eye className="h-3.5 w-3.5" /> },
+                { value: 'top', label: t('sim.camTop'), icon: <Compass className="h-3.5 w-3.5" /> },
+                { value: 'free', label: t('sim.camFree'), icon: <Move3D className="h-3.5 w-3.5" /> },
               ]}
               size="sm"
               radius={999}
@@ -1608,7 +1688,7 @@ export const SimViewport3D = React.memo(
         {/* 自由视角提示 */}
         {cameraMode === 'free' && !compact && (
           <div className="pointer-events-none absolute right-2.5 bottom-3 rounded-lg border border-[#E2E8F0] bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#475569] backdrop-blur-xs">
-            拖拽旋转 · 滚轮缩放
+            {tx('拖拽旋转 · 滚轮缩放', 'Arrastar: rodar · Roda: zoom', 'Drag to orbit · Scroll to zoom')}
           </div>
         )}
 

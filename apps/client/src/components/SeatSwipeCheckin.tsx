@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../i18n';
 
 const SPACE_W = 440;
 const VIEW_W = 384;
@@ -53,6 +54,7 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
   studentNames,
   onVerified,
 }) => {
+  const { t, messages } = useI18n();
   const artboardRef = useRef<HTMLDivElement | null>(null);
   const passRef = useRef<HTMLButtonElement | null>(null);
   const meterRef = useRef<HTMLElement | null>(null);
@@ -402,6 +404,12 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
   }, []);
 
   const namesText = studentNames.join(' · ');
+  const scanCaption =
+    scanState === 'error'
+      ? t('swipe.errorCaption')
+      : scanState === 'success'
+        ? t('swipe.successCaption')
+        : t('swipe.readyCaption');
 
   return (
     <div className="flex w-full flex-col items-center">
@@ -417,7 +425,7 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
             <button
               ref={passRef}
               type="button"
-              aria-label={`${seatNo} 号座位，${namesText}，拖进卡口向右刷卡进入`}
+              aria-label={`#${seatNo}, ${namesText}, ${scanCaption}`}
               className={`yq-scan-pass ${isBehind ? 'is-behind' : ''} ${isHeld ? 'is-held' : ''}`}
               style={{ width: `${CARD_W}px`, height: `${CARD_H}px` }}
             >
@@ -429,7 +437,7 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
                       YQ ARENA
                     </span>
                     <span className="rounded bg-[#FFF3EC] px-1.5 py-0.5 text-[7px] font-bold text-[#EA5B18]">
-                      科创通行卡
+                      {t('swipe.passBadge')}
                     </span>
                   </div>
                   <div className="mt-1.5 truncate text-[14.5px] font-black leading-tight text-[#0F172A]">
@@ -440,18 +448,18 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
                   </div>
                   <div className="mt-2 flex items-center gap-3 rounded-md bg-[#F8FAFC] px-2 py-1 ring-1 ring-[#E2E8F0]">
                     <div>
-                      <div className="text-[6.5px] font-bold text-[#64748B]">座位</div>
+                      <div className="text-[6.5px] font-bold text-[#64748B]">{t('swipe.seat')}</div>
                       <div className="font-mono text-[10px] font-black text-[#0F172A] tabular-nums">
                         {seatNo}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[6.5px] font-bold text-[#64748B]">模式</div>
-                      <div className="text-[8px] font-extrabold text-[#0E3386]">引导模式</div>
+                      <div className="text-[6.5px] font-bold text-[#64748B]">{t('swipe.mode')}</div>
+                      <div className="text-[8px] font-extrabold text-[#0E3386]">{messages.brand.modeGuided}</div>
                     </div>
                     <div>
-                      <div className="text-[6.5px] font-bold text-[#64748B]">方式</div>
-                      <div className="text-[8px] font-extrabold text-[#EA5B18]">轻点或右滑 →</div>
+                      <div className="text-[6.5px] font-bold text-[#64748B]">{t('swipe.method')}</div>
+                      <div className="text-[8px] font-extrabold text-[#EA5B18]">{t('swipe.tapOrSlide')}</div>
                     </div>
                   </div>
                   <span className="yq-scan-bars" aria-hidden="true" />
@@ -464,7 +472,7 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
                   <span className="mt-0.5 font-mono text-[17px] font-black leading-none text-[#0F172A] tabular-nums">
                     {seatNo}
                   </span>
-                  <span className="mt-2 text-[6.5px] font-bold text-[#64748B]">上机存根</span>
+                  <span className="mt-2 text-[6.5px] font-bold text-[#64748B]">{t('swipe.stub')}</span>
                   <span className="mt-auto rounded border border-[#EA5B18]/45 px-1.5 py-0.5 text-[6px] font-extrabold tracking-[0.16em] text-[#EA5B18]">
                     PASS
                   </span>
@@ -492,12 +500,12 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
 
             <div className="yq-scan-beam" style={{ top: `${READER_TOP - 14}px` }} />
             <div className="yq-scan-caption" aria-hidden="true">
-              {SCAN_COPY[scanState].caption}
+              {scanCaption}
             </div>
           </div>
 
           <span className="sr-only" role="status">
-            {SCAN_COPY[scanState].say}
+            {scanCaption}
           </span>
         </div>
       </div>
@@ -512,7 +520,7 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
         }}
         className="mt-3 inline-flex h-11 items-center gap-2 rounded-full bg-[#0E3386] px-6 text-sm font-extrabold text-white shadow-sm transition hover:bg-[#EA5B18] active:scale-[0.98] cursor-pointer"
       >
-        一键刷卡入座
+        {t('swipe.oneClick')}
       </button>
     </div>
   );

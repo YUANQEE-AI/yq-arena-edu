@@ -1,12 +1,14 @@
 import React from 'react';
 import { Monitor, Smartphone } from 'lucide-react';
 import type { DesktopGuardReason } from '../utils/device-guard';
+import { useI18n } from '../i18n';
 
 interface DesktopOnlyGateProps {
   reason: Exclude<DesktopGuardReason, null>;
 }
 
 export const DesktopOnlyGate: React.FC<DesktopOnlyGateProps> = ({ reason }) => {
+  const { t, messages } = useI18n();
   const isMobile = reason === 'mobile_device';
 
   return (
@@ -29,7 +31,7 @@ export const DesktopOnlyGate: React.FC<DesktopOnlyGateProps> = ({ reason }) => {
         <div className="mb-6 flex justify-center">
           <img
             src={`${import.meta.env.BASE_URL}logo.png`}
-            alt="YQ Arena 具身智能教育实训平台"
+            alt={messages.brand.name}
             className="h-9 w-auto object-contain"
           />
         </div>
@@ -46,24 +48,21 @@ export const DesktopOnlyGate: React.FC<DesktopOnlyGateProps> = ({ reason }) => {
         </div>
 
         <div className="mb-2 inline-flex items-center rounded-full bg-[#FFF3EC] px-3 py-1 text-xs font-bold text-[#9A3412]">
-          {isMobile ? '仅支持电脑桌面浏览器访问' : '当前浏览器窗口宽度不足'}
+          {isMobile ? t('gate.mobileBadge') : t('gate.narrowBadge')}
         </div>
 
         <h1 className="mt-1 text-[22px] font-black tracking-tight text-[#0F172A]">
-          {isMobile ? '请使用电脑桌面浏览器打开' : '请放大桌面浏览器窗口'}
+          {isMobile ? t('gate.mobileTitle') : t('gate.narrowTitle')}
         </h1>
 
         <p className="mt-3 text-[14px] leading-relaxed text-[#475569]">
-          {isMobile
-            ? 'YQ Arena 具身智能教育实训平台包含三维机器人仿真与图形化积木编程，暂不支持在手机端打开。请使用电脑桌面浏览器访问本页面。'
-            : '为了完整呈现三维机器人仿真与图形化积木工作区，请将桌面浏览器窗口拉宽至 768px 以上，或在电脑端全屏打开。'}
+          {isMobile ? t('gate.mobileBody') : t('gate.narrowBody')}
         </p>
 
-        {/* 核心场景提示标签 */}
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-xs font-semibold text-[#475569]">
-          <span className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1">三维机器人仿真</span>
-          <span className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1">图形化积木编排</span>
-          <span className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1">多视口轨迹对比</span>
+          <span className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1">{t('gate.tagSim')}</span>
+          <span className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1">{t('gate.tagBlocks')}</span>
+          <span className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1">{t('gate.tagReplay')}</span>
         </div>
       </main>
     </div>

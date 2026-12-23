@@ -97,6 +97,7 @@ import {
   STUDENT_MASCOTS,
   WorkspaceModuleFallback,
 } from './student-helpers';
+import { useI18n } from '../../i18n';
 import { ExitConfirmModal, PauseOverlay } from './StudentOverlays';
 import type {
   CapturedPhoto,
@@ -168,14 +169,20 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
   inputLocked,
   powerNotice,
 }) => {
+    const { tx, tUnit, tOutcome: localizeOutcome, messages } = useI18n();
     const trained = ctx.trained_replay;
     const myIdx = selectedReplayRun ? recentRuns.findIndex((r) => r.run_id === selectedReplayRun.run_id) + 1 : 0;
+    const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
 
     return (
       <div className="flex h-screen flex-col yq-page-canvas">
         <AppTopBar
-          roleLabel={isPreview ? '教师预览 · 看回放' : '学生端 · 看回放'}
-          subtitle={ctx.task.title}
+          roleLabel={
+            isPreview
+              ? tx('教师预览 · 看回放', 'Pré-visualização · Repetição', 'Teacher Preview · Replay')
+              : tx('学生端 · 看回放', 'Aluno · Repetição', 'Student · Replay')
+          }
+          subtitle={unitTitle}
           connected={wsConnected}
           onGoHome={() => setScreen(workStatus === 'submitted' ? 'submitted' : 'workspace')}
         />
@@ -189,7 +196,11 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
                 className="h-16 w-16 shrink-0 object-contain select-none"
               />
               <h1 className="text-[26px] font-black text-[#0F172A]">
-                看回放　训练好的结果和我的结果
+                {tx(
+                  '看回放　训练好的结果和我的结果',
+                  'Repetição · Referência vs. Meu Resultado',
+                  'Replay · Reference vs. My Run',
+                )}
               </h1>
             </div>
             <div className="flex items-center gap-3">
@@ -208,8 +219,12 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
                   <SelectContent>
                     {recentRuns.map((r, i) => (
                       <SelectItem key={r.run_id} value={r.run_id}>
-                        第 {i + 1} 次（{tOutcome(r.outcome)} {r.duration_s} 秒）
-                        {bestRun?.run_id === r.run_id ? ' ★最好' : ''}
+                        {tx(
+                          `第 ${i + 1} 次（${localizeOutcome(r.outcome)} ${r.duration_s} 秒）`,
+                          `Execução #${i + 1} (${localizeOutcome(r.outcome)} · ${r.duration_s}s)`,
+                          `Run #${i + 1} (${localizeOutcome(r.outcome)} · ${r.duration_s}s)`,
+                        )}
+                        {bestRun?.run_id === r.run_id ? tx(' ★最好', ' ★Melhor', ' ★Best') : ''}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -220,7 +235,9 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
                 onClick={() => setScreen(workStatus === 'submitted' ? 'submitted' : 'workspace')}
                 className="yq-btn-primary student-btn rounded-xl bg-[#252C34] px-6 font-bold text-white hover:bg-[#EA5B18] cursor-pointer"
               >
-                {workStatus === 'submitted' ? '返回复盘页' : '返回编辑区'}
+                {workStatus === 'submitted'
+                  ? tx('返回复盘页', 'Voltar ao Resumo', 'Back to Review', '返回覆盤頁')
+                  : tx('返回编辑区', 'Voltar ao Editor', 'Back to Editor')}
               </button>
             </div>
           </div>
@@ -229,11 +246,17 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
           <div className="grid flex-1 min-h-0 gap-4 md:grid-cols-2">
             <div className="flex flex-col rounded-2xl border-2 border-[#E2E8F0] bg-white p-3">
               <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-[19px] font-extrabold text-[#0E3386]">训练好的结果</span>
-                <span className="text-sm text-[#475569]">完整仿真参考轨迹</span>
+                <span className="text-[19px] font-extrabold text-[#0E3386]">
+                  {tx('训练好的结果', 'Resultado de Referência', 'Reference Run')}
+                </span>
+                <span className="text-sm text-[#475569]">
+                  {tx('完整仿真参考轨迹', 'Trajetória de referência completa', 'Full reference trajectory')}
+                </span>
               </div>
               <div className="flex-1 min-h-0">
-                <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入 3D 视口..." />}>
+                <React.Suspense
+                  fallback={<WorkspaceModuleFallback label={tx('正在载入 3D 视口...', 'A carregar vista 3D...', 'Loading 3D viewport...')} />}
+                >
                   <SimViewport3D
                     scene={ctx.scene}
                     taskAnchors={ctx.task.scene.anchors}
@@ -254,14 +277,19 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
             <div className="flex flex-col rounded-2xl border-2 border-[#0E3386]/40 bg-white p-3">
               <div className="mb-2 flex items-center justify-between px-1">
                 <span className="text-[19px] font-extrabold text-[#0F172A]">
-                  我的结果{myIdx > 0 ? `（第 ${myIdx} 次）` : ''}
+                  {tx('我的结果', 'Meu Resultado', 'My Run')}
+                  {myIdx > 0 ? tx(`（第 ${myIdx} 次）`, ` (#${myIdx})`, ` (#${myIdx})`) : ''}
                 </span>
                 <span className="text-sm text-[#475569]">
-                  {selectedReplayRun ? `${tOutcome(selectedReplayRun.outcome)} · ${selectedReplayRun.duration_s} 秒` : '还没有运行记录'}
+                  {selectedReplayRun
+                    ? `${localizeOutcome(selectedReplayRun.outcome)} · ${selectedReplayRun.duration_s} ${tx('秒', 's', 's')}`
+                    : tx('还没有运行记录', 'Ainda sem execuções', 'No runs yet', '還沒有執行記錄')}
                 </span>
               </div>
               <div className="flex-1 min-h-0">
-                <React.Suspense fallback={<WorkspaceModuleFallback label="正在载入 3D 视口..." />}>
+                <React.Suspense
+                  fallback={<WorkspaceModuleFallback label={tx('正在载入 3D 视口...', 'A carregar vista 3D...', 'Loading 3D viewport...')} />}
+                >
                   <SimViewport3D
                     scene={ctx.scene}
                     taskAnchors={ctx.task.scene.anchors}
@@ -292,7 +320,7 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
               className="student-btn inline-flex items-center gap-2 rounded-xl bg-[#EA5B18] px-6 font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
             >
               {replayPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
-              {replayPlaying ? '暂停' : '播放'}
+              {replayPlaying ? messages.student.pause : tx('播放', 'Reproduzir', 'Play')}
             </button>
             <input
               type="range"
@@ -314,24 +342,36 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
           {/* 底部 3 个指标对比卡（线框图 W05） */}
           <div className="grid gap-4 md:grid-cols-3">
             <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#475569]">用时</div>
+              <div className="text-base font-bold text-[#475569]">{tx('用时', 'Tempo', 'Time')}</div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
-                <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.duration_s ?? '--'} 秒</span>
-                <span className="whitespace-nowrap">我的 {selectedReplayRun?.duration_s ?? '--'} 秒</span>
+                <span className="whitespace-nowrap text-[#0E3386]">
+                  {tx(`训练好的 ${trained?.duration_s ?? '--'} 秒`, `Referência ${trained?.duration_s ?? '--'} s`, `Reference ${trained?.duration_s ?? '--'}s`)}
+                </span>
+                <span className="whitespace-nowrap">
+                  {tx(`我的 ${selectedReplayRun?.duration_s ?? '--'} 秒`, `Meu ${selectedReplayRun?.duration_s ?? '--'} s`, `Mine ${selectedReplayRun?.duration_s ?? '--'}s`)}
+                </span>
               </div>
             </div>
             <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#475569]">碰撞</div>
+              <div className="text-base font-bold text-[#475569]">{tx('碰撞', 'Colisões', 'Collisions')}</div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
-                <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.collisions ?? 0} 次</span>
-                <span className="whitespace-nowrap">我的 {selectedReplayRun?.outcome === 'collision' ? 1 : 0} 次</span>
+                <span className="whitespace-nowrap text-[#0E3386]">
+                  {tx(`训练好的 ${trained?.collisions ?? 0} 次`, `Referência ${trained?.collisions ?? 0}`, `Reference ${trained?.collisions ?? 0}`)}
+                </span>
+                <span className="whitespace-nowrap">
+                  {tx(`我的 ${selectedReplayRun?.outcome === 'collision' ? 1 : 0} 次`, `Meu ${selectedReplayRun?.outcome === 'collision' ? 1 : 0}`, `Mine ${selectedReplayRun?.outcome === 'collision' ? 1 : 0}`)}
+                </span>
               </div>
             </div>
             <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5">
-              <div className="text-base font-bold text-[#475569]">拍照</div>
+              <div className="text-base font-bold text-[#475569]">{tx('拍照', 'Fotos', 'Photos')}</div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[18px] font-extrabold text-[#0F172A]">
-                <span className="whitespace-nowrap text-[#0E3386]">训练好的 {trained?.photos ?? 0} 张</span>
-                <span className="whitespace-nowrap">我的 {selectedReplayRun?.photos_count ?? 0} 张</span>
+                <span className="whitespace-nowrap text-[#0E3386]">
+                  {tx(`训练好的 ${trained?.photos ?? 0} 张`, `Referência ${trained?.photos ?? 0}`, `Reference ${trained?.photos ?? 0}`)}
+                </span>
+                <span className="whitespace-nowrap">
+                  {tx(`我的 ${selectedReplayRun?.photos_count ?? 0} 张`, `Meu ${selectedReplayRun?.photos_count ?? 0}`, `Mine ${selectedReplayRun?.photos_count ?? 0}`)}
+                </span>
               </div>
             </div>
           </div>

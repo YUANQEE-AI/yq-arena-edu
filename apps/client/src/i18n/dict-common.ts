@@ -1,0 +1,388 @@
+import type { Locale } from '@yq-edu/shared';
+
+export type DictEntry = Record<Locale, string>;
+
+/**
+ * Shared UI dictionary covering common actions, chrome, desktop shell,
+ * landing page, student connection, auth login, audio settings, confirm modal,
+ * desktop-only gate, safety mascot, swipe check-in, Blockly editor, and 3D viewport.
+ * Every key is compile-time enforced to carry all 4 locales.
+ */
+export const COMMON_DICT = {
+  // Common actions & statuses
+  'common.loading': {
+    'zh-CN': '正在载入实训模块...',
+    'zh-TW': '正在載入實訓模組...',
+    'pt-PT': 'A carregar módulo de treino...',
+    'en-US': 'Loading training module...',
+  },
+  'common.confirm': { 'zh-CN': '确认', 'zh-TW': '確認', 'pt-PT': 'Confirmar', 'en-US': 'Confirm' },
+  'common.cancel': { 'zh-CN': '取消', 'zh-TW': '取消', 'pt-PT': 'Cancelar', 'en-US': 'Cancel' },
+  'common.close': { 'zh-CN': '关闭', 'zh-TW': '關閉', 'pt-PT': 'Fechar', 'en-US': 'Close' },
+  'common.save': { 'zh-CN': '保存', 'zh-TW': '儲存', 'pt-PT': 'Guardar', 'en-US': 'Save' },
+  'common.processing': { 'zh-CN': '处理中…', 'zh-TW': '處理中…', 'pt-PT': 'A processar…', 'en-US': 'Processing…' },
+  'common.retry': { 'zh-CN': '重试', 'zh-TW': '重試', 'pt-PT': 'Tentar novamente', 'en-US': 'Retry' },
+  'common.opFailed': {
+    'zh-CN': '操作失败，请重试',
+    'zh-TW': '操作失敗，請重試',
+    'pt-PT': 'Operação falhada. Tenta novamente.',
+    'en-US': 'Operation failed. Please try again.',
+  },
+  'common.closeToast': { 'zh-CN': '关闭提示', 'zh-TW': '關閉提示', 'pt-PT': 'Fechar aviso', 'en-US': 'Dismiss' },
+  'common.switchLang': {
+    'zh-CN': '切换界面语言',
+    'zh-TW': '切換介面語言',
+    'pt-PT': 'Mudar idioma da interface',
+    'en-US': 'Switch interface language',
+  },
+  'common.language': { 'zh-CN': '界面语言', 'zh-TW': '介面語言', 'pt-PT': 'Idioma', 'en-US': 'Language' },
+
+  // Document titles
+  'title.landing': {
+    'zh-CN': 'YQ Arena 具身智能教育实训平台',
+    'zh-TW': 'YQ Arena 具身智能教育實訓平台',
+    'pt-PT': 'YQ Arena Plataforma de Robótica Incorporada',
+    'en-US': 'YQ Arena Embodied Robotics Platform',
+  },
+  'title.student': {
+    'zh-CN': '学生实训 · YQ Arena 具身智能教育实训平台',
+    'zh-TW': '學生實訓 · YQ Arena 具身智能教育實訓平台',
+    'pt-PT': 'Treino do Aluno · YQ Arena',
+    'en-US': 'Student Lab · YQ Arena',
+  },
+  'title.studentConnect': {
+    'zh-CN': '连接教师主机 · YQ Arena 学生端',
+    'zh-TW': '連線教師主機 · YQ Arena 學生端',
+    'pt-PT': 'Ligar ao Servidor Docente · YQ Arena Aluno',
+    'en-US': 'Connect to Teacher Host · YQ Arena Student',
+  },
+  'title.teacher': {
+    'zh-CN': '教师控制台 · YQ Arena 具身智能教育实训平台',
+    'zh-TW': '教師控制台 · YQ Arena 具身智能教育實訓平台',
+    'pt-PT': 'Consola do Professor · YQ Arena',
+    'en-US': 'Teacher Console · YQ Arena',
+  },
+  'title.admin': {
+    'zh-CN': '学校管理端 · YQ Arena 具身智能教育实训平台',
+    'zh-TW': '學校管理端 · YQ Arena 具身智能教育實訓平台',
+    'pt-PT': 'Administração Escolar · YQ Arena',
+    'en-US': 'School Admin · YQ Arena',
+  },
+  'title.wizard': {
+    'zh-CN': '机房初始化引导 · YQ Arena 具身智能教育实训平台',
+    'zh-TW': '機房初始化引導 · YQ Arena 具身智能教育實訓平台',
+    'pt-PT': 'Assistente de Configuração · YQ Arena',
+    'en-US': 'Lab Setup Wizard · YQ Arena',
+  },
+  'title.showcase': {
+    'zh-CN': '教室大屏展演 · YQ Arena 具身智能教育实训平台',
+    'zh-TW': '教室大屏展演 · YQ Arena 具身智能教育實訓平台',
+    'pt-PT': 'Ecrã de Exposição · YQ Arena',
+    'en-US': 'Classroom Showcase · YQ Arena',
+  },
+
+  // AppChrome
+  'chrome.lanConnected': {
+    'zh-CN': '校内局域网已连',
+    'zh-TW': '校內區域網已連',
+    'pt-PT': 'Rede Escolar Ligada',
+    'en-US': 'Campus LAN Online',
+  },
+  'chrome.lanConnectedShort': { 'zh-CN': '已连网', 'zh-TW': '已連線', 'pt-PT': 'Online', 'en-US': 'Online' },
+  'chrome.offlineCache': {
+    'zh-CN': '离线暂存模式',
+    'zh-TW': '離線暫存模式',
+    'pt-PT': 'Modo Offline Local',
+    'en-US': 'Offline Cache Mode',
+  },
+  'chrome.offlineCacheShort': { 'zh-CN': '离线', 'zh-TW': '離線', 'pt-PT': 'Offline', 'en-US': 'Offline' },
+  'chrome.backHome': {
+    'zh-CN': '切换身份 / 返回入口',
+    'zh-TW': '切換身分 / 返回入口',
+    'pt-PT': 'Mudar perfil / Voltar ao início',
+    'en-US': 'Switch Role / Home',
+  },
+  'chrome.stopSpeak': { 'zh-CN': '停止朗读', 'zh-TW': '停止朗讀', 'pt-PT': 'Parar leitura', 'en-US': 'Stop reading' },
+  'chrome.readingNow': { 'zh-CN': '正在读…', 'zh-TW': '正在讀…', 'pt-PT': 'A ler…', 'en-US': 'Reading…' },
+  'chrome.clickStopSpeak': {
+    'zh-CN': '点击停止朗读',
+    'zh-TW': '點擊停止朗讀',
+    'pt-PT': 'Clica para parar a leitura',
+    'en-US': 'Click to stop reading',
+  },
+  'chrome.clickStartSpeak': {
+    'zh-CN': '点击自然人声朗读',
+    'zh-TW': '點擊自然人聲朗讀',
+    'pt-PT': 'Clica para ler em voz alta',
+    'en-US': 'Click to read aloud',
+  },
+
+  // DesktopShell
+  'desktop.route.landing': { 'zh-CN': '工作台首页', 'zh-TW': '工作台首頁', 'pt-PT': 'Início', 'en-US': 'Home' },
+  'desktop.route.wizard': { 'zh-CN': '初始化引导', 'zh-TW': '初始化引導', 'pt-PT': 'Configuração', 'en-US': 'Setup Wizard' },
+  'desktop.route.admin': { 'zh-CN': '学校管理端', 'zh-TW': '學校管理端', 'pt-PT': 'Administração', 'en-US': 'School Admin' },
+  'desktop.route.teacher': { 'zh-CN': '教师控制台', 'zh-TW': '教師控制台', 'pt-PT': 'Professor', 'en-US': 'Teacher Console' },
+  'desktop.route.student': { 'zh-CN': '学生实训端', 'zh-TW': '學生實訓端', 'pt-PT': 'Aluno', 'en-US': 'Student Lab' },
+  'desktop.route.showcase': { 'zh-CN': '大屏展演看板', 'zh-TW': '大屏展演看板', 'pt-PT': 'Ecrã Sala', 'en-US': 'Showcase' },
+  'desktop.route.connect': { 'zh-CN': '连接教师主机', 'zh-TW': '連線教師主機', 'pt-PT': 'Ligar Servidor', 'en-US': 'Connect Host' },
+  'desktop.app.student': { 'zh-CN': 'YQ Arena 学生端', 'zh-TW': 'YQ Arena 學生端', 'pt-PT': 'YQ Arena Aluno', 'en-US': 'YQ Arena Student' },
+  'desktop.app.teacher': { 'zh-CN': 'YQ Arena 教师端', 'zh-TW': 'YQ Arena 教師端', 'pt-PT': 'YQ Arena Professor', 'en-US': 'YQ Arena Teacher' },
+  'desktop.mode.host': { 'zh-CN': '教师主机模式', 'zh-TW': '教師主機模式', 'pt-PT': 'Modo Servidor', 'en-US': 'Host Mode' },
+  'desktop.mode.client': { 'zh-CN': '学生终端模式', 'zh-TW': '學生終端模式', 'pt-PT': 'Modo Terminal', 'en-US': 'Client Mode' },
+  'desktop.minimize': { 'zh-CN': '最小化', 'zh-TW': '最小化', 'pt-PT': 'Minimizar', 'en-US': 'Minimize' },
+  'desktop.restore': { 'zh-CN': '还原', 'zh-TW': '還原', 'pt-PT': 'Restaurar', 'en-US': 'Restore' },
+  'desktop.maximize': { 'zh-CN': '最大化', 'zh-TW': '最大化', 'pt-PT': 'Maximizar', 'en-US': 'Maximize' },
+  'desktop.connecting': { 'zh-CN': '连接中', 'zh-TW': '連線中', 'pt-PT': 'A ligar', 'en-US': 'Connecting' },
+  'desktop.pendingSetup': { 'zh-CN': '待初始化', 'zh-TW': '待初始化', 'pt-PT': 'Por configurar', 'en-US': 'Setup Pending' },
+  'desktop.pendingLicense': { 'zh-CN': '待激活许可', 'zh-TW': '待啟用許可', 'pt-PT': 'Licença pendente', 'en-US': 'Activation Needed' },
+  'desktop.seatsUnit': { 'zh-CN': '{n} 席', 'zh-TW': '{n} 席', 'pt-PT': '{n} lugares', 'en-US': '{n} seats' },
+  'desktop.connectedHost': { 'zh-CN': '已连接教师主机', 'zh-TW': '已連線教師主機', 'pt-PT': 'Ligado ao servidor docente', 'en-US': 'Connected to Teacher Host' },
+  'desktop.waitingHost': { 'zh-CN': '等待连接教师主机', 'zh-TW': '等待連線教師主機', 'pt-PT': 'A aguardar servidor docente', 'en-US': 'Waiting for Teacher Host' },
+  'desktop.hostRunning': {
+    'zh-CN': '教师主机 · 本机服务 :{port} 运行中',
+    'zh-TW': '教師主機 · 本機服務 :{port} 執行中',
+    'pt-PT': 'Servidor Docente :{port} Ativo',
+    'en-US': 'Teacher Host :{port} Running',
+  },
+  'desktop.hostStarting': {
+    'zh-CN': '教师主机 · 本机服务 :{port} 启动中',
+    'zh-TW': '教師主機 · 本機服務 :{port} 啟動中',
+    'pt-PT': 'Servidor Docente :{port} A iniciar',
+    'en-US': 'Teacher Host :{port} Starting',
+  },
+  'desktop.lanLabel': { 'zh-CN': '局域网 {url}', 'zh-TW': '區域網 {url}', 'pt-PT': 'LAN {url}', 'en-US': 'LAN {url}' },
+  'desktop.copyLanTitle': {
+    'zh-CN': '点击复制局域网学生端接入地址',
+    'zh-TW': '點擊複製區域網學生端接入地址',
+    'pt-PT': 'Copiar endereço LAN para os postos de aluno',
+    'en-US': 'Copy LAN URL for student terminals',
+  },
+  'desktop.copySerialTitle': {
+    'zh-CN': '点击复制本机硬件序列号',
+    'zh-TW': '點擊複製本機硬件序號',
+    'pt-PT': 'Copiar número de série do servidor',
+    'en-US': 'Copy hardware serial number',
+  },
+  'desktop.openFolderTitle': {
+    'zh-CN': '点击打开下载文件所在文件夹',
+    'zh-TW': '點擊開啟下載檔案所在資料夾',
+    'pt-PT': 'Abrir pasta de transferências',
+    'en-US': 'Open containing folder',
+  },
+  'desktop.downloading': { 'zh-CN': '正在下载文件', 'zh-TW': '正在下載檔案', 'pt-PT': 'A transferir ficheiro', 'en-US': 'Downloading file' },
+  'desktop.downloadSaved': { 'zh-CN': '已保存至下载目录', 'zh-TW': '已儲存至下載目錄', 'pt-PT': 'Guardado nas Transferências', 'en-US': 'Saved to Downloads' },
+  'desktop.downloadCanceled': {
+    'zh-CN': '下载未完成或已取消',
+    'zh-TW': '下載未完成或已取消',
+    'pt-PT': 'Transferência incompleta ou cancelada',
+    'en-US': 'Download incomplete or canceled',
+  },
+  'desktop.openFolder': { 'zh-CN': '打开所在文件夹', 'zh-TW': '開啟所在資料夾', 'pt-PT': 'Abrir pasta', 'en-US': 'Show in Folder' },
+
+  // AudioSettingsPopover
+  'audio.previewText': {
+    'zh-CN': '你好呀！我是元企小助手，现在用自然人声为你朗读任务',
+    'zh-TW': '你好呀！我是元企小助手，現在用自然人聲為你朗讀任務',
+    'pt-PT': 'Olá! Sou o assistente YQ Arena e vou ler a tua tarefa em voz alta.',
+    'en-US': 'Hello! I am the YQ Arena assistant, ready to read your robotics task aloud.',
+  },
+  'audio.rateSlow': { 'zh-CN': '偏慢', 'zh-TW': '偏慢', 'pt-PT': 'Lento', 'en-US': 'Slow' },
+  'audio.rateNormal': { 'zh-CN': '正常', 'zh-TW': '正常', 'pt-PT': 'Normal', 'en-US': 'Normal' },
+  'audio.rateFast': { 'zh-CN': '稍快', 'zh-TW': '稍快', 'pt-PT': 'Rápido', 'en-US': 'Fast' },
+  'audio.muted': { 'zh-CN': '已静音', 'zh-TW': '已靜音', 'pt-PT': 'Sem som', 'en-US': 'Muted' },
+  'audio.voiceSystem': { 'zh-CN': '人声 · 系统', 'zh-TW': '人聲 · 系統', 'pt-PT': 'Voz · Sistema', 'en-US': 'Voice · System' },
+  'audio.voicePrefix': { 'zh-CN': '人声 · {name}', 'zh-TW': '人聲 · {name}', 'pt-PT': 'Voz · {name}', 'en-US': 'Voice · {name}' },
+  'audio.settingsAria': { 'zh-CN': '语音与音效设置', 'zh-TW': '語音與音效設定', 'pt-PT': 'Definições de voz e som', 'en-US': 'Voice & audio settings' },
+  'audio.title': { 'zh-CN': '语音与音效', 'zh-TW': '語音與音效', 'pt-PT': 'Voz e Efeitos Sonoros', 'en-US': 'Voice & Sound' },
+  'audio.subtitle': { 'zh-CN': '低龄点读与课堂提示音', 'zh-TW': '點讀語音與課堂提示音', 'pt-PT': 'Leitura guiada e sinais de aula', 'en-US': 'Read-aloud voice & classroom chimes' },
+  'audio.offlineBadge': { 'zh-CN': '本地离线', 'zh-TW': '本機離線', 'pt-PT': '100% Offline', 'en-US': 'Local Offline' },
+  'audio.voiceSource': { 'zh-CN': '点读人声', 'zh-TW': '點讀人聲', 'pt-PT': 'Motor de Voz', 'en-US': 'Voice Engine' },
+  'audio.prerecorded': { 'zh-CN': '预录自然人声', 'zh-TW': '預錄自然人聲', 'pt-PT': 'Voz Pré-gravada', 'en-US': 'Prerecorded Voice' },
+  'audio.systemVoice': { 'zh-CN': '本机系统语音', 'zh-TW': '本機系統語音', 'pt-PT': 'Voz do Sistema', 'en-US': 'System Voice' },
+  'audio.voicePack': { 'zh-CN': '音色', 'zh-TW': '音色', 'pt-PT': 'Timbre', 'en-US': 'Voice' },
+  'audio.audition': { 'zh-CN': '试听', 'zh-TW': '試聽', 'pt-PT': 'Ouvir', 'en-US': 'Test' },
+  'audio.localVoicesTitle': {
+    'zh-CN': '本机离线语音',
+    'zh-TW': '本機離線語音',
+    'pt-PT': 'Vozes locais offline',
+    'en-US': 'Local offline voices',
+  },
+  'audio.autoBest': { 'zh-CN': '自动优选：{name}', 'zh-TW': '自動優選：{name}', 'pt-PT': 'Automático: {name}', 'en-US': 'Auto best: {name}' },
+  'audio.noSystemVoice': {
+    'zh-CN': '未检测到当前语言的本机离线系统语音，请在系统设置中安装离线语音包。',
+    'zh-TW': '未偵測到目前語言的本機離線系統語音，請在系統設定中安裝離線語音包。',
+    'pt-PT': 'Nenhuma voz offline local detetada para este idioma. Instala um pacote de voz no sistema.',
+    'en-US': 'No local offline system voice found for this language. Install an OS voice pack in system settings.',
+  },
+  'audio.filterNote': {
+    'zh-CN': '已自动屏蔽机械合成音与云端语音，确保离线自然听感。',
+    'zh-TW': '已自動屏蔽機械合成音與雲端語音，確保離線自然聽感。',
+    'pt-PT': 'Vozes mecânicas e na nuvem são filtradas automaticamente para manter o modo offline.',
+    'en-US': 'Robotic and cloud voices are filtered out automatically to keep playback offline and natural.',
+  },
+  'audio.rateLabel': {
+    'zh-CN': '朗读语速（保音高不变调）',
+    'zh-TW': '朗讀語速（保音高不變調）',
+    'pt-PT': 'Velocidade de leitura',
+    'en-US': 'Reading speed (pitch preserved)',
+  },
+  'audio.autoVoiceTitle': { 'zh-CN': '自动语音鼓励', 'zh-TW': '自動語音鼓勵', 'pt-PT': 'Feedback por voz automático', 'en-US': 'Auto voice prompts' },
+  'audio.autoVoiceSub': {
+    'zh-CN': '运行完成 / 交作业自动开口',
+    'zh-TW': '執行完成 / 交作業自動播報',
+    'pt-PT': 'Fala ao concluir ou submeter',
+    'en-US': 'Speak on run finish & submission',
+  },
+  'audio.sfxTitle': { 'zh-CN': '温润木质交互音效', 'zh-TW': '溫潤木質互動音效', 'pt-PT': 'Efeitos sonoros táteis', 'en-US': 'Warm tactile SFX' },
+  'audio.sfxSub': {
+    'zh-CN': '积木轻扣、快门与木琴提示音',
+    'zh-TW': '積木輕扣、快門與木琴提示音',
+    'pt-PT': 'Encaixe de blocos, obturador e marimba',
+    'en-US': 'Block snaps, camera shutter & marimba',
+  },
+  'audio.stopTest': { 'zh-CN': '停止试听', 'zh-TW': '停止試聽', 'pt-PT': 'Parar', 'en-US': 'Stop' },
+  'audio.testVoice': { 'zh-CN': '试听人声', 'zh-TW': '試聽人聲', 'pt-PT': 'Testar Voz', 'en-US': 'Test Voice' },
+  'audio.chord': { 'zh-CN': '和弦', 'zh-TW': '和弦', 'pt-PT': 'Acorde', 'en-US': 'Chime' },
+  'audio.snap': { 'zh-CN': '积木', 'zh-TW': '積木', 'pt-PT': 'Bloco', 'en-US': 'Snap' },
+
+  // AuthLoginPage
+  'auth.systemBadge': {
+    'zh-CN': '具身智能教育实训体系',
+    'zh-TW': '具身智能教育實訓體系',
+    'pt-PT': 'Sistema de Robótica Incorporada',
+    'en-US': 'Embodied Robotics Education System',
+  },
+  'auth.systemMeta': {
+    'zh-CN': '48 课 · 五维螺旋 · 六阶分龄',
+    'zh-TW': '48 課 · 五維螺旋 · 六階分齡',
+    'pt-PT': '48 Aulas · 5 Dimensões · 6 Níveis',
+    'en-US': '48 Lessons · 5 Pillars · 6 Tiers',
+  },
+  'auth.loopSee': { 'zh-CN': '看 · 感知', 'zh-TW': '看 · 感知', 'pt-PT': 'Ver · Perceção', 'en-US': 'See · Sense' },
+  'auth.loopThink': { 'zh-CN': '想 · 决策', 'zh-TW': '想 · 決策', 'pt-PT': 'Pensar · Decisão', 'en-US': 'Think · Decide' },
+  'auth.loopAct': { 'zh-CN': '动 · 执行', 'zh-TW': '動 · 執行', 'pt-PT': 'Agir · Ação', 'en-US': 'Act · Execute' },
+  'auth.password': { 'zh-CN': '密码', 'zh-TW': '密碼', 'pt-PT': 'Palavra-passe', 'en-US': 'Password' },
+  'auth.hidePassword': { 'zh-CN': '隐藏密码', 'zh-TW': '隱藏密碼', 'pt-PT': 'Ocultar palavra-passe', 'en-US': 'Hide password' },
+  'auth.showPassword': { 'zh-CN': '显示密码', 'zh-TW': '顯示密碼', 'pt-PT': 'Mostrar palavra-passe', 'en-US': 'Show password' },
+  'auth.verifying': { 'zh-CN': '登录验证中…', 'zh-TW': '登入驗證中…', 'pt-PT': 'A autenticar…', 'en-US': 'Signing in…' },
+  'auth.demoPrefix': { 'zh-CN': '测试：', 'zh-TW': '測試：', 'pt-PT': 'Demo: ', 'en-US': 'Demo: ' },
+  'auth.fillDemo': { 'zh-CN': '一键填入', 'zh-TW': '一鍵填入', 'pt-PT': 'Preencher', 'en-US': 'Auto-fill' },
+
+  // SafetyMascotBanner
+  'safety.badge': { 'zh-CN': '安全规则', 'zh-TW': '安全規則', 'pt-PT': 'Regra de Segurança', 'en-US': 'Safety Rule' },
+  'safety.aria': { 'zh-CN': '安全规则：{text}', 'zh-TW': '安全規則：{text}', 'pt-PT': 'Regra de segurança: {text}', 'en-US': 'Safety rule: {text}' },
+
+  // DesktopOnlyGate
+  'gate.mobileBadge': {
+    'zh-CN': '仅支持电脑桌面浏览器访问',
+    'zh-TW': '僅支援電腦桌面瀏覽器存取',
+    'pt-PT': 'Apenas para computador',
+    'en-US': 'Desktop Browser Only',
+  },
+  'gate.narrowBadge': {
+    'zh-CN': '当前浏览器窗口宽度不足',
+    'zh-TW': '目前瀏覽器視窗寬度不足',
+    'pt-PT': 'Janela demasiado estreita',
+    'en-US': 'Window Too Narrow',
+  },
+  'gate.mobileTitle': {
+    'zh-CN': '请使用电脑桌面浏览器打开',
+    'zh-TW': '請使用電腦桌面瀏覽器開啟',
+    'pt-PT': 'Abre num computador',
+    'en-US': 'Please Open on a Desktop Computer',
+  },
+  'gate.narrowTitle': {
+    'zh-CN': '请放大桌面浏览器窗口',
+    'zh-TW': '請放大桌面瀏覽器視窗',
+    'pt-PT': 'Alarga a janela do navegador',
+    'en-US': 'Please Widen Your Browser Window',
+  },
+  'gate.mobileBody': {
+    'zh-CN': 'YQ Arena 具身智能教育实训平台包含三维机器人仿真与图形化积木编程，暂不支持在手机端打开。请使用电脑桌面浏览器访问本页面。',
+    'zh-TW': 'YQ Arena 具身智能教育實訓平台包含三維機器人仿真與圖形化積木編程，暫不支援在手機端開啟。請使用電腦桌面瀏覽器存取本頁面。',
+    'pt-PT': 'A plataforma YQ Arena inclui simulação robótica 3D e programação por blocos e não suporta telemóveis. Acede através de um computador.',
+    'en-US': 'YQ Arena includes 3D robotics simulation and visual block programming, which requires a desktop computer browser.',
+  },
+  'gate.narrowBody': {
+    'zh-CN': '为了完整呈现三维机器人仿真与图形化积木工作区，请将桌面浏览器窗口拉宽至 768px 以上，或在电脑端全屏打开。',
+    'zh-TW': '為了完整呈現三維機器人仿真與圖形化積木工作區，請將桌面瀏覽器視窗拉寬至 768px 以上，或在電腦端全螢幕開啟。',
+    'pt-PT': 'Para visualizar corretamente a simulação 3D e os blocos, aumenta a largura da janela para pelo menos 768 px ou usa ecrã inteiro.',
+    'en-US': 'To display the 3D simulator and block workspace properly, widen your browser window to at least 768px or maximize it.',
+  },
+  'gate.tagSim': { 'zh-CN': '三维机器人仿真', 'zh-TW': '三維機器人仿真', 'pt-PT': 'Simulação 3D', 'en-US': '3D Robotics Sim' },
+  'gate.tagBlocks': { 'zh-CN': '图形化积木编排', 'zh-TW': '圖形化積木編排', 'pt-PT': 'Blocos Visuais', 'en-US': 'Visual Blocks' },
+  'gate.tagReplay': { 'zh-CN': '多视口轨迹对比', 'zh-TW': '多視口軌跡對比', 'pt-PT': 'Comparação de Trajetórias', 'en-US': 'Multi-View Replay' },
+
+  // SeatSwipeCheckin
+  'swipe.passBadge': { 'zh-CN': '科创通行卡', 'zh-TW': '科創通行卡', 'pt-PT': 'CARTÃO LAB', 'en-US': 'LAB PASS' },
+  'swipe.seat': { 'zh-CN': '座位', 'zh-TW': '座位', 'pt-PT': 'LUGAR', 'en-US': 'SEAT' },
+  'swipe.mode': { 'zh-CN': '模式', 'zh-TW': '模式', 'pt-PT': 'MODO', 'en-US': 'MODE' },
+  'swipe.method': { 'zh-CN': '方式', 'zh-TW': '方式', 'pt-PT': 'AÇÃO', 'en-US': 'ACTION' },
+  'swipe.tapOrSlide': { 'zh-CN': '轻点或右滑 →', 'zh-TW': '輕點或右滑 →', 'pt-PT': 'Clica ou desliza →', 'en-US': 'Tap or slide →' },
+  'swipe.stub': { 'zh-CN': '上机存根', 'zh-TW': '上機存根', 'pt-PT': 'TALÃO', 'en-US': 'STUB' },
+  'swipe.readyCaption': {
+    'zh-CN': '拖进卡口，向右稳稳刷卡入座',
+    'zh-TW': '拖進卡口，向右穩穩刷卡入座',
+    'pt-PT': 'Insere na ranhura e desliza para a direita',
+    'en-US': 'Drop into the slot and swipe right to check in',
+  },
+  'swipe.errorCaption': {
+    'zh-CN': '刷得太快啦，慢一点再试一次',
+    'zh-TW': '刷得太快啦，慢一點再試一次',
+    'pt-PT': 'Muito rápido! Desliza mais devagar',
+    'en-US': 'Too fast! Swipe a little slower',
+  },
+  'swipe.successCaption': {
+    'zh-CN': '验证通过，正在进入教室…',
+    'zh-TW': '驗證通過，正在進入教室…',
+    'pt-PT': 'Verificado! A entrar na aula…',
+    'en-US': 'Verified! Entering classroom…',
+  },
+  'swipe.oneClick': {
+    'zh-CN': '一键刷卡入座',
+    'zh-TW': '一鍵刷卡入座',
+    'pt-PT': 'Validar e Entrar',
+    'en-US': 'Quick Check-In',
+  },
+
+  // BlocklyEditor
+  'blockly.if': { 'zh-CN': '如果', 'zh-TW': '如果', 'pt-PT': 'Se', 'en-US': 'If' },
+  'blockly.do': { 'zh-CN': '执行', 'zh-TW': '執行', 'pt-PT': 'fazer', 'en-US': 'do' },
+  'blockly.else': { 'zh-CN': '否则', 'zh-TW': '否則', 'pt-PT': 'senão', 'en-US': 'else' },
+  'blockly.times': { 'zh-CN': '次', 'zh-TW': '次', 'pt-PT': 'vezes', 'en-US': 'times' },
+  'blockly.selectPoint': { 'zh-CN': '选择点位', 'zh-TW': '選擇點位', 'pt-PT': 'Escolher ponto', 'en-US': 'Select point' },
+  'blockly.selectTarget': { 'zh-CN': '选择目标', 'zh-TW': '選擇目標', 'pt-PT': 'Escolher alvo', 'en-US': 'Select target' },
+  'blockly.blockLockedTitle': {
+    'zh-CN': '教师已锁定此积木',
+    'zh-TW': '教師已鎖定此積木',
+    'pt-PT': 'Bloco bloqueado pelo professor',
+    'en-US': 'Locked by teacher',
+  },
+  'blockly.blockCount': { 'zh-CN': '{n} 块积木', 'zh-TW': '{n} 塊積木', 'pt-PT': '{n} blocos', 'en-US': '{n} blocks' },
+  'blockly.readProgram': { 'zh-CN': '朗读程序', 'zh-TW': '朗讀程式', 'pt-PT': 'Ler programa', 'en-US': 'Read program' },
+  'blockly.autoArrange': { 'zh-CN': '整理对齐', 'zh-TW': '整理對齊', 'pt-PT': 'Organizar', 'en-US': 'Tidy' },
+  'blockly.zoomIn': { 'zh-CN': '放大', 'zh-TW': '放大', 'pt-PT': 'Ampliar', 'en-US': 'Zoom in' },
+  'blockly.zoomOut': { 'zh-CN': '缩小', 'zh-TW': '縮小', 'pt-PT': 'Reduzir', 'en-US': 'Zoom out' },
+  'blockly.resetView': { 'zh-CN': '复位视角', 'zh-TW': '復位視角', 'pt-PT': 'Repor vista', 'en-US': 'Reset view' },
+  'blockly.emptyHint': {
+    'zh-CN': '点击左侧分类，拖出积木并拼到「开始任务」下方',
+    'zh-TW': '點擊左側分類，拖出積木並拼到「開始任務」下方',
+    'pt-PT': 'Escolhe uma categoria à esquerda e encaixa blocos abaixo de "Iniciar tarefa"',
+    'en-US': 'Pick a category on the left and snap blocks under "Start task"',
+  },
+
+  // SimViewport3D
+  'sim.camFollow': { 'zh-CN': '跟随', 'zh-TW': '跟隨', 'pt-PT': 'Seguir', 'en-US': 'Follow' },
+  'sim.camTop': { 'zh-CN': '俯视', 'zh-TW': '俯視', 'pt-PT': 'Topo', 'en-US': 'Top' },
+  'sim.camFree': { 'zh-CN': '自由', 'zh-TW': '自由', 'pt-PT': 'Livre', 'en-US': 'Free' },
+  'sim.sensors': { 'zh-CN': '传感器', 'zh-TW': '感測器', 'pt-PT': 'Sensores', 'en-US': 'Sensors' },
+  'sim.resetCam': { 'zh-CN': '重置视角', 'zh-TW': '重設視角', 'pt-PT': 'Repor câmara', 'en-US': 'Reset camera' },
+  'sim.routeWarn': {
+    'zh-CN': '直线路径可能经过障碍物，建议加绕行点或安全守卫',
+    'zh-TW': '直線路徑可能經過障礙物，建議加繞行點或安全守衛',
+    'pt-PT': 'A rota reta pode cruzar um obstáculo. Adiciona um desvio ou guarda de segurança.',
+    'en-US': 'Straight route may cross an obstacle. Add a waypoint or safety guard.',
+  },
+} as const satisfies Record<string, DictEntry>;
+
+export type I18nKey = keyof typeof COMMON_DICT;

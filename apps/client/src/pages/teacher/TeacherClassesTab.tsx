@@ -105,9 +105,11 @@ import {
 } from '../../api/client';
 import { CAT_ORDER, type ActiveSessionInfo, type CatalogUnit, type ClassItem, type PlanRow, type PortfolioData, type ReplayPayload, type StudentRow, type TeacherTab } from './teacher-types';
 import type { TeacherPortalCtx } from './TeacherPortal';
+import { useI18n } from '../../i18n';
 
 
 export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
+  const { t, tx, tDyn } = useI18n();
   const {
     addStudName,
     addStudNo,
@@ -152,7 +154,9 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
           {tab === 'classes' && (
             <div className="space-y-4">
               <div className="border-b border-[#E2E8F0]/70 pb-3.5">
-                <h1 className="text-[26px] font-black leading-none tracking-tight text-[#0F172A]">班级</h1>
+                <h1 className="text-[26px] font-black leading-none tracking-tight text-[#0F172A]">
+                  {tx('班级', 'Turmas', 'Classes', '班級')}
+                </h1>
               </div>
               <div className="yq-btn-group no-print flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -169,7 +173,14 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     <SelectContent>
                       {normalClasses.map((c) => (
                         <SelectItem key={c.class_id} value={c.class_id}>
-                          {c.name}（{c.student_count}人）{c.archived ? ' [已归档]' : ''}
+                          {tDyn(c.name)}
+                          {tx(
+                            `（${c.student_count}人）`,
+                            ` (${c.student_count} alunos)`,
+                            ` (${c.student_count})`,
+                            `（${c.student_count}人）`,
+                          )}
+                          {c.archived ? tx(' [已归档]', ' [Arquivada]', ' [Archived]', ' [已歸檔]') : ''}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -180,15 +191,15 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm font-semibold hover:bg-[#EFF3F8] cursor-pointer"
                   >
                     <Plus className="h-4 w-4" />
-                    新建班级
+                    {tx('新建班级', 'Nova Turma', 'New Class', '新增班級')}
                   </button>
                   <RubberSegment
-                    aria-label="班级视图切换"
+                    aria-label={tx('班级视图切换', 'Alternar vista da turma', 'Switch class view', '班級檢視切換')}
                     value={classSubTab}
                     onChange={(v) => setClassSubTab(v as 'roster' | 'seating')}
                     items={[
-                      { value: 'roster', label: '花名册' },
-                      { value: 'seating', label: '座次表' },
+                      { value: 'roster', label: tx('花名册', 'Pauta', 'Roster', '花名冊') },
+                      { value: 'seating', label: tx('座次表', 'Lugares', 'Seating', '座次表') },
                     ]}
                     size="sm"
                     radius={999}
@@ -218,7 +229,7 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFF3F8]"
                   >
                     <Download className="h-4 w-4" />
-                    模板
+                    {tx('模板', 'Modelo', 'Template', '範本')}
                   </a>
                   <button
                     type="button"
@@ -227,7 +238,7 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] px-3.5 py-2 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
                   >
                     <Upload className="h-4 w-4" />
-                    导入花名册 (Excel)
+                    {tx('导入花名册 (Excel)', 'Importar Pauta (Excel)', 'Import Roster (Excel)', '匯入花名冊 (Excel)')}
                   </button>
                   <button
                     type="button"
@@ -239,11 +250,18 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                         body: { auto_assign: true },
                       });
                       await loadRoster(selectedClassId);
-                      notify('已按学号自动排座');
+                      notify(
+                        tx(
+                          '已按学号自动排座',
+                          'Lugares atribuídos automaticamente por número',
+                          'Auto-assigned seats by student ID',
+                          '已按學號自動排座',
+                        ),
+                      );
                     }}
                     className="yq-btn-secondary rounded-xl border border-[#E2E8F0] px-3.5 py-2 text-sm font-bold hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
                   >
-                    按学号排座
+                    {tx('按学号排座', 'Atribuir por N.º', 'Auto-Assign Seats', '按學號排座')}
                   </button>
                   <button
                     type="button"
@@ -251,16 +269,26 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-sm font-semibold hover:bg-[#EFF3F8] cursor-pointer"
                   >
                     <Printer className="h-4 w-4" />
-                    打印
+                    {tx('打印', 'Imprimir', 'Print', '列印')}
                   </button>
                   {!currentClass?.archived && (
                     <button
                       type="button"
                       onClick={() =>
                         setConfirmState({
-                          title: `归档「${currentClass?.name}」？`,
-                          description: '归档后将为全班学生生成本学期加密学习档案快照，班级与评价将变为只读状态（仍可随时查看与导出）。',
-                          confirmLabel: '确认归档',
+                          title: tx(
+                            `归档「${currentClass?.name ?? ''}」？`,
+                            `Arquivar "${currentClass?.name ?? ''}"?`,
+                            `Archive "${currentClass?.name ?? ''}"?`,
+                            `歸檔「${currentClass?.name ?? ''}」？`,
+                          ),
+                          description: tx(
+                            '归档后将为全班学生生成本学期加密学习档案快照，班级与评价将变为只读状态（仍可随时查看与导出）。',
+                            'Ao arquivar, será gerado um registo encriptado dos portefólios do período e a turma ficará só de leitura (ainda visível e exportável).',
+                            'Archiving creates an encrypted term snapshot of all student portfolios and makes the class read-only (still viewable and exportable).',
+                            '歸檔後將為全班學生產生本學期加密學習檔案快照，班級與評價將變為唯讀狀態（仍可隨時檢視與匯出）。',
+                          ),
+                          confirmLabel: tx('确认归档', 'Confirmar Arquivo', 'Confirm Archive', '確認歸檔'),
                           tone: 'warn',
                           onConfirm: async () => {
                             await apiRequest(`/api/v1/classes/${selectedClassId}`, {
@@ -271,14 +299,21 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                             await loadClasses();
                             await loadRoster(selectedClassId);
                             setConfirmState(null);
-                            notify('班级已归档并生成学习档案快照');
+                            notify(
+                              tx(
+                                '班级已归档并生成学习档案快照',
+                                'Turma arquivada e snapshot de portefólios gerado',
+                                'Class archived and portfolio snapshot generated',
+                                '班級已歸檔並產生學習檔案快照',
+                              ),
+                            );
                           },
                         })
                       }
                       className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl border border-[#E2E8F0] px-3 py-2 text-xs font-semibold text-[#475569] hover:border-[#EA5B18] hover:text-[#9A3412] cursor-pointer"
                     >
                       <Archive className="h-3.5 w-3.5" />
-                      学期归档
+                      {tx('学期归档', 'Arquivar Período', 'Archive Term', '學期歸檔')}
                     </button>
                   )}
                 </div>
@@ -287,7 +322,14 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
               {/* 学生端显示方式切换（TE-04：显示姓名 / 只显示学号） */}
               <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] px-4 py-2 text-sm">
                 <span className="text-[#475569]">
-                  座位号与机房电脑一一对应，每个座位可拖拽安排 <strong>1 至 2 名</strong>学生。
+                  {tx(
+                    '座位号与机房电脑一一对应，每个座位可拖拽安排 ',
+                    'Cada lugar corresponde a um PC da sala; arrasta ',
+                    'Each seat maps 1-to-1 to a lab PC. Drag ',
+                    '座位號與機房電腦一一對應，每個座位可拖曳安排 ',
+                  )}
+                  <strong>{tx('1 至 2 名', '1 a 2', '1–2', '1 至 2 名')}</strong>
+                  {tx('学生。', ' alunos por lugar.', ' students per seat.', '學生。')}
                 </span>
                 <label className="flex items-center gap-2 font-semibold text-[#0F172A] cursor-pointer">
                   <input
@@ -302,24 +344,35 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                         role: 'teacher',
                         body: { display_mode: mode },
                       });
-                      notify(mode === 'student_no' ? '学生端将只显示学号' : '学生端将显示学生姓名');
+                      notify(
+                        mode === 'student_no'
+                          ? tx('学生端将只显示学号', 'Os postos dos alunos mostrarão apenas o número', 'Student terminals will show student IDs only', '學生端將只顯示學號')
+                          : tx('学生端将显示学生姓名', 'Os postos dos alunos mostrarão os nomes', 'Student terminals will show student names', '學生端將顯示學生姓名'),
+                      );
                     }}
                   />
-                  学生端只显示学号（保护隐私）
+                  {tx('学生端只显示学号（保护隐私）', 'Mostrar só n.º de aluno (privacidade)', 'Show student ID only (privacy)', '學生端只顯示學號（保護隱私）')}
                 </label>
               </div>
 
               {importErrors.length > 0 && (
                 <div className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] p-3 text-sm text-[#B91C1C]">
                   <div className="flex items-center justify-between font-bold">
-                    <span>花名册导入有误，请核对以下行：</span>
+                    <span>
+                      {tx(
+                        '花名册导入有误，请核对以下行：',
+                        'Erros na importação da pauta — verifica estas linhas:',
+                        'Roster import errors — please check these rows:',
+                        '花名冊匯入有誤，請核對以下行：',
+                      )}
+                    </span>
                     <button type="button" onClick={() => setImportErrors([])} className="text-xs underline cursor-pointer">
-                      关闭
+                      {t('common.close')}
                     </button>
                   </div>
                   <ul className="mt-1 list-disc pl-5 text-xs">
                     {importErrors.map((e, i) => (
-                      <li key={i}>{e.message}</li>
+                      <li key={i}>{tDyn(e.message)}</li>
                     ))}
                   </ul>
                 </div>
@@ -362,7 +415,7 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                           </div>
                           <div className="mt-2 flex flex-wrap gap-1.5">
                             {nos.length === 0 ? (
-                              <span className="text-sm text-[#94A3B8]">空</span>
+                              <span className="text-sm text-[#94A3B8]">{tx('空', 'Vazio', 'Empty', '空')}</span>
                             ) : (
                               nos.map((no) => (
                                 <span
@@ -380,7 +433,7 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                                       type="button"
                                       onClick={() => void moveStudentToSeat(no, null)}
                                       className="no-print text-[#475569] hover:text-[#B91C1C] cursor-pointer"
-                                      title="移出座位"
+                                      title={tx('移出座位', 'Remover do lugar', 'Remove from seat', '移出座位')}
                                     >
                                       ×
                                     </button>
@@ -406,9 +459,21 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     className="no-print rounded-2xl border border-[#E2E8F0] bg-[#EFF3F8]/75 p-4 lg:col-span-3"
                   >
                     <div className="text-sm font-extrabold text-[#0F172A]">
-                      未排座 {unseatedStudents.length} 人
+                      {tx(
+                        `未排座 ${unseatedStudents.length} 人`,
+                        `Sem lugar (${unseatedStudents.length})`,
+                        `Unassigned (${unseatedStudents.length})`,
+                        `未排座 ${unseatedStudents.length} 人`,
+                      )}
                     </div>
-                    <p className="mt-1 text-xs text-[#475569]">拖到左侧座位卡片，或点击快速填入空座</p>
+                    <p className="mt-1 text-xs text-[#475569]">
+                      {tx(
+                        '拖到左侧座位卡片，或点击快速填入空座',
+                        'Arrasta para um lugar à esquerda ou clica para atribuir',
+                        'Drag to a seat on the left or click to quick-assign',
+                        '拖曳至左側座位卡片，或點擊快速填入空座',
+                      )}
+                    </p>
                     <div className="mt-3 flex flex-col gap-2">
                       {unseatedStudents.map((st) => (
                         <div
@@ -434,14 +499,14 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                               }}
                               className="text-xs font-semibold text-[#0E3386] hover:underline cursor-pointer"
                             >
-                              入空座
+                              {tx('入空座', 'Atribuir', 'Assign', '入空座')}
                             </button>
                           )}
                         </div>
                       ))}
                       {unseatedStudents.length === 0 && (
                         <div className="rounded-xl bg-white/70 p-4 text-center text-xs text-[#475569]">
-                          全班同学均已排座
+                          {tx('全班同学均已排座', 'Todos os alunos têm lugar atribuído', 'All students are assigned to seats', '全班同學均已排座')}
                         </div>
                       )}
                     </div>
@@ -455,13 +520,13 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                       <input
                         value={addStudNo}
                         onChange={(e) => setAddStudNo(e.target.value)}
-                        placeholder="学号（本校唯一）"
+                        placeholder={tx('学号（本校唯一）', 'N.º de aluno (único na escola)', 'Student ID (unique in school)', '學號（本校唯一）')}
                         className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-sm"
                       />
                       <input
                         value={addStudName}
                         onChange={(e) => setAddStudName(e.target.value)}
-                        placeholder="学生姓名"
+                        placeholder={tx('学生姓名', 'Nome do aluno', 'Student name', '學生姓名')}
                         className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-sm"
                       />
                       <button
@@ -477,15 +542,20 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                             setAddStudName('');
                             await loadRoster(selectedClassId);
                             await loadClasses();
-                            notify('已添加学生');
+                            notify(tx('已添加学生', 'Aluno adicionado', 'Student added', '已新增學生'));
                           } catch (err) {
-                            notify(err instanceof Error ? err.message : '添加失败', 'warn');
+                            notify(
+                              err instanceof Error
+                                ? tDyn(err.message)
+                                : tx('添加失败', 'Falha ao adicionar', 'Failed to add student', '新增失敗'),
+                              'warn',
+                            );
                           }
                         }}
                         className="inline-flex items-center gap-1 rounded-lg bg-[#EA5B18] px-4 py-1.5 text-sm font-bold text-white cursor-pointer"
                       >
                         <UserPlus className="h-4 w-4" />
-                        手工新增
+                        {tx('手工新增', 'Adicionar', 'Add Student', '手動新增')}
                       </button>
                     </div>
                   )}
@@ -493,10 +563,10 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     <table className="w-full text-left text-sm">
                       <thead className="bg-[#EFF3F8] text-[#334155]">
                         <tr>
-                          <th scope="col" className="px-4 py-2.5">学号</th>
-                          <th scope="col" className="px-4 py-2.5">姓名（加密存储）</th>
-                          <th scope="col" className="px-4 py-2.5">当前座位</th>
-                          <th scope="col" className="px-4 py-2.5 text-right">操作</th>
+                          <th scope="col" className="px-4 py-2.5">{tx('学号', 'N.º Aluno', 'Student ID', '學號')}</th>
+                          <th scope="col" className="px-4 py-2.5">{tx('姓名（加密存储）', 'Nome (Encriptado)', 'Name (Encrypted)', '姓名（加密儲存）')}</th>
+                          <th scope="col" className="px-4 py-2.5">{tx('当前座位', 'Lugar Atual', 'Assigned Seat', '目前座位')}</th>
+                          <th scope="col" className="px-4 py-2.5 text-right">{tx('操作', 'Ações', 'Actions', '操作')}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#EFF3F8]">
@@ -507,7 +577,14 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                               <td className="px-4 py-2.5 font-mono">{s.student_no}</td>
                               <td className="px-4 py-2.5 font-bold">{s.name}</td>
                               <td className="px-4 py-2.5">
-                                {seatEntry ? `${String(seatEntry[0]).padStart(2, '0')} 号座` : '未排座'}
+                                {seatEntry
+                                  ? tx(
+                                      `${String(seatEntry[0]).padStart(2, '0')} 号座`,
+                                      `Lugar ${String(seatEntry[0]).padStart(2, '0')}`,
+                                      `Seat ${String(seatEntry[0]).padStart(2, '0')}`,
+                                      `${String(seatEntry[0]).padStart(2, '0')} 號座`,
+                                    )
+                                  : tx('未排座', 'Sem lugar', 'Unassigned', '未排座')}
                               </td>
                               <td className="px-4 py-2.5 text-right">
                                 <button
@@ -518,7 +595,7 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                                   }}
                                   className="yq-btn-tertiary yq-btn-sm mr-3 text-xs font-bold text-[#0E3386] hover:underline cursor-pointer"
                                 >
-                                  看档案
+                                  {tx('看档案', 'Portefólio', 'Portfolio', '檢視檔案')}
                                 </button>
                                 {!currentClass?.archived && (
                                   <button
@@ -530,11 +607,11 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                                       });
                                       await loadRoster(selectedClassId);
                                       await loadClasses();
-                                      notify('已从本班移除');
+                                      notify(tx('已从本班移除', 'Removido da turma', 'Removed from class', '已從本班移除'));
                                     }}
                                     className="yq-btn-text-danger yq-btn-sm text-xs font-semibold text-[#B91C1C] hover:underline cursor-pointer"
                                   >
-                                    移除
+                                    {tx('移除', 'Remover', 'Remove', '移除')}
                                   </button>
                                 )}
                               </td>

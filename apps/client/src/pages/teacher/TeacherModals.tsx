@@ -6,11 +6,6 @@ import {
   getRobotSpec,
   LEVEL_LABELS,
   maxOpenParamsForLevel,
-  tBillingMode,
-  tGrade,
-  tLicenseType,
-  tOutcome,
-  tWorkStatus,
   type BlockCategory,
   type BlockType,
   type DifficultyLevel,
@@ -105,10 +100,22 @@ import {
 } from '../../api/client';
 import { CAT_ORDER, type ActiveSessionInfo, type CatalogUnit, type ClassItem, type PlanRow, type PortfolioData, type ReplayPayload, type StudentRow, type TeacherTab } from './teacher-types';
 import type { TeacherPortalCtx } from './TeacherPortal';
+import { useI18n } from '../../i18n';
 const SimViewport3D = React.lazy(() => import('../../sim3d/SimViewport3D').then((m) => ({ default: m.SimViewport3D })));
 
 
 export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
+  const { tx, tOutcome, tUnit, tScene, tRobot, tLevel, tDyn } = useI18n();
+  const gradeOptions: Array<{ value: string; label: string }> = [
+    { value: '三年级', label: tx('三年级', '3.º Ano', 'Grade 3', '三年級') },
+    { value: '四年级', label: tx('四年级', '4.º Ano', 'Grade 4', '四年級') },
+    { value: '五年级', label: tx('五年级', '5.º Ano', 'Grade 5', '五年級') },
+    { value: '六年级', label: tx('六年级', '6.º Ano', 'Grade 6', '六年級') },
+    { value: '初一', label: tx('初一', '7.º Ano', 'Grade 7', '初一') },
+    { value: '初二', label: tx('初二', '8.º Ano', 'Grade 8', '初二') },
+    { value: '高一', label: tx('高一', '10.º Ano', 'Grade 10', '高一') },
+    { value: '高二', label: tx('高二', '11.º Ano', 'Grade 11', '高二') },
+  ];
   const {
     activeSession,
     addUnitToPrep,
@@ -180,11 +187,18 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <span className="rounded-lg bg-[#EA5B18] px-3 py-1 text-sm font-black">
-                {String(replayData.seat_no).padStart(2, '0')} 号座位
+                {tx(
+                  `${String(replayData.seat_no).padStart(2, '0')} 号座位`,
+                  `Lugar ${String(replayData.seat_no).padStart(2, '0')}`,
+                  `Seat ${String(replayData.seat_no).padStart(2, '0')}`,
+                  `${String(replayData.seat_no).padStart(2, '0')} 號座位`,
+                )}
               </span>
-              <span className="text-xl font-black">{replayData.display_names.join('　')}</span>
+              <span className="text-xl font-black">{replayData.display_names.join(tx('　', ', ', ', ', '　'))}</span>
               <span className="text-sm text-slate-300">
-                {replayData.task.title} · 判定：{tOutcome(projectionSim.outcome)} · 用时 {projectionSim.durationS} 秒
+                {tUnit(replayData.task.unit_id, replayData.task.title)} · {tx('判定：', 'Resultado: ', 'Outcome: ', '判定：')}
+                {tOutcome(projectionSim.outcome)} ·{' '}
+                {tx(`用时 ${projectionSim.durationS} 秒`, `Tempo: ${projectionSim.durationS} s`, `Duration: ${projectionSim.durationS}s`, `用時 ${projectionSim.durationS} 秒`)}
               </span>
             </div>
             <button
@@ -193,14 +207,14 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
               className="inline-flex items-center gap-1 rounded-xl bg-white/15 px-4 py-2 text-sm font-bold hover:bg-white/25 cursor-pointer"
             >
               <X className="h-4 w-4" />
-              退出全屏投影
+              {tx('退出全屏投影', 'Sair de Ecrã Inteiro', 'Exit Fullscreen', '退出全螢幕投影')}
             </button>
           </div>
           <div className="flex-1 min-h-0">
             <React.Suspense
               fallback={
                 <div className="flex h-full items-center justify-center rounded-2xl bg-slate-900/60 text-sm font-semibold text-slate-300">
-                  正在载入 3D 投屏视口...
+                  {tx('正在载入 3D 投屏视口...', 'A carregar vista 3D...', 'Loading 3D projection viewport...', '正在載入 3D 投屏視口...')}
                 </div>
               }
             >
@@ -223,7 +237,7 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
               onClick={() => setReplayPlaying((p) => !p)}
               className="rounded-xl bg-white px-5 py-2 text-sm font-bold text-[#0F172A] cursor-pointer"
             >
-              {replayPlaying ? '暂停' : '播放'}
+              {replayPlaying ? tx('暂停', 'Pausar', 'Pause', '暫停') : tx('播放', 'Reproduzir', 'Play', '播放')}
             </button>
             <input
               type="range"
@@ -248,13 +262,20 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
       {showClearAllModal && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
-            <h3 className="text-lg font-black text-[#9A3412]">确认清空全班编辑区？</h3>
+            <h3 className="text-lg font-black text-[#9A3412]">
+              {tx('确认清空全班编辑区？', 'Limpar a área de trabalho de toda a turma?', 'Clear all student workspaces?', '確認清空全班編輯區？')}
+            </h3>
             <p className="mt-2 text-sm text-[#475569]">
-              清空前系统会自动为每个座位保存一份作品快照（可在过程记录与投屏栏中追溯找回），然后恢复为单元初始积木。
+              {tx(
+                '清空前系统会自动为每个座位保存一份作品快照（可在过程记录与投屏栏中追溯找回），然后恢复为单元初始积木。',
+                'Antes de limpar, o sistema guarda automaticamente uma cópia de cada lugar (recuperável no histórico e na pré-visualização) e repõe os blocos iniciais da unidade.',
+                'Before clearing, an automatic snapshot is saved for every seat (recoverable in history & preview), then each workspace resets to the starter blocks.',
+                '清空前系統會自動為每個座位儲存一份作品快照（可在過程記錄與投屏欄中追溯找回），然後恢復為單元初始積木。',
+              )}
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" onClick={() => setShowClearAllModal(false)} className="yq-btn-secondary cursor-pointer">
-                取消
+                {tx('取消', 'Cancelar', 'Cancel', '取消')}
               </button>
               <button
                 type="button"
@@ -264,7 +285,7 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                 }}
                 className="yq-btn-danger cursor-pointer"
               >
-                确认自动快照并清空
+                {tx('确认自动快照并清空', 'Guardar Cópia e Limpar', 'Snapshot & Clear All', '確認自動快照並清空')}
               </button>
             </div>
           </div>
@@ -276,10 +297,19 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-lg rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-black text-[#0F172A]">本节课临时缺勤标记</h3>
+              <h3 className="text-lg font-black text-[#0F172A]">
+                {tx('本节课临时缺勤标记', 'Registo Temporário de Faltas', 'Temporary Absence Marking', '本節課臨時缺勤標記')}
+              </h3>
               <button type="button" onClick={() => setShowTempSeatModal(false)} className="rounded-lg p-1 text-[#475569] hover:bg-[#EFF3F8] cursor-pointer"><X className="h-5 w-5" /></button>
             </div>
-            <p className="mt-1 text-xs text-[#475569]">仅影响本节课的作品归档与看板显示，不改动班级固定座次表。</p>
+            <p className="mt-1 text-xs text-[#475569]">
+              {tx(
+                '仅影响本节课的作品归档与看板显示，不改动班级固定座次表。',
+                'Afeta apenas o arquivo e o painel desta aula, sem alterar a planta fixa da turma.',
+                'Only affects this session’s work archive and live dashboard; the fixed seating chart is unchanged.',
+                '僅影響本節課的作品歸檔與看板顯示，不改動班級固定座次表。',
+              )}
+            </p>
             <div className="mt-3 max-h-72 space-y-1.5 overflow-y-auto">
               {(tempSeatStudents.length > 0 ? tempSeatStudents : students).map((st) => {
                 const isAbs = activeSession.absent_nos.includes(st.student_no);
@@ -293,7 +323,7 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                         onChange={(e) => void sendControl('toggle_absent', { student_no: st.student_no, absent: e.target.checked })}
                         className="h-4 w-4 accent-[#0E3386]"
                       />
-                      缺勤
+                      {tx('缺勤', 'Ausente', 'Absent', '缺勤')}
                     </span>
                   </label>
                 );
@@ -307,22 +337,29 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
       {newClassModal && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
-            <h3 className="text-lg font-black text-[#0F172A]">新建班级</h3>
+            <h3 className="text-lg font-black text-[#0F172A]">{tx('新建班级', 'Nova Turma', 'Create Class', '新增班級')}</h3>
             <div className="mt-3 space-y-3">
-              <input value={newClassName} onChange={(e) => setNewClassName(e.target.value)} placeholder="班级名称（如 四年级（1）班）" className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-sm outline-none focus:border-[#0E3386] focus:bg-white" />
+              <input
+                value={newClassName}
+                onChange={(e) => setNewClassName(e.target.value)}
+                placeholder={tx('班级名称（如 四年级（1）班）', 'Nome da turma (ex.: 4.º Ano A)', 'Class name (e.g., Grade 4 Class 1)', '班級名稱（如 四年級（1）班）')}
+                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+              />
               <Select value={newClassGrade} onValueChange={setNewClassGrade}>
                 <SelectTrigger className="w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {['三年级', '四年级', '五年级', '六年级', '初一', '初二', '高一', '高二'].map((g) => (
-                    <SelectItem key={g} value={g}>{g}</SelectItem>
+                  {gradeOptions.map((g) => (
+                    <SelectItem key={g.value} value={g.value}>{g.label}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setNewClassModal(false)} className="yq-btn-secondary cursor-pointer">取消</button>
+              <button type="button" onClick={() => setNewClassModal(false)} className="yq-btn-secondary cursor-pointer">
+                {tx('取消', 'Cancelar', 'Cancel', '取消')}
+              </button>
               <button
                 type="button"
                 onClick={async () => {
@@ -336,11 +373,11 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                   setNewClassName('');
                   await loadClasses();
                   setSelectedClassId(r.class_id);
-                  notify('班级已创建');
+                  notify(tx('班级已创建', 'Turma criada', 'Class created', '班級已建立'));
                 }}
                 className="yq-btn-primary cursor-pointer"
               >
-                创建
+                {tx('创建', 'Criar', 'Create', '建立')}
               </button>
             </div>
           </div>
@@ -352,7 +389,9 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in flex max-h-[80vh] w-full max-w-2xl flex-col rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
-              <h3 className="text-lg font-black text-[#0F172A]">选择已开通单元加入备课</h3>
+              <h3 className="text-lg font-black text-[#0F172A]">
+                {tx('选择已开通单元加入备课', 'Adicionar Unidade Autorizada ao Plano', 'Add Authorized Unit to Lesson Plan', '選擇已開通單元加入備課')}
+              </h3>
               <button type="button" onClick={() => setShowAddUnitPicker(false)} className="rounded-lg p-1 text-[#475569] hover:bg-[#EFF3F8] cursor-pointer"><X className="h-5 w-5" /></button>
             </div>
             <div className="mt-3 grid gap-2.5 overflow-y-auto sm:grid-cols-2">
@@ -363,8 +402,10 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                   onClick={() => addUnitToPrep(u)}
                   className="yq-panel yq-panel-hover p-3 text-left hover:border-[#0E3386] cursor-pointer"
                 >
-                  <div className="font-bold text-[#0F172A]">{u.title}</div>
-                  <div className="text-xs text-[#475569]">{u.scene_name} · {getRobotSpec(u.model_id).shortName} · 第 {u.levels.default} 档</div>
+                  <div className="font-bold text-[#0F172A]">{tUnit(u.unit_id, u.title)}</div>
+                  <div className="text-xs text-[#475569]">
+                    {tScene(u.scene_id, u.scene_name)} · {tRobot(u.model_id).shortName} · {tLevel(u.levels.default).title}
+                  </div>
                 </button>
               ))}
             </div>
@@ -376,17 +417,21 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
       {showCopyModal && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
-            <h3 className="text-lg font-black text-[#0F172A]">复制课堂计划到其他班</h3>
+            <h3 className="text-lg font-black text-[#0F172A]">
+              {tx('复制课堂计划到其他班', 'Copiar Plano de Aula para Outra Turma', 'Copy Lesson Plan to Another Class', '複製課堂計劃到其他班')}
+            </h3>
             <Select value={copyTargetClassId} onValueChange={setCopyTargetClassId}>
               <SelectTrigger className="mt-3 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {normalClasses.map((c) => <SelectItem key={c.class_id} value={c.class_id}>{c.name}</SelectItem>)}
+                {normalClasses.map((c) => <SelectItem key={c.class_id} value={c.class_id}>{tDyn(c.name)}</SelectItem>)}
               </SelectContent>
             </Select>
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowCopyModal(false)} className="yq-btn-secondary cursor-pointer">取消</button>
+              <button type="button" onClick={() => setShowCopyModal(false)} className="yq-btn-secondary cursor-pointer">
+                {tx('取消', 'Cancelar', 'Cancel', '取消')}
+              </button>
               <button
                 type="button"
                 onClick={async () => {
@@ -396,11 +441,11 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                     body: { target_class_id: copyTargetClassId },
                   });
                   setShowCopyModal(false);
-                  notify('已复制到目标班级');
+                  notify(tx('已复制到目标班级', 'Plano copiado para a turma de destino', 'Copied to target class', '已複製到目標班級'));
                 }}
                 className="yq-btn-primary cursor-pointer"
               >
-                复制
+                {tx('复制', 'Copiar', 'Copy', '複製')}
               </button>
             </div>
           </div>
@@ -416,13 +461,13 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
             <div
               role="dialog"
               aria-modal="true"
-              aria-label="开课设置"
+              aria-label={tx('开课设置', 'Iniciar Aula', 'Start Class Session', '開課設定')}
               className="yq-scale-in w-full max-w-md rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl"
             >
-              <h3 className="text-lg font-black text-[#0F172A]">开课设置</h3>
+              <h3 className="text-lg font-black text-[#0F172A]">{tx('开课设置', 'Iniciar Aula', 'Start Class Session', '開課設定')}</h3>
               <div className="mt-3 space-y-3">
                 <div>
-                  <label className="text-xs font-bold text-[#475569]">选择班级</label>
+                  <label className="text-xs font-bold text-[#475569]">{tx('选择班级', 'Selecionar Turma', 'Select Class', '選擇班級')}</label>
                   <Select
                     value={startClassId}
                     onValueChange={(nextCid) => {
@@ -435,27 +480,36 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {classes.filter((c) => !c.archived).map((c) => <SelectItem key={c.class_id} value={c.class_id}>{c.name}</SelectItem>)}
+                      {classes.filter((c) => !c.archived).map((c) => <SelectItem key={c.class_id} value={c.class_id}>{tDyn(c.name)}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
                 <div>
                   <label className="text-xs font-bold text-[#475569]">
-                    选择课堂计划{classPlans.length === 0 && modalPlans.length > 0 ? '（本班暂无专属计划，显示全部可用计划）' : ''}
+                    {tx('选择课堂计划', 'Selecionar Plano de Aula', 'Select Lesson Plan', '選擇課堂計劃')}
+                    {classPlans.length === 0 && modalPlans.length > 0
+                      ? tx('（本班暂无专属计划，显示全部可用计划）', ' (sem plano exclusivo; a mostrar todos)', ' (no class-specific plan; showing all available)', '（本班暫無專屬計劃，顯示全部可用計劃）')
+                      : ''}
                   </label>
                   <Select value={startPlanId} onValueChange={setStartPlanId}>
                     <SelectTrigger className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-sm">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {listForPicker.length === 0 && <SelectItem value="">暂无可用课堂计划，请先在「备课」中创建</SelectItem>}
-                      {listForPicker.map((p) => <SelectItem key={p.plan_id} value={p.plan_id}>{p.title}</SelectItem>)}
+                      {listForPicker.length === 0 && (
+                        <SelectItem value="">
+                          {tx('暂无可用课堂计划，请先在「备课」中创建', 'Sem planos disponíveis — crie um primeiro em Planificação', 'No lesson plans available — create one in Lesson Prep first', '暫無可用課堂計劃，請先在「備課」中建立')}
+                        </SelectItem>
+                      )}
+                      {listForPicker.map((p) => <SelectItem key={p.plan_id} value={p.plan_id}>{tDyn(p.title)}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
               </div>
               <div className="mt-5 flex justify-end gap-2">
-                <button type="button" onClick={() => setShowStartClassModal(false)} className="yq-btn-secondary cursor-pointer">取消</button>
+                <button type="button" onClick={() => setShowStartClassModal(false)} className="yq-btn-secondary cursor-pointer">
+                  {tx('取消', 'Cancelar', 'Cancel', '取消')}
+                </button>
                 <button
                   type="button"
                   disabled={!startClassId || !startPlanId}
@@ -468,14 +522,21 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                       });
                       setShowStartClassModal(false);
                       await loadActiveSession();
-                      notify(`开课成功！班级码：${r.class_code}`);
+                      notify(
+                        tx(
+                          `开课成功！班级码：${r.class_code}`,
+                          `Aula iniciada! Código da turma: ${r.class_code}`,
+                          `Class started! Class code: ${r.class_code}`,
+                          `開課成功！班級碼：${r.class_code}`,
+                        ),
+                      );
                     } catch (err) {
-                      if (!handleTeacherAuthErr(err)) notify(err instanceof Error ? err.message : '开课失败', 'warn');
+                      if (!handleTeacherAuthErr(err)) notify(err instanceof Error ? err.message : tx('开课失败', 'Falha ao iniciar aula', 'Failed to start class', '開課失敗'), 'warn');
                     }
                   }}
                   className="yq-btn-primary disabled:opacity-40 cursor-pointer"
                 >
-                  立即开课
+                  {tx('立即开课', 'Iniciar Agora', 'Start Class Now', '立即開課')}
                 </button>
               </div>
             </div>
@@ -489,8 +550,17 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
           <div className="yq-scale-in flex max-h-[86vh] w-full max-w-3xl flex-col rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
               <div>
-                <h3 className="text-lg font-black text-[#0F172A]">导入整学期教学计划</h3>
-                <p className="mt-0.5 text-xs text-[#475569]">目标班级：{currentClass?.name ?? selectedClassId} · 导入后生成 10 节课时计划，可导出教学大纲</p>
+                <h3 className="text-lg font-black text-[#0F172A]">
+                  {tx('导入整学期教学计划', 'Importar Plano Semestral Completo', 'Import Full-Semester Teaching Plan', '匯入整學期教學計劃')}
+                </h3>
+                <p className="mt-0.5 text-xs text-[#475569]">
+                  {tx(
+                    `目标班级：${tDyn(currentClass?.name ?? selectedClassId)} · 导入后生成 10 节课时计划，可导出教学大纲`,
+                    `Turma de destino: ${tDyn(currentClass?.name ?? selectedClassId)} · Gera 10 planos de aula com exportação do programa`,
+                    `Target class: ${tDyn(currentClass?.name ?? selectedClassId)} · Generates 10 lesson plans with syllabus export`,
+                    `目標班級：${tDyn(currentClass?.name ?? selectedClassId)} · 匯入後產生 10 節課時計劃，可匯出教學大綱`,
+                  )}
+                </p>
               </div>
               <button type="button" onClick={() => setShowSemesterModal(false)} className="rounded-lg p-1 text-[#475569] hover:bg-[#EFF3F8] cursor-pointer">
                 <X className="h-5 w-5" />
@@ -508,9 +578,11 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                       active ? 'border-[#0E3386] bg-[#EAEFFA]/60' : 'border-[#E2E8F0] bg-white hover:border-[#0E3386]/40'
                     }`}
                   >
-                    <div className="text-xs font-bold text-[#EA5B18]">{tpl.grade_band} · {tpl.total_lessons} 课时</div>
-                    <div className="mt-1 text-sm font-black text-[#0F172A]">{tpl.title}</div>
-                    <div className="mt-1 text-[11px] leading-relaxed text-[#475569]">{tpl.description}</div>
+                    <div className="text-xs font-bold text-[#EA5B18]">
+                      {tDyn(tpl.grade_band)} · {tx(`${tpl.total_lessons} 课时`, `${tpl.total_lessons} aulas`, `${tpl.total_lessons} lessons`, `${tpl.total_lessons} 課時`)}
+                    </div>
+                    <div className="mt-1 text-sm font-black text-[#0F172A]">{tDyn(tpl.title)}</div>
+                    <div className="mt-1 text-[11px] leading-relaxed text-[#475569]">{tDyn(tpl.description)}</div>
                   </button>
                 );
               })}
@@ -520,14 +592,16 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
               if (!cur) return null;
               return (
                 <div className="mt-4 flex-1 overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
-                  <div className="mb-2 font-bold text-[#0E3386]">对标政策：{cur.policy_alignment}</div>
+                  <div className="mb-2 font-bold text-[#0E3386]">
+                    {tx('对标政策：', 'Alinhamento curricular: ', 'Standards alignment: ', '對標政策：')}{tDyn(cur.policy_alignment)}
+                  </div>
                   <div className="divide-y divide-[#E2E8F0]">
                     {cur.lessons.map((l) => (
                       <div key={l.lesson_no} className="flex items-center justify-between gap-2 py-1.5">
-                        <span className="font-bold text-[#0F172A]">{l.title}</span>
+                        <span className="font-bold text-[#0F172A]">{tDyn(l.title)}</span>
                         <span className="shrink-0 text-[#475569]">
-                          {l.focus_point}
-                          {l.enable_python_view ? ' · Python 对照' : ''}
+                          {tDyn(l.focus_point)}
+                          {l.enable_python_view ? tx(' · Python 对照', ' · Vista Python', ' · Python View', ' · Python 對照') : ''}
                         </span>
                       </div>
                     ))}
@@ -544,19 +618,19 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                   className="yq-btn-secondary inline-flex items-center gap-1 text-xs font-bold"
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  打印 PDF 大纲
+                  {tx('打印 PDF 大纲', 'Imprimir Programa PDF', 'Print PDF Syllabus', '列印 PDF 大綱')}
                 </a>
                 <a
                   href={buildDownloadUrl(`/api/v1/exports/syllabus?template_id=${selectedTemplateId}&class_id=${selectedClassId}&format=doc`, 'teacher')}
                   className="yq-btn-secondary inline-flex items-center gap-1 text-xs font-bold"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  导出 Word (.doc) 大纲
+                  {tx('导出 Word (.doc) 大纲', 'Exportar Programa Word (.doc)', 'Export Word (.doc) Syllabus', '匯出 Word (.doc) 大綱')}
                 </a>
               </div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setShowSemesterModal(false)} className="yq-btn-secondary cursor-pointer">
-                  取消
+                  {tx('取消', 'Cancelar', 'Cancel', '取消')}
                 </button>
                 <button
                   type="button"
@@ -576,16 +650,25 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                         setPlanUnits(list[0].units);
                       }
                       setShowSemesterModal(false);
-                      notify(`已一键导入「${r.template.title}」（共 ${r.imported_count} 课时）`);
+                      notify(
+                        tx(
+                          `已一键导入「${tDyn(r.template.title)}」（共 ${r.imported_count} 课时）`,
+                          `Importado "${tDyn(r.template.title)}" (${r.imported_count} aulas)`,
+                          `Imported "${tDyn(r.template.title)}" (${r.imported_count} lessons)`,
+                          `已一鍵匯入「${tDyn(r.template.title)}」（共 ${r.imported_count} 課時）`,
+                        ),
+                      );
                     } catch (err) {
-                      notify(err instanceof Error ? err.message : '导入学期计划失败', 'warn');
+                      notify(err instanceof Error ? err.message : tx('导入学期计划失败', 'Falha ao importar plano semestral', 'Failed to import semester plan', '匯入學期計劃失敗'), 'warn');
                     } finally {
                       setImportingSemester(false);
                     }
                   }}
                   className="yq-btn-primary cursor-pointer"
                 >
-                  {importingSemester ? '正在导入…' : '一键导入 10 课时到本班'}
+                  {importingSemester
+                    ? tx('正在导入…', 'A importar…', 'Importing…', '正在匯入…')
+                    : tx('一键导入 10 课时到本班', 'Importar 10 Aulas para a Turma', 'Import 10 Lessons to Class', '一鍵匯入 10 課時到本班')}
                 </button>
               </div>
             </div>
@@ -597,11 +680,11 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
           <div className="yq-scale-in flex max-h-[80vh] w-full max-w-xl flex-col rounded-3xl border border-[#E2E8F0] bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
-              <h3 className="text-lg font-black text-[#0F172A]">{docModal.title}</h3>
+              <h3 className="text-lg font-black text-[#0F172A]">{tDyn(docModal.title)}</h3>
               <button type="button" onClick={() => setDocModal(null)} className="rounded-lg p-1 text-[#475569] hover:bg-[#EFF3F8] cursor-pointer"><X className="h-5 w-5" /></button>
             </div>
             <pre className="mt-4 flex-1 overflow-y-auto whitespace-pre-wrap font-sans text-sm leading-relaxed text-[#0F172A]">
-              {docModal.content}
+              {tDyn(docModal.content)}
             </pre>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -620,10 +703,10 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                 className="yq-btn-secondary inline-flex items-center gap-1 cursor-pointer"
               >
                 <Download className="h-4 w-4" />
-                导出文件
+                {tx('导出文件', 'Exportar Ficheiro', 'Export File', '匯出檔案')}
               </button>
               <button type="button" onClick={() => setDocModal(null)} className="yq-btn-primary cursor-pointer">
-                关闭
+                {tx('关闭', 'Fechar', 'Close', '關閉')}
               </button>
             </div>
           </div>

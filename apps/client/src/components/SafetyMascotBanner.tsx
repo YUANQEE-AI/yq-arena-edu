@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Volume2 } from 'lucide-react';
 import ipWaveImg from '../assets/ip-wave.webp';
+import { useI18n } from '../i18n';
 
 export const SafetyMascotBanner: React.FC<{
   safetyText: string;
@@ -8,8 +9,10 @@ export const SafetyMascotBanner: React.FC<{
   onSpeak: () => void;
   className?: string;
 }> = ({ safetyText, isReading, onSpeak, className = 'mt-3' }) => {
+  const { t, tDyn } = useI18n();
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const localizedSafety = tDyn(safetyText);
 
   return (
     <button
@@ -24,7 +27,7 @@ export const SafetyMascotBanner: React.FC<{
       onPointerUp={() => setPressed(false)}
       onPointerCancel={() => setPressed(false)}
       className={`group relative flex w-full cursor-pointer items-center text-left focus:outline-none ${className}`}
-      aria-label={`安全规则：${safetyText}`}
+      aria-label={t('safety.aria', { text: localizedSafety })}
     >
       <div
         className={`relative flex h-[50px] w-full items-center justify-between gap-1.5 rounded-full border pl-3.5 pr-[82px] transition-all duration-200 ${
@@ -36,10 +39,10 @@ export const SafetyMascotBanner: React.FC<{
         <div className="flex min-w-0 items-center gap-2">
           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#EA5B18]/12 px-2.5 py-0.5 text-[11px] font-extrabold tracking-wide text-[#C2410C]">
             <AlertTriangle className="h-3 w-3 shrink-0 text-[#EA5B18]" />
-            安全规则
+            {t('safety.badge')}
           </span>
-          <span className="truncate text-[13px] font-bold tracking-tight text-[#334155]" title={safetyText}>
-            {safetyText}
+          <span className="truncate text-[13px] font-bold tracking-tight text-[#334155]" title={localizedSafety}>
+            {localizedSafety}
           </span>
         </div>
         <Volume2

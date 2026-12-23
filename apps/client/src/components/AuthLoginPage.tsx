@@ -5,6 +5,7 @@ import type { RobotModelId } from '@yq-edu/shared';
 import { isDesktopClient } from '../api/client';
 import { AppTopBar } from './AppChrome';
 import { SceneIllustration } from './SceneIllustration';
+import { useI18n } from '../i18n';
 
 const LOGIN_SCENES: Record<'teacher' | 'admin', { sceneId: string; modelId: RobotModelId }> = {
   teacher: { sceneId: 'SCN-XIAOQU-01', modelId: 'QUAD-GO2' },
@@ -56,6 +57,7 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
   demoPass,
   onFillDemo,
 }) => {
+  const { t } = useI18n();
   const [showPass, setShowPass] = useState(false);
   const formId = useId();
   const userInputId = `${formId}-username`;
@@ -104,9 +106,9 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
           <div className="yq-login-vista relative hidden flex-col justify-between gap-4 overflow-hidden bg-gradient-to-br from-[#F4F8FF] via-[#F8FAFC] to-[#FFF7F2] p-6 md:flex md:border-r md:border-[#E2E8F0]/80 lg:p-7">
             <div className="relative z-10 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EAEFFA] px-3 py-1 text-[11px] font-extrabold text-[#0E3386]">
-                具身智能教育实训体系
+                {t('auth.systemBadge')}
               </span>
-              <span className="text-[11px] font-bold text-[#64748B]">48 课 · 五维螺旋 · 六阶分龄</span>
+              <span className="text-[11px] font-bold text-[#64748B]">{t('auth.systemMeta')}</span>
             </div>
 
             <div className="relative z-10 overflow-hidden rounded-2xl border border-white bg-white p-2 shadow-[0_14px_34px_-18px_rgba(15,23,42,0.18)]">
@@ -120,17 +122,17 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
               <div className="mt-2.5 flex items-center justify-between gap-1 rounded-xl bg-[#F8FAFC] px-3 py-2">
                 <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#1D4ED8]">
                   <Eye className="h-3.5 w-3.5" />
-                  看 · 感知
+                  {t('auth.loopSee')}
                 </span>
                 <ChevronRight className="h-3 w-3 text-[#CBD5E1]" />
                 <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#6D28D9]">
                   <Cpu className="h-3.5 w-3.5" />
-                  想 · 决策
+                  {t('auth.loopThink')}
                 </span>
                 <ChevronRight className="h-3 w-3 text-[#CBD5E1]" />
                 <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#C2410C]">
                   <Zap className="h-3.5 w-3.5" />
-                  动 · 执行
+                  {t('auth.loopAct')}
                 </span>
               </div>
             </div>
@@ -176,7 +178,9 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
                 </div>
 
                 <div>
-                  <label htmlFor={passInputId} className="mb-1.5 block text-xs font-bold text-[#334155]">密码</label>
+                  <label htmlFor={passInputId} className="mb-1.5 block text-xs font-bold text-[#334155]">
+                    {t('auth.password')}
+                  </label>
                   <div className="relative">
                     <Lock aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
                     <input
@@ -196,8 +200,8 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
                       type="button"
                       onClick={() => setShowPass((v) => !v)}
                       aria-pressed={showPass}
-                      aria-label={showPass ? '隐藏密码' : '显示密码'}
-                      title={showPass ? '隐藏密码' : '显示密码'}
+                      aria-label={showPass ? t('auth.hidePassword') : t('auth.showPassword')}
+                      title={showPass ? t('auth.hidePassword') : t('auth.showPassword')}
                       className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[#94A3B8] transition hover:bg-[#EFF3F8] hover:text-[#475569] cursor-pointer"
                     >
                       {showPass ? <EyeOff aria-hidden="true" className="h-4 w-4" /> : <Eye aria-hidden="true" className="h-4 w-4" />}
@@ -216,14 +220,14 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
                   disabled={submitting}
                   className="yq-btn-primary !mt-6 h-11 w-full text-[15px] font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-65"
                 >
-                  {submitting ? '登录验证中…' : submitLabel}
+                  {submitting ? t('auth.verifying') : submitLabel}
                 </button>
               </div>
 
               {demoUser && demoPass && onFillDemo && (
                 <div className="mt-6 flex items-center justify-between gap-2 border-t border-[#F1F5F9] pt-4 text-xs text-[#64748B]">
                   <span className="truncate">
-                    测试：
+                    {t('auth.demoPrefix')}
                     <code className="font-mono font-semibold text-[#334155]">
                       {demoUser} / {demoPass}
                     </code>
@@ -233,7 +237,7 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
                     onClick={onFillDemo}
                     className="shrink-0 whitespace-nowrap font-bold text-[#0E3386] transition hover:text-[#EA5B18] cursor-pointer"
                   >
-                    一键填入
+                    {t('auth.fillDemo')}
                   </button>
                 </div>
               )}

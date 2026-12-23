@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Square, Volume2, Wifi, WifiOff, ArrowLeft } from 'lucide-react';
 import { isDesktopClient } from '../api/client';
 import { speakOffline, stopSpeaking } from '../utils/tts';
+import { useI18n } from '../i18n';
+import { LanguageSwitcher } from './LanguageSwitcher';
 
 const LOGO_URL = `${import.meta.env.BASE_URL}logo.png`;
 
@@ -11,18 +13,26 @@ export const AppTopBar: React.FC<{
   connected?: boolean;
   connectedLabel?: string;
   disconnectedLabel?: string;
+  showLanguageSwitcher?: boolean;
   onGoHome?: () => void;
   rightSlot?: React.ReactNode;
 }> = ({
   roleLabel,
   subtitle,
   connected = true,
-  connectedLabel = '校内局域网已连',
-  disconnectedLabel = '离线暂存模式',
+  connectedLabel,
+  disconnectedLabel,
+  showLanguageSwitcher = true,
   onGoHome,
   rightSlot,
 }) => {
   const desktopMode = isDesktopClient();
+  const { t, messages } = useI18n();
+  const connText = connectedLabel ?? t('chrome.lanConnected');
+  const discText = disconnectedLabel ?? t('chrome.offlineCache');
+  const connShort = connectedLabel ? connectedLabel.slice(0, 6) : t('chrome.lanConnectedShort');
+  const discShort = disconnectedLabel ? disconnectedLabel.slice(0, 6) : t('chrome.offlineCacheShort');
+
   return (
     <header
       className={`no-print relative z-20 flex shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] text-[#0F172A] ${
@@ -37,22 +47,23 @@ export const AppTopBar: React.FC<{
             type="button"
             onClick={onGoHome}
             className="yq-focus-ring flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#475569] transition-colors duration-150 hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
-            title="切换身份 / 返回入口"
+            title={t('chrome.backHome')}
+            aria-label={t('chrome.backHome')}
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
         )}
         <div className="flex min-w-0 items-center gap-2.5">
           {!desktopMode && (
-            <img src={LOGO_URL} alt="元企科技 | 机器人学校" className="h-7 w-auto shrink-0 object-contain" />
+            <img src={LOGO_URL} alt={messages.brand.name} className="h-7 w-auto shrink-0 object-contain" />
           )}
           <span
-            title={`YQ Arena 具身智能教育实训平台 · ${roleLabel}`}
+            title={`${messages.brand.name} · ${roleLabel}`}
             className={`min-w-0 truncate lg:shrink-0 font-bold tracking-tight text-[#0F172A] ${
               desktopMode ? 'text-[13.5px]' : 'text-[14.5px]'
             }`}
           >
-            {!desktopMode && <span className="hidden xl:inline">YQ Arena 具身智能教育实训平台 · </span>}
+            {!desktopMode && <span className="hidden xl:inline">{messages.brand.shortName} · </span>}
             {roleLabel}
           </span>
           {subtitle && (
@@ -65,8 +76,9 @@ export const AppTopBar: React.FC<{
           )}
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+      <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
         {rightSlot}
+        {showLanguageSwitcher && <LanguageSwitcher variant="compact" />}
         <span
           className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${
             connected
@@ -75,8 +87,8 @@ export const AppTopBar: React.FC<{
           }`}
         >
           {connected ? <Wifi className="h-3.5 w-3.5 shrink-0" /> : <WifiOff className="h-3.5 w-3.5 shrink-0" />}
-          <span className="hidden lg:inline">{connected ? connectedLabel : disconnectedLabel}</span>
-          <span className="lg:hidden">{connected ? connectedLabel.slice(0, 5) : disconnectedLabel.slice(0, 4)}</span>
+          <span className="hidden lg:inline">{connected ? connText : discText}</span>
+          <span className="lg:hidden">{connected ? connShort : discShort}</span>
         </span>
       </div>
     </header>
@@ -89,9 +101,11 @@ export const SpeakButton: React.FC<{
   audioUrl?: string | null;
   size?: 'sm' | 'md';
   className?: string;
-}> = ({ text, label = '点读', audioUrl, size = 'md', className = '' }) => {
+}> = ({ text, label, audioUrl, size = 'md', className = '' }) => {
+  const { t, messages } = useI18n();
   const [speaking, setSpeaking] = useState(false);
   const speakingRef = useRef(false);
+  const resolvedLabel = label ?? messages.student.readAloud;
 
   useEffect(() => {
     speakingRef.current = speaking;
@@ -123,15 +137,15 @@ export const SpeakButton: React.FC<{
           ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
           : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#0E3386] hover:bg-[#EAEFFA]/60'
       } ${size === 'sm' ? 'min-h-[38px] px-3 text-sm' : 'min-h-[48px] px-4 text-base'} ${className}`}
-      aria-label={speaking ? '停止朗读' : `朗读：${text}`}
-      title={speaking ? '点击停止朗读' : '点击自然人声朗读'}
+      aria-label={speaking ? t('chrome.stopSpeak') : `${resolvedLabel}: ${text}`}
+      title={speaking ? t('chrome.clickStopSpeak') : t('chrome.clickStartSpeak')}
     >
       {speaking ? (
         <Square className="h-3.5 w-3.5 fill-current text-[#EA5B18]" />
       ) : (
         <Volume2 className="h-4 w-4 text-[#0E3386]" />
       )}
-      <span>{speaking ? '正在读…' : label}</span>
+      <span>{speaking ? t('chrome.readingNow') : resolvedLabel}</span>
     </button>
   );
 };

@@ -6,6 +6,7 @@ import { DemoWatermarkOverlay } from './components/DemoWatermarkOverlay';
 import { DesktopDownloadToast, DesktopStatusBar, DesktopTitleBar } from './components/DesktopShell';
 import { apiRequest, getDesktopBridge, isDesktopClient, type DesktopEdition } from './api/client';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from './utils/device-guard';
+import { useI18n, type I18nKey } from './i18n';
 
 const StudentFlow = React.lazy(() =>
   import('./pages/student/StudentFlow').then((m) => ({ default: m.StudentFlow })),
@@ -20,20 +21,23 @@ const ShowcaseDashboard = React.lazy(() =>
   import('./pages/ShowcaseDashboard').then((m) => ({ default: m.ShowcaseDashboard })),
 );
 
-const RouteFallback: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
-  <div
-    className={`flex h-screen w-full flex-col items-center justify-center gap-3 ${
-      dark ? 'bg-[#070B0E] text-slate-300' : 'bg-[#F3F6FA] text-[#475569]'
-    }`}
-  >
+const RouteFallback: React.FC<{ dark?: boolean }> = ({ dark = false }) => {
+  const { t } = useI18n();
+  return (
     <div
-      className={`h-8 w-8 animate-spin rounded-full border-[3px] border-t-transparent ${
-        dark ? 'border-sky-400' : 'border-[#0E3386]'
+      className={`flex h-screen w-full flex-col items-center justify-center gap-3 ${
+        dark ? 'bg-[#070B0E] text-slate-300' : 'bg-[#F3F6FA] text-[#475569]'
       }`}
-    />
-    <span className="text-sm font-semibold">正在载入实训模块...</span>
-  </div>
-);
+    >
+      <div
+        className={`h-8 w-8 animate-spin rounded-full border-[3px] border-t-transparent ${
+          dark ? 'border-sky-400' : 'border-[#0E3386]'
+        }`}
+      />
+      <span className="text-sm font-semibold">{t('common.loading')}</span>
+    </div>
+  );
+};
 
 type AppRoute = 'landing' | 'student' | 'teacher' | 'admin' | 'wizard' | 'showcase';
 
@@ -84,16 +88,17 @@ function readCurrentRoute(): AppRoute {
   return 'landing';
 }
 
-const ROUTE_TITLES: Record<AppRoute, string> = {
-  landing: 'YQ Arena 具身智能教育实训平台',
-  student: '学生实训 · YQ Arena 具身智能教育实训平台',
-  teacher: '教师控制台 · YQ Arena 具身智能教育实训平台',
-  admin: '学校管理端 · YQ Arena 具身智能教育实训平台',
-  wizard: '机房初始化引导 · YQ Arena 具身智能教育实训平台',
-  showcase: '教室大屏展演 · YQ Arena 具身智能教育实训平台',
+const ROUTE_TITLE_KEYS: Record<AppRoute, I18nKey> = {
+  landing: 'title.landing',
+  student: 'title.student',
+  teacher: 'title.teacher',
+  admin: 'title.admin',
+  wizard: 'title.wizard',
+  showcase: 'title.showcase',
 };
 
 export const App: React.FC = () => {
+  const { t } = useI18n();
   const edition = getDesktopBridge()?.edition;
   const [route, setRoute] = useState<AppRoute>(() => routeForEdition(readCurrentRoute(), edition));
   const [studentAutoConnect, setStudentAutoConnect] = useState(true);
@@ -117,9 +122,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     document.title = edition === 'student' && route === 'landing'
-      ? '连接教师主机 · YQ Arena 学生端'
-      : ROUTE_TITLES[route];
-  }, [route, edition]);
+      ? t('title.studentConnect')
+      : t(ROUTE_TITLE_KEYS[route]);
+  }, [route, edition, t]);
 
   const refreshWatermark = useCallback(async () => {
     try {

@@ -1,6 +1,7 @@
 import React from 'react';
 import type { SceneAnchor } from '@yq-edu/shared';
 import { getSceneDefinition } from '@yq-edu/curriculum';
+import { useI18n } from '../i18n';
 
 const BG_BY_SCENE: Record<string, { bg: string; panel: string; grid: string; badge: string }> = {
   'SCN-XIAOQU-01': { bg: '#F1F5FA', panel: '#FFFFFF', grid: '#DCE5F2', badge: '小区巡检' },
@@ -31,8 +32,10 @@ export const SceneIllustration: React.FC<{
   className?: string;
   locked?: boolean;
 }> = ({ sceneId, modelId, anchors, goalAnchors, className = '', locked = false }) => {
+  const { tScene, tAnchor, tRobot } = useI18n();
   const scene = getSceneDefinition(sceneId);
   const theme = BG_BY_SCENE[sceneId] ?? BG_BY_SCENE['SCN-XIAOQU-01'];
+  const sceneLabel = tScene(sceneId, theme.badge);
   const isTable = scene.mode === 'tabletop';
   const W = 340;
   const H = 216;
@@ -68,21 +71,14 @@ export const SceneIllustration: React.FC<{
       ? nonObstacles.reduce((acc, a) => acc + sy(a.position[2]), 0) / nonObstacles.length
       : H / 2;
 
-  const botLabel =
-    modelId === 'ARM-SO101'
-      ? 'SO-101 机械臂'
-      : modelId === 'BIPED-MICRODUCK'
-        ? 'MicroDuck'
-        : modelId === 'WHEEL-FHL'
-          ? '风火轮'
-          : 'Go2 机器狗';
+  const botLabel = tRobot(modelId).shortName;
 
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
       className={`h-full w-full ${locked ? 'grayscale opacity-70' : ''} ${className}`}
       role="img"
-      aria-label={`${theme.badge}任务示意图`}
+      aria-label={sceneLabel}
     >
       <rect width={W} height={H} fill={theme.bg} />
       {/* 细腻冷灰底格 */}
@@ -168,16 +164,20 @@ export const SceneIllustration: React.FC<{
       {list.map((a) => {
         const px = Math.max(36, Math.min(W - 36, sx(a.position[0])));
         const py = Math.max(36, Math.min(H - 36, sy(a.position[2])));
-        const shortLabel = a.label.length > 8 ? a.label.slice(0, 8) : a.label;
+        const localized = tAnchor(a.label);
+        const isAscii = /^[\x20-\x7E]+$/.test(localized);
+        const maxLen = isAscii ? 14 : 8;
+        const shortLabel = localized.length > maxLen ? `${localized.slice(0, maxLen - 1)}…` : localized;
+        const charPx = isAscii ? 6.6 : 11.8;
 
         if (a.type === 'obstacle') {
-          const pillW = Math.max(48, shortLabel.length * 11.8 + 16);
+          const pillW = Math.max(48, shortLabel.length * charPx + 16);
           return (
             <g key={a.id}>
               <rect x={px - 15} y={py - 11} width="30" height="22" rx="5" fill="#FDE68A" fillOpacity="0.72" stroke="#D97706" strokeWidth="1.5" />
               <line x1={px - 14} y1={py} x2={px + 14} y2={py} stroke="#EA5B18" strokeWidth="2.2" />
               <rect x={px - pillW / 2} y={py + 14} width={pillW} height="19" rx="9.5" fill="#FFF7ED" fillOpacity="0.96" stroke="#EA5B18" strokeWidth="1.1" />
-              <text x={px} y={py + 27.2} fontSize="11" fontWeight="800" fill="#9A3412" textAnchor="middle">
+              <text x={px} y={py + 27.2} fontSize="10.5" fontWeight="800" fill="#9A3412" textAnchor="middle">
                 {shortLabel}
               </text>
             </g>
@@ -194,7 +194,7 @@ export const SceneIllustration: React.FC<{
               : '#FFFFFF';
 
         const labelY = py <= centerY ? Math.max(18, py - 23) : Math.min(H - 19, py + 23);
-        const pillW = Math.max(44, shortLabel.length * 11.8 + 16);
+        const pillW = Math.max(44, shortLabel.length * charPx + 16);
         const labelX = Math.max(pillW / 2 + 6, Math.min(W - pillW / 2 - 6, px));
 
         return (
@@ -233,8 +233,8 @@ export const SceneIllustration: React.FC<{
       })}
 
       {/* 左下角机型角标（避免与右下角“推荐路径”角标重叠） */}
-      <rect x="10" y={H - 26} width="76" height="18" rx="9" fill="#0F172A" fillOpacity="0.82" />
-      <text x="48" y={H - 13.8} fontSize="9.5" fontWeight="700" fill="#FFFFFF" textAnchor="middle">
+      <rect x="10" y={H - 26} width="94" height="18" rx="9" fill="#0F172A" fillOpacity="0.82" />
+      <text x="57" y={H - 13.8} fontSize="9.5" fontWeight="700" fill="#FFFFFF" textAnchor="middle">
         {botLabel}
       </text>
     </svg>

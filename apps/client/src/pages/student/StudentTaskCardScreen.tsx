@@ -97,6 +97,7 @@ import {
   STUDENT_MASCOTS,
   WorkspaceModuleFallback,
 } from './student-helpers';
+import { useI18n } from '../../i18n';
 import { ExitConfirmModal, PauseOverlay } from './StudentOverlays';
 import type {
   CapturedPhoto,
@@ -181,19 +182,31 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
   showExitConfirm,
   returnToStart,
 }) => {
+    const { tx, tUnit, tScene, tModule, tLevel, tDyn } = useI18n();
     const lesson = ctx.task.meta.lesson;
     const activeCardStep: 'brief' | 'principles' = lesson ? cardStep : 'brief';
-    const steps = ctx.task.meta.steps ?? ['拼积木', '点运行', '看结果，再改一改'];
-    const goalText = ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，');
+    const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
+    const sceneName = tScene(ctx.task.scene.scene_id, ctx.scene.name);
+    const levelLabel = tLevel(ctx.level).title;
+    const steps = ctx.task.meta.steps
+      ? ctx.task.meta.steps.map((s) => tDyn(s))
+      : [
+          tx('拼积木', 'Montar blocos', 'Snap blocks'),
+          tx('点运行', 'Executar', 'Press Run'),
+          tx('看结果，再改一改', 'Ver resultado e ajustar', 'Check result & tune'),
+        ];
+    const goalText = tDyn(ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，'));
+    const safetyText = tDyn(ctx.task.meta.safety);
     const stepIcons = [Code2, Play, Trophy];
 
     const loopNodes = lesson
       ? ([
           {
             id: 'see' as const,
-            short: '看',
-            badge: '看 · 感知',
-            text: lesson.loop_breakdown.see,
+            short: tx('看', 'Ver', 'See'),
+            sub: tx('感知', 'Perceção', 'Sense'),
+            badge: tx('看 · 感知', 'Ver · Perceção', 'See · Sense'),
+            text: tDyn(lesson.loop_breakdown.see),
             icon: Eye,
             pillActive: 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] shadow-xs',
             panelCls: 'border-[#BFDBFE] bg-[#F5F9FF]',
@@ -201,9 +214,10 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
           },
           {
             id: 'think' as const,
-            short: '想',
-            badge: '想 · 决策',
-            text: lesson.loop_breakdown.think,
+            short: tx('想', 'Pensar', 'Think'),
+            sub: tx('决策', 'Decisão', 'Decide'),
+            badge: tx('想 · 决策', 'Pensar · Decisão', 'Think · Decide'),
+            text: tDyn(lesson.loop_breakdown.think),
             icon: Cpu,
             pillActive: 'border-[#7C3AED] bg-[#F5F3FF] text-[#6D28D9] shadow-xs',
             panelCls: 'border-[#DDD6FE] bg-[#FAF8FF]',
@@ -211,9 +225,10 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
           },
           {
             id: 'act' as const,
-            short: '动',
-            badge: '动 · 执行',
-            text: lesson.loop_breakdown.act,
+            short: tx('动', 'Agir', 'Act'),
+            sub: tx('执行', 'Ação', 'Execute'),
+            badge: tx('动 · 执行', 'Agir · Ação', 'Act · Execute'),
+            text: tDyn(lesson.loop_breakdown.act),
             icon: Zap,
             pillActive: 'border-[#EA5B18] bg-[#FFF7ED] text-[#C2410C] shadow-xs',
             panelCls: 'border-[#FED7AA] bg-[#FFFBF5]',
@@ -221,9 +236,10 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
           },
           {
             id: 'feedback' as const,
-            short: '改',
-            badge: '再看 · 反馈',
-            text: lesson.loop_breakdown.feedback,
+            short: tx('再看', 'Rever', 'Review'),
+            sub: tx('反馈', 'Feedback', 'Feedback', '回饋'),
+            badge: tx('再看 · 反馈', 'Rever · Feedback', 'Review · Feedback', '再看 · 回饋'),
+            text: tDyn(lesson.loop_breakdown.feedback),
             icon: RotateCcw,
             pillActive: 'border-[#16A34A] bg-[#F0FDF4] text-[#15803D] shadow-xs',
             panelCls: 'border-[#BBF7D0] bg-[#F4FBF6]',
@@ -239,18 +255,35 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
     const readQueue: Array<{ key: string; text: string }> =
       activeCardStep === 'brief'
         ? [
-            ...(lesson ? [{ key: 'story-hook', text: `${lesson.story.title}。${lesson.story.scene_hook}` }] : []),
-            { key: 'goal', text: `今日目标：${goalText}` },
-            { key: 'safety', text: `安全规则：${ctx.task.meta.safety}` },
+            ...(lesson
+              ? [
+                  {
+                    key: 'story-hook',
+                    text: `${tDyn(lesson.story.title)}${tx('。', '. ', '. ')}${tDyn(lesson.story.scene_hook)}`,
+                  },
+                ]
+              : []),
+            { key: 'goal', text: `${tx('今日目标：', 'Objetivo de hoje: ', "Today's goal: ")}${goalText}` },
+            { key: 'safety', text: `${tx('安全规则：', 'Regra de segurança: ', 'Safety rule: ')}${safetyText}` },
           ]
         : lesson
           ? [
               {
                 key: 'loop',
-                text: `第一步看，${lesson.loop_breakdown.see}；第二步想，${lesson.loop_breakdown.think}；第三步动，${lesson.loop_breakdown.act}；第四步反馈，${lesson.loop_breakdown.feedback}`,
+                text: `${tx('第一步看，', 'Primeiro, ver: ', 'First, see: ')}${tDyn(lesson.loop_breakdown.see)}${tx('；第二步想，', '; segundo, pensar: ', '; second, think: ')}${tDyn(lesson.loop_breakdown.think)}${tx('；第三步动，', '; terceiro, agir: ', '; third, act: ')}${tDyn(lesson.loop_breakdown.act)}${tx('；第四步反馈，', '; quarto, rever: ', '; fourth, feedback: ', '；第四步回饋，')}${tDyn(lesson.loop_breakdown.feedback)}`,
               },
-              ...(activeConcept ? [{ key: 'concept', text: `${activeConcept.title}。${activeConcept.explain}` }] : []),
-              { key: 'predict', text: `实验前预测：${lesson.predict_prompt.question}` },
+              ...(activeConcept
+                ? [
+                    {
+                      key: 'concept',
+                      text: `${tDyn(activeConcept.title)}${tx('。', '. ', '. ')}${tDyn(activeConcept.explain)}`,
+                    },
+                  ]
+                : []),
+              {
+                key: 'predict',
+                text: `${tx('实验前预测：', 'Previsão antes da prática: ', 'Pre-lab prediction: ')}${tDyn(lesson.predict_prompt.question)}`,
+              },
             ]
           : [];
 
@@ -307,8 +340,16 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
     return (
       <div className="flex min-h-screen flex-col yq-page-canvas">
         <AppTopBar
-          roleLabel={isPreview ? '教师预览 · 课前导学' : `学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座`}
-          subtitle={isPreview ? ctx.task.title : ctx.display_names.join(' ')}
+          roleLabel={
+            isPreview
+              ? tx('教师预览 · 课前导学', 'Pré-visualização · Guia', 'Teacher Preview · Brief')
+              : tx(
+                  `学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座`,
+                  `Aluno · Lugar ${String(ctx.seat_no).padStart(2, '0')}`,
+                  `Student · Seat ${String(ctx.seat_no).padStart(2, '0')}`,
+                )
+          }
+          subtitle={isPreview ? unitTitle : ctx.display_names.join(' ')}
           connected={wsConnected && !simOffline}
           onGoHome={
             isPreview
@@ -331,7 +372,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
               {antiEscapeActive && (
                 <StatusPill tone="blue">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  专注课堂中
+                  {tx('专注课堂中', 'Modo Foco Ativo', 'Focus Mode On')}
                 </StatusPill>
               )}
               <AudioSettingsPopover />
@@ -350,19 +391,19 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="shrink-0 rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold text-[#0E3386]">
-                      {lesson ? lesson.module_name : '今日任务'}
+                      {lesson ? tModule(lesson.module_id, lesson.module_name) : tx('今日任务', 'Tarefa de Hoje', "Today's Task")}
                     </span>
                     {lesson && (
                       <span className="shrink-0 rounded-md bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
-                        {lesson.tier_label}
+                        {tDyn(lesson.tier_label)}
                       </span>
                     )}
                     <h1 className="truncate text-[21px] font-black leading-tight tracking-tight text-[#0F172A] sm:text-[23px]">
-                      {ctx.task.title}
+                      {unitTitle}
                     </h1>
                   </div>
                   <p className="mt-0.5 truncate text-[12.5px] font-medium text-[#64748B]">
-                    {ctx.scene.name} · 第 {ctx.level} 档 · 点击文字可朗读
+                    {sceneName} · {levelLabel} · {tx('点击文字可朗读', 'Clica no texto para ouvir', 'Click text to read aloud')}
                   </p>
                 </div>
               </div>
@@ -371,12 +412,12 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                 {lesson && (
                   <div className="hidden sm:inline-flex">
                     <RubberSegment
-                      aria-label="导学步骤切换"
+                      aria-label={tx('导学步骤切换', 'Mudar passo do guia', 'Switch briefing step')}
                       value={activeCardStep}
                       onChange={(v) => switchCardStep(v as 'brief' | 'principles')}
                       items={[
-                        { value: 'brief', label: '1 情境与目标' },
-                        { value: 'principles', label: '2 原理与预测' },
+                        { value: 'brief', label: tx('1 情境与目标', '1 Contexto e Objetivo', '1 Story & Goal') },
+                        { value: 'principles', label: tx('2 原理与预测', '2 Princípios e Previsão', '2 Principles & Guess') },
                       ]}
                       size="sm"
                       radius={999}
@@ -392,8 +433,8 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  title="打印学习卡"
-                  aria-label="打印学习卡"
+                  title={tx('打印学习卡', 'Imprimir ficha de tarefa', 'Print task card', '列印學習卡')}
+                  aria-label={tx('打印学习卡', 'Imprimir ficha de tarefa', 'Print task card', '列印學習卡')}
                   className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#E2E8F0] bg-white text-[#64748B] transition hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
                 >
                   <Printer className="h-4 w-4" />
@@ -408,7 +449,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                   }`}
                 >
                   <Volume2 className={`h-3.5 w-3.5 ${readingKey ? 'animate-pulse' : ''}`} />
-                  {readingKey ? '停止' : '朗读'}
+                  {readingKey ? tx('停止', 'Parar', 'Stop') : tx('朗读', 'Ouvir', 'Read')}
                 </button>
               </div>
             </div>
@@ -424,7 +465,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       activeCardStep === 'brief' ? 'bg-[#0E3386] text-white' : 'bg-white text-[#475569] ring-1 ring-[#E2E8F0]'
                     }`}
                   >
-                    1 情境与目标
+                    {tx('1 情境与目标', '1 Contexto', '1 Story & Goal')}
                   </button>
                   <button
                     type="button"
@@ -433,7 +474,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       activeCardStep === 'principles' ? 'bg-[#0E3386] text-white' : 'bg-white text-[#475569] ring-1 ring-[#E2E8F0]'
                     }`}
                   >
-                    2 原理与预测
+                    {tx('2 原理与预测', '2 Princípios', '2 Principles')}
                   </button>
                 </div>
                 <button
@@ -444,7 +485,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                   }}
                   className="text-xs font-bold text-[#64748B]"
                 >
-                  直接实训 →
+                  {tx('直接实训 →', 'Ir para o Lab →', 'Go to Lab →')}
                 </button>
               </div>
             )}
@@ -466,14 +507,14 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       </div>
                       <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[10.5px] font-semibold text-[#475569] shadow-2xs ring-1 ring-[#E2E8F0]">
                         <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
-                        推荐路径示意
+                        {tx('推荐路径示意', 'Rota sugerida', 'Suggested route')}
                       </span>
                     </div>
                     {lesson && (
                       <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
                         <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#64748B]">
                           <Compass className="h-3.5 w-3.5 text-[#0E3386]" />
-                          现实生活中的同款应用
+                          {tx('现实生活中的同款应用', 'Aplicações no Mundo Real', 'Real-World Applications')}
                         </div>
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
                           {lesson.real_world.cases.map((c, i) => (
@@ -481,7 +522,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                               key={i}
                               className="rounded-lg bg-white px-2 py-0.5 text-[11.5px] font-bold text-[#334155] ring-1 ring-[#E2E8F0]"
                             >
-                              {c}
+                              {tDyn(c)}
                             </span>
                           ))}
                         </div>
@@ -494,7 +535,12 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     {lesson && (
                       <button
                         type="button"
-                        onClick={() => readOne('story-hook', `${lesson.story.title}。${lesson.story.scene_hook}`)}
+                        onClick={() =>
+                          readOne(
+                            'story-hook',
+                            `${tDyn(lesson.story.title)}${tx('。', '. ', '. ')}${tDyn(lesson.story.scene_hook)}`,
+                          )
+                        }
                         className={`group rounded-2xl border p-4 text-left transition duration-150 cursor-pointer ${
                           readingKey === 'story-hook'
                             ? 'border-[#0E3386]/50 bg-[#EEF3FD] shadow-xs ring-2 ring-[#0E3386]/20'
@@ -504,22 +550,24 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-[11.5px] font-extrabold text-[#0E3386]">
                             <BookOpen className="h-3.5 w-3.5" />
-                            情境故事
+                            {tx('情境故事', 'História da Missão', 'Mission Story')}
                           </span>
                           <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'story-hook' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1] group-hover:text-[#0E3386]'}`} />
                         </div>
                         <h2 className="mt-1 text-[18px] font-black leading-snug text-[#0F172A]">
-                          {lesson.story.title}
+                          {tDyn(lesson.story.title)}
                         </h2>
                         <p className="mt-1.5 text-[14px] leading-relaxed font-medium text-[#334155]">
-                          {lesson.story.scene_hook}
+                          {tDyn(lesson.story.scene_hook)}
                         </p>
                       </button>
                     )}
 
                     <button
                       type="button"
-                      onClick={() => readOne('goal', `今日目标：${goalText}`)}
+                      onClick={() =>
+                        readOne('goal', `${tx('今日目标：', 'Objetivo de hoje: ', "Today's goal: ")}${goalText}`)
+                      }
                       className={`group rounded-2xl border p-4 text-left transition duration-150 cursor-pointer ${
                         readingKey === 'goal'
                           ? 'border-[#0E3386] bg-[#EEF3FD] shadow-xs ring-2 ring-[#0E3386]/20'
@@ -529,7 +577,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-[11.5px] font-extrabold text-[#0E3386]">
                           <Target className="h-3.5 w-3.5" />
-                          今日实训目标
+                          {tx('今日实训目标', 'Objetivo de Hoje', "Today's Goal")}
                         </span>
                         <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'goal' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1] group-hover:text-[#0E3386]'}`} />
                       </div>
@@ -556,7 +604,9 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     <SafetyMascotBanner
                       safetyText={ctx.task.meta.safety}
                       isReading={readingKey === 'safety'}
-                      onSpeak={() => readOne('safety', `安全规则：${ctx.task.meta.safety}`)}
+                      onSpeak={() =>
+                        readOne('safety', `${tx('安全规则：', 'Regra de segurança: ', 'Safety rule: ')}${safetyText}`)
+                      }
                       className="mt-5"
                     />
                   </div>
@@ -572,7 +622,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-extrabold text-[#334155] transition hover:border-[#0E3386] hover:bg-[#F5F8FF] hover:text-[#0E3386] cursor-pointer"
                   >
-                    直接进入实训
+                    {tx('直接进入实训', 'Ir direto para a prática', 'Jump to Lab')}
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                   {lesson ? (
@@ -581,7 +631,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       onClick={() => switchCardStep('principles')}
                       className="inline-flex items-center gap-2 rounded-2xl bg-[#0E3386] px-6 py-2.5 text-[15px] font-extrabold text-white shadow-sm transition hover:bg-[#0B286B] active:scale-[0.98] cursor-pointer"
                     >
-                      下一步：探索「看·想·动」原理
+                      {tx('下一步：探索「看·想·动」原理', 'Seguinte: Explorar Ver · Pensar · Agir', 'Next: Explore See · Think · Act')}
                       <ChevronRight className="h-4 w-4" />
                     </button>
                   ) : (
@@ -593,7 +643,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       }}
                       className="yq-start-btn"
                     >
-                      <span className="yq-start-btn__text">开始实训</span>
+                      <span className="yq-start-btn__text">{tx('开始实训', 'Iniciar Prática', 'Start Lab')}</span>
                     </button>
                   )}
                 </div>
@@ -611,9 +661,16 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-extrabold text-[#0E3386]">
-                            机器人工作闭环：看 → 想 → 动 → 反馈
+                            {tx(
+                              '机器人工作闭环：看 → 想 → 动 → 反馈',
+                              'Ciclo do Robô: Ver → Pensar → Agir → Feedback',
+                              'Robot Loop: See → Think → Act → Feedback',
+                              '機器人工作閉環：看 → 想 → 動 → 回饋',
+                            )}
                           </span>
-                          <span className="text-[11px] font-semibold text-[#64748B]">点击节点切换</span>
+                          <span className="text-[11px] font-semibold text-[#64748B]">
+                            {tx('点击节点切换', 'Clica num passo', 'Click a step')}
+                          </span>
                         </div>
                         <div className="mt-3 flex items-center justify-between gap-1">
                           {loopNodes.map((node, idx) => {
@@ -634,8 +691,8 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                                   }`}
                                 >
                                   <NIcon className="h-4 w-4" />
-                                  <span className="text-xs font-black">{node.badge.split(' · ')[0]}</span>
-                                  <span className="text-[10.5px] font-semibold opacity-80">{node.badge.split(' · ')[1]}</span>
+                                  <span className="text-xs font-black">{node.short}</span>
+                                  <span className="text-[10.5px] font-semibold opacity-80">{node.sub}</span>
                                 </button>
                                 {idx < loopNodes.length - 1 && (
                                   <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#CBD5E1]" />
@@ -647,7 +704,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => readOne(`loop-${activeLoop.id}`, `${activeLoop.badge}：${activeLoop.text}`)}
+                        onClick={() => readOne(`loop-${activeLoop.id}`, `${activeLoop.badge}${tx('：', ': ', ': ')}${activeLoop.text}`)}
                         className={`mt-3 flex items-start justify-between gap-2 rounded-xl border p-3.5 text-left transition cursor-pointer ${activeLoop.panelCls}`}
                       >
                         <div>
@@ -667,7 +724,11 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#9A3412]">
                               <Lightbulb className="h-3.5 w-3.5 text-[#EA5B18]" />
-                              本课核心原理（{safeConceptIdx + 1}/{lesson.concepts.length}）
+                              {tx(
+                                `本课核心原理（${safeConceptIdx + 1}/${lesson.concepts.length}）`,
+                                `Conceito-Chave (${safeConceptIdx + 1}/${lesson.concepts.length})`,
+                                `Core Concept (${safeConceptIdx + 1}/${lesson.concepts.length})`,
+                              )}
                             </span>
                             <div className="flex flex-wrap gap-1">
                               {lesson.concepts.map((c, idx) => (
@@ -684,7 +745,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                                       : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
                                   }`}
                                 >
-                                  要点 {idx + 1}
+                                  {tx(`要点 ${idx + 1}`, `Ponto ${idx + 1}`, `Key ${idx + 1}`)}
                                 </button>
                               ))}
                             </div>
@@ -692,15 +753,20 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
 
                           <button
                             type="button"
-                            onClick={() => readOne('concept', `${activeConcept.title}。${activeConcept.explain}`)}
+                            onClick={() =>
+                              readOne(
+                                'concept',
+                                `${tDyn(activeConcept.title)}${tx('。', '. ', '. ')}${tDyn(activeConcept.explain)}`,
+                              )
+                            }
                             className="mt-3 w-full text-left cursor-pointer"
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <h3 className="text-[17px] font-black text-[#0F172A]">{activeConcept.title}</h3>
+                              <h3 className="text-[17px] font-black text-[#0F172A]">{tDyn(activeConcept.title)}</h3>
                               <Volume2 className={`h-4 w-4 shrink-0 ${readingKey === 'concept' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1]'}`} />
                             </div>
                             <p className="mt-1.5 text-[13.5px] leading-relaxed font-medium text-[#334155]">
-                              {activeConcept.explain}
+                              {tDyn(activeConcept.explain)}
                             </p>
                           </button>
                         </div>
@@ -708,12 +774,12 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                         <div className="mt-3 space-y-1.5 border-t border-[#EEF2F6] pt-2.5">
                           {activeConcept.analogy && (
                             <div className="rounded-lg bg-[#FFF9F5] px-3 py-1.5 text-xs font-semibold text-[#9A3412]">
-                              生活类比：{activeConcept.analogy}
+                              {tx('生活类比：', 'Analogia: ', 'Analogy: ')}{tDyn(activeConcept.analogy)}
                             </div>
                           )}
                           {activeConcept.subject_link && (
                             <div className="text-[11px] font-bold text-[#0E3386]">
-                              课标衔接：{activeConcept.subject_link}
+                              {tx('课标衔接：', 'Currículo: ', 'Standard: ')}{tDyn(activeConcept.subject_link)}
                             </div>
                           )}
                         </div>
@@ -726,17 +792,17 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="inline-flex items-center gap-1 rounded-md bg-[#0E3386] px-2 py-0.5 text-[11px] font-extrabold text-white">
-                          实验前预测
+                          {tx('实验前预测', 'Previsão', 'Predict First')}
                         </span>
                         <p className="mt-1.5 text-[15px] font-black text-[#0F172A]">
-                          {lesson.predict_prompt.question}
+                          {tDyn(lesson.predict_prompt.question)}
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => readOne('predict', lesson.predict_prompt.question)}
+                        onClick={() => readOne('predict', tDyn(lesson.predict_prompt.question))}
                         className="shrink-0 rounded-full p-1.5 text-[#64748B] hover:bg-white hover:text-[#0E3386] cursor-pointer"
-                        aria-label="朗读预测题"
+                        aria-label={tx('朗读预测题', 'Ler pergunta de previsão', 'Read prediction question')}
                       >
                         <Volume2 className={`h-4 w-4 ${readingKey === 'predict' ? 'animate-pulse text-[#0E3386]' : ''}`} />
                       </button>
@@ -772,7 +838,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                             >
                               {String.fromCharCode(65 + idx)}
                             </span>
-                            <span className="min-w-0 leading-snug">{opt}</span>
+                            <span className="min-w-0 leading-snug">{tDyn(opt)}</span>
                           </button>
                         );
                       })}
@@ -785,8 +851,10 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                             : 'bg-[#FFF3EC] text-[#9A3412]'
                         }`}
                       >
-                        {predictChoice === lesson.predict_prompt.answer_index ? '预测正确：' : '参考解析：'}
-                        {lesson.predict_prompt.hint}
+                        {predictChoice === lesson.predict_prompt.answer_index
+                          ? tx('预测正确：', 'Acertaste: ', 'Correct: ')
+                          : tx('参考解析：', 'Explicação: ', 'Explanation: ')}
+                        {tDyn(lesson.predict_prompt.hint)}
                       </div>
                     )}
                   </div>
@@ -800,7 +868,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-2xl border border-[#CBD5E1] bg-white px-4 py-2 text-sm font-bold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
                   >
                     <ChevronLeft className="h-4 w-4" />
-                    返回情境与目标
+                    {tx('返回情境与目标', 'Voltar ao Contexto', 'Back to Story & Goal')}
                   </button>
                   <button
                     type="button"
@@ -810,7 +878,11 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     }}
                     className="yq-start-btn"
                   >
-                    <span className="yq-start-btn__text">{workStatus === 'submitted' ? '返回复盘页' : '进入实训'}</span>
+                    <span className="yq-start-btn__text">
+                      {workStatus === 'submitted'
+                        ? tx('返回复盘页', 'Voltar ao Resumo', 'Back to Review', '返回覆盤頁')
+                        : tx('进入实训', 'Entrar no Lab', 'Enter Lab')}
+                    </span>
                     <span className="yq-start-btn__svg" aria-hidden="true">
                       <svg xmlns="http://www.w3.org/2000/svg" width="50" height="20" viewBox="0 0 38 15" fill="none">
                         <path

@@ -424,7 +424,7 @@ export const LicensePayloadSchema = z.object({
   meter_enabled: z.boolean().optional().default(false),
   /** 海外出海预留：ISO 国家/地区代码与默认界面语言 */
   country_code: z.string().min(2).max(8).optional().default('CN'),
-  locale: z.enum(['zh-CN', 'en-US']).optional().default('zh-CN'),
+  locale: z.enum(['zh-CN', 'zh-TW', 'pt-PT', 'en-US']).optional().default('zh-CN'),
   /** 兼容表 3-1 别名字段（可选） */
   enabled_packs: z.array(z.string()).optional(),
   service_until: z.string().optional(),

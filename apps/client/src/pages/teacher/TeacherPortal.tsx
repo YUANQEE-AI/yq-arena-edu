@@ -3,6 +3,7 @@ import {
   BLOCK_CATALOG,
   BLOCK_CATEGORIES,
   DEFAULT_STUDENT_SEATS,
+  ERROR_CATALOG,
   getRobotSpec,
   LEVEL_LABELS,
   maxOpenParamsForLevel,
@@ -14,6 +15,7 @@ import {
   type BlockCategory,
   type BlockType,
   type DifficultyLevel,
+  type ErrorCode,
   type HelpRecord,
   type LessonContent,
   type LessonPlanUnitConfig,
@@ -81,8 +83,10 @@ import {
 import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
+import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SceneIllustration } from '../../components/SceneIllustration';
+import { useI18n } from '../../i18n';
 import {
   Select,
   SelectContent,
@@ -153,13 +157,34 @@ const TeacherModals = React.lazy(() =>
 export type TeacherPortalCtx = ReturnType<typeof useTeacherPortalState>['portalCtx'];
 
 function useTeacherPortalState(onGoHome: () => void) {
+  const { messages, tx, tErr, tUnit, tDyn } = useI18n();
   const [authed, setAuthed] = useState(Boolean(getAuthToken('teacher')));
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
-  const [teacherName, setTeacherName] = useState(sessionStorage.getItem('yq_teacher_name') || '教师');
+  const [teacherName, setTeacherName] = useState(sessionStorage.getItem('yq_teacher_name') || '');
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
+
+  const formatApiError = useCallback(
+    (err: unknown, fallback: string) => {
+      if (err instanceof ApiError) {
+        if (err.code && err.code in ERROR_CATALOG) {
+          const vars: Record<string, string | number> = {};
+          if (typeof err.data?.seat_no === 'number' || typeof err.data?.seat_no === 'string') {
+            vars.n = err.data.seat_no;
+          } else if (typeof err.data?.row === 'number' || typeof err.data?.row === 'string') {
+            vars.n = err.data.row;
+          }
+          return `${err.code} ${tErr(err.code as ErrorCode, 'staff', Object.keys(vars).length ? vars : undefined)}`;
+        }
+        return `${err.code ? `${err.code} ` : ''}${tDyn(err.message) || fallback}`;
+      }
+      if (err instanceof Error && err.message) return tDyn(err.message);
+      return fallback;
+    },
+    [tErr, tDyn],
+  );
 
   useEffect(() => {
     void apiRequest<{ runtime_mode?: 'production' | 'demo' }>('/api/v1/discovery', {
@@ -289,7 +314,9 @@ function useTeacherPortalState(onGoHome: () => void) {
   // 备课（W09）
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [editingPlanId, setEditingPlanId] = useState<string | undefined>(undefined);
-  const [planTitle, setPlanTitle] = useState('新课堂计划');
+  const [planTitle, setPlanTitle] = useState(() =>
+    tx('新课堂计划', 'Novo Plano de Aula', 'New Lesson Plan', '新課堂計劃'),
+  );
   const [planUnits, setPlanUnits] = useState<LessonPlanUnitConfig[]>([]);
   const [activePlanUnitIdx, setActivePlanUnitIdx] = useState(0);
   const [copyTargetClassId, setCopyTargetClassId] = useState('');
@@ -361,7 +388,7 @@ function useTeacherPortalState(onGoHome: () => void) {
       setTeacherName(resp.user.display_name);
       setAuthed(true);
     } catch (err) {
-      setLoginErr(err instanceof ApiError ? `${err.code ?? ''} ${err.message}` : '登录失败');
+      setLoginErr(formatApiError(err, tx('登录失败', 'Falha ao iniciar sessão', 'Sign-in failed', '登入失敗')));
     } finally {
       setLoggingIn(false);
     }
@@ -371,11 +398,18 @@ function useTeacherPortalState(onGoHome: () => void) {
     if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
       setAuthToken('teacher', null);
       setAuthed(false);
-      setLoginErr('登录状态已失效，请重新登录教师账号。');
+      setLoginErr(
+        tx(
+          '登录状态已失效，请重新登录教师账号。',
+          'A sessão expirou. Inicia sessão novamente com a tua conta docente.',
+          'Your session has expired. Please sign in again.',
+          '登入狀態已失效，請重新登入教師帳號。',
+        ),
+      );
       return true;
     }
     return false;
-  }, []);
+  }, [tx]);
 
   const loadClasses = useCallback(async () => {
     const r = await apiRequest<{ classes: ClassItem[] }>('/api/v1/classes', { role: 'teacher' });
@@ -492,13 +526,25 @@ function useTeacherPortalState(onGoHome: () => void) {
       // 无运行记录的空档案：立即重置评价表单，避免残留上一位学生的评语与维度
       setEvalUnitId('BASE-XQ-03');
       setRubricScores([
-        { item: '能说清机器人要去哪里', weight: 0.4, grade: 'good' as RubricGrade },
-        { item: '一次只改一个参数再试', weight: 0.3, grade: 'good' as RubricGrade },
-        { item: '碰撞后能找到原因', weight: 0.3, grade: 'good' as RubricGrade },
+        {
+          item: tx('能说清机器人要去哪里', 'Explica o destino do robô', 'Explains where the robot should go', '能說清機器人要去哪裡'),
+          weight: 0.4,
+          grade: 'good' as RubricGrade,
+        },
+        {
+          item: tx('一次只改一个参数再试', 'Altera um parâmetro de cada vez', 'Changes one parameter at a time', '一次只改一個參數再試'),
+          weight: 0.3,
+          grade: 'good' as RubricGrade,
+        },
+        {
+          item: tx('碰撞后能找到原因', 'Identifica a causa após colisão', 'Identifies cause after a collision', '碰撞後能找到原因'),
+          weight: 0.3,
+          grade: 'good' as RubricGrade,
+        },
       ]);
       setEvalComment('');
     }
-  }, [evalUnitId]);
+  }, [evalUnitId, tx]);
 
   const allCatalogUnitsRef = useRef(allCatalogUnits);
   allCatalogUnitsRef.current = allCatalogUnits;
@@ -506,7 +552,11 @@ function useTeacherPortalState(onGoHome: () => void) {
   // 登录后初始化数据 & 建立 WebSocket 看板监听
   useEffect(() => {
     if (!authed) return;
-    void loadClasses().catch((e) => { if (!handleTeacherAuthErr(e)) notify('加载班级失败', 'warn'); });
+    void loadClasses().catch((e) => {
+      if (!handleTeacherAuthErr(e)) {
+        notify(tx('加载班级失败', 'Falha ao carregar turmas', 'Failed to load classes', '載入班級失敗'), 'warn');
+      }
+    });
     void loadAllCatalog().catch((e) => { handleTeacherAuthErr(e); });
     void loadCatalog().catch((e) => { handleTeacherAuthErr(e); });
     void loadActiveSession().catch((e) => { handleTeacherAuthErr(e); });
@@ -595,7 +645,7 @@ function useTeacherPortalState(onGoHome: () => void) {
           setActivePlanUnitIdx(0);
         } else {
           setEditingPlanId(undefined);
-          setPlanTitle('第 1 课 · 新课堂计划');
+          setPlanTitle(tx('第 1 课 · 新课堂计划', 'Aula 1 · Novo Plano', 'Lesson 1 · New Plan', '第 1 課 · 新課堂計劃'));
           setPlanUnits([]);
           setActivePlanUnitIdx(0);
         }
@@ -718,7 +768,7 @@ function useTeacherPortalState(onGoHome: () => void) {
         trainedReplay: r.trained_replay,
       });
     } catch {
-      notify('加载单元预览失败', 'warn');
+      notify(tx('加载单元预览失败', 'Falha ao carregar pré-visualização da unidade', 'Failed to load unit preview', '載入單元預覽失敗'), 'warn');
     }
   };
 
@@ -735,7 +785,15 @@ function useTeacherPortalState(onGoHome: () => void) {
     }
     if (targetSeat !== null) {
       if (next[targetSeat].length >= 2) {
-        notify(`第 ${targetSeat} 号座位最多排 2 名学生`, 'warn');
+        notify(
+          tx(
+            `第 ${targetSeat} 号座位最多排 2 名学生`,
+            `O lugar n.º ${targetSeat} aceita no máximo 2 alunos`,
+            `Seat #${targetSeat} holds at most 2 students`,
+            `第 ${targetSeat} 號座位最多排 2 名學生`,
+          ),
+          'warn',
+        );
         return;
       }
       next[targetSeat] = [...next[targetSeat], studentNo];
@@ -746,7 +804,18 @@ function useTeacherPortalState(onGoHome: () => void) {
       role: 'teacher',
       body: { seat_map: next },
     });
-    notify(targetSeat ? `已将 ${studentByNo.get(studentNo)?.name ?? studentNo} 排到 ${String(targetSeat).padStart(2, '0')} 号座` : '已移回未排座列表');
+    const studDisplay = studentByNo.get(studentNo)?.name ?? studentNo;
+    const seatCode = targetSeat ? String(targetSeat).padStart(2, '0') : '';
+    notify(
+      targetSeat
+        ? tx(
+            `已将 ${studDisplay} 排到 ${seatCode} 号座`,
+            `${studDisplay} atribuído ao lugar ${seatCode}`,
+            `Assigned ${studDisplay} to Seat ${seatCode}`,
+            `已將 ${studDisplay} 排到 ${seatCode} 號座`,
+          )
+        : tx('已移回未排座列表', 'Movido para a lista de alunos sem lugar', 'Moved back to unassigned list', '已移回未排座列表'),
+    );
   };
 
   const handleUploadRoster = async (file: File) => {
@@ -760,19 +829,38 @@ function useTeacherPortalState(onGoHome: () => void) {
       setImportErrors(res.errors);
       await loadRoster(selectedClassId);
       await loadClasses();
-      notify(`导入完成：成功 ${res.imported_count} 人${res.errors.length ? `，错误 ${res.errors.length} 行` : ''}`, res.errors.length ? 'warn' : 'ok');
+      notify(
+        tx(
+          `导入完成：成功 ${res.imported_count} 人${res.errors.length ? `，错误 ${res.errors.length} 行` : ''}`,
+          `Importação concluída: ${res.imported_count} importado(s)${res.errors.length ? `, ${res.errors.length} linha(s) com erro` : ''}`,
+          `Import finished: ${res.imported_count} imported${res.errors.length ? `, ${res.errors.length} error row(s)` : ''}`,
+          `匯入完成：成功 ${res.imported_count} 人${res.errors.length ? `，錯誤 ${res.errors.length} 行` : ''}`,
+        ),
+        res.errors.length ? 'warn' : 'ok',
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : '导入失败', 'warn');
+      notify(formatApiError(err, tx('导入失败', 'Falha na importação', 'Import failed', '匯入失敗')), 'warn');
     }
   };
 
   const addUnitToPrep = (u: CatalogUnit) => {
     if (!u.authorized) {
-      notify('该课程包尚未开通，如需使用请联系学校管理员开通', 'warn');
+      notify(
+        tx(
+          '该课程包尚未开通，如需使用请联系学校管理员开通',
+          'Este pacote curricular não está ativo. Contacta o administrador escolar.',
+          'This course pack is not unlocked. Contact your school admin to activate it.',
+          '該課程包尚未開通，如需使用請聯絡學校管理員開通',
+        ),
+        'warn',
+      );
       return;
     }
     if (planUnits.length >= 2) {
-      notify('一节课最多编排 2 个单元', 'warn');
+      notify(
+        tx('一节课最多编排 2 个单元', 'Cada aula pode incluir no máximo 2 unidades', 'A lesson plan supports at most 2 units', '一節課最多編排 2 個單元'),
+        'warn',
+      );
       return;
     }
     const maxP = maxOpenParamsForLevel(u.levels.default);
@@ -789,12 +877,20 @@ function useTeacherPortalState(onGoHome: () => void) {
     setActivePlanUnitIdx(planUnits.length);
     setTab('prep');
     setShowAddUnitPicker(false);
-    notify(`已将「${u.title}」加入备课计划`);
+    const localizedUnit = tUnit(u.unit_id, u.title);
+    notify(
+      tx(
+        `已将「${localizedUnit}」加入备课计划`,
+        `Unidade "${localizedUnit}" adicionada ao plano`,
+        `Added "${localizedUnit}" to lesson plan`,
+        `已將「${localizedUnit}」加入備課計劃`,
+      ),
+    );
   };
 
   const saveCurrentPlan = async () => {
     if (planUnits.length === 0) {
-      notify('请先添加至少 1 个单元', 'warn');
+      notify(tx('请先添加至少 1 个单元', 'Adiciona primeiro pelo menos 1 unidade', 'Add at least 1 unit first', '請先新增至少 1 個單元'), 'warn');
       return;
     }
     try {
@@ -811,10 +907,10 @@ function useTeacherPortalState(onGoHome: () => void) {
       });
       setEditingPlanId(r.plan_id);
       await loadPlans(selectedClassId);
-      notify('课堂计划已保存');
+      notify(tx('课堂计划已保存', 'Plano de aula guardado', 'Lesson plan saved', '課堂計劃已儲存'));
       return r.plan_id;
     } catch (err) {
-      notify(err instanceof Error ? err.message : '保存失败', 'warn');
+      notify(formatApiError(err, tx('保存失败', 'Falha ao guardar', 'Save failed', '儲存失敗')), 'warn');
       return null;
     }
   };
@@ -828,48 +924,245 @@ function useTeacherPortalState(onGoHome: () => void) {
         body: { action, ...extra },
       });
       await loadActiveSession();
-      if (action === 'end') notify('已下课，所有未提交作品已自动提交并已自动解除学生防脱离锁屏');
-      else if (action === 'pause') notify('已暂停全班，学生端显示「请看老师」');
-      else if (action === 'resume') notify('已恢复全班操作');
-      else if (action === 'focus_lock') notify('已开启全班防脱离专注锁屏（桌面端同步启用底层禁键与防强杀守护）');
-      else if (action === 'focus_unlock') notify('已解除全班防脱离专注锁屏');
-      else if (action === 'black_screen_all') notify('已开启全班肃静黑屏，学生机屏幕与操作已锁定');
-      else if (action === 'unblack_screen_all') notify('已解除全班肃静黑屏');
-      else if (action === 'black_screen_seat') notify(`已对 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位开启肃静黑屏`);
-      else if (action === 'unblack_screen_seat') notify(`已解除 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位黑屏`);
-      else if (action === 'lock_input_all') notify('已锁定全班机位键鼠操作');
-      else if (action === 'unlock_input_all') notify('已解锁全班机位键鼠操作');
-      else if (action === 'lock_input_seat') notify(`已锁定 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位键鼠`);
-      else if (action === 'unlock_input_seat') notify(`已解锁 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位键鼠`);
-      else if (action === 'launch_client_all') notify('已向全部在线守护代理发送远程拉起客户端指令');
-      else if (action === 'launch_client_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位发送远程拉起客户端指令`);
-      else if (action === 'reboot_all') notify('已下发全班终端定时重启指令（10 秒倒计时，可在更多菜单取消）', 'warn');
-      else if (action === 'shutdown_all') notify('已下发全班终端定时关机指令（10 秒倒计时，可在更多菜单取消）', 'warn');
-      else if (action === 'reboot_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位下发 10 秒倒计时重启指令`, 'warn');
-      else if (action === 'shutdown_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位下发 10 秒倒计时关机指令`, 'warn');
-      else if (action === 'cancel_power_all') notify('已向全班下发取消定时关机/重启指令');
-      else if (action === 'lock_seat') notify(`已单独锁定 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位`);
-      else if (action === 'unlock_seat') notify(`已解锁 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位`);
-      else if (action === 'recall_seat') notify(`已向 ${String(extra?.seat_no ?? '').padStart(2, '0')} 号机位发送强制唤回指令`);
-      else if (action === 'recall_all') notify('已向全班学生端发送唤回指令');
-      else if (action === 'reset_all') notify('已复位全班场景（保留学生积木）');
-      else if (action === 'clear_all') notify('已清空全班编辑区，清空前作品快照已自动保存');
-      else if (action === 'dispatch_unit') notify('已向全班下发下一单元');
+      const seatCode = String(extra?.seat_no ?? '').padStart(2, '0');
+      if (action === 'end') {
+        notify(
+          tx(
+            '已下课，所有未提交作品已自动提交并已自动解除学生防脱离锁屏',
+            'Aula terminada. Trabalhos pendentes submetidos e bloqueio de foco desativado.',
+            'Class ended. Pending works auto-submitted and focus lock released.',
+            '已下課，所有未提交作品已自動提交並已自動解除學生防脫離鎖屏',
+          ),
+        );
+      } else if (action === 'pause') {
+        notify(
+          tx(
+            '已暂停全班，学生端显示「请看老师」',
+            'Turma pausada. Os alunos veem "Atenção ao Professor".',
+            'Class paused. Students now see "Look at the Teacher".',
+            '已暫停全班，學生端顯示「請看老師」',
+          ),
+        );
+      } else if (action === 'resume') {
+        notify(tx('已恢复全班操作', 'Operação da turma retomada.', 'Class resumed.', '已恢復全班操作'));
+      } else if (action === 'focus_lock') {
+        notify(
+          tx(
+            '已开启全班防脱离专注锁屏（桌面端同步启用底层禁键与防强杀守护）',
+            'Bloqueio de foco ativado para toda a turma (proteção de teclas e processo ativa).',
+            'Class-wide focus lock enabled (desktop key guard and process protection active).',
+            '已開啟全班防脫離專注鎖屏（桌面端同步啟用底層禁鍵與防強殺守護）',
+          ),
+        );
+      } else if (action === 'focus_unlock') {
+        notify(
+          tx(
+            '已解除全班防脱离专注锁屏',
+            'Bloqueio de foco desativado para toda a turma.',
+            'Class-wide focus lock released.',
+            '已解除全班防脫離專注鎖屏',
+          ),
+        );
+      } else if (action === 'black_screen_all') {
+        notify(
+          tx(
+            '已开启全班肃静黑屏，学生机屏幕与操作已锁定',
+            'Ecrã negro ativado para toda a turma; ecrãs e entradas bloqueados.',
+            'Class-wide blackout enabled; student screens and inputs locked.',
+            '已開啟全班肅靜黑屏，學生機螢幕與操作已鎖定',
+          ),
+        );
+      } else if (action === 'unblack_screen_all') {
+        notify(tx('已解除全班肃静黑屏', 'Ecrã negro desativado para toda a turma.', 'Class-wide blackout cleared.', '已解除全班肅靜黑屏'));
+      } else if (action === 'black_screen_seat') {
+        notify(
+          tx(
+            `已对 ${seatCode} 号机位开启肃静黑屏`,
+            `Ecrã negro ativado no lugar ${seatCode}`,
+            `Enabled blackout on Seat ${seatCode}`,
+            `已對 ${seatCode} 號機位開啟肅靜黑屏`,
+          ),
+        );
+      } else if (action === 'unblack_screen_seat') {
+        notify(
+          tx(
+            `已解除 ${seatCode} 号机位黑屏`,
+            `Ecrã negro desativado no lugar ${seatCode}`,
+            `Cleared blackout on Seat ${seatCode}`,
+            `已解除 ${seatCode} 號機位黑屏`,
+          ),
+        );
+      } else if (action === 'lock_input_all') {
+        notify(
+          tx(
+            '已锁定全班机位键鼠操作',
+            'Teclado e rato bloqueados em todos os postos.',
+            'Keyboard and mouse locked for all seats.',
+            '已鎖定全班機位鍵鼠操作',
+          ),
+        );
+      } else if (action === 'unlock_input_all') {
+        notify(
+          tx(
+            '已解锁全班机位键鼠操作',
+            'Teclado e rato desbloqueados em todos os postos.',
+            'Keyboard and mouse unlocked for all seats.',
+            '已解鎖全班機位鍵鼠操作',
+          ),
+        );
+      } else if (action === 'lock_input_seat') {
+        notify(
+          tx(
+            `已锁定 ${seatCode} 号机位键鼠`,
+            `Teclado e rato bloqueados no lugar ${seatCode}`,
+            `Locked keyboard & mouse on Seat ${seatCode}`,
+            `已鎖定 ${seatCode} 號機位鍵鼠`,
+          ),
+        );
+      } else if (action === 'unlock_input_seat') {
+        notify(
+          tx(
+            `已解锁 ${seatCode} 号机位键鼠`,
+            `Teclado e rato desbloqueados no lugar ${seatCode}`,
+            `Unlocked keyboard & mouse on Seat ${seatCode}`,
+            `已解鎖 ${seatCode} 號機位鍵鼠`,
+          ),
+        );
+      } else if (action === 'launch_client_all') {
+        notify(
+          tx(
+            '已向全部在线守护代理发送远程拉起客户端指令',
+            'Comando enviado para abrir o cliente em todos os postos online.',
+            'Sent remote client launch command to all online seat agents.',
+            '已向全部在線守護代理發送遠程拉起用戶端指令',
+          ),
+        );
+      } else if (action === 'launch_client_seat') {
+        notify(
+          tx(
+            `已向 ${seatCode} 号机位发送远程拉起客户端指令`,
+            `Comando enviado para abrir o cliente no lugar ${seatCode}`,
+            `Sent remote client launch command to Seat ${seatCode}`,
+            `已向 ${seatCode} 號機位發送遠程拉起用戶端指令`,
+          ),
+        );
+      } else if (action === 'reboot_all') {
+        notify(
+          tx(
+            '已下发全班终端定时重启指令（10 秒倒计时，可在更多菜单取消）',
+            'Reinício agendado enviado a todos os postos (10 s; cancelável no menu Mais).',
+            'Scheduled 10s reboot sent to all terminals (cancel via More menu).',
+            '已下發全班終端定時重啟指令（10 秒倒計時，可在更多選單取消）',
+          ),
+          'warn',
+        );
+      } else if (action === 'shutdown_all') {
+        notify(
+          tx(
+            '已下发全班终端定时关机指令（10 秒倒计时，可在更多菜单取消）',
+            'Encerramento agendado enviado a todos os postos (10 s; cancelável no menu Mais).',
+            'Scheduled 10s shutdown sent to all terminals (cancel via More menu).',
+            '已下發全班終端定時關機指令（10 秒倒計時，可在更多選單取消）',
+          ),
+          'warn',
+        );
+      } else if (action === 'reboot_seat') {
+        notify(
+          tx(
+            `已向 ${seatCode} 号机位下发 10 秒倒计时重启指令`,
+            `Reinício em 10 s enviado ao lugar ${seatCode}`,
+            `Sent 10s reboot countdown to Seat ${seatCode}`,
+            `已向 ${seatCode} 號機位下發 10 秒倒計時重啟指令`,
+          ),
+          'warn',
+        );
+      } else if (action === 'shutdown_seat') {
+        notify(
+          tx(
+            `已向 ${seatCode} 号机位下发 10 秒倒计时关机指令`,
+            `Encerramento em 10 s enviado ao lugar ${seatCode}`,
+            `Sent 10s shutdown countdown to Seat ${seatCode}`,
+            `已向 ${seatCode} 號機位下發 10 秒倒計時關機指令`,
+          ),
+          'warn',
+        );
+      } else if (action === 'cancel_power_all') {
+        notify(
+          tx(
+            '已向全班下发取消定时关机/重启指令',
+            'Comando de encerramento/reinício agendado cancelado para a turma.',
+            'Canceled scheduled power action for all seats.',
+            '已向全班下發取消定時關機/重啟指令',
+          ),
+        );
+      } else if (action === 'lock_seat') {
+        notify(
+          tx(
+            `已单独锁定 ${seatCode} 号机位`,
+            `Lugar ${seatCode} bloqueado individualmente`,
+            `Locked Seat ${seatCode}`,
+            `已單獨鎖定 ${seatCode} 號機位`,
+          ),
+        );
+      } else if (action === 'unlock_seat') {
+        notify(
+          tx(
+            `已解锁 ${seatCode} 号机位`,
+            `Lugar ${seatCode} desbloqueado`,
+            `Unlocked Seat ${seatCode}`,
+            `已解鎖 ${seatCode} 號機位`,
+          ),
+        );
+      } else if (action === 'recall_seat') {
+        notify(
+          tx(
+            `已向 ${seatCode} 号机位发送强制唤回指令`,
+            `Comando de foco forçado enviado ao lugar ${seatCode}`,
+            `Sent window recall command to Seat ${seatCode}`,
+            `已向 ${seatCode} 號機位發送強制喚回指令`,
+          ),
+        );
+      } else if (action === 'recall_all') {
+        notify(
+          tx(
+            '已向全班学生端发送唤回指令',
+            'Comando de foco enviado a todos os postos dos alunos.',
+            'Sent window recall command to all student terminals.',
+            '已向全班學生端發送喚回指令',
+          ),
+        );
+      } else if (action === 'reset_all') {
+        notify(
+          tx(
+            '已复位全班场景（保留学生积木）',
+            'Cenários repostos em toda a turma (blocos preservados).',
+            'Reset scene for all seats (student blocks preserved).',
+            '已復位全班場景（保留學生積木）',
+          ),
+        );
+      } else if (action === 'clear_all') {
+        notify(
+          tx(
+            '已清空全班编辑区，清空前作品快照已自动保存',
+            'Áreas de trabalho limpas; cópias anteriores guardadas automaticamente.',
+            'Cleared all workspaces; pre-clear snapshots saved automatically.',
+            '已清空全班編輯區，清空前作品快照已自動儲存',
+          ),
+        );
+      } else if (action === 'dispatch_unit') {
+        notify(
+          tx(
+            '已向全班下发下一单元',
+            'Próxima unidade enviada para toda a turma.',
+            'Dispatched next unit to the class.',
+            '已向全班下發下一單元',
+          ),
+        );
+      }
     } catch (err) {
-      notify(err instanceof Error ? err.message : '操作失败', 'warn');
+      notify(formatApiError(err, tx('操作失败', 'Operação falhada', 'Operation failed', '操作失敗')), 'warn');
     }
   };
-
-  const navItems: Array<{ id: TeacherTab; label: string; Icon: React.ElementType; badge?: number }> = [
-    { id: 'classes', label: '班级与排座', Icon: Users },
-    { id: 'library', label: '课程库', Icon: Library },
-    { id: 'prep', label: '备课与课标', Icon: ClipboardList },
-    { id: 'classroom', label: '课堂总控', Icon: MonitorPlay, badge: helpQueue.length || undefined },
-    { id: 'portfolio', label: '学习档案', Icon: FileText },
-    { id: 'batch', label: '研学/430计次', Icon: Compass },
-    { id: 'lab_ops', label: '机房运维', Icon: Cpu },
-    { id: 'settings', label: '设置', Icon: Settings },
-  ];
 
   const visibleCatalogUnits = onlyUnlocked ? catalogUnits.filter((u) => u.authorized) : catalogUnits;
   const selectedCatalogUnit =
@@ -1077,6 +1370,7 @@ function useTeacherPortalState(onGoHome: () => void) {
 }
 
 export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) => {
+  const { messages, tx, tDyn } = useI18n();
   const {
     portalCtx,
     previewInput,
@@ -1110,7 +1404,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
       <React.Suspense
         fallback={
           <div className="flex h-screen w-full items-center justify-center bg-[#F3F6FA] text-sm font-semibold text-[#475569]">
-            正在载入学生视角预览...
+            {tx('正在载入学生视角预览...', 'A carregar pré-visualização do aluno...', 'Loading student preview...', '正在載入學生視角預覽...')}
           </div>
         }
       >
@@ -1124,19 +1418,19 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
     return (
       <AuthLoginPage
         variant="teacher"
-        topBarRoleLabel="教师端 · 登录"
+        topBarRoleLabel={tx('教师端 · 登录', 'Professor · Entrar', 'Teacher · Sign In', '教師端 · 登入')}
         onGoHome={onGoHome}
-        roleTitle="科创教室 · 教师端"
-        roleMeta="备课 · 课堂 · 3D 投屏重放"
-        formTitle="教师登录"
-        formHint="请输入教师账号与密码"
-        usernameLabel="账号"
-        usernamePlaceholder="请输入教师账号"
+        roleTitle={tx('科创教室 · 教师端', 'Sala Maker · Professor', 'Maker Classroom · Teacher', '科創教室 · 教師端')}
+        roleMeta={tx('备课 · 课堂 · 3D 投屏重放', 'Planificação · Aula · Projeção 3D', 'Lesson Prep · Live Class · 3D Replay', '備課 · 課堂 · 3D 投屏重放')}
+        formTitle={tx('教师登录', 'Início de Sessão Docente', 'Teacher Sign In', '教師登入')}
+        formHint={tx('请输入教师账号与密码', 'Introduz a tua conta docente e palavra-passe', 'Enter your teacher username and password', '請輸入教師帳號與密碼')}
+        usernameLabel={tx('账号', 'Utilizador', 'Username', '帳號')}
+        usernamePlaceholder={tx('请输入教师账号', 'Introduz o utilizador docente', 'Enter teacher username', '請輸入教師帳號')}
         username={loginUser}
         onUsernameChange={setLoginUser}
         password={loginPass}
         onPasswordChange={setLoginPass}
-        submitLabel="登录教师端"
+        submitLabel={tx('登录教师端', 'Entrar na Consola Docente', 'Sign In to Teacher Console', '登入教師端')}
         submitting={loggingIn}
         errorMsg={loginErr}
         onSubmit={(e) => void handleLogin(e)}
@@ -1145,35 +1439,39 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
   }
 
   const navItems: Array<{ id: TeacherTab; label: string; Icon: React.ElementType; badge?: number }> = [
-    { id: 'classes', label: '班级与排座', Icon: Users },
-    { id: 'library', label: '课程库', Icon: Library },
-    { id: 'prep', label: '备课与课标', Icon: ClipboardList },
-    { id: 'classroom', label: '课堂总控', Icon: MonitorPlay, badge: helpQueue.length || undefined },
-    { id: 'portfolio', label: '学习档案', Icon: FileText },
-    { id: 'batch', label: '研学/430计次', Icon: Compass },
-    { id: 'lab_ops', label: '机房运维', Icon: Cpu },
-    { id: 'settings', label: '设置', Icon: Settings },
+    { id: 'classes', label: messages.teacher.navClasses, Icon: Users },
+    { id: 'library', label: messages.teacher.navLibrary, Icon: Library },
+    { id: 'prep', label: messages.teacher.navPrep, Icon: ClipboardList },
+    { id: 'classroom', label: messages.teacher.navClassroom, Icon: MonitorPlay, badge: helpQueue.length || undefined },
+    { id: 'portfolio', label: messages.teacher.navPortfolio, Icon: FileText },
+    { id: 'batch', label: messages.teacher.navBatch, Icon: Compass },
+    { id: 'lab_ops', label: tx('机房运维', 'Gestão da Sala', 'Lab Ops', '機房運維'), Icon: Cpu },
+    { id: 'settings', label: messages.teacher.navSettings, Icon: Settings },
   ];
 
   return (
     <div className="flex h-screen flex-col overflow-hidden yq-page-canvas">
       <AppTopBar
-        roleLabel="教师端"
-        subtitle={`${teacherName} · 科创教室`}
+        roleLabel={messages.roles.teacher}
+        subtitle={`${teacherName || messages.roles.teacher} · ${messages.brand.tierMaker}`}
         connected={wsConnected}
+        showLanguageSwitcher={false}
         onGoHome={onGoHome}
         rightSlot={
-          <button
-            type="button"
-            onClick={() => {
-              setAuthToken('teacher', null);
-              setAuthed(false);
-            }}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            退出登录
-          </button>
+          <>
+            <LanguageSwitcher variant="compact" />
+            <button
+              type="button"
+              onClick={() => {
+                setAuthToken('teacher', null);
+                setAuthed(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              {tx('退出登录', 'Sair', 'Sign Out', '登出')}
+            </button>
+          </>
         }
       />
 
@@ -1187,18 +1485,18 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`yq-nav-item flex items-center justify-between rounded-xl px-3.5 py-2.5 text-[15px] font-bold cursor-pointer ${
+                className={`yq-nav-item flex items-center justify-between gap-1.5 rounded-xl px-3 py-2.5 text-left text-[14px] font-bold leading-snug cursor-pointer ${
                   active
                     ? 'yq-nav-item-active'
                     : 'text-[#475569] hover:bg-white/70 hover:text-[#0F172A]'
                 }`}
               >
-                <span className="flex items-center gap-2">
-                  <Icon className="h-4 w-4" />
-                  {label}
+                <span className="flex min-w-0 items-center gap-2">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{label}</span>
                 </span>
                 {badge ? (
-                  <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#EA5B18] px-1 text-[11px] font-black text-white">
+                  <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[#EA5B18] px-1 text-[11px] font-black text-white">
                     {badge}
                   </span>
                 ) : null}
@@ -1206,8 +1504,15 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             );
           })}
           <div className="mt-auto rounded-xl border border-[#E2E8F0] bg-white/70 p-2.5 text-[11px] text-[#475569]">
-            <div className="font-bold text-[#0F172A]">隐私保护</div>
-            <div className="mt-0.5 leading-snug">花名册与作品仅存校内，绝不上传外网。</div>
+            <div className="font-bold text-[#0F172A]">{tx('隐私保护', 'Privacidade', 'Privacy', '隱私保護')}</div>
+            <div className="mt-0.5 leading-snug">
+              {tx(
+                '花名册与作品仅存校内，绝不上传外网。',
+                'Pautas e trabalhos ficam na escola e nunca saem da rede local.',
+                'Rosters and works stay on campus and never leave the local network.',
+                '花名冊與作品僅存校內，絕不上傳外網。',
+              )}
+            </div>
           </div>
         </aside>
 
@@ -1223,13 +1528,26 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 {cp.locked && (
                   <div className="mb-3 flex items-center gap-2 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-2.5 text-xs font-bold text-[#B91C1C]">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
-                    <span>总部云控锁定提示：{cp.lock_reason || '本校新开课服务已由总部暂时锁定，请联系客服解冻'}</span>
+                    <span>
+                      {tx('总部云控锁定提示：', 'Bloqueio na nuvem: ', 'HQ Cloud Lock: ', '總部雲控鎖定提示：')}
+                      {cp.lock_reason
+                        ? tDyn(cp.lock_reason)
+                        : tx(
+                            '本校新开课服务已由总部暂时锁定，请联系客服解冻',
+                            'O início de novas aulas foi temporariamente bloqueado pela sede. Contacta o suporte.',
+                            'Starting new classes has been temporarily locked by HQ. Contact support to unlock.',
+                            '本校新開課服務已由總部暫時鎖定，請聯絡客服解凍',
+                          )}
+                    </span>
                   </div>
                 )}
                 {cp.announcement && (
                   <div className="mb-3 flex items-center gap-2 rounded-2xl border border-[#C5D6F5] bg-[#EAEFFA] px-4 py-2.5 text-xs font-bold text-[#0E3386]">
                     <BellRing className="h-4 w-4 shrink-0" />
-                    <span>总部通知：{cp.announcement}</span>
+                    <span>
+                      {tx('总部通知：', 'Aviso da sede: ', 'HQ Notice: ', '總部通知：')}
+                      {tDyn(cp.announcement)}
+                    </span>
                   </div>
                 )}
               </>
@@ -1241,11 +1559,20 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               | undefined;
             if (!ev) return null;
             if (ev.expired) {
+              const licKindZh = ev.license_type === 'demo' ? '测试' : '年租';
+              const licKindTw = ev.license_type === 'demo' ? '測試' : '年租';
+              const licKindPt = ev.license_type === 'demo' ? 'de demonstração' : 'anual';
+              const licKindEn = ev.license_type === 'demo' ? 'demo' : 'annual';
               return (
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F5BDBD] bg-[#FEECEB] px-4 py-3 text-xs font-bold text-[#B91C1C]">
                   <span className="flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
-                    当前{ev.license_type === 'demo' ? '测试' : '年租'}授权已于 {ev.expire_at} 到期，暂不能新开课或下发任务，历史作品与学习档案仍可查看和导出。请联系总部授权中心续期后在「设置」中点击联网刷新。
+                    {tx(
+                      `当前${licKindZh}授权已于 ${ev.expire_at} 到期，暂不能新开课或下发任务，历史作品与学习档案仍可查看和导出。请联系总部授权中心续期后在「设置」中点击联网刷新。`,
+                      `A licença ${licKindPt} expirou em ${ev.expire_at}. Não é possível iniciar novas aulas ou enviar tarefas, mas os trabalhos e portefólios anteriores continuam visíveis e exportáveis. Renova a licença e atualiza em Definições.`,
+                      `Your ${licKindEn} license expired on ${ev.expire_at}. Starting new classes and dispatching tasks are paused, while past works and portfolios remain viewable and exportable. Renew and click Refresh in Settings.`,
+                      `目前${licKindTw}授權已於 ${ev.expire_at} 到期，暫不能新開課或下發任務，歷史作品與學習檔案仍可檢視和匯出。請聯絡總部授權中心續期後在「設定」中點擊聯網重新整理。`,
+                    )}
                   </span>
                 </div>
               );
@@ -1255,14 +1582,25 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-2.5 text-xs font-bold text-[#9A3412]">
                   <span className="flex items-center gap-2">
                     <Clock className="h-4 w-4 shrink-0 text-[#EA5B18]" />
-                    授权将于 {ev.expire_at} 到期（剩余约 {ev.days_until_expiry} 天），请提前联系管理员续期。
+                    {tx(
+                      `授权将于 ${ev.expire_at} 到期（剩余约 ${ev.days_until_expiry} 天），请提前联系管理员续期。`,
+                      `A licença expira em ${ev.expire_at} (cerca de ${ev.days_until_expiry} dias restantes). Contacta o administrador para renovar.`,
+                      `License expires on ${ev.expire_at} (about ${ev.days_until_expiry} days left). Contact your administrator to renew.`,
+                      `授權將於 ${ev.expire_at} 到期（剩餘約 ${ev.days_until_expiry} 天），請提前聯絡管理員續期。`,
+                    )}
                   </span>
                 </div>
               );
             }
             return null;
           })()}
-          <Suspense fallback={<div className="py-12 text-center text-sm text-[#64748B]">正在加载模块…</div>}>
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-sm text-[#64748B]">
+                {tx('正在加载模块…', 'A carregar módulo…', 'Loading module…', '正在載入模組…')}
+              </div>
+            }
+          >
             {tab === 'classes' && <TeacherClassesTab ctx={portalCtx} />}
             {tab === 'library' && <TeacherLibraryTab ctx={portalCtx} />}
             {tab === 'prep' && <TeacherPrepTab ctx={portalCtx} />}

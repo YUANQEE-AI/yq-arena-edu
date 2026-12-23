@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -25,13 +26,16 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   open,
   title,
   description,
-  confirmLabel = '确认',
-  cancelLabel = '取消',
+  confirmLabel,
+  cancelLabel,
   tone = 'primary',
   inputConfig,
   onConfirm,
   onCancel,
 }) => {
+  const { t } = useI18n();
+  const resolvedConfirm = confirmLabel ?? t('common.confirm');
+  const resolvedCancel = cancelLabel ?? t('common.cancel');
   const [val, setVal] = useState(inputConfig?.defaultValue ?? '');
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -106,7 +110,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             onClick={onCancel}
             disabled={busy}
             className="rounded-lg p-1 text-[#616E7C] hover:bg-[#EFF3F8] cursor-pointer"
-            aria-label="关闭"
+            aria-label={t('common.close')}
           >
             <X aria-hidden="true" className="h-4 w-4" />
           </button>
@@ -145,7 +149,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             autoFocus={!inputConfig && tone === 'danger'}
             className="yq-btn-secondary rounded-xl border border-[#E2E8F0] bg-white px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
           >
-            {cancelLabel}
+            {resolvedCancel}
           </button>
           <button
             type="button"
@@ -156,7 +160,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               try {
                 await onConfirm(inputConfig ? (isPassword ? val : val.trim()) : undefined);
               } catch (err) {
-                setErrMsg(err instanceof Error ? err.message : '操作失败，请重试');
+                setErrMsg(err instanceof Error ? err.message : t('common.opFailed'));
               } finally {
                 setBusy(false);
               }
@@ -165,7 +169,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               tone === 'danger' ? 'yq-btn-danger' : 'yq-btn-primary'
             }`}
           >
-            {busy ? '处理中…' : confirmLabel}
+            {busy ? t('common.processing') : resolvedConfirm}
           </button>
         </div>
       </div>
@@ -180,6 +184,7 @@ export const ToastBanner: React.FC<{
   large?: boolean;
   onClose?: () => void;
 }> = ({ text, tone, position = 'bottom-right', large = false, onClose }) => {
+  const { t } = useI18n();
   const palette =
     tone === 'ok'
       ? 'bg-[#1D5C3B] border-emerald-400/30'
@@ -209,7 +214,7 @@ export const ToastBanner: React.FC<{
           type="button"
           onClick={onClose}
           className="ml-1 rounded-md p-0.5 text-white/75 hover:bg-white/15 hover:text-white cursor-pointer"
-          aria-label="关闭提示"
+          aria-label={t('common.closeToast')}
         >
           <X aria-hidden="true" className="h-3.5 w-3.5" />
         </button>

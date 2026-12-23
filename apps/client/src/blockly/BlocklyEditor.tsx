@@ -3,9 +3,15 @@ import * as Blockly from 'blockly';
 import {
   BLOCK_CATALOG,
   BLOCK_CATEGORIES,
+  getBlockLabel,
+  getBlockOptionLabel,
+  getBlockParamLabel,
+  getBlockTtsText,
+  getBlockUnitLabel,
   type BlockCategory,
   type BlockNode,
   type BlockType,
+  type Locale,
   type Program,
   type SceneAnchor,
 } from '@yq-edu/shared';
@@ -32,6 +38,7 @@ import {
 } from 'lucide-react';
 import { speakOffline, stopSpeaking } from '../utils/tts';
 import { playSnapSound } from '../utils/sound';
+import { localizeAnchorLabel, pickLocaleText, tKey, useI18n } from '../i18n';
 
 export interface BlocklyEditorHandle {
   undo: () => void;
@@ -141,7 +148,7 @@ function unprefixType(bt: string): string {
   return bt.startsWith('yq_') ? bt.slice(3) : bt;
 }
 
-function registerYqBlocks(anchors: SceneAnchor[], globalParams: Record<string, number>) {
+function registerYqBlocks(anchors: SceneAnchor[], globalParams: Record<string, number>, locale: Locale) {
   const navAnchors = anchors.filter((a) => a.type !== 'obstacle' && a.type !== 'start');
   const objAnchors = anchors.filter((a) => a.type === 'object');
   const targetAnchors = anchors.filter((a) => a.type === 'target' || a.type === 'shelf');
@@ -149,11 +156,19 @@ function registerYqBlocks(anchors: SceneAnchor[], globalParams: Record<string, n
 
   const toDropdown = (list: SceneAnchor[], fallbackLabel: string, fallbackId: string): Array<[string, string]> => {
     if (list.length === 0) return [[fallbackLabel, fallbackId]];
-    return list.map((a) => [a.label, a.id]);
+    return list.map((a) => [localizeAnchorLabel(a.label, locale), a.id]);
   };
+
+  const defaultObjLabel = pickLocaleText(locale, '物体 1', 'Objeto 1', 'Object 1');
+  const defaultTargetLabel = pickLocaleText(locale, '目标区', 'Zona alvo', 'Target zone');
+  const defaultPointLabel = pickLocaleText(locale, '1 号点', 'Ponto 1', 'Point 1');
+  const defaultOptLabel = pickLocaleText(locale, '默认', 'Predefinido', 'Default');
+  const autoTargetLabel = getBlockOptionLabel('auto', '眼前目标', locale);
 
   for (const def of Object.values(BLOCK_CATALOG)) {
     const key = blockTypeKey(def.type);
+    const localizedLabel = getBlockLabel(def.type, locale);
+    const localizedTts = getBlockTtsText(def.type, locale);
     Blockly.Blocks[key] = {
       init: function (this: Blockly.Block) {
         this.setStyle(def.category);
@@ -167,43 +182,52 @@ function registerYqBlocks(anchors: SceneAnchor[], globalParams: Record<string, n
         }
 
         const header = this.appendDummyInput();
-        header.appendField(def.label);
+        header.appendField(localizedLabel);
 
         for (const p of def.params) {
           if (p.kind === 'anchor') {
             let opts: Array<[string, string]>;
-            if (def.type === 'move_above_object') opts = toDropdown(objAnchors.length ? objAnchors : anchors, '物体 1', 'obj_red');
-            else if (def.type === 'move_to_target') opts = toDropdown(targetAnchors.length ? targetAnchors : anchors, '目标区', 'zone_red');
-            else opts = toDropdown(navAnchors.length ? navAnchors : anchors, '1 号点', 'p1');
+            if (def.type === 'move_above_object') opts = toDropdown(objAnchors.length ? objAnchors : anchors, defaultObjLabel, 'obj_red');
+            else if (def.type === 'move_to_target') opts = toDropdown(targetAnchors.length ? targetAnchors : anchors, defaultTargetLabel, 'zone_red');
+            else opts = toDropdown(navAnchors.length ? navAnchors : anchors, defaultPointLabel, 'p1');
             header.appendField(new Blockly.FieldDropdown(opts), `P_${p.name}`);
           } else if (p.kind === 'object') {
             const opts: Array<[string, string]> = [
-              ['眼前目标', 'auto'],
-              ...allPercept.map((a): [string, string] => [a.label, a.id]),
+              [autoTargetLabel, 'auto'],
+              ...allPercept.map((a): [string, string] => [localizeAnchorLabel(a.label, locale), a.id]),
             ];
             header.appendField(new Blockly.FieldDropdown(opts), `P_${p.name}`);
           } else if (p.kind === 'enum' || p.kind === 'condition') {
-            const opts: Array<[string, string]> = (p.options ?? []).map((o) => [o.label, o.value]);
-            header.appendField(new Blockly.FieldDropdown(opts.length ? opts : [['默认', 'default']]), `P_${p.name}`);
+            const opts: Array<[string, string]> = (p.options ?? []).map((o) => [
+              getBlockOptionLabel(o.value, o.label, locale),
+              o.value,
+            ]);
+            header.appendField(new Blockly.FieldDropdown(opts.length ? opts : [[defaultOptLabel, 'default']]), `P_${p.name}`);
           } else if (p.kind === 'number') {
             const initVal = typeof globalParams[p.name] === 'number' ? globalParams[p.name] : Number(p.defaultValue);
-            header.appendField(` ${p.label}`);
+            const paramLbl = getBlockParamLabel(p.name, p.label, locale);
+            const unitLbl = getBlockUnitLabel(p.unit, locale);
+            header.appendField(` ${paramLbl}`);
             header.appendField(
               new Blockly.FieldNumber(initVal, p.min ?? -100, p.max ?? 100, p.step ?? 0.1),
               `P_${p.name}`,
             );
-            if (p.unit) header.appendField(p.unit);
+            if (unitLbl) header.appendField(unitLbl);
           }
         }
 
         if (def.hasChildren) {
-          this.appendStatementInput('DO').appendField(def.type === 'repeat' ? '执行' : '就');
+          const doLabel =
+            def.type === 'repeat'
+              ? tKey('blockly.do', locale)
+              : pickLocaleText(locale, '就', 'então', 'do');
+          this.appendStatementInput('DO').appendField(doLabel);
         }
         if (def.hasElseChildren) {
-          this.appendStatementInput('ELSE').appendField('否则');
+          this.appendStatementInput('ELSE').appendField(tKey('blockly.else', locale));
         }
 
-        this.setTooltip(def.ttsText);
+        this.setTooltip(localizedTts);
       },
     };
   }
@@ -366,9 +390,12 @@ export const BlocklyEditor = React.memo(
     },
     ref,
   ) {
+    const { locale, t, tx, messages, tBlockCat, tBlock, tBlockTts, tBlockParam, tBlockOpt, tBlockUnit } = useI18n();
     const hostRef = useRef<HTMLDivElement | null>(null);
     const wsRef = useRef<Blockly.WorkspaceSvg | null>(null);
     const suppressChangeRef = useRef(false);
+    const latestProgramRef = useRef(program);
+    latestProgramRef.current = program;
     const [selectedCat, setSelectedCat] = useState<BlockCategory | null>(null);
     const [drawerOpen, setDrawerOpen] = useState(true);
     const [zoomPct, setZoomPct] = useState(94);
@@ -413,7 +440,7 @@ export const BlocklyEditor = React.memo(
       if (!host) return;
 
       const allowedSet = new Set(allowedBlocks);
-      registerYqBlocks(anchors, globalParams);
+      registerYqBlocks(anchors, globalParams, locale);
 
       const ws = Blockly.inject(host, {
         renderer: 'zelos',
@@ -468,7 +495,7 @@ export const BlocklyEditor = React.memo(
       wsRef.current = ws;
 
       suppressChangeRef.current = true;
-      programToWorkspace(ws, program, allowedSet, globalParams);
+      programToWorkspace(ws, latestProgramRef.current, allowedSet, globalParams);
       ws.clearUndo();
       suppressChangeRef.current = false;
       onUndoRef.current?.(false, false);
@@ -498,6 +525,7 @@ export const BlocklyEditor = React.memo(
           }
         }
         const nextProg = workspaceToProgram(ws, unitId, allowedSet);
+        latestProgramRef.current = nextProg;
         onChangeRef.current(nextProg);
         onUndoRef.current?.(ws.getUndoStack().length > 0, ws.getRedoStack().length > 0);
       };
@@ -520,7 +548,7 @@ export const BlocklyEditor = React.memo(
         ws.dispose();
         wsRef.current = null;
       };
-    }, [unitId, allowedKey, anchorsKey, readOnly]);
+    }, [unitId, allowedKey, anchorsKey, readOnly, locale]);
 
     // 抽屉折叠/展开时触发平滑尺寸重算与自适应缩放
     useEffect(() => {
@@ -753,7 +781,7 @@ export const BlocklyEditor = React.memo(
                     }
                   >
                     <Icon className="h-3.5 w-3.5 stroke-[2.4]" />
-                    <span>{meta.label}</span>
+                    <span>{tBlockCat(meta.id)}</span>
                   </button>
                 );
               })}
@@ -761,23 +789,23 @@ export const BlocklyEditor = React.memo(
                 type="button"
                 onClick={() => setDrawerOpen((v) => !v)}
                 className="inline-flex h-8 items-center gap-0.5 whitespace-nowrap rounded-xl border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#64748B] transition hover:bg-[#F4F7FB] hover:text-[#0F172A] cursor-pointer"
-                title={drawerOpen ? '收起积木栏，释放全画布空间' : '展开积木栏'}
+                title={drawerOpen ? tx('收起积木栏，释放全画布空间', 'Recolher gaveta de blocos', 'Collapse block tray') : tx('展开积木栏', 'Expandir gaveta de blocos', 'Expand block tray')}
               >
                 {drawerOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                <span>{drawerOpen ? '收起' : '积木'}</span>
+                <span>{drawerOpen ? tx('收起', 'Ocultar', 'Hide') : tx('积木', 'Blocos', 'Blocks')}</span>
               </button>
             </div>
           ) : (
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#475569]">
               <span className="h-2 w-2 rounded-full bg-[#0E3386]" />
-              积木程序（只读）
+              {tx('积木程序（只读）', 'Programa em blocos (só leitura)', 'Block program (read-only)')}
             </span>
           )}
 
           {!readOnly && (
             <div className="ml-auto flex shrink-0 items-center gap-1">
               <span className="mr-1 hidden rounded-full bg-[#F1F5F9] px-2.5 py-0.5 text-[11px] font-bold text-[#475569] tabular-nums sm:inline-flex">
-                共 {displayCount} 块
+                {t('blockly.blockCount', { n: displayCount })}
               </span>
               <button
                 type="button"
@@ -790,10 +818,10 @@ export const BlocklyEditor = React.memo(
                   onUndoRef.current?.(ws.getUndoStack().length > 0, ws.getRedoStack().length > 0);
                 }}
                 className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 text-xs font-bold text-[#334155] transition hover:bg-[#EFF3F8] hover:text-[#0F172A] disabled:opacity-35 cursor-pointer"
-                title="撤销 (Ctrl/Cmd+Z)"
+                title={`${messages.student.undo} (Ctrl/Cmd+Z)`}
               >
                 <Undo2 className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">撤销</span>
+                <span className="hidden xl:inline">{messages.student.undo}</span>
               </button>
               <button
                 type="button"
@@ -806,10 +834,10 @@ export const BlocklyEditor = React.memo(
                   onUndoRef.current?.(ws.getUndoStack().length > 0, ws.getRedoStack().length > 0);
                 }}
                 className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 text-xs font-bold text-[#334155] transition hover:bg-[#EFF3F8] hover:text-[#0F172A] disabled:opacity-35 cursor-pointer"
-                title="重做 (Ctrl/Cmd+Shift+Z)"
+                title={`${messages.student.redo} (Ctrl/Cmd+Shift+Z)`}
               >
                 <Redo2 className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">重做</span>
+                <span className="hidden xl:inline">{messages.student.redo}</span>
               </button>
               <button
                 type="button"
@@ -836,10 +864,10 @@ export const BlocklyEditor = React.memo(
                   }
                 }}
                 className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 text-xs font-bold text-[#475569] transition hover:border-[#F4C4AC] hover:bg-[#FFF3EC] hover:text-[#9A3412] cursor-pointer"
-                title="清空积木"
+                title={messages.student.clear}
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span className="hidden xl:inline">清空</span>
+                <span className="hidden xl:inline">{messages.student.clear}</span>
               </button>
             </div>
           )}
@@ -884,10 +912,10 @@ export const BlocklyEditor = React.memo(
                       type="button"
                       onClick={() => appendBlockToChain(def.type)}
                       className="flex min-h-[38px] items-center gap-1.5 whitespace-nowrap py-1.5 pl-2.5 pr-1 text-left cursor-pointer"
-                      title={`点击添加到末尾：${def.ttsText}`}
+                      title={tBlockTts(def.type)}
                     >
                       <span className="text-[13px] font-bold leading-none text-white drop-shadow-[0_1px_1px_rgba(15,23,42,0.2)]">
-                        {def.label}
+                        {tBlock(def.type)}
                       </span>
                       {visibleParams.map((p) => {
                         if (p.kind === 'number') {
@@ -901,13 +929,14 @@ export const BlocklyEditor = React.memo(
                               className="inline-flex items-center rounded-full bg-white/95 px-1.5 py-[2px] text-[10px] font-bold leading-none text-[#0F172A] tabular-nums shadow-[0_1px_1px_rgba(15,23,42,0.12)]"
                             >
                               {val}
-                              {p.unit ?? ''}
+                              {tBlockUnit(p.unit)}
                             </span>
                           );
                         }
-                        const optLabel =
-                          p.options?.find((o) => o.value === String(p.defaultValue))?.label ??
-                          p.label;
+                        const matchedOpt = p.options?.find((o) => o.value === String(p.defaultValue));
+                        const optLabel = matchedOpt
+                          ? tBlockOpt(matchedOpt.value, matchedOpt.label)
+                          : tBlockParam(p.name, p.label);
                         return (
                           <span
                             key={p.name}
@@ -933,14 +962,16 @@ export const BlocklyEditor = React.memo(
                           setSpeakingBlockType(null);
                           return;
                         }
-                        speakOffline(`${def.label}。${def.ttsText}`, {
+                        const sep = locale === 'zh-CN' || locale === 'zh-TW' ? '。' : '. ';
+                        speakOffline(`${tBlock(def.type)}${sep}${tBlockTts(def.type)}`, {
+                          locale,
                           onStart: () => setSpeakingBlockType(def.type),
                           onEnd: () =>
                             setSpeakingBlockType((cur) => (cur === def.type ? null : cur)),
                         });
                       }}
-                      aria-label={isSpeaking ? '停止点读' : `点读${def.label}`}
-                      title={isSpeaking ? '点击停止朗读' : '点读积木说明'}
+                      aria-label={isSpeaking ? t('chrome.stopSpeak') : `${messages.student.readAloud}: ${tBlock(def.type)}`}
+                      title={isSpeaking ? t('chrome.clickStopSpeak') : t('chrome.clickStartSpeak')}
                       className={`mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition cursor-pointer ${
                         isSpeaking
                           ? 'bg-[#FEF3C7] text-[#B45309] shadow-sm'
@@ -953,7 +984,7 @@ export const BlocklyEditor = React.memo(
                 );
               })}
               <span className="ml-auto hidden text-[11px] font-medium text-[#94A3B8] xl:inline">
-                点击积木追加到程序末尾
+                {tx('点击积木追加到程序末尾', 'Clica num bloco para adicionar ao fim', 'Click a block to append to program')}
               </span>
             </div>
           </div>
@@ -969,8 +1000,8 @@ export const BlocklyEditor = React.memo(
               type="button"
               onClick={() => zoomStep(-0.1)}
               className="flex h-7 w-7 items-center justify-center rounded-full text-[#475569] transition hover:bg-[#EFF3F8] hover:text-[#0F172A] cursor-pointer"
-              title="缩小画布"
-              aria-label="缩小画布"
+              title={t('blockly.zoomOut')}
+              aria-label={t('blockly.zoomOut')}
             >
               <ZoomOut className="h-3.5 w-3.5" />
             </button>
@@ -978,7 +1009,7 @@ export const BlocklyEditor = React.memo(
               type="button"
               onClick={recenterWorkspace}
               className="min-w-[44px] rounded-full px-1.5 py-1 text-center text-[11px] font-bold text-[#334155] tabular-nums transition hover:bg-[#EFF3F8] hover:text-[#0E3386] cursor-pointer"
-              title="自动适配缩放"
+              title={t('blockly.resetView')}
             >
               {zoomPct}%
             </button>
@@ -986,8 +1017,8 @@ export const BlocklyEditor = React.memo(
               type="button"
               onClick={() => zoomStep(0.1)}
               className="flex h-7 w-7 items-center justify-center rounded-full text-[#475569] transition hover:bg-[#EFF3F8] hover:text-[#0F172A] cursor-pointer"
-              title="放大画布"
-              aria-label="放大画布"
+              title={t('blockly.zoomIn')}
+              aria-label={t('blockly.zoomIn')}
             >
               <ZoomIn className="h-3.5 w-3.5" />
             </button>
@@ -996,10 +1027,10 @@ export const BlocklyEditor = React.memo(
               type="button"
               onClick={recenterWorkspace}
               className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11px] font-bold text-[#0E3386] transition hover:bg-[#EAEFFA] cursor-pointer"
-              title="整理并复位积木视图"
+              title={t('blockly.resetView')}
             >
               <Crosshair className="h-3 w-3" />
-              复位
+              {tx('复位', 'Repor', 'Reset')}
             </button>
           </div>
         </div>

@@ -98,6 +98,7 @@ import {
   STUDENT_MASCOTS,
   WorkspaceModuleFallback,
 } from './student-helpers';
+import { useI18n } from '../../i18n';
 import { ExitConfirmModal, PauseOverlay } from './StudentOverlays';
 import type {
   CapturedPhoto,
@@ -186,6 +187,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
   powerNotice,
   antiEscapeActive,
 }) => {
+    const { tx, tUnit, tModule, tDyn, messages } = useI18n();
     const doneRuns = recentRuns.filter((r) => r.outcome === 'completed');
     const fastestDur = doneRuns.length > 0 ? Math.min(...doneRuns.map((r) => r.duration_s)) : null;
     const totalPhotos = recentRuns.reduce((acc, r) => Math.max(acc, r.photos_count ?? 0), 0);
@@ -195,12 +197,18 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
     const currentQuiz = quizList[safeQuizIdx];
     const correctCount = quizList.filter((q, idx) => quizAnswers[idx] === q.answer_index).length;
     const allCorrect = quizList.length > 0 && correctCount === quizList.length;
+    const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
+    const seatPad = String(ctx.seat_no).padStart(2, '0');
 
     return (
       <div className="flex min-h-screen flex-col yq-page-canvas">
         <AppTopBar
-          roleLabel={`学生端 · ${String(ctx.seat_no).padStart(2, '0')} 号座（${ctx.display_names.join(' ')}）`}
-          subtitle={sessionEnded ? '已下课' : '作品已提交'}
+          roleLabel={tx(
+            `学生端 · ${seatPad} 号座（${ctx.display_names.join(' ')}）`,
+            `Aluno · Lugar ${seatPad} (${ctx.display_names.join(' ')})`,
+            `Student · Seat ${seatPad} (${ctx.display_names.join(' ')})`,
+          )}
+          subtitle={sessionEnded ? tx('已下课', 'Aula Terminada', 'Class Ended') : messages.student.submittedWork}
           connected={wsConnected && !simOffline}
           onGoHome={antiEscapeActive ? undefined : () => setShowExitConfirm(true)}
           rightSlot={
@@ -208,7 +216,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
               {antiEscapeActive && (
                 <StatusPill tone="blue">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  专注课堂中
+                  {tx('专注课堂中', 'Modo Foco Ativo', 'Focus Mode On')}
                 </StatusPill>
               )}
               <AudioSettingsPopover />
@@ -229,19 +237,28 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                 <div>
                   <div className="flex items-center gap-2">
                     <h1 className="text-[22px] font-black tracking-tight sm:text-[25px]">
-                      {sessionEnded ? '本节课已结束，作品已自动保存' : '作品已提交'}
+                      {sessionEnded
+                        ? tx(
+                            '本节课已结束，作品已自动保存',
+                            'Aula terminada · Trabalho guardado automaticamente',
+                            'Class ended — your work is saved',
+                            '本節課已結束，作品已自動儲存',
+                          )
+                        : tx('作品已提交', 'Trabalho Submetido', 'Work Submitted')}
                     </h1>
                     <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-extrabold">
-                      {sessionEnded ? '已下课' : '在线待命'}
+                      {sessionEnded
+                        ? tx('已下课', 'Terminada', 'Ended')
+                        : tx('在线待命', 'Em espera', 'Standing By')}
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-white/85">
-                    {ctx.plan_title} · {ctx.task.title}
+                    {tDyn(ctx.plan_title)} · {unitTitle}
                   </p>
                 </div>
               </div>
               <span className="rounded-xl bg-black/15 px-3 py-1.5 font-mono text-xs font-bold text-white/95">
-                {String(ctx.seat_no).padStart(2, '0')} 号座 · {ctx.display_names.join(' / ')}
+                {tx(`${seatPad} 号座`, `Lugar ${seatPad}`, `Seat ${seatPad}`)} · {ctx.display_names.join(' / ')}
               </span>
             </div>
 
@@ -252,21 +269,33 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                 <div className="space-y-4">
                   <div className="grid grid-cols-3 gap-2.5">
                     <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
-                      <div className="text-[11px] font-bold text-[#64748B]">仿真尝试</div>
+                      <div className="text-[11px] font-bold text-[#64748B]">
+                        {tx('仿真尝试', 'Tentativas', 'Runs')}
+                      </div>
                       <div className="mt-1 text-[22px] font-black text-[#0F172A] tabular-nums">
-                        {recentRuns.length}<span className="ml-0.5 text-xs font-bold text-[#64748B]">次</span>
+                        {recentRuns.length}
+                        {tx('次', '', '') && (
+                          <span className="ml-0.5 text-xs font-bold text-[#64748B]">{tx('次', '', '')}</span>
+                        )}
                       </div>
                     </div>
                     <div className="rounded-2xl border border-[#B6DFC7] bg-[#E9F5EE]/75 p-3 text-center">
-                      <div className="text-[11px] font-bold text-[#1D5C3B]">最好用时</div>
+                      <div className="text-[11px] font-bold text-[#1D5C3B]">
+                        {tx('最好用时', 'Melhor Tempo', 'Best Time')}
+                      </div>
                       <div className="mt-1 text-[22px] font-black text-[#1D5C3B] tabular-nums">
-                        {fastestDur !== null ? `${fastestDur}s` : '已交'}
+                        {fastestDur !== null ? `${fastestDur}s` : tx('已交', 'Enviado', 'Sent')}
                       </div>
                     </div>
                     <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
-                      <div className="text-[11px] font-bold text-[#64748B]">拍照记录</div>
+                      <div className="text-[11px] font-bold text-[#64748B]">
+                        {tx('拍照记录', 'Fotos', 'Photos')}
+                      </div>
                       <div className="mt-1 text-[22px] font-black text-[#0E3386] tabular-nums">
-                        {totalPhotos}<span className="ml-0.5 text-xs font-bold text-[#64748B]">张</span>
+                        {totalPhotos}
+                        {tx('张', '', '') && (
+                          <span className="ml-0.5 text-xs font-bold text-[#64748B]">{tx('张', '', '')}</span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -289,7 +318,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-base font-black text-[#0F172A]">{lesson.badge.name}</span>
+                            <span className="text-base font-black text-[#0F172A]">{tDyn(lesson.badge.name)}</span>
                             <span
                               className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
                                 allCorrect
@@ -297,11 +326,19 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                                   : 'bg-white text-[#64748B] ring-1 ring-[#CBD5E1]'
                               }`}
                             >
-                              {allCorrect ? '已点亮' : `进度 ${correctCount}/${quizList.length}`}
+                              {allCorrect
+                                ? tx('已点亮', 'Desbloqueado', 'Unlocked')
+                                : tx(`进度 ${correctCount}/${quizList.length}`, `${correctCount}/${quizList.length}`, `${correctCount}/${quizList.length}`)}
                             </span>
                           </div>
                           <p className="mt-1 text-xs font-semibold text-[#475569]">
-                            {allCorrect ? lesson.badge.tagline : '完成右侧原理测验即可获取本课徽章'}
+                            {allCorrect
+                              ? tDyn(lesson.badge.tagline)
+                              : tx(
+                                  '完成右侧原理测验即可获取本课徽章',
+                                  'Completa o quiz à direita para desbloquear esta insígnia.',
+                                  'Complete the quiz on the right to earn this badge.',
+                                )}
                           </p>
                         </div>
                       </div>
@@ -312,12 +349,22 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                     <span className="mt-1 h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#236B46]" />
                     <div className="leading-relaxed">
                       <div className="font-extrabold">
-                        {sessionEnded ? '作品与运行记录已保存' : '等待老师讲评或下发下一个任务'}
+                        {sessionEnded
+                          ? tx('作品与运行记录已保存', 'Trabalho e registos guardados', 'Work & run logs saved', '作品與執行記錄已儲存')
+                          : tx('等待老师讲评或下发下一个任务', 'A aguardar revisão do professor ou próxima tarefa', 'Waiting for teacher feedback or the next task')}
                       </div>
                       <div className="mt-0.5 text-[#334155]">
                         {sessionEnded
-                          ? '可留在当前页查看作品或回放，换人上机请点「退出当前座位」。'
-                          : '老师下发新任务或退回修改时，画面会自动更新。'}
+                          ? tx(
+                              '可留在当前页查看作品或回放，换人上机请点「退出当前座位」。',
+                              'Podes rever o trabalho ou a repetição. Para mudar de aluno, clica em «Sair do Lugar».',
+                              'You can view your work or replay here. Click "Leave Seat" when switching students.',
+                            )
+                          : tx(
+                              '老师下发新任务或退回修改时，画面会自动更新。',
+                              'O ecrã atualiza-se automaticamente quando o professor enviar nova tarefa ou devolver o trabalho.',
+                              'This screen updates automatically when the teacher sends a new task or returns your work.',
+                            )}
                       </div>
                     </div>
                   </div>
@@ -332,7 +379,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                       className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-[#0E3386] px-3 text-sm font-bold text-white shadow-xs transition hover:bg-[#0B286B] cursor-pointer"
                     >
                       <BookOpen className="h-4 w-4" />
-                      查看作品
+                      {tx('查看作品', 'Ver Trabalho', 'View Work', '檢視作品')}
                     </button>
                     {ctx.trained_replay && recentRuns.length > 0 ? (
                       <button
@@ -346,7 +393,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                         className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border-2 border-[#0E3386]/30 bg-[#EAEFFA] px-3 text-sm font-bold text-[#0E3386] transition hover:bg-[#dce7fa] cursor-pointer"
                       >
                         <Film className="h-4 w-4" />
-                        双屏回放
+                        {tx('双屏回放', 'Repetição', 'Dual Replay')}
                       </button>
                     ) : (
                       <button
@@ -355,7 +402,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                         className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-3 text-sm font-bold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
                       >
                         <Lightbulb className="h-4 w-4 text-[#EA5B18]" />
-                        回看原理
+                        {tx('回看原理', 'Rever Princípios', 'Review Concepts')}
                       </button>
                     )}
                   </div>
@@ -371,7 +418,9 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                         }`}
                       >
                         <Hand className="h-3.5 w-3.5" />
-                        {helpActive ? '已举手（请求退回修改）' : '举手请老师退回'}
+                        {helpActive
+                          ? tx('已举手（请求退回修改）', 'Mão levantada (pedir devolução)', 'Hand raised (return requested)')
+                          : tx('举手请老师退回', 'Pedir devolução ao professor', 'Ask teacher to return work')}
                       </button>
                     ) : (
                       <span />
@@ -382,7 +431,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                         onClick={() => setShowExitConfirm(true)}
                         className="h-9 rounded-xl border border-[#E2E8F0] px-3 text-xs font-bold text-[#64748B] transition hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
                       >
-                        退出座位
+                        {tx('退出座位', 'Sair do Lugar', 'Leave Seat')}
                       </button>
                     )}
                   </div>
@@ -397,7 +446,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-sm font-black text-[#0F172A]">
                           <Lightbulb className="h-4 w-4 text-[#EA5B18]" />
-                          原理巩固测验
+                          {tx('原理巩固测验', 'Quiz de Revisão', 'Concept Check Quiz')}
                         </span>
                         <div className="flex items-center gap-1.5">
                           {quizList.map((q, idx) => {
@@ -417,7 +466,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                                 }`}
                               >
                                 {right && <span>✓</span>}
-                                第 {idx + 1} 题
+                                {tx(`第 ${idx + 1} 题`, `Q${idx + 1}`, `Q${idx + 1}`)}
                               </button>
                             );
                           })}
@@ -425,7 +474,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                       </div>
 
                       <div className="mt-4 text-[16px] font-extrabold leading-snug text-[#0F172A]">
-                        {safeQuizIdx + 1}. {currentQuiz.question}
+                        {safeQuizIdx + 1}. {tDyn(currentQuiz.question)}
                       </div>
 
                       <div className="mt-3 space-y-2">
@@ -452,7 +501,15 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                                 else playTapSound();
                                 setQuizAnswers(nextAns);
                                 if (nowAllCorrect && !wasAllCorrect && lesson?.badge.name) {
-                                  showToast(`已点亮本课徽章「${lesson.badge.name}」并同步至学习档案`, 'ok');
+                                  const bName = tDyn(lesson.badge.name);
+                                  showToast(
+                                    tx(
+                                      `已点亮本课徽章「${bName}」并同步至学习档案`,
+                                      `Insígnia «${bName}» desbloqueada e guardada no portefólio!`,
+                                      `Badge "${bName}" unlocked and saved to your portfolio!`,
+                                    ),
+                                    'ok',
+                                  );
                                 }
                                 if (!isPreview && ctx) {
                                   void apiRequest('/api/v1/student/quiz', {
@@ -470,11 +527,13 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                             >
                               <span>
                                 <span className="mr-2 font-mono text-xs opacity-70">{String.fromCharCode(65 + oIdx)}.</span>
-                                {opt}
+                                {tDyn(opt)}
                               </span>
                               {selected && (
                                 <span className="shrink-0 text-xs font-black">
-                                  {oIdx === currentQuiz.answer_index ? '✓ 正确' : '未答对'}
+                                  {oIdx === currentQuiz.answer_index
+                                    ? tx('✓ 正确', '✓ Certo', '✓ Correct')
+                                    : tx('未答对', 'Tenta outra', 'Try again')}
                                 </span>
                               )}
                             </button>
@@ -491,8 +550,10 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                           }`}
                         >
                           <span>
-                            {quizAnswers[safeQuizIdx] === currentQuiz.answer_index ? '答对了：' : '提示：'}
-                            {currentQuiz.explanation}
+                            {quizAnswers[safeQuizIdx] === currentQuiz.answer_index
+                              ? tx('答对了：', 'Correto: ', 'Correct: ')
+                              : tx('提示：', 'Dica: ', 'Hint: ')}
+                            {tDyn(currentQuiz.explanation)}
                           </span>
                           {quizAnswers[safeQuizIdx] === currentQuiz.answer_index && safeQuizIdx < quizList.length - 1 && (
                             <button
@@ -500,7 +561,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                               onClick={() => setActiveQuizIdx(safeQuizIdx + 1)}
                               className="shrink-0 rounded-lg bg-[#236B46] px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-[#1D5C3B] cursor-pointer"
                             >
-                              下一题 →
+                              {tx('下一题 →', 'Seguinte →', 'Next →')}
                             </button>
                           )}
                         </div>
@@ -509,20 +570,33 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
 
                     <div className="rounded-2xl border border-[#F4C4AC] bg-[#FFF9F5] px-5 py-3.5 text-xs leading-relaxed">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-[#9A3412]">生活与安全思考</span>
+                        <span className="font-extrabold text-[#9A3412]">
+                          {tx('生活与安全思考', 'Reflexão e Segurança', 'Real-World & Safety Reflection')}
+                        </span>
                         <span className="rounded bg-white px-2 py-0.5 text-[10.5px] font-bold text-[#0E3386] ring-1 ring-[#F4C4AC]">
-                          {lesson.module_name}
+                          {tModule(lesson.module_id, lesson.module_name)}
                         </span>
                       </div>
-                      <p className="mt-1 font-bold text-[#0F172A]">{lesson.reflection}</p>
-                      <p className="mt-1 text-[#64748B]">安全边界：{lesson.real_world.safety_ethics}</p>
+                      <p className="mt-1 font-bold text-[#0F172A]">{tDyn(lesson.reflection)}</p>
+                      <p className="mt-1 text-[#64748B]">
+                        {tx('安全边界：', 'Limite de segurança: ', 'Safety boundary: ')}
+                        {tDyn(lesson.real_world.safety_ethics)}
+                      </p>
                     </div>
                   </>
                 ) : (
                   <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-6 text-center text-sm text-[#475569]">
                     <CheckCircle2 className="h-10 w-10 text-[#236B46]" />
-                    <div className="mt-2 font-extrabold text-[#0F172A]">本课实训任务已提交</div>
-                    <p className="mt-1 text-xs">可点击左侧按钮查看作品或观看双屏回放。</p>
+                    <div className="mt-2 font-extrabold text-[#0F172A]">
+                      {tx('本课实训任务已提交', 'Tarefa desta aula submetida', 'Lesson task submitted')}
+                    </div>
+                    <p className="mt-1 text-xs">
+                      {tx(
+                        '可点击左侧按钮查看作品或观看双屏回放。',
+                        'Usa os botões à esquerda para rever o trabalho ou ver a repetição.',
+                        'Use the buttons on the left to view your work or watch the replay.',
+                      )}
+                    </p>
                   </div>
                 )}
               </div>
@@ -542,11 +616,22 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
         {showExitConfirm && (
           <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
             <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
-              <h3 className="text-[22px] font-black text-[#0F172A]">要离开当前座位吗？</h3>
+              <h3 className="text-[22px] font-black text-[#0F172A]">
+                {tx('要离开当前座位吗？', 'Queres sair deste lugar?', 'Leave this seat?')}
+              </h3>
               <p className="mt-2 text-sm text-[#475569]">
                 {workStatus === 'submitted'
-                  ? '作品已保存。退出后将回到选座页面。'
-                  : '退出后将离开当前座位并回到选座页面。'}
+                  ? tx(
+                      '作品已保存。退出后将回到选座页面。',
+                      'O teu trabalho está guardado. Vais voltar à escolha de lugar.',
+                      'Your work is saved. You will return to seat check-in.',
+                      '作品已儲存。退出後將回到選座頁面。',
+                    )
+                  : tx(
+                      '退出后将离开当前座位并回到选座页面。',
+                      'Vais sair deste lugar e voltar à página inicial.',
+                      'You will leave this seat and return to seat check-in.',
+                    )}
               </p>
               <div className="mt-6 flex gap-3">
                 <button
@@ -554,7 +639,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                   onClick={() => setShowExitConfirm(false)}
                   className="yq-btn-secondary student-btn flex-1 rounded-2xl font-bold cursor-pointer"
                 >
-                  留在课堂
+                  {tx('留在课堂', 'Ficar na Aula', 'Stay in Class')}
                 </button>
                 <button
                   type="button"
@@ -564,7 +649,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                   }}
                   className="yq-btn-danger student-btn flex-1 rounded-2xl font-bold cursor-pointer"
                 >
-                  确认退出座位
+                  {tx('确认退出座位', 'Sair do Lugar', 'Leave Seat')}
                 </button>
               </div>
             </div>

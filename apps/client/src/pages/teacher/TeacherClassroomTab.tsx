@@ -6,11 +6,6 @@ import {
   getRobotSpec,
   LEVEL_LABELS,
   maxOpenParamsForLevel,
-  tBillingMode,
-  tGrade,
-  tLicenseType,
-  tOutcome,
-  tWorkStatus,
   type BlockCategory,
   type BlockType,
   type DifficultyLevel,
@@ -107,10 +102,12 @@ import {
 } from '../../api/client';
 import { CAT_ORDER, type ActiveSessionInfo, type CatalogUnit, type ClassItem, type PlanRow, type PortfolioData, type ReplayPayload, type StudentRow, type TeacherTab } from './teacher-types';
 import type { TeacherPortalCtx } from './TeacherPortal';
+import { useI18n } from '../../i18n';
 const SimViewport3D = React.lazy(() => import('../../sim3d/SimViewport3D').then((m) => ({ default: m.SimViewport3D })));
 
 
 export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
+  const { locale, tx, tOutcome, tWorkStatus, tUnit, tDyn } = useI18n();
   const {
     activeSession,
     allCatalogUnits,
@@ -167,19 +164,21 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                   <div>
                     <div className="flex flex-wrap items-center gap-2.5">
                       <h1 className="text-xl font-black text-[#0F172A]">
-                        {activeSession.class_name} · {activeSession.active_unit_title}
+                        {tDyn(activeSession.class_name)} · {tUnit(activeSession.active_unit_id, activeSession.active_unit_title)}
                       </h1>
                       <StatusPill tone={activeSession.paused ? 'orange' : 'green'}>
-                        {activeSession.paused ? '全班暂停中' : `进行中 ${elapsedText}`}
+                        {activeSession.paused
+                          ? tx('全班暂停中', 'Turma em Pausa', 'Class Paused', '全班暫停中')
+                          : tx(`进行中 ${elapsedText}`, `Em curso ${elapsedText}`, `In Progress ${elapsedText}`, `進行中 ${elapsedText}`)}
                       </StatusPill>
                       {activeSession.focus_locked && (
                         <StatusPill tone="blue">
                           <Lock className="h-3 w-3" />
-                          防脱离已开启
+                          {tx('防脱离已开启', 'Foco Ativo', 'Focus Lock On', '防脫離已開啟')}
                         </StatusPill>
                       )}
                       <span className="rounded-lg border border-[#C5D6F5] bg-[#EAEFFA] px-3 py-0.5 font-mono text-sm font-black text-[#0E3386]">
-                        班级码 {activeSession.class_code}
+                        {tx('班级码', 'Código', 'Class Code', '班級碼')} {activeSession.class_code}
                       </span>
                     </div>
                   </div>
@@ -196,14 +195,19 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             revealedQuiz: {},
                           });
                         } else {
-                          notify('当前单元暂无交互课件', 'info');
+                          notify(tx('当前单元暂无交互课件', 'Esta unidade não tem apresentação interativa', 'No interactive slides for this unit', '目前單元暫無互動課件'), 'info');
                         }
                       }}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0E3386] px-3.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#0B286B] cursor-pointer"
-                      title="打开本课 4 页授课课件，在学生动手前进行原理导入讲解"
+                      title={tx(
+                        '打开本课 4 页授课课件，在学生动手前进行原理导入讲解',
+                        'Abrir apresentação de 4 diapositivos para introduzir os conceitos antes da prática',
+                        'Open the 4-slide lesson deck to introduce key concepts before hands-on practice',
+                        '開啟本課 4 頁授課課件，在學生動手前進行原理匯入講解',
+                      )}
                     >
                       <BookOpen className="h-4 w-4 text-blue-200" />
-                      <span>授课课件</span>
+                      <span>{tx('授课课件', 'Diapositivos', 'Lesson Slides', '授課課件')}</span>
                     </button>
                     <button
                       type="button"
@@ -217,10 +221,10 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         window.open(url.href, '_blank', 'noopener');
                       }}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0C1316] px-3.5 text-sm font-bold text-white shadow-xs ring-1 ring-[#EA5B18]/60 transition hover:bg-[#EA5B18] cursor-pointer"
-                      title="打开教室大屏展演模式"
+                      title={tx('打开教室大屏展演模式', 'Abrir modo de ecrã de exposição da sala', 'Open classroom big-screen showcase mode', '開啟教室大屏展演模式')}
                     >
                       <Presentation className="h-4 w-4 text-[#EA5B18] group-hover:text-white" />
-                      <span>大屏展演模式</span>
+                      <span>{tx('大屏展演模式', 'Ecrã da Sala', 'Showcase Display', '大屏展演模式')}</span>
                     </button>
                     <button
                       type="button"
@@ -228,7 +232,12 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       onClick={() => void sendControl('dispatch_unit')}
                       className="yq-btn-secondary cursor-pointer"
                     >
-                      下发下一单元 ({activeSession.active_unit_index + 1}/{activeSession.units.length})
+                      {tx(
+                        `下发下一单元 (${activeSession.active_unit_index + 1}/${activeSession.units.length})`,
+                        `Unidade Seguinte (${activeSession.active_unit_index + 1}/${activeSession.units.length})`,
+                        `Next Unit (${activeSession.active_unit_index + 1}/${activeSession.units.length})`,
+                        `下發下一單元 (${activeSession.active_unit_index + 1}/${activeSession.units.length})`,
+                      )}
                     </button>
                     <button
                       type="button"
@@ -239,12 +248,19 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           : 'yq-btn-secondary'
                       }`}
                     >
-                      {activeSession.paused ? '恢复全班' : '全班暂停'}
+                      {activeSession.paused
+                        ? tx('恢复全班', 'Retomar Turma', 'Resume All', '恢復全班')
+                        : tx('全班暂停', 'Pausar Turma', 'Pause All', '全班暫停')}
                     </button>
                     <button
                       type="button"
                       onClick={() => void sendControl(activeSession.focus_locked ? 'focus_unlock' : 'focus_lock')}
-                      title="开启后学生端进入专注模式，桌面端自动启用 Kiosk 置顶、底层系统禁键与防强杀守护（教师现场应急解锁：Ctrl+Shift+Alt+U）"
+                      title={tx(
+                        '开启后学生端进入专注模式，桌面端自动启用 Kiosk 置顶、底层系统禁键与防强杀守护（教师现场应急解锁：Ctrl+Shift+Alt+U）',
+                        'Ativa o modo de foco nos postos de aluno (Kiosk em ecrã inteiro, bloqueio de atalhos e proteção no cliente desktop; desbloqueio de emergência: Ctrl+Shift+Alt+U)',
+                        'Enables student focus mode with desktop kiosk pinning, system key blocking, and process guard (emergency unlock: Ctrl+Shift+Alt+U)',
+                        '開啟後學生端進入專注模式，桌面端自動啟用 Kiosk 置頂、底層系統禁鍵與防強殺守護（教師現場應急解鎖：Ctrl+Shift+Alt+U）',
+                      )}
                       className={`inline-flex items-center gap-1.5 cursor-pointer ${
                         activeSession.focus_locked
                           ? 'yq-seg yq-seg-active min-h-[38px] rounded-[10px] px-3.5 text-sm font-bold'
@@ -252,12 +268,21 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       }`}
                     >
                       {activeSession.focus_locked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
-                      <span>{activeSession.focus_locked ? '解除防脱离' : '防脱离锁屏'}</span>
+                      <span>
+                        {activeSession.focus_locked
+                          ? tx('解除防脱离', 'Desativar Foco', 'Unlock Focus', '解除防脫離')
+                          : tx('防脱离锁屏', 'Modo Foco', 'Focus Lock', '防脫離鎖屏')}
+                      </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => void sendControl(activeSession.black_screen ? 'unblack_screen_all' : 'black_screen_all')}
-                      title="全班终端立即进入肃静黑屏并锁定操作（桌面端覆盖多显示器）"
+                      title={tx(
+                        '全班终端立即进入肃静黑屏并锁定操作（桌面端覆盖多显示器）',
+                        'Coloca todos os postos em ecrã preto silencioso e bloqueia ações (cobre vários monitores no desktop)',
+                        'Immediately blanks all student screens and locks input (covers multi-monitor setups on desktop)',
+                        '全班終端立即進入肅靜黑屏並鎖定操作（桌面端覆蓋多顯示器）',
+                      )}
                       className={`inline-flex items-center gap-1.5 cursor-pointer ${
                         activeSession.black_screen
                           ? 'min-h-[38px] rounded-[10px] bg-[#0F172A] px-3.5 text-sm font-bold text-white shadow-xs'
@@ -265,12 +290,21 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       }`}
                     >
                       <MonitorOff className="h-4 w-4" />
-                      <span>{activeSession.black_screen ? '解除黑屏' : '肃静黑屏'}</span>
+                      <span>
+                        {activeSession.black_screen
+                          ? tx('解除黑屏', 'Sair Ecrã Preto', 'Unblank Screens', '解除黑屏')
+                          : tx('肃静黑屏', 'Ecrã Preto', 'Blank Screens', '肅靜黑屏')}
+                      </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => void sendControl(activeSession.input_locked ? 'unlock_input_all' : 'lock_input_all')}
-                      title="锁定或解锁全班机位键盘与鼠标操作（桌面端走底层钩子拦截）"
+                      title={tx(
+                        '锁定或解锁全班机位键盘与鼠标操作（桌面端走底层钩子拦截）',
+                        'Bloqueia ou desbloqueia o teclado e o rato de todos os postos (interceção nativa no desktop)',
+                        'Lock or unlock keyboard and mouse on all seats (OS-level hook on desktop)',
+                        '鎖定或解鎖全班機位鍵盤與滑鼠操作（桌面端透過底層攔截）',
+                      )}
                       className={`inline-flex items-center gap-1.5 cursor-pointer ${
                         activeSession.input_locked
                           ? 'min-h-[38px] rounded-[10px] bg-[#0E3386] px-3.5 text-sm font-bold text-white shadow-xs'
@@ -278,14 +312,18 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       }`}
                     >
                       <Keyboard className="h-4 w-4" />
-                      <span>{activeSession.input_locked ? '解锁键鼠' : '锁定键鼠'}</span>
+                      <span>
+                        {activeSession.input_locked
+                          ? tx('解锁键鼠', 'Desbl. Teclado/Rato', 'Unlock Input', '解鎖鍵鼠')
+                          : tx('锁定键鼠', 'Bloq. Teclado/Rato', 'Lock Input', '鎖定鍵鼠')}
+                      </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => void sendControl('reset_all')}
                       className="yq-btn-secondary cursor-pointer"
                     >
-                      全班复位
+                      {tx('全班复位', 'Repor Todos', 'Reset All', '全班復位')}
                     </button>
                     <div ref={moreMenuRef} className="relative">
                       <button
@@ -296,7 +334,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         className="yq-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <MoreHorizontal className="h-4 w-4" />
-                        <span>更多</span>
+                        <span>{tx('更多', 'Mais', 'More', '更多')}</span>
                       </button>
                       {moreMenuOpen && (
                         <div
@@ -317,13 +355,13 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                   setTempSeatStudents(r.students);
                                   setShowTempSeatModal(true);
                                 } catch (err) {
-                                  if (!handleTeacherAuthErr(err)) notify('加载本班花名册失败', 'warn');
+                                  if (!handleTeacherAuthErr(err)) notify(tx('加载本班花名册失败', 'Falha ao carregar lista da turma', 'Failed to load class roster', '載入本班花名冊失敗'), 'warn');
                                 }
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#0F172A] transition hover:bg-[#EFF3F8] cursor-pointer"
                             >
                               <Users className="h-4 w-4 text-[#475569]" />
-                              调座 / 缺勤
+                              {tx('调座 / 缺勤', 'Lugares / Faltas', 'Seats / Absent', '調座 / 缺勤')}
                             </button>
                           )}
                           <button
@@ -340,14 +378,14 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                 setStartPlanId((matching[0] ?? allP[0])?.plan_id ?? '');
                                 setShowStartClassModal(true);
                               } catch (err) {
-                                if (!handleTeacherAuthErr(err)) notify('加载课堂计划失败', 'warn');
+                                if (!handleTeacherAuthErr(err)) notify(tx('加载课堂计划失败', 'Falha ao carregar planos de aula', 'Failed to load lesson plans', '載入課堂計劃失敗'), 'warn');
                               }
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#0F172A] transition hover:bg-[#EFF3F8] cursor-pointer"
-                            title="快速切换班级或机型实验"
+                            title={tx('快速切换班级或机型实验', 'Alternar rapidamente de turma ou unidade', 'Quickly switch class or robotics lesson', '快速切換班級或機型實驗')}
                           >
                             <RefreshCw className="h-4 w-4 text-[#0E3386]" />
-                            换课
+                            {tx('换课', 'Trocar Aula', 'Switch Lesson', '換課')}
                           </button>
                           <button
                             type="button"
@@ -362,15 +400,21 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                   body: { enabled: next },
                                 });
                                 setLabClaimMode(next);
-                                notify(next ? '已开启机房认座模式' : '已关闭机房认座模式');
+                                notify(
+                                  next
+                                    ? tx('已开启机房认座模式', 'Modo de reivindicação de lugar ativado', 'Lab seat claim mode enabled', '已開啟機房認座模式')
+                                    : tx('已关闭机房认座模式', 'Modo de reivindicação de lugar desativado', 'Lab seat claim mode disabled', '已關閉機房認座模式'),
+                                );
                               } catch (err) {
-                                notify(err instanceof Error ? err.message : '切换机房认座模式失败', 'warn');
+                                notify(err instanceof Error ? err.message : tx('切换机房认座模式失败', 'Falha ao alternar modo de reivindicação', 'Failed to toggle seat claim mode', '切換機房認座模式失敗'), 'warn');
                               }
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#0F172A] transition hover:bg-[#EFF3F8] cursor-pointer"
                           >
                             <Compass className="h-4 w-4 text-[#0E3386]" />
-                            {labClaimMode ? '关闭机房认座模式' : '开启机房认座模式'}
+                            {labClaimMode
+                              ? tx('关闭机房认座模式', 'Desativar Reivindicação de Lugar', 'Disable Seat Claim Mode', '關閉機房認座模式')
+                              : tx('开启机房认座模式', 'Ativar Reivindicação de Lugar', 'Enable Seat Claim Mode', '開啟機房認座模式')}
                           </button>
                           <button
                             type="button"
@@ -382,7 +426,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#0F172A] transition hover:bg-[#EFF3F8] cursor-pointer"
                           >
                             <BellRing className="h-4 w-4 text-[#EA5B18]" />
-                            唤回全班窗口
+                            {tx('唤回全班窗口', 'Trazer Janelas à Frente', 'Recall All Windows', '喚回全班視窗')}
                           </button>
                           <button
                             type="button"
@@ -392,10 +436,15 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               void sendControl('launch_client_all');
                             }}
                             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#0F172A] transition hover:bg-[#EFF3F8] cursor-pointer"
-                            title="通过已部署的机房守护代理，远程启动尚未打开的桌面学生端"
+                            title={tx(
+                              '通过已部署的机房守护代理，远程启动尚未打开的桌面学生端',
+                              'Inicia remotamente o cliente desktop de aluno através do agente da sala',
+                              'Remotely launch unopened desktop student clients via the lab guard agent',
+                              '透過已部署的機房守護代理，遠端啟動尚未開啟的桌面學生端',
+                            )}
                           >
                             <MonitorPlay className="h-4 w-4 text-[#0E3386]" />
-                            远程拉起学生客户端
+                            {tx('远程拉起学生客户端', 'Iniciar Clientes Remotamente', 'Launch Student Clients', '遠端啟動學生用戶端')}
                           </button>
                           <div className="my-1.5 h-px bg-[#E2E8F0]" />
                           <button
@@ -404,9 +453,14 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             onClick={() => {
                               setMoreMenuOpen(false);
                               setConfirmState({
-                                title: '确认远程重启全班学生终端？',
-                                description: '将向已安装桌面客户端或机房守护代理的全部学生终端发送 10 秒倒计时重启指令，请在收齐作品后执行。',
-                                confirmLabel: '确认 10 秒后重启',
+                                title: tx('确认远程重启全班学生终端？', 'Reiniciar todos os postos de aluno?', 'Restart all student terminals?', '確認遠端重啟全班學生終端？'),
+                                description: tx(
+                                  '将向已安装桌面客户端或机房守护代理的全部学生终端发送 10 秒倒计时重启指令，请在收齐作品后执行。',
+                                  'Será enviado um comando de reinício com contagem de 10 s a todos os postos com cliente desktop ou agente. Execute após recolher os trabalhos.',
+                                  'Sends a 10-second countdown reboot command to all terminals running the desktop client or lab agent. Please collect student work first.',
+                                  '將向已安裝桌面用戶端或機房守護代理的全部學生終端發送 10 秒倒數重啟指令，請在收齊作品後執行。',
+                                ),
+                                confirmLabel: tx('确认 10 秒后重启', 'Confirmar Reinício (10 s)', 'Reboot in 10s', '確認 10 秒後重啟'),
                                 tone: 'warn',
                                 onConfirm: async () => {
                                   setConfirmState(null);
@@ -417,7 +471,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#9A3412] transition hover:bg-[#FFF3EC] cursor-pointer"
                           >
                             <Power className="h-4 w-4" />
-                            全班定时重启
+                            {tx('全班定时重启', 'Reiniciar Todos', 'Reboot All Seats', '全班定時重啟')}
                           </button>
                           <button
                             type="button"
@@ -425,9 +479,14 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             onClick={() => {
                               setMoreMenuOpen(false);
                               setConfirmState({
-                                title: '确认远程关闭全班学生终端？',
-                                description: '将向已安装桌面客户端或机房守护代理的全部学生终端发送 10 秒倒计时关机指令，适合课后统一关闭机房电脑。',
-                                confirmLabel: '确认 10 秒后关机',
+                                title: tx('确认远程关闭全班学生终端？', 'Desligar todos os postos de aluno?', 'Shut down all student terminals?', '確認遠端關閉全班學生終端？'),
+                                description: tx(
+                                  '将向已安装桌面客户端或机房守护代理的全部学生终端发送 10 秒倒计时关机指令，适合课后统一关闭机房电脑。',
+                                  'Será enviado um comando para desligar em 10 s a todos os postos com cliente desktop ou agente, ideal no final da aula.',
+                                  'Sends a 10-second countdown shutdown command to all terminals running the desktop client or lab agent, ideal for closing the lab after class.',
+                                  '將向已安裝桌面用戶端或機房守護代理的全部學生終端發送 10 秒倒數關機指令，適合課後統一關閉機房電腦。',
+                                ),
+                                confirmLabel: tx('确认 10 秒后关机', 'Confirmar Desligar (10 s)', 'Shut Down in 10s', '確認 10 秒後關機'),
                                 tone: 'danger',
                                 onConfirm: async () => {
                                   setConfirmState(null);
@@ -438,7 +497,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#B91C1C] transition hover:bg-[#FEECEB] cursor-pointer"
                           >
                             <Power className="h-4 w-4" />
-                            全班定时关机
+                            {tx('全班定时关机', 'Desligar Todos', 'Shut Down All Seats', '全班定時關機')}
                           </button>
                           <button
                             type="button"
@@ -450,7 +509,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#475569] transition hover:bg-[#EFF3F8] cursor-pointer"
                           >
                             <Undo2 className="h-3.5 w-3.5" />
-                            取消定时重启/关机
+                            {tx('取消定时重启/关机', 'Cancelar Reinício/Desligar', 'Cancel Scheduled Power', '取消定時重啟/關機')}
                           </button>
                           <div className="my-1.5 h-px bg-[#E2E8F0]" />
                           <button
@@ -463,7 +522,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-[#B91C1C] transition hover:bg-[#FEECEB] cursor-pointer"
                           >
                             <Trash2 className="h-4 w-4" />
-                            清空全班
+                            {tx('清空全班', 'Limpar Turma', 'Clear All Workspaces', '清空全班')}
                           </button>
                         </div>
                       )}
@@ -472,9 +531,14 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       type="button"
                       onClick={() =>
                         setConfirmState({
-                          title: '确定下课并收作品？',
-                          description: '所有尚未提交的在线座位作品将自动提交，并标注“下课自动提交”；离线座位将记为待补传。',
-                          confirmLabel: '确认下课收作品',
+                          title: tx('确定下课并收作品？', 'Terminar aula e recolher trabalhos?', 'End class and collect all work?', '確定下課並收作品？'),
+                          description: tx(
+                            '所有尚未提交的在线座位作品将自动提交，并标注“下课自动提交”；离线座位将记为待补传。',
+                            'Todos os trabalhos online por submeter serão submetidos automaticamente; os postos offline ficarão pendentes de sincronização.',
+                            'All unsubmitted online seats will be auto-submitted; offline seats will be marked pending sync.',
+                            '所有尚未提交的在線座位作品將自動提交，並標註「下課自動提交」；離線座位將記為待補傳。',
+                          ),
+                          confirmLabel: tx('确认下课收作品', 'Confirmar e Recolher', 'End & Collect', '確認下課收作品'),
                           tone: 'primary',
                           onConfirm: async () => {
                             setConfirmState(null);
@@ -484,7 +548,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       }
                       className="yq-btn-primary cursor-pointer"
                     >
-                      下课收作品
+                      {tx('下课收作品', 'Terminar Aula', 'End Class', '下課收作品')}
                     </button>
                   </div>
                 </div>
@@ -503,42 +567,42 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                   const awaySeatsCount = dashSeats.filter((s) => s.online && !s.focused).length;
                   const pct = occupied.length ? Math.round((doneCount / occupied.length) * 100) : 0;
                   const filterTabs = [
-                    { id: 'all' as const, label: '全部', count: occupied.length },
-                    { id: 'away' as const, label: '已脱离', count: awaySeatsCount },
-                    { id: 'help' as const, label: '求助中', count: helpQueue.length },
-                    { id: 'completed' as const, label: '已完成', count: completedOnly },
-                    { id: 'submitted' as const, label: '已提交', count: subCount },
-                    { id: 'editing' as const, label: '编辑中', count: editingCount },
-                    { id: 'not_started' as const, label: '未开始', count: notStartedCount },
+                    { id: 'all' as const, label: tx('全部', 'Todos', 'All', '全部'), count: occupied.length },
+                    { id: 'away' as const, label: tx('已脱离', 'Fora', 'Away', '已脫離'), count: awaySeatsCount },
+                    { id: 'help' as const, label: tx('求助中', 'Ajuda', 'Help', '求助中'), count: helpQueue.length },
+                    { id: 'completed' as const, label: tWorkStatus('completed'), count: completedOnly },
+                    { id: 'submitted' as const, label: tWorkStatus('submitted'), count: subCount },
+                    { id: 'editing' as const, label: tWorkStatus('editing'), count: editingCount },
+                    { id: 'not_started' as const, label: tWorkStatus('not_started'), count: notStartedCount },
                   ];
                   return (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2E8F0] bg-white px-4 py-2.5 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                       <div className="flex flex-wrap items-center gap-4">
                         <span className="font-bold text-[#0F172A] tabular-nums">
-                          完成率 <strong className="text-sm text-[#1D5C3B]">{pct}%</strong> ({doneCount}/{occupied.length})
+                          {tx('完成率', 'Conclusão', 'Completion', '完成率')} <strong className="text-sm text-[#1D5C3B]">{pct}%</strong> ({doneCount}/{occupied.length})
                         </span>
                         <div className="hidden h-2 w-28 overflow-hidden rounded-full bg-[#E2E8F0] sm:block">
                           <div className="h-full rounded-full bg-[#16A34A] transition-[width] duration-300" style={{ width: `${pct}%` }} />
                         </div>
                         <span className="text-[#475569] tabular-nums">
-                          在线 <strong className="text-[#0F172A]">{onlineCount}</strong> 座
+                          {tx('在线', 'Online', 'Online', '在線')} <strong className="text-[#0F172A]">{onlineCount}</strong> {tx('座', 'postos', 'seats', '座')}
                         </span>
                         <span className="text-[#475569] tabular-nums">
-                          已提交 <strong className="text-[#0E3386]">{subCount}</strong> 份
+                          {tx('已提交', 'Submetidos', 'Submitted', '已提交')} <strong className="text-[#0E3386]">{subCount}</strong>{locale.startsWith('zh') ? tx(' 份', '', '', ' 份') : ''}
                         </span>
                         <span className={`tabular-nums ${helpQueue.length ? 'font-bold text-[#EA5B18]' : 'text-[#475569]'}`}>
-                          待求助 <strong>{helpQueue.length}</strong>
+                          {tx('待求助', 'Ajuda', 'Help', '待求助')} <strong>{helpQueue.length}</strong>
                         </span>
                         {awaySeatsCount > 0 && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-[#FEECEB] px-2.5 py-0.5 font-bold text-[#B91C1C] tabular-nums">
                             <ShieldAlert className="h-3.5 w-3.5" />
-                            脱离告警 {awaySeatsCount}
+                            {tx('脱离告警', 'Fora de foco', 'Away Alert', '脫離告警')} {awaySeatsCount}
                           </span>
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <RubberSegment
-                          aria-label="座位状态筛选"
+                          aria-label={tx('座位状态筛选', 'Filtrar estado dos lugares', 'Filter seat status', '座位狀態篩選')}
                           value={seatFilter}
                           onChange={(v) => setSeatFilter(v as typeof seatFilter)}
                           items={filterTabs.map(({ id, label, count }) => ({
@@ -570,9 +634,11 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           type="button"
                           onClick={() => setCompact45View((v) => !v)}
                           className={`yq-seg yq-btn-sm cursor-pointer ${compact45View ? 'yq-seg-active' : ''}`}
-                          title="切换 45 席紧凑视图"
+                          title={tx('切换 45 席紧凑视图', 'Alternar vista compacta de 45 lugares', 'Toggle compact 45-seat grid', '切換 45 席緊湊檢視')}
                         >
-                          {compact45View ? '紧凑 45 席全览' : '标准卡片视图'}
+                          {compact45View
+                            ? tx('紧凑 45 席全览', 'Vista Compacta (45)', 'Compact 45-Seat', '緊湊 45 席全覽')
+                            : tx('标准卡片视图', 'Vista de Cartões', 'Card View', '標準卡片檢視')}
                         </button>
                       </div>
                     </div>
@@ -584,7 +650,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                   <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-2 text-sm">
                     <span className="inline-flex items-center gap-1.5 font-extrabold text-[#9A3412]">
                       <Hand className="h-4 w-4" />
-                      举手求助队列（按先后）：
+                      {tx('举手求助队列（按先后）：', 'Fila de pedidos de ajuda (por ordem):', 'Help Queue (FIFO):', '舉手求助佇列（按先後）：')}
                     </span>
                     {helpQueue.map((h) => (
                       <button
@@ -595,13 +661,25 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             method: 'POST',
                             role: 'teacher',
                           });
-                          notify(`已标记 ${String(h.seat_no).padStart(2, '0')} 号座求助已处理`);
+                          notify(
+                            tx(
+                              `已标记 ${String(h.seat_no).padStart(2, '0')} 号座求助已处理`,
+                              `Pedido de ajuda do lugar ${String(h.seat_no).padStart(2, '0')} resolvido`,
+                              `Marked seat ${String(h.seat_no).padStart(2, '0')} help request resolved`,
+                              `已標記 ${String(h.seat_no).padStart(2, '0')} 號座求助已處理`,
+                            ),
+                          );
                         }}
                         className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1.5 rounded-full bg-white border border-[#EA5B18] px-3 py-1 text-xs font-bold text-[#9A3412] hover:bg-[#EA5B18] hover:text-white transition cursor-pointer"
-                        title="点击标记已处理并熄灭求助灯"
+                        title={tx('点击标记已处理并熄灭求助灯', 'Clicar para marcar como resolvido e desligar o alerta', 'Click to mark resolved and clear the alert', '點擊標記已處理並熄滅求助燈')}
                       >
                         <span className="h-2 w-2 rounded-full bg-[#EA5B18]" />
-                        {String(h.seat_no).padStart(2, '0')} 号座 · 点此已处理
+                        {tx(
+                          `${String(h.seat_no).padStart(2, '0')} 号座 · 点此已处理`,
+                          `Lugar ${String(h.seat_no).padStart(2, '0')} · Resolver`,
+                          `Seat ${String(h.seat_no).padStart(2, '0')} · Resolve`,
+                          `${String(h.seat_no).padStart(2, '0')} 號座 · 點此已處理`,
+                        )}
                       </button>
                     ))}
                   </div>
@@ -673,10 +751,12 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               </div>
                             </div>
                             <div className="mt-1 truncate text-[11px] font-bold text-[#334155]">
-                              {isEmpty ? '空座' : s.display_names.join(' ')}
+                              {isEmpty ? tx('空座', 'Vazio', 'Empty', '空座') : s.display_names.join(' ')}
                             </div>
                             <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px] text-[#64748B] tabular-nums">
-                              <span className="truncate whitespace-nowrap">{isAway ? '脱离中' : tWorkStatus(s.status)}</span>
+                              <span className="truncate whitespace-nowrap">
+                                {isAway ? tx('脱离中', 'Fora', 'Away', '脫離中') : tWorkStatus(s.status)}
+                              </span>
                               {s.best_duration_s !== null && (
                                 <span className="shrink-0 font-mono font-bold text-[#1D5C3B]">
                                   {Math.round(s.best_duration_s)}s
@@ -739,9 +819,16 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                   method: 'POST',
                                   role: 'teacher',
                                 });
-                                notify(`已处理 ${String(s.seat_no).padStart(2, '0')} 号座求助`);
+                                notify(
+                                  tx(
+                                    `已处理 ${String(s.seat_no).padStart(2, '0')} 号座求助`,
+                                    `Ajuda do lugar ${String(s.seat_no).padStart(2, '0')} resolvida`,
+                                    `Resolved help for seat ${String(s.seat_no).padStart(2, '0')}`,
+                                    `已處理 ${String(s.seat_no).padStart(2, '0')} 號座求助`,
+                                  ),
+                                );
                               }}
-                              title="举手求助中，点击标记已处理"
+                              title={tx('举手求助中，点击标记已处理', 'Pedido de ajuda ativo — clicar para resolver', 'Hand raised — click to resolve', '舉手求助中，點擊標記已處理')}
                               className="help-beacon absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-[#EA5B18] border-2 border-white cursor-pointer"
                             />
                           )}
@@ -757,26 +844,31 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               </span>
                               <div className="flex items-center gap-1">
                                 {s.seat_locked && (
-                                  <span title="该机位已被教师单独锁定" className="text-[#0E3386]">
+                                  <span title={tx('该机位已被教师单独锁定', 'Posto bloqueado individualmente pelo professor', 'Seat individually locked by teacher', '該機位已被教師單獨鎖定')} className="text-[#0E3386]">
                                     <Lock className="h-3.5 w-3.5" />
                                   </span>
                                 )}
                                 {isAway && (
                                   <span
-                                    title={`学生已切出课堂窗口（本节课累计切出 ${s.away_count} 次）`}
+                                    title={tx(
+                                      `学生已切出课堂窗口（本节课累计切出 ${s.away_count} 次）`,
+                                      `Aluno saiu da janela da aula (${s.away_count} vez(es) nesta aula)`,
+                                      `Student left classroom window (${s.away_count} time(s) this class)`,
+                                      `學生已切出課堂視窗（本節課累計切出 ${s.away_count} 次）`,
+                                    )}
                                     className="rounded bg-[#FEE2E2] px-1 py-0.5 text-[10px] font-extrabold text-[#B91C1C]"
                                   >
-                                    脱离中
+                                    {tx('脱离中', 'Fora', 'Away', '脫離中')}
                                   </span>
                                 )}
                                 {s.version_mismatch && (
-                                  <span title="本机软件版本偏旧，建议更新" className="text-[#9A3412]">
+                                  <span title={tx('本机软件版本偏旧，建议更新', 'Versão antiga neste posto; recomenda-se atualizar', 'Outdated client version; update recommended', '本機軟件版本偏舊，建議更新')} className="text-[#9A3412]">
                                     <AlertTriangle className="h-3.5 w-3.5" />
                                   </span>
                                 )}
                                 <span
                                   className={`h-2 w-2 rounded-full ${s.online ? 'bg-emerald-500' : 'bg-slate-300'}`}
-                                  title={s.online ? '在线' : '离线/未连'}
+                                  title={s.online ? tx('在线', 'Online', 'Online', '在線') : tx('离线/未连', 'Offline', 'Offline', '離線/未連')}
                                 />
                               </div>
                             </div>
@@ -785,7 +877,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                 isEmpty ? 'font-medium text-[#94A3B8]' : 'font-bold text-[#0F172A]'
                               }`}
                             >
-                              {isEmpty ? '空座位' : s.display_names.join(' ')}
+                              {isEmpty ? tx('空座位', 'Lugar vazio', 'Empty Seat', '空座位') : s.display_names.join(' ')}
                             </div>
                           </div>
 
@@ -798,7 +890,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                     {Math.round(s.best_duration_s)}s
                                   </span>
                                 )}
-                                <span>{s.run_count}次</span>
+                                <span>{tx(`${s.run_count}次`, `${s.run_count}x`, `${s.run_count}x`, `${s.run_count}次`)}</span>
                               </div>
                             </div>
                           )}
@@ -811,10 +903,15 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                   <div className="flex flex-col rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-[0_2px_10px_-4px_rgba(15,23,42,0.06)] lg:col-span-4">
                     <div className="flex items-center justify-between gap-2">
                       <h2 className="text-base font-black tabular-nums text-[#0F172A]">
-                        投屏预览 · {String(selectedSeatNo).padStart(2, '0')} 号
+                        {tx(
+                          `投屏预览 · ${String(selectedSeatNo).padStart(2, '0')} 号`,
+                          `Pré-visualização · Lugar ${String(selectedSeatNo).padStart(2, '0')}`,
+                          `Preview · Seat ${String(selectedSeatNo).padStart(2, '0')}`,
+                          `投屏預覽 · ${String(selectedSeatNo).padStart(2, '0')} 號`,
+                        )}
                       </h2>
                       <span className="rounded-full bg-[#EAEFFA] px-2.5 py-0.5 text-[11px] font-semibold text-[#0E3386]">
-                        3D 实景同步重放
+                        {tx('3D 实景同步重放', 'Repetição 3D Sincronizada', 'Synced 3D Replay', '3D 實景同步重放')}
                       </span>
                     </div>
 
@@ -835,13 +932,13 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               <span className={selAway ? 'font-bold text-[#B91C1C]' : 'text-[#334155]'}>
                                 {!selSeat.online
                                   ? selSeat.agent_online
-                                    ? '客户端未开（后台守护在线）'
-                                    : '离线'
+                                    ? tx('客户端未开（后台守护在线）', 'Cliente fechado (Agente online)', 'Client closed (Guard online)', '用戶端未開（後台守護在線）')
+                                    : tx('离线', 'Offline', 'Offline', '離線')
                                   : selAway
-                                    ? `已切出窗口（${selSeat.away_count} 次）`
+                                    ? tx(`已切出窗口（${selSeat.away_count} 次）`, `Fora da janela (${selSeat.away_count}x)`, `Window left (${selSeat.away_count}x)`, `已切出視窗（${selSeat.away_count} 次）`)
                                     : selSeat.away_count > 0
-                                      ? `专注中（曾切出 ${selSeat.away_count} 次）`
-                                      : '窗口专注中'}
+                                      ? tx(`专注中（曾切出 ${selSeat.away_count} 次）`, `Focado (saiu ${selSeat.away_count}x)`, `Focused (left ${selSeat.away_count}x)`, `專注中（曾切出 ${selSeat.away_count} 次）`)
+                                      : tx('窗口专注中', 'Janela focada', 'Window Focused', '視窗專注中')}
                               </span>
                             </div>
                             <span
@@ -855,12 +952,12 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             >
                               <ShieldCheck className="h-3 w-3" />
                               {selSeat.os_guard_active
-                                ? '系统级护航'
+                                ? tx('系统级护航', 'Proteção SO', 'OS Guard', '系統級護航')
                                 : selSeat.agent_online
-                                  ? '守护在线'
+                                  ? tx('守护在线', 'Agente Online', 'Agent Online', '守護在線')
                                   : selSeat.client_platform === 'desktop'
-                                    ? '桌面端'
-                                    : '网页端'}
+                                    ? tx('桌面端', 'Desktop', 'Desktop', '桌面端')
+                                    : tx('网页端', 'Web', 'Web', '網頁端')}
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -878,7 +975,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               }`}
                             >
                               {selSeat.seat_locked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-                              {selSeat.seat_locked ? '解锁' : '锁定'}
+                              {selSeat.seat_locked ? tx('解锁', 'Desbloq.', 'Unlock', '解鎖') : tx('锁定', 'Bloquear', 'Lock', '鎖定')}
                             </button>
                             <button
                               type="button"
@@ -894,7 +991,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               }`}
                             >
                               <MonitorOff className="h-3 w-3" />
-                              {selSeat.black_screen ? '解黑屏' : '黑屏'}
+                              {selSeat.black_screen ? tx('解黑屏', 'Ver Ecrã', 'Unblank', '解黑屏') : tx('黑屏', 'Ecrã Preto', 'Blank', '黑屏')}
                             </button>
                             <button
                               type="button"
@@ -910,16 +1007,16 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               }`}
                             >
                               <Keyboard className="h-3 w-3" />
-                              {selSeat.input_locked ? '解键鼠' : '锁键鼠'}
+                              {selSeat.input_locked ? tx('解键鼠', 'Desbl. Ent.', 'Unlock Input', '解鍵鼠') : tx('锁键鼠', 'Bloq. Ent.', 'Lock Input', '鎖鍵鼠')}
                             </button>
                             <button
                               type="button"
                               onClick={() => void sendControl('recall_seat', { seat_no: selectedSeatNo })}
                               className="yq-btn-sm inline-flex items-center gap-1 rounded-lg border border-[#F4C4AC] bg-[#FFF3EC] px-2.5 py-1 text-xs font-bold text-[#9A3412] transition hover:bg-[#EA5B18] hover:text-white cursor-pointer"
-                              title="强制将学生窗口唤回前台并回到当前任务编辑区"
+                              title={tx('强制将学生窗口唤回前台并回到当前任务编辑区', 'Força a janela do aluno para primeiro plano na tarefa atual', 'Force student window to foreground and return to current task', '強制將學生視窗喚回前台並回到目前任務編輯區')}
                             >
                               <BellRing className="h-3 w-3" />
-                              唤回
+                              {tx('唤回', 'Chamar', 'Recall', '喚回')}
                             </button>
                             {selSeat.agent_online && !selSeat.online && (
                               <button
@@ -928,7 +1025,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                 className="yq-btn-sm inline-flex items-center gap-1 rounded-lg border border-[#B6DFC7] bg-[#E9F5EE] px-2.5 py-1 text-xs font-bold text-[#1D5C3B] transition hover:bg-[#1D5C3B] hover:text-white cursor-pointer"
                               >
                                 <MonitorPlay className="h-3 w-3" />
-                                拉起客户端
+                                {tx('拉起客户端', 'Iniciar Cliente', 'Launch Client', '啟動用戶端')}
                               </button>
                             )}
                             {(selSeat.os_guard_active || selSeat.agent_online) && (
@@ -936,9 +1033,19 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                 type="button"
                                 onClick={() =>
                                   setConfirmState({
-                                    title: `远程重启 ${String(selectedSeatNo).padStart(2, '0')} 号机位？`,
-                                    description: '该终端将在 10 秒倒计时后执行 Windows 重启，请确认学生作品已保存。',
-                                    confirmLabel: '确认重启',
+                                    title: tx(
+                                      `远程重启 ${String(selectedSeatNo).padStart(2, '0')} 号机位？`,
+                                      `Reiniciar o lugar ${String(selectedSeatNo).padStart(2, '0')}?`,
+                                      `Restart seat ${String(selectedSeatNo).padStart(2, '0')}?`,
+                                      `遠端重啟 ${String(selectedSeatNo).padStart(2, '0')} 號機位？`,
+                                    ),
+                                    description: tx(
+                                      '该终端将在 10 秒倒计时后执行 Windows 重启，请确认学生作品已保存。',
+                                      'Este posto irá reiniciar o Windows após 10 segundos. Confirme que o trabalho foi guardado.',
+                                      'This terminal will restart Windows after a 10-second countdown. Ensure student work is saved.',
+                                      '該終端將在 10 秒倒數後執行 Windows 重新啟動，請確認學生作品已儲存。',
+                                    ),
+                                    confirmLabel: tx('确认重启', 'Confirmar Reinício', 'Confirm Reboot', '確認重啟'),
                                     tone: 'warn',
                                     onConfirm: async () => {
                                       setConfirmState(null);
@@ -949,7 +1056,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                 className="yq-btn-sm inline-flex items-center gap-1 rounded-lg border border-[#F5BDBD] bg-[#FEECEB] px-2.5 py-1 text-xs font-bold text-[#B91C1C] transition hover:bg-[#B91C1C] hover:text-white cursor-pointer"
                               >
                                 <Power className="h-3 w-3" />
-                                重启
+                                {tx('重启', 'Reiniciar', 'Reboot', '重啟')}
                               </button>
                             )}
                           </div>
@@ -962,7 +1069,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         <React.Suspense
                           fallback={
                             <div className="flex h-full items-center justify-center bg-[#EFF3F8] text-xs font-semibold text-[#64748B]">
-                              正在载入 3D 视口...
+                              {tx('正在载入 3D 视口...', 'A carregar vista 3D...', 'Loading 3D viewport...', '正在載入 3D 視口...')}
                             </div>
                           }
                         >
@@ -984,7 +1091,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         </React.Suspense>
                       ) : (
                         <div className="flex h-full items-center justify-center bg-[#EFF3F8] text-sm text-[#64748B]">
-                          请选择有记录的座位
+                          {tx('请选择有记录的座位', 'Selecione um lugar com registos', 'Select a seat with run history', '請選擇有記錄的座位')}
                         </div>
                       )}
                     </div>
@@ -997,14 +1104,18 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         className="yq-btn-primary flex-1 cursor-pointer"
                       >
                         <Maximize2 className="h-4 w-4" />
-                        全屏投影
+                        {tx('全屏投影', 'Ecrã Inteiro', 'Fullscreen', '全螢幕投影')}
                       </button>
                       <button
                         type="button"
                         disabled={!projectionSim}
                         onClick={() => setReplayPlaying((p) => !p)}
-                        aria-label={replayPlaying ? '暂停投屏回放' : '播放投屏回放'}
-                        title={replayPlaying ? '暂停回放' : '播放回放'}
+                        aria-label={
+                          replayPlaying
+                            ? tx('暂停投屏回放', 'Pausar repetição', 'Pause replay', '暫停投屏回放')
+                            : tx('播放投屏回放', 'Reproduzir repetição', 'Play replay', '播放投屏回放')
+                        }
+                        title={replayPlaying ? tx('暂停回放', 'Pausar', 'Pause', '暫停回放') : tx('播放回放', 'Reproduzir', 'Play', '播放回放')}
                         className="yq-btn-secondary px-3 cursor-pointer"
                       >
                         {replayPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
@@ -1025,11 +1136,16 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           {replayData?.runs.length ? (
                             replayData.runs.map((r, i) => (
                               <SelectItem key={r.run_id} value={r.run_id}>
-                                看第 {i + 1} 次 ({tOutcome(r.outcome)} {r.duration_s}s)
+                                {tx(
+                                  `看第 ${i + 1} 次 (${tOutcome(r.outcome)} ${r.duration_s}s)`,
+                                  `Execução #${i + 1} (${tOutcome(r.outcome)} ${r.duration_s}s)`,
+                                  `Run #${i + 1} (${tOutcome(r.outcome)} ${r.duration_s}s)`,
+                                  `看第 ${i + 1} 次 (${tOutcome(r.outcome)} ${r.duration_s}s)`,
+                                )}
                               </SelectItem>
                             ))
                           ) : (
-                            <SelectItem value="__none__">暂无运行</SelectItem>
+                            <SelectItem value="__none__">{tx('暂无运行', 'Sem execuções', 'No runs yet', '暫無執行')}</SelectItem>
                           )}
                         </SelectContent>
                       </Select>
@@ -1039,25 +1155,34 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       <div className="mt-3.5 space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-sm">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-extrabold text-[#0F172A]">
-                            {replayData.display_names.length ? replayData.display_names.join('　') : '空座位'}
+                            {replayData.display_names.length
+                              ? replayData.display_names.join(tx('　', ', ', ', ', '　'))
+                              : tx('空座位', 'Lugar vazio', 'Empty Seat', '空座位')}
                           </span>
                           <span className="text-xs font-semibold tabular-nums text-[#64748B]">
-                            运行 {replayData.runs.length} 次
+                            {tx(`运行 ${replayData.runs.length} 次`, `${replayData.runs.length} execuções`, `${replayData.runs.length} runs`, `執行 ${replayData.runs.length} 次`)}
                           </span>
                         </div>
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-[#475569]">
                           <span>
-                            最好成绩：
+                            {tx('最好成绩：', 'Melhor tempo: ', 'Best Time: ', '最佳成績：')}
                             <strong className="text-[#0F172A]">
                               {(() => {
                                 const ok = replayData.runs.filter((r) => r.outcome === 'completed');
-                                return ok.length ? `${Math.min(...ok.map((x) => x.duration_s))} 秒` : '未完成';
+                                return ok.length
+                                  ? tx(
+                                      `${Math.min(...ok.map((x) => x.duration_s))} 秒`,
+                                      `${Math.min(...ok.map((x) => x.duration_s))} s`,
+                                      `${Math.min(...ok.map((x) => x.duration_s))}s`,
+                                      `${Math.min(...ok.map((x) => x.duration_s))} 秒`,
+                                    )
+                                  : tx('未完成', 'Não concluído', 'Incomplete', '未完成');
                               })()}
                             </strong>
                           </span>
                           {replayData.selected_run && (
                             <span>
-                              结果：<strong className="text-[#0F172A]">{tOutcome(replayData.selected_run.outcome)}</strong>
+                              {tx('结果：', 'Resultado: ', 'Result: ', '結果：')}<strong className="text-[#0F172A]">{tOutcome(replayData.selected_run.outcome)}</strong>
                             </span>
                           )}
                         </div>
@@ -1071,17 +1196,29 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                 body: {},
                               });
                               await loadSeatReplay(activeSession.session_id, selectedSeatNo);
-                              notify(`已退回 ${String(selectedSeatNo).padStart(2, '0')} 号座作品，学生可继续修改`);
+                              notify(
+                                tx(
+                                  `已退回 ${String(selectedSeatNo).padStart(2, '0')} 号座作品，学生可继续修改`,
+                                  `Trabalho do lugar ${String(selectedSeatNo).padStart(2, '0')} devolvido para revisão`,
+                                  `Returned seat ${String(selectedSeatNo).padStart(2, '0')} work for revision`,
+                                  `已退回 ${String(selectedSeatNo).padStart(2, '0')} 號座作品，學生可繼續修改`,
+                                ),
+                              );
                             }}
                             className="inline-flex items-center gap-1 rounded-lg border border-[#EA5B18] bg-[#FFF3EC] px-3 py-1.5 text-xs font-bold text-[#9A3412] hover:bg-[#f9e1d4] cursor-pointer"
                           >
                             <Undo2 className="h-3.5 w-3.5" />
-                            退回作品让同学继续修改
+                            {tx('退回作品让同学继续修改', 'Devolver Trabalho para Revisão', 'Return Work for Revision', '退回作品讓同學繼續修改')}
                           </button>
                         )}
                         {replayData.snapshots.length > 0 && (
                           <div className="rounded-lg border border-[#E2E8F0] bg-white p-2 text-xs tabular-nums text-[#475569]">
-                            清空前自动快照：{replayData.snapshots.length} 份可追溯（最近：{replayData.snapshots[0].created_at.slice(11, 19)}）
+                            {tx(
+                              `清空前自动快照：${replayData.snapshots.length} 份可追溯（最近：${replayData.snapshots[0].created_at.slice(11, 19)}）`,
+                              `Cópias automáticas antes de limpar: ${replayData.snapshots.length} (última: ${replayData.snapshots[0].created_at.slice(11, 19)})`,
+                              `Pre-clear auto snapshots: ${replayData.snapshots.length} available (latest: ${replayData.snapshots[0].created_at.slice(11, 19)})`,
+                              `清空前自動快照：${replayData.snapshots.length} 份可追溯（最近：${replayData.snapshots[0].created_at.slice(11, 19)}）`,
+                            )}
                           </div>
                         )}
                       </div>
@@ -1093,8 +1230,17 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
               /* 未开课状态 */
               <div className="flex h-full min-h-[380px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#E2E8F0] bg-[#F8FAFC] p-8 text-center">
                 <MonitorPlay className="h-12 w-12 text-[#0E3386]" />
-                <h2 className="mt-3 text-xl font-black text-[#0F172A]">当前没有进行中的课堂</h2>
-                <p className="mt-1 text-sm text-[#475569]">选择班级与课堂计划开课，系统将自动生成 4 位班级码并向各机位推送任务。</p>
+                <h2 className="mt-3 text-xl font-black text-[#0F172A]">
+                  {tx('当前没有进行中的课堂', 'Nenhuma aula em curso', 'No Active Class Session', '目前沒有進行中的課堂')}
+                </h2>
+                <p className="mt-1 text-sm text-[#475569]">
+                  {tx(
+                    '选择班级与课堂计划开课，系统将自动生成 4 位班级码并向各机位推送任务。',
+                    'Selecione uma turma e um plano de aula para iniciar. Será gerado um código de 4 dígitos e a tarefa será enviada aos postos.',
+                    'Choose a class and lesson plan to start. A 4-digit class code will be generated and tasks pushed to all seats.',
+                    '選擇班級與課堂計劃開課，系統將自動產生 4 位班級碼並向各機位推送任務。',
+                  )}
+                </p>
                 <button
                   type="button"
                   onClick={async () => {
@@ -1107,13 +1253,13 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       setStartPlanId((matching[0] ?? allP[0])?.plan_id ?? '');
                       setShowStartClassModal(true);
                     } catch (err) {
-                      if (!handleTeacherAuthErr(err)) notify('加载课堂计划失败', 'warn');
+                      if (!handleTeacherAuthErr(err)) notify(tx('加载课堂计划失败', 'Falha ao carregar planos de aula', 'Failed to load lesson plans', '載入課堂計劃失敗'), 'warn');
                     }
                   }}
                   className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#EA5B18] px-6 py-3 text-sm font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
                 >
                   <Play className="h-4 w-4 fill-current" />
-                  选择班级并开课
+                  {tx('选择班级并开课', 'Selecionar Turma e Iniciar Aula', 'Select Class & Start', '選擇班級並開課')}
                 </button>
               </div>
             )

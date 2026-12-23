@@ -97,6 +97,7 @@ import {
   STUDENT_MASCOTS,
   WorkspaceModuleFallback,
 } from './student-helpers';
+import { useI18n } from '../../i18n';
 import { ExitConfirmModal, PauseOverlay } from './StudentOverlays';
 import type {
   CapturedPhoto,
@@ -163,6 +164,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
   joinSeat,
   setScreen,
 }) => {
+    const { tx, messages } = useI18n();
     const codeReady = classCodeInput.length === 4;
     const seatLabel = String(pickedSeat).padStart(2, '0');
     const canNextFrom1 = codeReady && lockCountdown === 0;
@@ -178,7 +180,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
     return (
       <div className="flex h-screen flex-col yq-page-canvas">
         <AppTopBar
-          roleLabel="学生端 · 班级码进入"
+          roleLabel={tx('学生端 · 班级码进入', 'Aluno · Código da Turma', 'Student · Class Code')}
           onGoHome={() => setScreen('start')}
           rightSlot={<AudioSettingsPopover />}
         />
@@ -200,9 +202,13 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
             showFooter
             theme="light"
             accentColor={isFinalStep ? '#EA5B18' : '#0F172A'}
-            backButtonText="上一步"
-            nextButtonText={codeStep === 1 ? '下一步：选座位' : '下一步：确认'}
-            completeButtonText={`进入 ${seatLabel} 号座位`}
+            backButtonText={tx('上一步', 'Anterior', 'Back')}
+            nextButtonText={
+              codeStep === 1
+                ? tx('下一步：选座位', 'Seguinte: Lugar', 'Next: Pick Seat')
+                : tx('下一步：确认', 'Seguinte: Confirmar', 'Next: Confirm')
+            }
+            completeButtonText={tx(`进入 ${seatLabel} 号座位`, `Entrar no Lugar ${seatLabel}`, `Enter Seat ${seatLabel}`)}
             nextButtonProps={{
               disabled: codeStep === 1 ? !canNextFrom1 : isFinalStep ? !canSubmit : false,
               onClick: isFinalStep
@@ -217,19 +223,23 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                 : undefined,
             }}
           >
-            <Step title="输入班级码">
+            <Step title={tx('输入班级码', 'Inserir Código', 'Class Code')}>
               <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-[22px] font-black text-[#0F172A]">点老师给的 4 位数字</h2>
-                    <p className="mt-1 text-sm text-[#64748B]">填满 4 位后点右下角继续</p>
+                    <h2 className="text-[22px] font-black text-[#0F172A]">
+                      {tx('点老师给的 4 位数字', 'Toca nos 4 dígitos do professor', 'Tap the 4-digit code from your teacher')}
+                    </h2>
+                    <p className="mt-1 text-sm text-[#64748B]">
+                      {tx('填满 4 位后点右下角继续', 'Depois de 4 dígitos, clica em Seguinte abaixo.', 'After entering 4 digits, click Next below.')}
+                    </p>
                   </div>
                   <span
                     className={`rounded-full px-3 py-1 text-xs font-bold tabular-nums ${
                       codeReady ? 'bg-[#0F172A] text-white' : 'bg-[#F1F5F9] text-[#64748B]'
                     }`}
                   >
-                    {codeReady ? '已填好' : `${classCodeInput.length} / 4`}
+                    {codeReady ? tx('已填好', 'Pronto', 'Ready') : `${classCodeInput.length} / 4`}
                   </span>
                 </div>
 
@@ -274,7 +284,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                     }}
                     className="h-14 rounded-2xl border border-[#E2E8F0] bg-[#F1F5F9] text-[17px] font-bold text-[#475569] transition hover:bg-[#E2E8F0] active:translate-y-[1px] cursor-pointer"
                   >
-                    重输
+                    {tx('重输', 'Limpar', 'Clear')}
                   </button>
                   <button
                     type="button"
@@ -291,7 +301,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                       setCodeError(null);
                     }}
                     className="flex h-14 items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F1F5F9] text-[#475569] transition hover:bg-[#E2E8F0] active:translate-y-[1px] cursor-pointer"
-                    aria-label="退格"
+                    aria-label={tx('退格', 'Apagar', 'Backspace')}
                   >
                     <Delete className="h-6 w-6" />
                   </button>
@@ -299,17 +309,23 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
               </div>
             </Step>
 
-            <Step title="选择座位">
+            <Step title={tx('选择座位', 'Escolher Lugar', 'Pick Seat')}>
               <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-[20px] font-black text-[#0F172A]">
-                      选你的座位号（共 {seatCapacity} 座）
+                      {tx(`选你的座位号（共 ${seatCapacity} 座）`, `Escolhe o teu lugar (${seatCapacity} lugares)`, `Choose your seat (${seatCapacity} seats)`)}
                     </h2>
-                    <p className="mt-0.5 text-xs text-[#64748B]">看一眼桌面编号再点选 · 标有「已占」的座位如系本人换机，可继续点选并在下一步接管</p>
+                    <p className="mt-0.5 text-xs text-[#64748B]">
+                      {tx(
+                        '看一眼桌面编号再点选 · 标有「已占」的座位如系本人换机，可继续点选并在下一步接管',
+                        'Confirma o número na mesa · Se mudaste de PC, podes selecionar um lugar «Ocup.» e assumi-lo no passo seguinte.',
+                        'Check your desk number · If you switched PCs, you can pick a "Taken" seat and reclaim it on the next step.',
+                      )}
+                    </p>
                   </div>
                   <span className="rounded-full bg-[#F1F5F9] px-3 py-1 font-mono text-xs font-bold text-[#475569] tabular-nums">
-                    班级码 {classCodeInput || '----'}
+                    {tx(`班级码 ${classCodeInput || '----'}`, `Código ${classCodeInput || '----'}`, `Code ${classCodeInput || '----'}`)}
                   </span>
                 </div>
 
@@ -323,14 +339,19 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                   {Array.from({ length: seatCapacity }, (_, i) => i + 1).map((s) => {
                     const active = pickedSeat === s;
                     const occupied = occupiedSeats.includes(s) && s !== identify?.seat_no;
+                    const sPad = String(s).padStart(2, '0');
                     return (
                       <button
                         key={s}
                         type="button"
                         title={
                           occupied
-                            ? `${String(s).padStart(2, '0')} 号座已有同学入座（换机可点选并在下一步确认接管）`
-                            : `选择 ${String(s).padStart(2, '0')} 号座`
+                            ? tx(
+                                `${sPad} 号座已有同学入座（换机可点选并在下一步确认接管）`,
+                                `Lugar ${sPad} já ocupado (seleciona para assumir se mudaste de PC)`,
+                                `Seat ${sPad} is taken (select to reclaim if you switched PCs)`,
+                              )
+                            : tx(`选择 ${sPad} 号座`, `Escolher lugar ${sPad}`, `Select Seat ${sPad}`)
                         }
                         onClick={() => {
                           playTapSound();
@@ -346,14 +367,14 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                               : 'border-[#CBD5E1] bg-white text-[#0F172A] shadow-[0_2px_0_#E2E8F0] hover:border-[#0F172A] hover:bg-[#F8FAFC]'
                         }`}
                       >
-                        <span className="leading-none">{String(s).padStart(2, '0')}</span>
+                        <span className="leading-none">{sPad}</span>
                         {occupied && (
                           <span
                             className={`mt-0.5 text-[9px] font-sans font-bold leading-none ${
                               active ? 'text-[#FDBA74]' : 'text-[#EA5B18]'
                             }`}
                           >
-                            已占
+                            {tx('已占', 'Ocup.', 'Taken')}
                           </span>
                         )}
                       </button>
@@ -363,20 +384,28 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
               </div>
             </Step>
 
-            <Step title="确认进入">
+            <Step title={tx('确认进入', 'Confirmar', 'Confirm')}>
               <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xs">
-                <h2 className="text-[22px] font-black text-[#0F172A]">确认你的入座信息</h2>
-                <p className="mt-1 text-sm text-[#64748B]">核对无误后点击下方按钮进入课堂</p>
+                <h2 className="text-[22px] font-black text-[#0F172A]">
+                  {tx('确认你的入座信息', 'Confirma os teus dados', 'Confirm your check-in')}
+                </h2>
+                <p className="mt-1 text-sm text-[#64748B]">
+                  {tx('核对无误后点击下方按钮进入课堂', 'Verifica os dados e clica abaixo para entrar na aula.', 'Check the details and click below to join class.')}
+                </p>
 
                 <div className="mt-5 grid grid-cols-2 gap-3">
                   <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center">
-                    <div className="text-xs font-bold tracking-wider text-[#64748B]">班级码</div>
+                    <div className="text-xs font-bold tracking-wider text-[#64748B]">
+                      {tx('班级码', 'Código da Turma', 'Class Code')}
+                    </div>
                     <div className="mt-2 font-mono text-[32px] font-black tracking-[0.14em] text-[#0F172A] tabular-nums">
                       {classCodeInput || '----'}
                     </div>
                   </div>
                   <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center">
-                    <div className="text-xs font-bold tracking-wider text-[#64748B]">座位号</div>
+                    <div className="text-xs font-bold tracking-wider text-[#64748B]">
+                      {tx('座位号', 'Número do Lugar', 'Seat Number')}
+                    </div>
                     <div className="mt-2 font-mono text-[32px] font-black text-[#0F172A] tabular-nums">
                       {seatLabel}
                     </div>
@@ -387,7 +416,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                   <div className="mt-4 rounded-2xl border border-[#F4C4AC] bg-[#FFF3EC] px-4 py-3 text-[15px] font-bold text-[#9A3412]">
                     <div>
                       {codeError}
-                      {lockCountdown > 0 && `（${lockCountdown} 秒）`}
+                      {lockCountdown > 0 && tx(`（${lockCountdown} 秒）`, ` (${lockCountdown} s)`, ` (${lockCountdown}s)`)}
                     </div>
                     {codeConflictSeat === pickedSeat && (
                       <div className="yq-btn-group mt-2.5 flex flex-wrap gap-2 text-sm">
@@ -397,7 +426,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                           className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-[#EA5B18] bg-white px-3 py-1.5 font-bold text-[#9A3412] hover:bg-[#FFF3EC] cursor-pointer"
                         >
                           <Hand className="h-4 w-4" />
-                          {helpActive ? '已举手' : '举手求助'}
+                          {helpActive ? tx('已举手', 'Mão levantada', 'Hand Raised') : messages.student.raiseHand}
                         </button>
                         <button
                           type="button"
@@ -410,7 +439,12 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                           }
                           className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl bg-[#EA5B18] px-3.5 py-1.5 font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
                         >
-                          是我换了电脑，接管 {seatLabel} 号座
+                          {tx(
+                            `是我换了电脑，接管 ${seatLabel} 号座`,
+                            `Mudei de PC, assumir Lugar ${seatLabel}`,
+                            `I switched PCs — reclaim Seat ${seatLabel}`,
+                            `是我換了電腦，接管 ${seatLabel} 號座`,
+                          )}
                         </button>
                       </div>
                     )}
@@ -425,7 +459,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
             onClick={() => setScreen('start')}
             className="mt-5 rounded-full px-4 py-1.5 text-sm font-semibold text-[#64748B] transition hover:bg-white hover:text-[#0F172A] cursor-pointer"
           >
-            ← 返回刷卡页
+            {tx('← 返回刷卡页', '← Voltar ao cartão de acesso', '← Back to check-in')}
           </button>
         </div>
       </div>

@@ -97,6 +97,7 @@ import {
   STUDENT_MASCOTS,
   WorkspaceModuleFallback,
 } from './student-helpers';
+import { useI18n } from '../../i18n';
 import { ExitConfirmModal, PauseOverlay } from './StudentOverlays';
 import type {
   CapturedPhoto,
@@ -131,9 +132,17 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
   setShowLessonDrawer,
   setScreen,
 }) => {
+        const { tx, tUnit, tModule, tDyn } = useI18n();
         const lesson = ctx.task.meta.lesson;
-        const steps = ctx.task.meta.steps ?? ['拼积木', '点运行', '看结果，再改一改'];
-        const goalText = ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，');
+        const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
+        const steps = ctx.task.meta.steps
+          ? ctx.task.meta.steps.map((s) => tDyn(s))
+          : [
+              tx('拼积木', 'Montar blocos', 'Snap blocks'),
+              tx('点运行', 'Executar', 'Press Run'),
+              tx('看结果，再改一改', 'Ver resultado e ajustar', 'Check result & tune'),
+            ];
+        const goalText = tDyn(ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，'));
         return (
           <div
             className="yq-fade-in fixed inset-0 z-40 flex justify-end bg-[#0F172A]/35 backdrop-blur-[1px]"
@@ -149,19 +158,21 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                     {lesson && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="rounded bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold text-[#0E3386]">
-                          {lesson.module_name}
+                          {tModule(lesson.module_id, lesson.module_name)}
                         </span>
                         <span className="rounded bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
-                          {lesson.tier_label}
+                          {tDyn(lesson.tier_label)}
                         </span>
                       </div>
                     )}
-                    <h2 className="mt-1 truncate text-lg font-black text-[#0F172A]">课程指南 · {ctx.task.title}</h2>
+                    <h2 className="mt-1 truncate text-lg font-black text-[#0F172A]">
+                      {tx('课程指南', 'Guia da Aula', 'Lesson Guide')} · {unitTitle}
+                    </h2>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowLessonDrawer(false)}
-                    aria-label="关闭课程指南"
+                    aria-label={tx('关闭课程指南', 'Fechar guia da aula', 'Close lesson guide')}
                     className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#EFF3F8] cursor-pointer"
                   >
                     <X className="h-4 w-4" />
@@ -172,9 +183,9 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                 <div className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-[#EEF2F6] p-1">
                   {(
                     [
-                      { id: 'mission', label: '任务目标' },
-                      { id: 'principles', label: '看·想·动原理' },
-                      { id: 'context', label: '情境与安全' },
+                      { id: 'mission', label: tx('任务目标', 'Objetivo', 'Mission') },
+                      { id: 'principles', label: tx('看·想·动原理', 'Ver·Pensar·Agir', 'See·Think·Act') },
+                      { id: 'context', label: tx('情境与安全', 'Contexto e Seg.', 'Story & Safety') },
                     ] as const
                   ).map((t) => (
                     <button
@@ -205,15 +216,21 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                       </div>
                     </div>
                     <div className="rounded-2xl border border-[#DCE6F7] bg-[#F5F8FF] p-4">
-                      <div className="text-xs font-extrabold text-[#0E3386]">今日实训目标</div>
+                      <div className="text-xs font-extrabold text-[#0E3386]">
+                        {tx('今日实训目标', 'Objetivo de Hoje', "Today's Goal")}
+                      </div>
                       <p className="mt-1 text-base font-black text-[#0F172A]">{goalText}</p>
                     </div>
                     <div className="rounded-2xl border-l-4 border-l-[#EA5B18] bg-[#FFF9F5] px-4 py-3 text-xs">
-                      <span className="font-extrabold text-[#9A3412]">安全红线：</span>
-                      <span className="font-semibold text-[#334155]">{ctx.task.meta.safety}</span>
+                      <span className="font-extrabold text-[#9A3412]">
+                        {tx('安全红线：', 'Regra de segurança: ', 'Safety Rule: ')}
+                      </span>
+                      <span className="font-semibold text-[#334155]">{tDyn(ctx.task.meta.safety)}</span>
                     </div>
                     <div className="space-y-1.5">
-                      <div className="text-xs font-extrabold text-[#475569]">实训步骤</div>
+                      <div className="text-xs font-extrabold text-[#475569]">
+                        {tx('实训步骤', 'Passos da Prática', 'Lab Steps')}
+                      </div>
                       {steps.map((st, idx) => (
                         <div key={idx} className="flex items-center gap-2.5 rounded-xl bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-bold text-[#0F172A]">
                           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0E3386] text-[11px] font-black text-white">
@@ -229,12 +246,14 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                 {guideTab === 'principles' && lesson && (
                   <>
                     <div className="space-y-2">
-                      <div className="text-xs font-extrabold text-[#475569]">看 · 想 · 动 · 反馈 闭环</div>
+                      <div className="text-xs font-extrabold text-[#475569]">
+                        {tx('看 · 想 · 动 · 反馈 闭环', 'Ciclo Ver · Pensar · Agir · Feedback', 'See · Think · Act · Feedback Loop', '看 · 想 · 動 · 回饋 閉環')}
+                      </div>
                       {[
-                        { label: '看 · 感知', text: lesson.loop_breakdown.see, cls: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]' },
-                        { label: '想 · 决策', text: lesson.loop_breakdown.think, cls: 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]' },
-                        { label: '动 · 执行', text: lesson.loop_breakdown.act, cls: 'border-[#FED7AA] bg-[#FFF7ED] text-[#C2410C]' },
-                        { label: '再看 · 反馈', text: lesson.loop_breakdown.feedback, cls: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]' },
+                        { label: tx('看 · 感知', 'Ver · Perceção', 'See · Sense'), text: tDyn(lesson.loop_breakdown.see), cls: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]' },
+                        { label: tx('想 · 决策', 'Pensar · Decisão', 'Think · Decide'), text: tDyn(lesson.loop_breakdown.think), cls: 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]' },
+                        { label: tx('动 · 执行', 'Agir · Ação', 'Act · Execute'), text: tDyn(lesson.loop_breakdown.act), cls: 'border-[#FED7AA] bg-[#FFF7ED] text-[#C2410C]' },
+                        { label: tx('再看 · 反馈', 'Rever · Feedback', 'Review · Feedback', '再看 · 回饋'), text: tDyn(lesson.loop_breakdown.feedback), cls: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]' },
                       ].map((item) => (
                         <div key={item.label} className={`rounded-xl border px-3.5 py-2.5 ${item.cls}`}>
                           <div className="text-[11px] font-black">{item.label}</div>
@@ -243,18 +262,22 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                       ))}
                     </div>
                     <div className="space-y-2.5">
-                      <div className="text-xs font-extrabold text-[#475569]">核心原理卡片</div>
+                      <div className="text-xs font-extrabold text-[#475569]">
+                        {tx('核心原理卡片', 'Cartões de Conceitos', 'Core Concept Cards')}
+                      </div>
                       {lesson.concepts.map((c, idx) => (
                         <div key={idx} className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
-                          <div className="text-sm font-black text-[#0F172A]">{c.title}</div>
-                          <p className="mt-1 text-xs leading-relaxed text-[#334155]">{c.explain}</p>
+                          <div className="text-sm font-black text-[#0F172A]">{tDyn(c.title)}</div>
+                          <p className="mt-1 text-xs leading-relaxed text-[#334155]">{tDyn(c.explain)}</p>
                           {c.analogy && (
                             <p className="mt-1.5 rounded bg-[#FFF9F5] px-2.5 py-1 text-[11px] font-semibold text-[#9A3412]">
-                              类比：{c.analogy}
+                              {tx('类比：', 'Analogia: ', 'Analogy: ')}{tDyn(c.analogy)}
                             </p>
                           )}
                           {c.subject_link && (
-                            <div className="mt-1.5 text-[11px] font-bold text-[#0E3386]">课标衔接：{c.subject_link}</div>
+                            <div className="mt-1.5 text-[11px] font-bold text-[#0E3386]">
+                              {tx('课标衔接：', 'Currículo: ', 'Standard: ')}{tDyn(c.subject_link)}
+                            </div>
                           )}
                         </div>
                       ))}
@@ -265,26 +288,38 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                 {guideTab === 'context' && lesson && (
                   <>
                     <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-                      <div className="text-xs font-extrabold text-[#0E3386]">本课情境 · {lesson.story.title}</div>
-                      <p className="mt-1.5 text-xs leading-relaxed font-medium text-[#334155]">{lesson.story.scene_hook}</p>
+                      <div className="text-xs font-extrabold text-[#0E3386]">
+                        {tx('本课情境', 'História da Aula', 'Lesson Story')} · {tDyn(lesson.story.title)}
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed font-medium text-[#334155]">
+                        {tDyn(lesson.story.scene_hook)}
+                      </p>
                       <p className="mt-2 rounded-lg bg-[#FFF3EC] px-3 py-2 text-xs font-extrabold text-[#9A3412]">
-                        思考：{lesson.story.question}
+                        {tx('思考：', 'Reflexão: ', 'Think: ')}{tDyn(lesson.story.question)}
                       </p>
                     </div>
                     <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 text-xs">
-                      <div className="font-extrabold text-[#0F172A]">现实生活中的同款机器人</div>
+                      <div className="font-extrabold text-[#0F172A]">
+                        {tx('现实生活中的同款机器人', 'Robôs Semelhantes no Mundo Real', 'Similar Robots in the Real World')}
+                      </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {lesson.real_world.cases.map((cs, i) => (
                           <span key={i} className="rounded-lg bg-[#F8FAFC] px-2.5 py-1 text-[11.5px] font-bold text-[#334155] ring-1 ring-[#E2E8F0]">
-                            {cs}
+                            {tDyn(cs)}
                           </span>
                         ))}
                       </div>
                     </div>
                     <div className="rounded-2xl border border-[#F4C4AC] bg-[#FFF9F5] p-4 text-xs">
-                      <div className="font-extrabold text-[#9A3412]">伦理与安全边界</div>
-                      <p className="mt-1.5 leading-relaxed font-semibold text-[#334155]">{lesson.real_world.safety_ethics}</p>
-                      <p className="mt-2 text-[#64748B]">反思：{lesson.reflection}</p>
+                      <div className="font-extrabold text-[#9A3412]">
+                        {tx('伦理与安全边界', 'Ética e Limites de Segurança', 'Ethics & Safety Boundaries')}
+                      </div>
+                      <p className="mt-1.5 leading-relaxed font-semibold text-[#334155]">
+                        {tDyn(lesson.real_world.safety_ethics)}
+                      </p>
+                      <p className="mt-2 text-[#64748B]">
+                        {tx('反思：', 'Reflexão: ', 'Reflection: ')}{tDyn(lesson.reflection)}
+                      </p>
                     </div>
                   </>
                 )}
@@ -299,14 +334,14 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                   }}
                   className="text-xs font-bold text-[#0E3386] hover:underline cursor-pointer"
                 >
-                  打开全屏导学卡（点读 / 打印）
+                  {tx('打开全屏导学卡（点读 / 打印）', 'Abrir ficha completa (áudio / imprimir)', 'Open full task card (read / print)', '開啟全螢幕導學卡（點讀 / 列印）')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowLessonDrawer(false)}
                   className="rounded-xl bg-[#0E3386] px-4 py-1.5 text-xs font-extrabold text-white hover:bg-[#0B286B] cursor-pointer"
                 >
-                  继续实训
+                  {tx('继续实训', 'Continuar Prática', 'Back to Lab')}
                 </button>
               </div>
             </div>

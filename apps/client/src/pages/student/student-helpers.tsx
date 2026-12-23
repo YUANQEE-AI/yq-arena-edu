@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Program } from '@yq-edu/shared';
+import { useI18n } from '../../i18n';
 import ipCheerImg from '../../assets/ip-cheer.webp';
 import ipConfusedImg from '../../assets/ip-confused.webp';
 import ipEncourageImg from '../../assets/ip-encourage.webp';
@@ -21,11 +22,14 @@ export const STUDENT_MASCOTS = {
   wait: ipWaitImg,
 } as const;
 
-export const WorkspaceModuleFallback: React.FC<{ label?: string }> = ({ label = '正在载入实训组件...' }) => (
-  <div className="flex h-full w-full items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-semibold text-[#64748B]">
-    {label}
-  </div>
-);
+export const WorkspaceModuleFallback: React.FC<{ label?: string }> = ({ label }) => {
+  const { tx } = useI18n();
+  return (
+    <div className="flex h-full w-full items-center justify-center rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-semibold text-[#64748B]">
+      {label ?? tx('正在载入实训组件...', 'A carregar módulo de treino...', 'Loading training module...', '正在載入實訓元件...')}
+    </div>
+  );
+};
 
 /** 轻量离线 Python 语法着色（关键字/函数/字符串/数字/注释），零外部依赖 */
 export function renderPythonSyntax(line: string): React.ReactNode {
