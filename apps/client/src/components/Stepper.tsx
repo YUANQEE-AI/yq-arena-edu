@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
@@ -179,6 +180,11 @@ export const Stepper: React.FC<StepperProps> = ({
   footerClassName = '',
   style,
 }) => {
+  const { tx } = useI18n();
+  const formatStepAria = (num: number, title?: string) =>
+    title
+      ? tx(`步骤 ${num}: ${title}`, `Passo ${num}: ${title}`, `Step ${num}: ${title}`)
+      : tx(`步骤 ${num}`, `Passo ${num}`, `Step ${num}`);
   const steps = React.Children.toArray(children).filter((child): child is React.ReactElement<StepProps> =>
     React.isValidElement(child),
   );
@@ -414,7 +420,7 @@ export const Stepper: React.FC<StepperProps> = ({
                 type="button"
                 className="stepper__dot"
                 data-status={status}
-                aria-label={stepEl.props.title ? `步骤 ${num}: ${stepEl.props.title}` : `步骤 ${num}`}
+                aria-label={formatStepAria(num, stepEl.props.title)}
                 aria-current={num === currentStep ? 'step' : undefined}
                 disabled={!canClickStep(num)}
                 onClick={() => goTo(num)}
@@ -440,7 +446,7 @@ export const Stepper: React.FC<StepperProps> = ({
                 type="button"
                 className="stepper__bar"
                 data-status={status}
-                aria-label={stepEl.props.title ? `步骤 ${num}: ${stepEl.props.title}` : `步骤 ${num}`}
+                aria-label={formatStepAria(num, stepEl.props.title)}
                 aria-current={num === currentStep ? 'step' : undefined}
                 disabled={!canClickStep(num)}
                 onClick={() => goTo(num)}
@@ -499,7 +505,7 @@ export const Stepper: React.FC<StepperProps> = ({
               type="button"
               className="stepper__segment"
               data-status={status}
-              aria-label={typeof title === 'string' ? `步骤 ${num}: ${title}` : `步骤 ${num}`}
+              aria-label={formatStepAria(num, typeof title === 'string' ? title : undefined)}
               aria-current={num === currentStep ? 'step' : undefined}
               disabled={!canClickStep(num)}
               onClick={() => goTo(num)}

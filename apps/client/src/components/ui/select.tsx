@@ -27,6 +27,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 
 /* ---------------------------------- 类型 ---------------------------------- */
 
@@ -318,21 +319,23 @@ function SelectTrigger({ className, size = 'default', children, ...props }: Sele
 
 function SelectValue({
   className,
-  placeholder = '请选择',
+  placeholder,
 }: {
   className?: string;
   placeholder?: React.ReactNode;
 }) {
+  const { tx } = useI18n();
   const { value, labels } = useSelectContext('SelectValue');
   const label = labels.get(value);
   const isEmpty = label === undefined || label === null || label === '';
+  const resolvedPlaceholder = placeholder ?? tx('请选择', 'Selecionar', 'Select');
 
   return (
     <span
       data-slot="select-value"
       className={cn('min-w-0 flex-1 truncate text-left', isEmpty && 'text-[#8A8E92]', className)}
     >
-      {isEmpty ? placeholder : label}
+      {isEmpty ? resolvedPlaceholder : label}
     </span>
   );
 }

@@ -4,7 +4,7 @@ export type ErrorCode =
   | 'E101' | 'E102' | 'E103' | 'E104' | 'E105' | 'E106' | 'E107' | 'E108' | 'E109' | 'E110'
   | 'E200' | 'E201' | 'E202' | 'E203' | 'E204' | 'E205' | 'E206' | 'E207' | 'E208'
   | 'E301' | 'E302'
-  | 'E401' | 'E402' | 'E403' | 'E404' | 'E405' | 'E406' | 'E407' | 'E408' | 'E409'
+  | 'E401' | 'E402' | 'E403' | 'E404' | 'E405' | 'E406' | 'E407' | 'E408' | 'E409' | 'E410'
   | 'E501';
 
 export interface ErrorCatalogEntry {
@@ -236,6 +236,13 @@ export const ERROR_CATALOG: Record<ErrorCode, ErrorCatalogEntry> = {
     staffMessage: '授权文件适用地区与当前服务器不符，无法导入',
     severity: 'error',
   },
+  E410: {
+    code: 'E410',
+    situation: '总部远程暂停服务',
+    studentMessage: '当前教室服务已暂停，请举手告诉老师',
+    staffMessage: '总部已远程锁定本校开课服务，请联系管理员核实',
+    severity: 'error',
+  },
   E501: {
     code: 'E501',
     situation: '页面已更新',
@@ -277,6 +284,7 @@ export const ERROR_CATALOG_I18N: Record<Exclude<Locale, 'zh-CN'>, Record<ErrorCo
     E407: { situation: '點卡無效或已使用', studentMessage: null, staffMessage: '點卡無效、已使用過，或與本機序號不符' },
     E408: { situation: '時間或計次記錄異常', studentMessage: '系統校驗異常，請告訴老師', staffMessage: '系統時間或計次記錄異常，已暫停開課，請校準時間後聯絡技術支援' },
     E409: { situation: '授權地區不匹配', studentMessage: null, staffMessage: '授權檔案適用地區與目前伺服器不符，無法匯入' },
+    E410: { situation: '總部遠端暫停服務', studentMessage: '目前教室服務已暫停，請舉手告訴老師', staffMessage: '總部已遠端鎖定本校開課服務，請聯絡管理員核實' },
     E501: { situation: '頁面已更新', studentMessage: '請重新整理瀏覽器以取得新版本', staffMessage: '系統頁面已更新，重新整理瀏覽器即可使用新版' },
   },
   'pt-PT': {
@@ -310,6 +318,7 @@ export const ERROR_CATALOG_I18N: Record<Exclude<Locale, 'zh-CN'>, Record<ErrorCo
     E407: { situation: 'Cartão inválido ou usado', studentMessage: null, staffMessage: 'Cartão de créditos inválido, já utilizado ou incompatível com este servidor.' },
     E408: { situation: 'Anomalia de relógio/contagem', studentMessage: 'Erro de verificação do sistema. Avisa o professor.', staffMessage: 'Anomalia no relógio do sistema ou registo de créditos. Calibra a hora e contacta o suporte.' },
     E409: { situation: 'Região de licença incompatível', studentMessage: null, staffMessage: 'A região da licença não corresponde a este servidor.' },
+    E410: { situation: 'Serviço suspenso remotamente pela sede', studentMessage: 'O serviço da sala está suspenso. Levanta a mão e avisa o professor.', staffMessage: 'A sede bloqueou remotamente o serviço de aulas desta escola. Contacta o administrador para verificar.' },
     E501: { situation: 'Página atualizada', studentMessage: 'Atualiza o navegador para obter a nova versão.', staffMessage: 'A interface foi atualizada. Recarrega o navegador para usar a versão mais recente.' },
   },
   'en-US': {
@@ -343,6 +352,7 @@ export const ERROR_CATALOG_I18N: Record<Exclude<Locale, 'zh-CN'>, Record<ErrorCo
     E407: { situation: 'Invalid or used voucher', studentMessage: null, staffMessage: 'Voucher is invalid, already redeemed, or mismatched with this server serial.' },
     E408: { situation: 'Clock or meter anomaly', studentMessage: 'System check issue. Please tell the teacher.', staffMessage: 'System clock or meter record anomaly detected. Sync time and contact support.' },
     E409: { situation: 'License region mismatch', studentMessage: null, staffMessage: 'License region does not match this server.' },
+    E410: { situation: 'Service remotely suspended by HQ', studentMessage: 'Classroom service is currently paused. Please raise your hand and tell the teacher.', staffMessage: 'HQ has remotely locked classroom service for this school. Please contact your administrator to verify.' },
     E501: { situation: 'Page updated', studentMessage: 'Refresh your browser to get the latest version.', staffMessage: 'Application updated. Refresh your browser to use the new version.' },
   },
 };
@@ -354,6 +364,7 @@ export function formatErrorMessage(
   locale: Locale = 'zh-CN',
 ): string {
   const base = ERROR_CATALOG[code];
+  if (!base) return String(code);
   const localized = locale === 'zh-CN' ? base : (ERROR_CATALOG_I18N[locale]?.[code] ?? base);
   const raw =
     audience === 'student'

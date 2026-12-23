@@ -1,4 +1,7 @@
 import { APP_VERSION } from '@yq-edu/shared';
+import { getSavedLocale, pickLocaleText } from '../i18n';
+
+export type AuthRole = 'teacher' | 'admin';
 
 const SERVER_URL_KEY = 'yq_server_base_url';
 const TOKEN_KEY_PREFIX = 'yq_auth_token_';
@@ -297,7 +300,16 @@ export async function apiRequest<T = Record<string, unknown>>(
   },
 ): Promise<T> {
   if (getSimulatedOffline() && !options?.allowWhenSimOffline) {
-    throw new ApiError('当前处于模拟断网状态', 0, 'E301');
+    throw new ApiError(
+      pickLocaleText(
+        getSavedLocale(),
+        '当前处于模拟断网状态',
+        'Modo offline simulado ativo',
+        'Simulated offline mode is active',
+      ),
+      0,
+      'E301',
+    );
   }
   const base = getServerBaseUrl();
   const headers: Record<string, string> = {};
@@ -349,13 +361,138 @@ export async function apiRequest<T = Record<string, unknown>>(
 
   if (!res.ok) {
     throw new ApiError(
-      String(json.message ?? `请求失败 (${res.status})`),
+      String(
+        json.message ??
+          pickLocaleText(
+            getSavedLocale(),
+            `请求失败 (${res.status})`,
+            `Pedido falhou (${res.status})`,
+            `Request failed (${res.status})`,
+          ),
+      ),
       res.status,
       json.code ? String(json.code) : undefined,
       json,
     );
   }
   return json as T;
+}
+
+function extractDownloadFilename(contentDisposition: string | null, fallback: string): string {
+  if (!contentDisposition) return fallback;
+  const starMatch = contentDisposition.match(/filename\*=UTF-8''([^;\r\n]+)/i);
+  if (starMatch?.[1]) {
+    try {
+      return decodeURIComponent(starMatch[1].trim());
+    } catch {
+      return starMatch[1].trim();
+    }
+  }
+  const plainMatch = contentDisposition.match(/filename="?([^";\r\n]+)"?/i);
+  return plainMatch?.[1]?.trim() || fallback;
+}
+
+/**
+ * Authenticated file download (or printable HTML preview tab) using Authorization: Bearer header
+ * so auth tokens are never leaked in URL query strings.
+ */
+export async function downloadApiFile(
+  path: string,
+  role: AuthRole,
+  fallbackFilename?: string,
+  options?: { openInNewTab?: boolean },
+): Promise<void> {
+  if (getSimulatedOffline()) {
+    throw new ApiError(
+      pickLocaleText(
+        getSavedLocale(),
+        '当前处于模拟断网状态',
+        'Modo offline simulado ativo',
+        'Simulated offline mode is active',
+      ),
+      0,
+      'E301',
+    );
+  }
+  const pendingWin = options?.openInNewTab ? window.open('', '_blank') : null;
+  const base = getServerBaseUrl();
+  const headers: Record<string, string> = {};
+  const token = getAuthToken(role);
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, { method: 'GET', headers });
+  } catch (err) {
+    pendingWin?.close();
+    throw err;
+  }
+
+  if (!res.ok) {
+    pendingWin?.close();
+    const text = await res.text().catch(() => '');
+    let json: Record<string, unknown> = {};
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      json = { message: text };
+    }
+    throw new ApiError(
+      String(
+        json.message ??
+          pickLocaleText(
+            getSavedLocale(),
+            `下载失败 (${res.status})`,
+            `Falha ao transferir (${res.status})`,
+            `Download failed (${res.status})`,
+          ),
+      ),
+      res.status,
+      json.code ? String(json.code) : undefined,
+      json,
+    );
+  }
+
+  const contentType = res.headers.get('Content-Type') ?? '';
+  const disposition = res.headers.get('Content-Disposition');
+  const isAttachment = Boolean(disposition && /attachment/i.test(disposition));
+
+  if (options?.openInNewTab && !isAttachment && contentType.includes('text/html')) {
+    const html = await res.text();
+    if (pendingWin && !pendingWin.closed) {
+      pendingWin.document.open();
+      pendingWin.document.write(html);
+      pendingWin.document.close();
+      return;
+    }
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    const opened = window.open(blobUrl, '_blank');
+    if (!opened) {
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = extractDownloadFilename(disposition, fallbackFilename ?? 'document.html');
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    return;
+  }
+
+  pendingWin?.close();
+  const blob = await res.blob();
+  const filename = extractDownloadFilename(disposition, fallbackFilename ?? 'download.bin');
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function buildDownloadUrl(path: string, role: 'teacher' | 'admin'): string {
@@ -370,6 +507,7 @@ export function openClassroomWebSocket(params: {
   tokenOverride?: string | null;
   sessionId?: string;
   seatNo?: number;
+  claimToken?: string;
   clientVersion?: string;
   onMessage: (data: Record<string, unknown>) => void;
   onStatusChange?: (connected: boolean) => void;
@@ -406,6 +544,7 @@ export function openClassroomWebSocket(params: {
     }
     if (params.sessionId) qs.set('session_id', params.sessionId);
     if (params.seatNo) qs.set('seat_no', String(params.seatNo));
+    if (params.claimToken) qs.set('claim_token', params.claimToken);
 
     try {
       ws = new WebSocket(`${wsUrl}?${qs.toString()}`);

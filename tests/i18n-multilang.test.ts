@@ -87,9 +87,9 @@ describe('Multi-language i18n (zh-CN / zh-TW / pt-PT / en-US)', () => {
     expect(getMessages('en-US').roles.teacher).toBe('Teacher');
   });
 
-  it('localizes all 31 ERROR_CATALOG entries across all 4 locales with variable interpolation', () => {
+  it('localizes all 32 ERROR_CATALOG entries across all 4 locales with variable interpolation', () => {
     const codes = Object.keys(ERROR_CATALOG) as ErrorCode[];
-    expect(codes.length).toBe(31);
+    expect(codes.length).toBe(32);
     for (const code of codes) {
       for (const loc of LOCALES) {
         const studentMsg = formatErrorMessage(code, 'student', { n: 12 }, loc);
@@ -103,6 +103,12 @@ describe('Multi-language i18n (zh-CN / zh-TW / pt-PT / en-US)', () => {
     expect(formatErrorMessage('E200', 'student', undefined, 'pt-PT')).toContain('Concluído');
     expect(formatErrorMessage('E200', 'student', undefined, 'en-US')).toContain('All done');
     expect(formatErrorMessage('E102', 'staff', { n: 7 }, 'zh-TW')).toContain('第 7 號座位');
+    expect(formatErrorMessage('E410', 'student', undefined, 'zh-CN')).toContain('已暂停');
+    expect(formatErrorMessage('E410', 'staff', undefined, 'zh-CN')).toContain('远程锁定');
+    expect(formatErrorMessage('E410', 'staff', undefined, 'zh-TW')).toContain('遠端鎖定');
+    expect(formatErrorMessage('E410', 'staff', undefined, 'pt-PT')).toContain('bloqueou remotamente');
+    expect(formatErrorMessage('E410', 'staff', undefined, 'en-US')).toContain('remotely locked');
+    expect(formatErrorMessage('E999' as ErrorCode, 'staff', undefined, 'zh-CN')).toBe('E999');
   });
 
   it('localizes all 7 block categories, 34 block types, options, params, and 4 robot specs', () => {
@@ -184,6 +190,12 @@ describe('Multi-language i18n (zh-CN / zh-TW / pt-PT / en-US)', () => {
     );
     expect(toTraditionalChinese('控制计划制作标准历史')).toBe(
       '控制計劃製作標準歷史',
+    );
+    expect(toTraditionalChinese('体号库础碍头肃档迹异荐滚浏冲遥钥阈满紧')).toBe(
+      '體號庫礎礙頭肅檔跡異薦滾瀏衝遙鑰閾滿緊',
+    );
+    expect(toTraditionalChinese('复位 回复 里程 标志 日志 标签')).toBe(
+      '復位 回覆 里程 標誌 日誌 標籤',
     );
   });
 

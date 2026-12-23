@@ -9,7 +9,7 @@ export const SafetyMascotBanner: React.FC<{
   onSpeak: () => void;
   className?: string;
 }> = ({ safetyText, isReading, onSpeak, className = 'mt-3' }) => {
-  const { t, tDyn } = useI18n();
+  const { t, tx, tDyn } = useI18n();
   const [hovered, setHovered] = useState(false);
   const [pressed, setPressed] = useState(false);
   const localizedSafety = tDyn(safetyText);
@@ -65,7 +65,7 @@ export const SafetyMascotBanner: React.FC<{
         >
           <img
             src={ipWaveImg}
-            alt="YuanQee 安全小助手"
+            alt={tx('YuanQee 安全小助手', 'Assistente de Segurança YuanQee', 'YuanQee Safety Assistant')}
             draggable={false}
             className="h-[80px] w-auto max-w-none select-none object-contain drop-shadow-[0_4px_8px_rgba(15,23,42,0.18)]"
           />

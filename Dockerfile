@@ -2,7 +2,7 @@
 # YQ Arena OS 具身智能教育实训平台 (v2.0.0)
 # Ubuntu Server 24.04 LTS / openEuler / Kylin 校内无外网一体机多阶段 Docker 镜像
 
-FROM oven/bun:1-debian AS builder
+FROM oven/bun:1.5-debian AS builder
 WORKDIR /app
 
 COPY package.json bun.lock tsconfig.base.json ./
@@ -26,6 +26,19 @@ RUN bun run --filter @yq-edu/shared build \
  && bun run --filter @yq-edu/server build \
  && bun run --filter @yq-edu/client build
 
+FROM oven/bun:1.5-debian AS prod-deps
+WORKDIR /app
+
+COPY package.json bun.lock ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/sim-engine/package.json packages/sim-engine/
+COPY packages/curriculum/package.json packages/curriculum/
+COPY apps/server/package.json apps/server/
+COPY apps/client/package.json apps/client/
+COPY apps/tools/package.json apps/tools/
+
+RUN bun install --frozen-lockfile --production --linker=hoisted
+
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app
 
@@ -37,9 +50,9 @@ ENV NODE_ENV=production \
     YQ_BACKUP_DIR=/data/backup \
     YQ_STATIC_CLIENT_DIR=/app/apps/client/dist
 
-# 最小化依赖：仅保留运行期 Node 22 与 workspace 构建产物（零厂商私钥、零测试样本）
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/node_modules ./node_modules
+# 最小化依赖：仅保留运行期 Node 22、生产依赖与 workspace 构建产物（零 devDependencies、零厂商私钥、零测试样本）
+COPY --from=prod-deps /app/package.json ./
+COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder /app/packages/shared/package.json ./packages/shared/
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/packages/sim-engine/package.json ./packages/sim-engine/
@@ -49,8 +62,12 @@ COPY --from=builder /app/packages/curriculum/dist ./packages/curriculum/dist
 COPY --from=builder /app/apps/server/package.json ./apps/server/
 COPY --from=builder /app/apps/server/dist ./apps/server/dist
 COPY --from=builder /app/apps/client/dist ./apps/client/dist
+COPY deploy/windows ./deploy/windows
 
-RUN mkdir -p /data/nvme /data/backup
+RUN mkdir -p /data/nvme /data/backup \
+ && chown -R node:node /data/nvme /data/backup
+
+USER node
 
 EXPOSE 8780
 EXPOSE 41234/udp

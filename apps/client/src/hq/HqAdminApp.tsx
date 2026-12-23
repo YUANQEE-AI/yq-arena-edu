@@ -322,6 +322,7 @@ export const HqAdminApp: React.FC = () => {
         }
         connected={Boolean(overview)}
         connectedLabel="服务在线"
+        showLanguageSwitcher={false}
         disconnectedLabel="连接中"
         rightSlot={
           <div className="flex items-center gap-2">

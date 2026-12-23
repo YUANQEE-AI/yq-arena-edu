@@ -96,7 +96,7 @@ import { downloadStudentReportPng } from '../../utils/student-report';
 import {
   ApiError,
   apiRequest,
-  buildDownloadUrl,
+  downloadApiFile,
   getAuthToken,
   isDemoMode,
   openClassroomWebSocket,
@@ -224,13 +224,27 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                       e.target.value = '';
                     }}
                   />
-                  <a
-                    href={buildDownloadUrl(`/api/v1/classes/${selectedClassId}/roster/template`, 'teacher')}
-                    className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFF3F8]"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadApiFile(
+                        `/api/v1/classes/${encodeURIComponent(selectedClassId)}/roster/template`,
+                        'teacher',
+                        'roster_template.xlsx',
+                      ).catch((err) => {
+                        if (!ctx.handleTeacherAuthErr(err)) {
+                          ctx.notify(
+                            err instanceof Error ? err.message : tx('下载失败', 'Falha ao transferir', 'Download failed'),
+                            'warn',
+                          );
+                        }
+                      })
+                    }
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm font-semibold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
                   >
                     <Download className="h-4 w-4" />
                     {tx('模板', 'Modelo', 'Template', '範本')}
-                  </a>
+                  </button>
                   <button
                     type="button"
                     disabled={currentClass?.archived}

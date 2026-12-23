@@ -217,7 +217,11 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
       }
     >
       {!desktopMode && (
-        <AppTopBar roleLabel={`学校管理端 · 初始化引导（第 ${step}/4 步）`} onGoHome={handleDismissToHome} />
+        <AppTopBar
+          roleLabel={`学校管理端 · 初始化引导（第 ${step}/4 步）`}
+          showLanguageSwitcher={false}
+          onGoHome={handleDismissToHome}
+        />
       )}
       <div
         className={

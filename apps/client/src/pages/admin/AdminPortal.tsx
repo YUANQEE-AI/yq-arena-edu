@@ -456,6 +456,7 @@ export const AdminPortal: React.FC<{
       <AppTopBar
         roleLabel="学校管理端"
         subtitle={status ? `序列号 ${status.server_serial} · v${status.server_version}` : ''}
+        showLanguageSwitcher={false}
         onGoHome={onGoHome}
         rightSlot={
           <button

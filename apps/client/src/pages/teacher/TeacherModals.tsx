@@ -91,7 +91,7 @@ import { downloadStudentReportPng } from '../../utils/student-report';
 import {
   ApiError,
   apiRequest,
-  buildDownloadUrl,
+  downloadApiFile,
   getAuthToken,
   isDemoMode,
   openClassroomWebSocket,
@@ -611,22 +611,49 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
             })()}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-4">
               <div className="flex gap-2">
-                <a
-                  href={buildDownloadUrl(`/api/v1/exports/syllabus?template_id=${selectedTemplateId}&class_id=${selectedClassId}&format=html`, 'teacher')}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="yq-btn-secondary inline-flex items-center gap-1 text-xs font-bold"
+                <button
+                  type="button"
+                  onClick={() =>
+                    void downloadApiFile(
+                      `/api/v1/exports/syllabus?template_id=${encodeURIComponent(selectedTemplateId)}&class_id=${encodeURIComponent(selectedClassId)}&format=html`,
+                      'teacher',
+                      'syllabus.html',
+                      { openInNewTab: true },
+                    ).catch((err) => {
+                      if (!ctx.handleTeacherAuthErr(err)) {
+                        ctx.notify(
+                          err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                          'warn',
+                        );
+                      }
+                    })
+                  }
+                  className="yq-btn-secondary inline-flex items-center gap-1 text-xs font-bold cursor-pointer"
                 >
                   <Printer className="h-3.5 w-3.5" />
                   {tx('打印 PDF 大纲', 'Imprimir Programa PDF', 'Print PDF Syllabus', '列印 PDF 大綱')}
-                </a>
-                <a
-                  href={buildDownloadUrl(`/api/v1/exports/syllabus?template_id=${selectedTemplateId}&class_id=${selectedClassId}&format=doc`, 'teacher')}
-                  className="yq-btn-secondary inline-flex items-center gap-1 text-xs font-bold"
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void downloadApiFile(
+                      `/api/v1/exports/syllabus?template_id=${encodeURIComponent(selectedTemplateId)}&class_id=${encodeURIComponent(selectedClassId)}&format=doc`,
+                      'teacher',
+                      'syllabus.doc',
+                    ).catch((err) => {
+                      if (!ctx.handleTeacherAuthErr(err)) {
+                        ctx.notify(
+                          err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                          'warn',
+                        );
+                      }
+                    })
+                  }
+                  className="yq-btn-secondary inline-flex items-center gap-1 text-xs font-bold cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
                   {tx('导出 Word (.doc) 大纲', 'Exportar Programa Word (.doc)', 'Export Word (.doc) Syllabus', '匯出 Word (.doc) 大綱')}
-                </a>
+                </button>
               </div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setShowSemesterModal(false)} className="yq-btn-secondary cursor-pointer">

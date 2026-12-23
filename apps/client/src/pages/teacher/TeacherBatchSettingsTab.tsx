@@ -92,7 +92,7 @@ import { downloadStudentReportPng } from '../../utils/student-report';
 import {
   ApiError,
   apiRequest,
-  buildDownloadUrl,
+  downloadApiFile,
   getAuthToken,
   isDemoMode,
   openClassroomWebSocket,
@@ -215,22 +215,49 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <a
-                    href={buildDownloadUrl('/api/v1/exports/metering-statement?format=html', 'teacher')}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="yq-btn-secondary inline-flex items-center gap-1.5 text-xs font-bold"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadApiFile(
+                        '/api/v1/exports/metering-statement?format=html',
+                        'teacher',
+                        'metering_statement.html',
+                        { openInNewTab: true },
+                      ).catch((err) => {
+                        if (!ctx.handleTeacherAuthErr(err)) {
+                          ctx.notify(
+                            err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                            'warn',
+                          );
+                        }
+                      })
+                    }
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
                   >
                     <Printer className="h-4 w-4 text-[#0E3386]" />
                     {tx('打印对账单 PDF', 'Imprimir Extrato PDF', 'Print Statement PDF', '列印對帳單 PDF')}
-                  </a>
-                  <a
-                    href={buildDownloadUrl('/api/v1/exports/metering-statement?format=csv', 'teacher')}
-                    className="yq-btn-secondary inline-flex items-center gap-1.5 text-xs font-bold"
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadApiFile(
+                        '/api/v1/exports/metering-statement?format=csv',
+                        'teacher',
+                        'metering_statement.csv',
+                      ).catch((err) => {
+                        if (!ctx.handleTeacherAuthErr(err)) {
+                          ctx.notify(
+                            err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                            'warn',
+                          );
+                        }
+                      })
+                    }
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 text-xs font-bold cursor-pointer"
                   >
                     <Download className="h-4 w-4 text-[#1D5C3B]" />
                     {tx('导出对账单 CSV', 'Exportar Extrato CSV', 'Export Statement CSV', '匯出對帳單 CSV')}
-                  </a>
+                  </button>
                 </div>
               </div>
 
@@ -408,20 +435,47 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                         >
                           {tx('开课生成班级码', 'Iniciar e Gerar Código', 'Start & Get Code', '開課產生班級碼')}
                         </button>
-                        <a
-                          href={buildDownloadUrl(`/api/v1/exports/certificates?class_id=${b.class_id}`, 'teacher')}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="yq-btn-secondary yq-btn-sm rounded-xl border border-[#C5D6F5] bg-[#EAEFFA] px-3 py-1.5 text-xs font-bold text-[#0E3386] hover:bg-[#dce7fa]"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadApiFile(
+                              `/api/v1/exports/certificates?class_id=${encodeURIComponent(b.class_id)}`,
+                              'teacher',
+                              'certificates.html',
+                              { openInNewTab: true },
+                            ).catch((err) => {
+                              if (!ctx.handleTeacherAuthErr(err)) {
+                                ctx.notify(
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  'warn',
+                                );
+                              }
+                            })
+                          }
+                          className="yq-btn-secondary yq-btn-sm rounded-xl border border-[#C5D6F5] bg-[#EAEFFA] px-3 py-1.5 text-xs font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
                         >
                           {tx('批量结业证书 PDF', 'Certificados PDF', 'Batch Certificates PDF', '批次結業證書 PDF')}
-                        </a>
-                        <a
-                          href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${b.class_id}&format=xlsx`, 'teacher')}
-                          className="yq-btn-secondary yq-btn-sm rounded-xl border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold hover:bg-[#EFF3F8]"
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadApiFile(
+                              `/api/v1/exports/grades?class_id=${encodeURIComponent(b.class_id)}&format=xlsx`,
+                              'teacher',
+                              'grades.xlsx',
+                            ).catch((err) => {
+                              if (!ctx.handleTeacherAuthErr(err)) {
+                                ctx.notify(
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  'warn',
+                                );
+                              }
+                            })
+                          }
+                          className="yq-btn-secondary yq-btn-sm rounded-xl border border-[#E2E8F0] px-3 py-1.5 text-xs font-semibold hover:bg-[#EFF3F8] cursor-pointer"
                         >
                           {tx('导出记录', 'Exportar Registos', 'Export Records', '匯出記錄')}
-                        </a>
+                        </button>
                         <button
                           type="button"
                           onClick={() =>

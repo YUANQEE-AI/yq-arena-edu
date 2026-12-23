@@ -16,27 +16,11 @@ const MAX_SWIPE_SPEED = 1.45;
 
 type ScanState = 'ready' | 'reading' | 'error' | 'success';
 
-const SCAN_COPY: Record<ScanState, { screen: string; caption: string; say: string }> = {
-  ready: {
-    screen: 'READY',
-    caption: '拖进卡口，向右稳稳刷卡入座',
-    say: '请刷卡',
-  },
-  reading: {
-    screen: 'READING',
-    caption: '拖进卡口，向右稳稳刷卡入座',
-    say: '读取中',
-  },
-  error: {
-    screen: 'ERROR',
-    caption: '刷得太快啦，慢一点再试一次',
-    say: '读取失败，刷得太快了',
-  },
-  success: {
-    screen: 'SUCCESS',
-    caption: '验证通过，正在进入教室…',
-    say: '验证通过',
-  },
+const SCAN_COPY: Record<ScanState, { screen: string }> = {
+  ready: { screen: 'READY' },
+  reading: { screen: 'READING' },
+  error: { screen: 'ERROR' },
+  success: { screen: 'SUCCESS' },
 };
 
 export interface SeatSwipeCheckinProps {

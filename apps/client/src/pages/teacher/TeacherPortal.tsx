@@ -526,25 +526,13 @@ function useTeacherPortalState(onGoHome: () => void) {
       // 无运行记录的空档案：立即重置评价表单，避免残留上一位学生的评语与维度
       setEvalUnitId('BASE-XQ-03');
       setRubricScores([
-        {
-          item: tx('能说清机器人要去哪里', 'Explica o destino do robô', 'Explains where the robot should go', '能說清機器人要去哪裡'),
-          weight: 0.4,
-          grade: 'good' as RubricGrade,
-        },
-        {
-          item: tx('一次只改一个参数再试', 'Altera um parâmetro de cada vez', 'Changes one parameter at a time', '一次只改一個參數再試'),
-          weight: 0.3,
-          grade: 'good' as RubricGrade,
-        },
-        {
-          item: tx('碰撞后能找到原因', 'Identifica a causa após colisão', 'Identifies cause after a collision', '碰撞後能找到原因'),
-          weight: 0.3,
-          grade: 'good' as RubricGrade,
-        },
+        { item: '能说清机器人要去哪里', weight: 0.4, grade: 'good' as RubricGrade },
+        { item: '一次只改一个参数再试', weight: 0.3, grade: 'good' as RubricGrade },
+        { item: '碰撞后能找到原因', weight: 0.3, grade: 'good' as RubricGrade },
       ]);
       setEvalComment('');
     }
-  }, [evalUnitId, tx]);
+  }, [evalUnitId]);
 
   const allCatalogUnitsRef = useRef(allCatalogUnits);
   allCatalogUnitsRef.current = allCatalogUnits;

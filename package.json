@@ -19,8 +19,8 @@
     "dev:server:fresh": "node scripts/run-server-fresh.mjs",
     "dev:client": "bun run --filter @yq-edu/client dev",
     "dev:desktop": "node scripts/dev-desktop.mjs",
-    "start:desktop": "node -e \"const fs=require('node:fs'),{spawnSync}=require('node:child_process');const p='apps/desktop-tauri/target/release/yq-arena-desktop.exe';if(!fs.existsSync(p)){console.error('请先执行 bun run release:win 构建 Tauri 2 桌面端');process.exit(1);}spawnSync(p,{stdio:'inherit'});\"",
-    "desktop:install": "bun install --cwd apps/desktop-tauri",
+    "start:desktop": "node -e \"const fs=require('node:fs'),{spawnSync}=require('node:child_process');const p='apps/desktop-tauri/target/release/yq-arena-desktop.exe';if(!fs.existsSync(p)){console.error('请先执行 bun run release:win 构建 Tauri 2 桌面端');process.exit(1);}const res=spawnSync(p,{stdio:'inherit'});process.exit(res.status ?? 0);\"",
+    "desktop:install": "bun install --frozen-lockfile --cwd apps/desktop-tauri",
     "desktop:build-guard": "node scripts/build-win-guard.mjs",
     "desktop:dist:win": "node scripts/release-win.mjs",
     "release:win": "node scripts/release-win.mjs",
@@ -50,6 +50,6 @@
   },
   "engines": {
     "node": ">=22.13.0",
-    "bun": ">=1.2.0"
+    "bun": ">=1.4.0"
   }
 }

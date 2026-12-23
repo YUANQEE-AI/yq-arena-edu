@@ -59,7 +59,8 @@ export interface DiscoveryInfo {
   active_session: {
     session_id: string;
     class_id: string;
-    class_code: string;
+    class_code?: string;
+    has_class_code?: boolean;
   } | null;
   cloud_policy?: {
     hq_connected?: boolean;
@@ -464,11 +465,13 @@ export const LandingPage: React.FC<{
                     badge: info?.active_session ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9F5EE]/90 px-2.5 py-1 text-[11px] font-bold text-[#1D5C3B] shadow-[inset_0_0_0_1px_rgba(29,92,59,0.18)] backdrop-blur-md tabular-nums">
                         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#16A34A]" />
-                        {tx(
-                          `正在上课 · 码 ${info.active_session.class_code}`,
-                          `Aula ativa · Cód. ${info.active_session.class_code}`,
-                          `Live Class · Code ${info.active_session.class_code}`,
-                        )}
+                        {info.active_session.class_code
+                          ? tx(
+                              `正在上课 · 码 ${info.active_session.class_code}`,
+                              `Aula ativa · Cód. ${info.active_session.class_code}`,
+                              `Live Class · Code ${info.active_session.class_code}`,
+                            )
+                          : tx('正在上课', 'Aula ativa', 'Live Class')}
                       </span>
                     ) : (
                       <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#334155] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,23,42,0.08)] backdrop-blur-md">

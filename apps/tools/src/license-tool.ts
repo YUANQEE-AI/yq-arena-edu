@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import {
   canonicalJson,
   LicensePayloadSchema,
+  normalizeLocale,
   VoucherPayloadSchema,
   type LicensePayload,
   type LicenseType,
@@ -167,7 +168,7 @@ if (cmd === 'keygen') {
       ? (args.watermark ?? `演示专用 · ${school}授权演示`)
       : (args.watermark ?? null);
   const countryCode = (args.country ?? 'CN').toUpperCase();
-  const locale = (args.locale === 'en-US' ? 'en-US' : 'zh-CN') as 'zh-CN' | 'en-US';
+  const locale = normalizeLocale(args.locale ? String(args.locale) : 'zh-CN');
   const defaultSku =
     licType === 'subscription'
       ? 'EDU-S1'
@@ -303,8 +304,12 @@ if (cmd === 'keygen') {
     const lines = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n').filter(Boolean);
     console.log(`共 ${lines.length} 条签发记录：`);
     for (const l of lines) {
-      const r = JSON.parse(l);
-      console.log(`- [${r.timestamp}] ${r.license_id} -> ${r.server_serial} (${r.school_name}, ${r.seats} 席位)`);
+      const e = JSON.parse(l);
+      if (e.voucher_id) {
+        console.log(`- [${e.timestamp}] ${e.voucher_id} -> ${e.server_serial} (充值点卡, ${e.points} 点)`);
+      } else {
+        console.log(`- [${e.timestamp}] ${e.license_id} -> ${e.server_serial} (${e.school_name}, ${e.seats} 席位)`);
+      }
     }
   }
 } else if (cmd === 'generate-samples') {

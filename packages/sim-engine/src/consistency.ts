@@ -1,4 +1,5 @@
 import type { TrajectoryFrame } from '@yq-edu/shared';
+import { normalizeAngle } from './collision.js';
 import type { SimExecutionResult } from './types.js';
 
 export interface ConsistencyThresholds {
@@ -41,13 +42,14 @@ function sampleFrameAt(frames: TrajectoryFrame[], t: number): TrajectoryFrame {
   const b = frames[hi];
   const span = Math.max(1e-6, b.t - a.t);
   const u = (t - a.t) / span;
+  const yawDelta = normalizeAngle(b.yaw - a.yaw);
   return {
     ...a,
     t,
     x: a.x + (b.x - a.x) * u,
     y: a.y + (b.y - a.y) * u,
     z: a.z + (b.z - a.z) * u,
-    yaw: a.yaw + (b.yaw - a.yaw) * u,
+    yaw: normalizeAngle(a.yaw + yawDelta * u),
   };
 }
 

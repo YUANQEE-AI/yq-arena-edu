@@ -10,7 +10,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { ConfirmDialogProps } from '../../components/ConfirmModal';
-import { ApiError, apiRequest, buildDownloadUrl } from '../../api/client';
+import { ApiError, apiRequest, downloadApiFile } from '../../api/client';
 import type { AdminTab, LicenseStatusResp, SeatRegistryRow, TeacherAccountRow } from './admin-types';
 
 export interface AdminTeachersSeatsTabProps {
@@ -77,9 +77,16 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
   setConfirmState,
   refreshAll,
   handleAuthExpired,
-  triggerDownload,
   flash,
-}) => (
+}) => {
+  const handleDownload = (path: string, fallbackFilename?: string) => {
+    void downloadApiFile(path, 'admin', fallbackFilename).catch((err) => {
+      if (!handleAuthExpired(err)) {
+        flash(err instanceof Error ? err.message : '下载失败', 'err');
+      }
+    });
+  };
+  return (
   <>
           {/* ================= 教师账号管理（TE-01 / SV-06 / E108） ================= */}
           {tab === 'teachers' && (
@@ -205,13 +212,14 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                     支持固定内网 IP 映射和浏览器认座，机房电脑重启后可自动对应原座位号。
                   </p>
                 </div>
-                <a
-                  href={buildDownloadUrl('/api/v1/admin/seats/export', 'admin')}
-                  className="yq-btn-secondary inline-flex items-center gap-1.5"
+                <button
+                  type="button"
+                  onClick={() => handleDownload('/api/v1/admin/seats/export', 'seats.csv')}
+                  className="yq-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="h-4 w-4" />
                   导出机位 CSV
-                </a>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 text-xs">
@@ -361,13 +369,14 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <a
-                    href={buildDownloadUrl('/api/v1/admin/lab-policy-kit', 'admin')}
-                    className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold"
+                  <button
+                    type="button"
+                    onClick={() => handleDownload('/api/v1/admin/lab-policy-kit', 'lab-policy-kit.zip')}
+                    className="yq-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold cursor-pointer"
                   >
                     <Download className="h-4 w-4" />
                     下载 Windows 系统策略部署包 (.zip)
-                  </a>
+                  </button>
                 </div>
               </div>
 
@@ -480,4 +489,5 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
             </div>
           )}
   </>
-);
+  );
+};

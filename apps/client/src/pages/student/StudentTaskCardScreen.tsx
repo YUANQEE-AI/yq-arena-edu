@@ -898,6 +898,13 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
           </div>
         </div>
 
+        {showExitConfirm && (
+          <ExitConfirmModal
+            onCancel={() => setShowExitConfirm(false)}
+            onConfirm={returnToStart}
+          />
+        )}
+
         {(classPaused || seatLocked || blackScreen || inputLocked || powerNotice) && (
           <PauseOverlay
             seatLocked={seatLocked && !classPaused}

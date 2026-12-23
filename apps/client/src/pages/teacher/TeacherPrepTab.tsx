@@ -96,7 +96,7 @@ import { downloadStudentReportPng } from '../../utils/student-report';
 import {
   ApiError,
   apiRequest,
-  buildDownloadUrl,
+  downloadApiFile,
   getAuthToken,
   isDemoMode,
   openClassroomWebSocket,
@@ -157,15 +157,28 @@ export const TeacherPrepTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => 
                       <Sparkles className="h-3.5 w-3.5" />
                       {tx('按课标一键导入整学期计划', 'Importar Plano Semestral', 'Import Semester Plan', '按課標一鍵匯入整學期計劃')}
                     </button>
-                    <a
-                      href={buildDownloadUrl(`/api/v1/exports/syllabus?template_id=${selectedTemplateId}&class_id=${selectedClassId}`, 'teacher')}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F8FAFC]"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadApiFile(
+                          `/api/v1/exports/syllabus?template_id=${encodeURIComponent(selectedTemplateId)}&class_id=${encodeURIComponent(selectedClassId)}`,
+                          'teacher',
+                          'syllabus.html',
+                          { openInNewTab: true },
+                        ).catch((err) => {
+                          if (!ctx.handleTeacherAuthErr(err)) {
+                            notify(
+                              err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                              'warn',
+                            );
+                          }
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-bold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
                     >
                       <Printer className="h-3.5 w-3.5 text-[#EA5B18]" />
                       {tx('导出校本教学大纲', 'Exportar Programa', 'Export Syllabus', '匯出校本教學大綱')}
-                    </a>
+                    </button>
                     <span
                       className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-mono text-[#0E3386] border border-[#E2E8F0]"
                       title={tx(

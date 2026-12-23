@@ -619,7 +619,7 @@ export function createWorkbenchMatPbrSet(isWood: boolean): PbrTextureSet {
     ctx.fillStyle = 'rgba(14, 51, 134, 0.56)';
     ctx.font = `800 18px ${FONT_STACK}`;
     ctx.textAlign = 'center';
-    ctx.fillText('SO-101 精密标定工位 · 工作半径 R = 0.35 m', W / 2, H - 46);
+    ctx.fillText('SO-101 · WORKSPACE R = 0.35 m', W / 2, H - 46);
   }
 
   return {

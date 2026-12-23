@@ -91,7 +91,7 @@ import { downloadStudentReportPng } from '../../utils/student-report';
 import {
   ApiError,
   apiRequest,
-  buildDownloadUrl,
+  downloadApiFile,
   getAuthToken,
   isDemoMode,
   openClassroomWebSocket,
@@ -469,28 +469,69 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           <Download className="h-4 w-4" />
                           {tx('成果海报 PNG', 'Cartaz PNG', 'Poster PNG', '成果海報 PNG')}
                         </button>
-                        <a
-                          href={buildDownloadUrl(`/api/v1/exports/portfolio/${portfolio.student_no}`, 'teacher')}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white px-5 py-2.5 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8]"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadApiFile(
+                              `/api/v1/exports/portfolio/${encodeURIComponent(portfolio.student_no)}`,
+                              'teacher',
+                              `portfolio_${portfolio.student_no}.html`,
+                              { openInNewTab: true },
+                            ).catch((err) => {
+                              if (!ctx.handleTeacherAuthErr(err)) {
+                                ctx.notify(
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  'warn',
+                                );
+                              }
+                            })
+                          }
+                          className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#252C34] bg-white px-5 py-2.5 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
                         >
                           <Printer className="h-4 w-4" />
                           {tx('导出 PDF 档案', 'Exportar Portefólio PDF', 'Export PDF Portfolio', '匯出 PDF 檔案')}
-                        </a>
-                        <a
-                          href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${portfolio.class_id}&format=xlsx`, 'teacher')}
-                          className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#0E3386] bg-[#EAEFFA] px-5 py-2.5 text-sm font-bold text-[#0E3386] hover:bg-[#dce7fa]"
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadApiFile(
+                              `/api/v1/exports/grades?class_id=${encodeURIComponent(portfolio.class_id)}&format=xlsx`,
+                              'teacher',
+                              'grades.xlsx',
+                            ).catch((err) => {
+                              if (!ctx.handleTeacherAuthErr(err)) {
+                                ctx.notify(
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  'warn',
+                                );
+                              }
+                            })
+                          }
+                          className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#0E3386] bg-[#EAEFFA] px-5 py-2.5 text-sm font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
                         >
                           <Download className="h-4 w-4" />
                           {tx('导出成绩 Excel', 'Exportar Notas Excel', 'Export Excel', '匯出成績 Excel')}
-                        </a>
-                        <a
-                          href={buildDownloadUrl(`/api/v1/exports/grades?class_id=${portfolio.class_id}&format=csv`, 'teacher')}
-                          className="yq-btn-secondary inline-flex items-center gap-1.5 yq-panel px-4 py-2.5 text-sm font-semibold text-[#334155] hover:bg-[#EFF3F8]"
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadApiFile(
+                              `/api/v1/exports/grades?class_id=${encodeURIComponent(portfolio.class_id)}&format=csv`,
+                              'teacher',
+                              'grades.csv',
+                            ).catch((err) => {
+                              if (!ctx.handleTeacherAuthErr(err)) {
+                                ctx.notify(
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  'warn',
+                                );
+                              }
+                            })
+                          }
+                          className="yq-btn-secondary inline-flex items-center gap-1.5 yq-panel px-4 py-2.5 text-sm font-semibold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
                         >
                           {tx('导出 CSV', 'Exportar CSV', 'Export CSV', '匯出 CSV')}
-                        </a>
+                        </button>
                       </div>
                     </div>
 

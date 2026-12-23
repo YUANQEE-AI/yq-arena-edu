@@ -42,12 +42,15 @@ export function useUiLocale() {
 
   useEffect(() => {
     applyDocumentLang(locale);
+  }, [locale]);
+
+  useEffect(() => {
     const fn = (next: Locale) => setLocale(next);
     listeners.add(fn);
     return () => {
       listeners.delete(fn);
     };
-  }, [locale]);
+  }, []);
 
   return {
     locale,

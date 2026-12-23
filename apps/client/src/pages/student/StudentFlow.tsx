@@ -872,6 +872,7 @@ export const StudentFlow: React.FC<{
             weights: ctx.level === 4 ? weights : undefined,
             submit: submitting,
             saved_at: savedAt,
+            claim_token: ctx.claim_token,
           },
         });
         bumpWorkClock(res.saved_at);
@@ -952,6 +953,12 @@ export const StudentFlow: React.FC<{
 
     for (const d of drafts) {
       try {
+        const claimToken =
+          (ctxRef.current?.session_id === d.session_id && ctxRef.current?.seat_no === d.seat_no
+            ? ctxRef.current.claim_token
+            : undefined) ??
+          sessionStorage.getItem(`yq_claim_${d.seat_no}`) ??
+          undefined;
         const res = await apiRequest<{ status: string; saved_at?: string; skipped_stale?: boolean }>('/api/v1/student/works', {
           method: 'POST',
           body: {
@@ -963,6 +970,7 @@ export const StudentFlow: React.FC<{
             weights: d.weights,
             submit: d.submit,
             saved_at: d.saved_at,
+            claim_token: claimToken,
           },
         });
         bumpWorkClock(res.saved_at);
@@ -1005,7 +1013,13 @@ export const StudentFlow: React.FC<{
 
     for (const r of runs) {
       try {
-        await apiRequest('/api/v1/student/runs', { method: 'POST', body: r });
+        const claimToken =
+          (ctxRef.current?.session_id === r.session_id && ctxRef.current?.seat_no === r.seat_no
+            ? ctxRef.current.claim_token
+            : undefined) ??
+          sessionStorage.getItem(`yq_claim_${r.seat_no}`) ??
+          undefined;
+        await apiRequest('/api/v1/student/runs', { method: 'POST', body: { ...r, claim_token: claimToken } });
         await removePendingRun(r.run_id);
         flushed++;
       } catch (err) {
@@ -1118,6 +1132,7 @@ export const StudentFlow: React.FC<{
       role: 'student',
       sessionId: ctx.session_id,
       seatNo: ctx.seat_no,
+      claimToken: ctx.claim_token,
       clientVersion: APP_VERSION,
       onStatusChange: (connected) => {
         setWsConnected(connected);
@@ -1327,7 +1342,7 @@ export const StudentFlow: React.FC<{
       conn.close();
       if (wsRef.current === conn) wsRef.current = null;
     };
-  }, [isPreview, ctx?.session_id, ctx?.seat_no, simOffline, showToast]);
+  }, [isPreview, ctx?.session_id, ctx?.seat_no, ctx?.claim_token, simOffline, showToast]);
 
   // 课堂防脱离与 Windows 系统级管控联动（Kiosk + WH_KEYBOARD_LL + 黑屏 + 锁键鼠 + 防强杀守护）
   const antiEscapeActive = !isPreview && Boolean(ctx) && (focusLocked || seatLocked || blackScreen || inputLocked);
@@ -1481,9 +1496,10 @@ export const StudentFlow: React.FC<{
       return;
     }
     try {
+      const claimToken = ctx?.claim_token ?? (sno ? sessionStorage.getItem(`yq_claim_${sno}`) ?? undefined : undefined);
       await apiRequest('/api/v1/student/help', {
         method: 'POST',
-        body: { session_id: sid, seat_no: sno, active: next, unit_id: ctx?.task.unit_id },
+        body: { session_id: sid, seat_no: sno, active: next, unit_id: ctx?.task.unit_id, claim_token: claimToken },
       });
       showToast(
         next
@@ -1558,7 +1574,7 @@ export const StudentFlow: React.FC<{
   // 运行确定性仿真（ST-07 / RT-02 / RT-03 / RT-10）
   const handleRun = async () => {
     if (!ctx) return;
-    if (classPaused) return;
+    if (classPaused || seatLocked || blackScreen || inputLocked || powerNotice) return;
     if (isPlaying && isPausedRun) {
       stepStopTimeRef.current = null;
       setStepStatusText(null);
@@ -1632,7 +1648,7 @@ export const StudentFlow: React.FC<{
     try {
       const resp = await apiRequest<{ ok: true; recent_runs: RunRecord[] }>('/api/v1/student/runs', {
         method: 'POST',
-        body: newRec,
+        body: { ...newRec, claim_token: ctx.claim_token },
       });
       setRecentRuns(resp.recent_runs);
     } catch {
@@ -1999,9 +2015,16 @@ export const StudentFlow: React.FC<{
     window.addEventListener('pointercancel', cleanup);
   };
 
+  const isInputBlocked = Boolean(classPaused || seatLocked || blackScreen || inputLocked || powerNotice);
+  const handleRunRef = useRef(handleRun);
+  handleRunRef.current = handleRun;
+  const inputBlockedRef = useRef(isInputBlocked);
+  inputBlockedRef.current = isInputBlocked;
+
   // 快捷键盘操作：导学卡支持左右键翻页，实训页支持 Ctrl/Cmd+Enter 运行、空格暂停/继续
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (inputBlockedRef.current) return;
       const target = ev.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase() ?? '';
       const editable =
@@ -2026,13 +2049,13 @@ export const StudentFlow: React.FC<{
       if (screen === 'workspace') {
         if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
           ev.preventDefault();
-          if (!isPlaying || isPausedRun) void handleRun();
+          if (!isPlaying || isPausedRun) void handleRunRef.current();
           return;
         }
         if (ev.key === ' ' && !showResultModal && !showClearConfirm && !showSubmitConfirm && !showLessonDrawer) {
           ev.preventDefault();
           if (isPlaying && !isPausedRun) setIsPausedRun(true);
-          else void handleRun();
+          else void handleRunRef.current();
         }
       }
     };

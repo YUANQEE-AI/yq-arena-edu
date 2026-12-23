@@ -98,12 +98,15 @@ const ROUTE_TITLE_KEYS: Record<AppRoute, I18nKey> = {
 };
 
 export const App: React.FC = () => {
-  const { t } = useI18n();
+  const { t, tx, tDyn } = useI18n();
   const edition = getDesktopBridge()?.edition;
   const [route, setRoute] = useState<AppRoute>(() => routeForEdition(readCurrentRoute(), edition));
   const [studentAutoConnect, setStudentAutoConnect] = useState(true);
   const [studentLocked, setStudentLocked] = useState(false);
-  const [watermarkText, setWatermarkText] = useState<string | null>(null);
+  const [watermarkInfo, setWatermarkInfo] = useState<{ isDemo: boolean; raw: string | null }>({
+    isDemo: false,
+    raw: null,
+  });
   const [winMaximized, setWinMaximized] = useState(false);
   const desktopMode = isDesktopClient();
   const [desktopBlockReason, setDesktopBlockReason] = useState<DesktopGuardReason>(() =>
@@ -132,12 +135,21 @@ export const App: React.FC = () => {
         license_type?: string;
         watermark_text?: string | null;
       }>('/api/v1/discovery', { allowWhenSimOffline: true, priority: 'low' });
-      const wm = info.license_type === 'demo' ? (info.watermark_text || '元启具身 · 试点专用') : (info.watermark_text || null);
-      setWatermarkText(wm);
+      setWatermarkInfo({
+        isDemo: info.license_type === 'demo',
+        raw: info.watermark_text?.trim() || null,
+      });
     } catch {
       // Keep previous watermark state when briefly offline
     }
   }, []);
+
+  const watermarkText =
+    watermarkInfo.raw && watermarkInfo.raw !== '元启具身 · 试点专用'
+      ? tDyn(watermarkInfo.raw)
+      : watermarkInfo.isDemo || watermarkInfo.raw === '元启具身 · 试点专用'
+        ? tx('元启具身 · 试点专用', 'YuanQee · Apenas Piloto', 'YuanQee · Pilot Demo Only', '元啟具身 · 試點專用')
+        : null;
 
   useEffect(() => {
     void refreshWatermark();

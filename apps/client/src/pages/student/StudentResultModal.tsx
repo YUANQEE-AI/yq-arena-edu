@@ -425,7 +425,7 @@ export const StudentResultModal: React.FC<StudentResultModalProps> = ({
                                 key={idx}
                                 type="button"
                                 disabled={!ph.url}
-                                onClick={() => ph.url && setLightboxPhoto({ label: phLabel, t: ph.t, url: ph.url })}
+                                onClick={() => ph.url && setLightboxPhoto({ label: ph.label, t: ph.t, url: ph.url })}
                                 className="group relative overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#EFF3F8] text-left transition hover:border-[#0E3386] cursor-pointer"
                               >
                                 {ph.url ? (
@@ -485,7 +485,7 @@ export const StudentResultModal: React.FC<StudentResultModalProps> = ({
                             </thead>
                             <tbody className="divide-y divide-[#EFF3F8]">
                               {compareRuns.toReversed().map((run, idx, reversedRuns) => {
-                                const prev = idx > 0 ? reversedRuns[idx - 1] : null;
+                                const prev = idx < reversedRuns.length - 1 ? reversedRuns[idx + 1] : null;
                                 const absIdx = compareRuns.length - idx;
                                 const isBest = bestRun?.run_id === run.run_id && run.outcome === 'completed';
                                 return (

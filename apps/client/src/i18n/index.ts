@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import {
   formatErrorMessage,
   getBlockCategoryLabel,
@@ -96,35 +96,8 @@ export function formatLocaleDate(iso: string | Date, locale: Locale = getSavedLo
   }
 }
 
-export function useI18n() {
-  const { locale, setLocale, messages, localeMeta, supportedLocales } = useUiLocale();
-
-  const t = useCallback(
-    (key: I18nKey, vars?: Record<string, string | number>) => tKey(key, locale, vars),
-    [locale],
-  );
-
-  const tx = useCallback(
-    (zh: string, pt: string, en: string, tw?: string) => pickLocaleText(locale, zh, pt, en, tw),
-    [locale],
-  );
-
-  const tErr = useCallback(
-    (code: ErrorCode, audience: 'student' | 'staff', vars?: Record<string, string | number>) =>
-      formatErrorMessage(code, audience, vars, locale),
-    [locale],
-  );
-
+function createDomainHelpers(locale: Locale) {
   return {
-    locale,
-    setLocale,
-    messages,
-    localeMeta,
-    supportedLocales,
-    t,
-    tx,
-    tErr,
-    // Domain helpers bound to current locale
     tGrade: (g: string) => tGrade(g, locale),
     tOutcome: (o: string) => tOutcome(o, locale),
     tWorkStatus: (s: string) => tWorkStatus(s, locale),
@@ -146,4 +119,53 @@ export function useI18n() {
     tModule: (moduleId: string, rawName: string) => localizeModuleName(moduleId, rawName, locale),
     tDyn: (text: string | null | undefined) => localizeDynamicText(text, locale),
   };
+}
+
+const domainHelpersCache = new Map<Locale, ReturnType<typeof createDomainHelpers>>();
+
+function getDomainHelpers(locale: Locale) {
+  let helpers = domainHelpersCache.get(locale);
+  if (!helpers) {
+    helpers = createDomainHelpers(locale);
+    domainHelpersCache.set(locale, helpers);
+  }
+  return helpers;
+}
+
+export function useI18n() {
+  const { locale, setLocale, messages, localeMeta, supportedLocales } = useUiLocale();
+
+  const t = useCallback(
+    (key: I18nKey, vars?: Record<string, string | number>) => tKey(key, locale, vars),
+    [locale],
+  );
+
+  const tx = useCallback(
+    (zh: string, pt: string, en: string, tw?: string) => pickLocaleText(locale, zh, pt, en, tw),
+    [locale],
+  );
+
+  const tErr = useCallback(
+    (code: ErrorCode, audience: 'student' | 'staff', vars?: Record<string, string | number>) =>
+      formatErrorMessage(code, audience, vars, locale),
+    [locale],
+  );
+
+  const domainHelpers = useMemo(() => getDomainHelpers(locale), [locale]);
+
+  return useMemo(
+    () => ({
+      locale,
+      setLocale,
+      messages,
+      localeMeta,
+      supportedLocales,
+      t,
+      tx,
+      tErr,
+      // Domain helpers bound to current locale (memoized per locale)
+      ...domainHelpers,
+    }),
+    [locale, setLocale, messages, localeMeta, supportedLocales, t, tx, tErr, domainHelpers],
+  );
 }

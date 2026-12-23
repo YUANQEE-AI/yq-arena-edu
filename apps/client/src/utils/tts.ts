@@ -11,6 +11,7 @@
  */
 
 import { getLocaleMeta, type Locale } from '@yq-edu/shared';
+import { toTraditionalChinese } from '../i18n/zh-tw-converter';
 import { getAudioPrefs } from './audio-prefs';
 import { getSavedLocale } from './locale';
 
@@ -95,6 +96,22 @@ const ROBOTIC_VOICE_BLOCKLIST = [
 
 let manifestCache: VoiceManifest | null = null;
 let manifestPromise: Promise<VoiceManifest | null> | null = null;
+let zhTwPhrasesCache: { manifest: VoiceManifest; map: Record<string, string> } | null = null;
+
+function getZhTwPhrases(manifest: VoiceManifest): Record<string, string> {
+  if (zhTwPhrasesCache && zhTwPhrasesCache.manifest === manifest) {
+    return zhTwPhrasesCache.map;
+  }
+  const map: Record<string, string> = {};
+  for (const [scKey, fname] of Object.entries(manifest.phrases)) {
+    const twKey = normalizeTtsKey(toTraditionalChinese(scKey));
+    if (twKey && !(twKey in manifest.phrases) && !(twKey in map)) {
+      map[twKey] = fname;
+    }
+  }
+  zhTwPhrasesCache = { manifest, map };
+  return map;
+}
 
 let playToken = 0;
 let currentAudio: HTMLAudioElement | null = null;
@@ -356,8 +373,10 @@ export function resolvePrerecordedPlaylist(
   const norm = normalizeTtsKey(text);
   if (!norm) return null;
   const dir = pickVoiceDir(manifest, preferredVoiceId);
+  const zhTwPhrases = getZhTwPhrases(manifest);
   const toUrl = (key: string): string | null => {
-    const fname = manifest.phrases[normalizeTtsKey(key)];
+    const normKey = normalizeTtsKey(key);
+    const fname = manifest.phrases[normKey] ?? zhTwPhrases[normKey];
     return fname ? `${TTS_BASE}/${dir}/${fname}` : null;
   };
 
@@ -365,8 +384,8 @@ export function resolvePrerecordedPlaylist(
   const exact = toUrl(norm);
   if (exact) return [{ url: exact, pauseAfterMs: 0 }];
 
-  // 2) W04 运行结果动态时长："<结果标题>，用时<X>秒"
-  const durMatch = norm.match(/^(.+?)[，,。]\s*用时\s*(\d+(?:\.\d+)?)\s*秒$/);
+  // 2) W04 运行结果动态时长："<结果标题>，用时<X>秒" / "<結果標題>，用時<X>秒"
+  const durMatch = norm.match(/^(.+?)[，,。]\s*用[时時]\s*(\d+(?:\.\d+)?)\s*秒$/);
   if (durMatch) {
     const [, prefix, rawNum] = durMatch;
     const prefixUrl = toUrl(prefix);
@@ -404,8 +423,8 @@ export function resolvePrerecordedPlaylist(
   const list: PlaylistItem[] = [];
   for (let i = 0; i < rawParts.length; i++) {
     const part = rawParts[i];
-    if (part.startsWith('步骤：')) {
-      const rest = part.slice(3).trim();
+    if (/^(?:步骤|步驟)[：:]/.test(part)) {
+      const rest = part.replace(/^(?:步骤|步驟)[：:]\s*/, '').trim();
       const cueUrl = toUrl('步骤如下');
       if (cueUrl) list.push({ url: cueUrl, pauseAfterMs: 140 });
       const restUrl = toUrl(rest);

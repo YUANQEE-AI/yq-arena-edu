@@ -519,6 +519,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                                       seat_no: ctx.seat_no,
                                       unit_id: ctx.task.unit_id,
                                       answers: nextAns,
+                                      claim_token: ctx.claim_token,
                                     },
                                   }).catch(() => {});
                                 }

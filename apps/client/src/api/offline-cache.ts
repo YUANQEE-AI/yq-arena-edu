@@ -60,6 +60,9 @@ function getDb() {
           db.createObjectStore('task_cards', { keyPath: 'unit_id' });
         }
       },
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;

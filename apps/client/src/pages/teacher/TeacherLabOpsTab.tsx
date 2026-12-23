@@ -17,7 +17,7 @@ import {
 import { MAX_STUDENT_SEATS } from '@yq-edu/shared';
 import { StatusPill } from '../../components/AppChrome';
 import { ConfirmDialog, type ConfirmDialogProps } from '../../components/ConfirmModal';
-import { apiRequest, buildDownloadUrl } from '../../api/client';
+import { apiRequest, downloadApiFile } from '../../api/client';
 import { useI18n } from '../../i18n';
 
 type LabOpsSubTab = 'seats' | 'data' | 'backup' | 'diagnostics';
@@ -73,6 +73,14 @@ export const TeacherLabOpsTab: React.FC<{
   const { tx, tDyn } = useI18n();
   const txRef = useRef(tx);
   txRef.current = tx;
+  const handleDownload = (path: string, fallbackFilename?: string) => {
+    void downloadApiFile(path, 'teacher', fallbackFilename).catch((err) => {
+      onNotify(
+        err instanceof Error ? err.message : tx('下载失败', 'Falha ao transferir', 'Download failed'),
+        'warn',
+      );
+    });
+  };
   const [subTab, setSubTab] = useState<LabOpsSubTab>('seats');
   const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null>(null);
 
@@ -221,20 +229,22 @@ export const TeacherLabOpsTab: React.FC<{
                     ? tx('关闭认座模式', 'Desativar Reivindicação', 'Disable Claim Mode', '關閉認座模式')
                     : tx('开启机房一键认座', 'Ativar Reivindicação de Lugar', 'Enable Seat Claim Mode', '開啟機房一鍵認座')}
                 </button>
-                <a
-                  href={buildDownloadUrl('/api/v1/admin/lab-policy-kit', 'teacher')}
-                  className="yq-btn-secondary"
+                <button
+                  type="button"
+                  onClick={() => handleDownload('/api/v1/admin/lab-policy-kit', 'lab-policy-kit.zip')}
+                  className="yq-btn-secondary cursor-pointer"
                 >
                   <Download className="h-4 w-4 text-[#0E3386]" />
                   {tx('Windows 机房策略包', 'Pacote de Política Windows', 'Windows Lab Policy Pack', 'Windows 機房策略包')}
-                </a>
-                <a
-                  href={buildDownloadUrl('/api/v1/admin/seats/export', 'teacher')}
-                  className="yq-btn-secondary"
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownload('/api/v1/admin/seats/export', 'seats.csv')}
+                  className="yq-btn-secondary cursor-pointer"
                 >
                   <Download className="h-4 w-4" />
                   {tx('导出机位 CSV', 'Exportar Postos CSV', 'Export Seats CSV', '匯出機位 CSV')}
-                </a>
+                </button>
               </div>
             </div>
 
@@ -483,20 +493,30 @@ export const TeacherLabOpsTab: React.FC<{
                             confirmLabel: tx('确认彻底删除', 'Confirmar Eliminação', 'Permanently Delete', '確認徹底刪除'),
                             tone: 'danger',
                             onConfirm: async () => {
-                              await apiRequest(`/api/v1/admin/students/${encodeURIComponent(st.student_no)}`, {
-                                method: 'DELETE',
-                                role: 'teacher',
-                              });
-                              setConfirmState(null);
-                              await loadAll();
-                              onNotify(
-                                tx(
-                                  `已彻底删除 ${st.name}（${st.student_no}）的全部校内数据`,
-                                  `Todos os dados de ${st.name} (${st.student_no}) foram eliminados`,
-                                  `Permanently deleted all data for ${st.name} (${st.student_no})`,
-                                  `已徹底刪除 ${st.name}（${st.student_no}）的全部校內數據`,
-                                ),
-                              );
+                              try {
+                                await apiRequest(`/api/v1/admin/students/${encodeURIComponent(st.student_no)}`, {
+                                  method: 'DELETE',
+                                  role: 'teacher',
+                                });
+                                setConfirmState(null);
+                                await loadAll();
+                                onNotify(
+                                  tx(
+                                    `已彻底删除 ${st.name}（${st.student_no}）的全部校内数据`,
+                                    `Todos os dados de ${st.name} (${st.student_no}) foram eliminados`,
+                                    `Permanently deleted all data for ${st.name} (${st.student_no})`,
+                                    `已徹底刪除 ${st.name}（${st.student_no}）的全部校內數據`,
+                                  ),
+                                );
+                              } catch (err) {
+                                setConfirmState(null);
+                                onNotify(
+                                  err instanceof Error
+                                    ? err.message
+                                    : tx('仅管理员可执行此操作', 'Apenas o administrador pode executar esta ação', 'Admin privileges required for this action', '僅管理員可執行此操作'),
+                                  'warn',
+                                );
+                              }
                             },
                           })
                         }
@@ -544,13 +564,14 @@ export const TeacherLabOpsTab: React.FC<{
                 <HardDrive className="h-4 w-4" />
                 {tx('立即创建加密备份', 'Criar Cópia Agora', 'Create Backup Now', '立即建立加密備份')}
               </button>
-              <a
-                href={buildDownloadUrl('/api/v1/admin/master-key/export', 'teacher')}
-                className="yq-btn-secondary"
+              <button
+                type="button"
+                onClick={() => handleDownload('/api/v1/admin/master-key/export', 'master-key.txt')}
+                className="yq-btn-secondary cursor-pointer"
               >
                 <Key className="h-4 w-4 text-[#0E3386]" />
                 {tx('导出加密主密钥', 'Exportar Chave Mestra', 'Export Master Key', '匯出加密主金鑰')}
-              </a>
+              </button>
             </div>
           </div>
 
@@ -568,13 +589,14 @@ export const TeacherLabOpsTab: React.FC<{
                         {b.created_at.slice(0, 19).replace('T', ' ')} · {(b.size_bytes / 1024).toFixed(1)} KB · {b.kind}
                       </div>
                     </div>
-                    <a
-                      href={buildDownloadUrl(`/api/v1/admin/backups/${encodeURIComponent(b.filename)}/download`, 'teacher')}
-                      className="yq-btn-secondary yq-btn-sm"
+                    <button
+                      type="button"
+                      onClick={() => handleDownload(`/api/v1/admin/backups/${encodeURIComponent(b.filename)}/download`, b.filename)}
+                      className="yq-btn-secondary yq-btn-sm cursor-pointer"
                     >
                       <Download className="h-3.5 w-3.5 text-[#0E3386]" />
                       {tx('导出 U 盘', 'Transferir', 'Download', '匯出隨身碟')}
-                    </a>
+                    </button>
                   </div>
                 ))}
                 {backups.length === 0 && (
@@ -669,14 +691,22 @@ export const TeacherLabOpsTab: React.FC<{
                 )}
               </div>
               <div className="yq-btn-group mt-4">
-                <a href={buildDownloadUrl('/api/v1/admin/diagnostics', 'teacher')} className="yq-btn-primary">
+                <button
+                  type="button"
+                  onClick={() => handleDownload('/api/v1/admin/diagnostics', 'diagnostics.zip')}
+                  className="yq-btn-primary cursor-pointer"
+                >
                   <FileArchive className="h-4 w-4" />
                   {tx('一键导出脱敏诊断包 (.zip)', 'Exportar Diagnóstico (.zip)', 'Export Diagnostics (.zip)', '一鍵匯出脫敏診斷包 (.zip)')}
-                </a>
-                <a href={buildDownloadUrl('/api/v1/admin/metrics?download=1', 'teacher')} className="yq-btn-secondary">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownload('/api/v1/admin/metrics?download=1', 'metrics.json')}
+                  className="yq-btn-secondary cursor-pointer"
+                >
                   <Download className="h-4 w-4" />
                   {tx('导出运行指标 JSON', 'Exportar Métricas JSON', 'Export Metrics JSON', '匯出執行指標 JSON')}
-                </a>
+                </button>
               </div>
             </div>
 

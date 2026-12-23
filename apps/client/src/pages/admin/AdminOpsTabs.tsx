@@ -17,7 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { ConfirmDialogProps } from '../../components/ConfirmModal';
-import { ApiError, apiRequest, buildDownloadUrl, setAuthToken } from '../../api/client';
+import { ApiError, apiRequest, downloadApiFile, setAuthToken } from '../../api/client';
 import type {
   AdminTab,
   AuditLogRow,
@@ -92,9 +92,16 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
   setAuthed,
   setStatus,
   setLoginErr,
-  triggerDownload,
   flash,
-}) => (
+}) => {
+  const handleDownload = (path: string, fallbackFilename?: string) => {
+    void downloadApiFile(path, 'admin', fallbackFilename).catch((err) => {
+      if (!handleAuthExpired(err)) {
+        flash(err instanceof Error ? err.message : '下载失败', 'err');
+      }
+    });
+  };
+  return (
   <>
           {/* ================= 课程包与更新（CL-04 / SV-08 / SV-15） ================= */}
           {tab === 'packs' && (
@@ -164,13 +171,14 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                   <p className="text-sm text-[#475569]">每日自动备份至本机备份盘，滚动保留最近 30 天。换机恢复需同步提供主密钥备份与新授权文件。</p>
                 </div>
                 <div className="yq-btn-group flex gap-2">
-                  <a
-                    href={buildDownloadUrl('/api/v1/admin/master-key/export', 'admin')}
-                    className="yq-btn-secondary inline-flex items-center gap-1.5 yq-panel px-4 py-2 text-sm font-bold hover:bg-[#EFF3F8]"
+                  <button
+                    type="button"
+                    onClick={() => handleDownload('/api/v1/admin/master-key/export', 'master-key.txt')}
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 yq-panel px-4 py-2 text-sm font-bold hover:bg-[#EFF3F8] cursor-pointer"
                   >
                     <Key className="h-4 w-4 text-[#EA5B18]" />
                     导出主密钥备份
-                  </a>
+                  </button>
                   <button
                     type="button"
                     onClick={async () => {
@@ -273,12 +281,13 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                         <td className="px-4 py-2.5 text-xs">{Math.round(b.size_bytes / 1024)} KB</td>
                         <td className="px-4 py-2.5 text-xs text-[#475569]">{b.created_at.replace('T', ' ').slice(0, 19)}</td>
                         <td className="px-4 py-2.5 text-right space-x-3">
-                          <a
-                            href={buildDownloadUrl(`/api/v1/admin/backups/${b.filename}/download`, 'admin')}
-                            className="yq-btn-tertiary yq-btn-sm text-xs font-bold text-[#0E3386] hover:underline"
+                          <button
+                            type="button"
+                            onClick={() => handleDownload(`/api/v1/admin/backups/${encodeURIComponent(b.filename)}/download`, b.filename)}
+                            className="yq-btn-tertiary yq-btn-sm text-xs font-bold text-[#0E3386] hover:underline cursor-pointer"
                           >
                             下载到 U 盘
-                          </a>
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -406,20 +415,22 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h1 className="text-2xl font-black">运行状态、排障诊断与审计日志</h1>
                 <div className="yq-btn-group flex gap-2">
-                  <a
-                    href={buildDownloadUrl('/api/v1/admin/metrics?download=1', 'admin')}
-                    className="yq-btn-secondary inline-flex items-center gap-1.5"
+                  <button
+                    type="button"
+                    onClick={() => handleDownload('/api/v1/admin/metrics?download=1', 'metrics.json')}
+                    className="yq-btn-secondary inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Download className="h-4 w-4 text-[#0E3386]" />
                     导出运行统计报告
-                  </a>
-                  <a
-                    href={buildDownloadUrl('/api/v1/admin/diagnostics', 'admin')}
-                    className="yq-btn-primary inline-flex items-center gap-1.5"
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownload('/api/v1/admin/diagnostics', 'diagnostics.zip')}
+                    className="yq-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <FileArchive className="h-4 w-4" />
                     一键导出诊断包
-                  </a>
+                  </button>
                 </div>
               </div>
 
@@ -547,4 +558,5 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
             </div>
           )}
   </>
-);
+  );
+};

@@ -45,7 +45,11 @@ export function setHqSession(token: string | null, user?: HqStoredUser, refreshT
   try {
     if (token) {
       sessionStorage.setItem(TOKEN_KEY, token);
-      if (refreshToken) sessionStorage.setItem(REFRESH_KEY, refreshToken);
+      if (refreshToken === null) {
+        sessionStorage.removeItem(REFRESH_KEY);
+      } else if (refreshToken !== undefined) {
+        sessionStorage.setItem(REFRESH_KEY, refreshToken);
+      }
       if (user) sessionStorage.setItem(USER_KEY, JSON.stringify(user));
     } else {
       sessionStorage.removeItem(TOKEN_KEY);
@@ -115,10 +119,8 @@ export async function hqRequest<T>(
   const { method = 'GET', body, auth = true, _retried = false, priority, timeoutMs } = options;
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (auth) {
-    const token = getHqToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
-  }
+  const sentToken = auth ? getHqToken() : null;
+  if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
   const init: RequestInit & { priority?: 'high' | 'low' | 'auto' } = {
     method,
     headers,
@@ -132,6 +134,10 @@ export async function hqRequest<T>(
 
   // Seamless single-use Refresh Token rotation on 401
   if (resp.status === 401 && auth && !_retried && !path.startsWith('/auth/')) {
+    const latestToken = getHqToken();
+    if (latestToken && latestToken !== sentToken) {
+      return hqRequest<T>(path, { ...options, _retried: true });
+    }
     const refreshed = await tryRotateRefreshToken();
     if (refreshed) {
       return hqRequest<T>(path, { ...options, _retried: true });
@@ -180,11 +186,15 @@ export async function downloadHqFile(
   _retried = false,
 ): Promise<void> {
   const headers: Record<string, string> = {};
-  const token = getHqToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const sentToken = getHqToken();
+  if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
 
   const resp = await fetch(`${HQ_API_BASE}${path}`, { method: 'GET', headers });
   if (resp.status === 401 && !_retried) {
+    const latestToken = getHqToken();
+    if (latestToken && latestToken !== sentToken) {
+      return downloadHqFile(path, fallbackFilename, true);
+    }
     const refreshed = await tryRotateRefreshToken();
     if (refreshed) {
       return downloadHqFile(path, fallbackFilename, true);

@@ -575,12 +575,15 @@ export async function downloadStudentReportPng(
   document.body.removeChild(link);
 }
 
+const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
 function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function buildRadarSvg(scores: CapabilityScores, locale: Locale): string {
@@ -663,6 +666,8 @@ export function openPrintableStudentReport(
   const htmlLang = getLocaleMeta(locale).htmlLang;
   const reportTitle = tx('具身智能实训成果报告', 'Relatório de Treino Robótico', 'Robotics Lab Achievement Report');
   const docTitle = `${unitTitle} · ${tx('实训成果报告', 'Relatório de Treino', 'Lab Report')}`;
+  const trimmedSnap = typeof data.snapshotDataUrl === 'string' ? data.snapshotDataUrl.trim() : '';
+  const safeSnapshotDataUrl = SAFE_IMAGE_DATA_URL_RE.test(trimmedSnap) ? trimmedSnap : null;
 
   win.document.write(`<!doctype html>
 <html lang="${escapeHtml(htmlLang)}"><head><meta charset="utf-8"><title>${escapeHtml(docTitle)}</title>
@@ -701,7 +706,7 @@ export function openPrintableStudentReport(
     <div class="kpi" style="border-top-color:#744EE8;"><small>${escapeHtml(tx('积木数量', 'Blocos', 'Blocks'))}</small><strong>${escapeHtml(tx(`${data.blockCount} 块`, `${data.blockCount}`, `${data.blockCount}`))}</strong></div>
   </div>
   <div class="grid">
-    <div class="card"><h3>${escapeHtml(tx('3D 仿真快照', 'Captura 3D', '3D Snapshot'))}</h3>${data.snapshotDataUrl ? `<img class="snap" src="${data.snapshotDataUrl}" alt="${escapeHtml(tx('3D 快照', 'Captura 3D', '3D Snapshot'))}"/>` : `<div style="height:180px;display:flex;align-items:center;justify-content:center;color:#64748B;background:#F8FAFC;border-radius:8px;">${escapeHtml(tx('已完成仿真验证', 'Verificado na simulação', 'Simulation verified'))}</div>`}</div>
+    <div class="card"><h3>${escapeHtml(tx('3D 仿真快照', 'Captura 3D', '3D Snapshot'))}</h3>${safeSnapshotDataUrl ? `<img class="snap" src="${escapeHtml(safeSnapshotDataUrl)}" alt="${escapeHtml(tx('3D 快照', 'Captura 3D', '3D Snapshot'))}"/>` : `<div style="height:180px;display:flex;align-items:center;justify-content:center;color:#64748B;background:#F8FAFC;border-radius:8px;">${escapeHtml(tx('已完成仿真验证', 'Verificado na simulação', 'Simulation verified'))}</div>`}</div>
     <div class="card" style="text-align:center;"><h3 style="text-align:left;">${escapeHtml(tx('四维核心能力评估', 'Avaliação de 4 Competências', '4-Dimension Skill Assessment'))}</h3>${buildRadarSvg(scores, locale)}</div>
   </div>
   <div class="card"><h3>${escapeHtml(tx('同步 Python 控制代码', 'Código Python Gerado', 'Synced Python Code', '同步 Python 控制程式碼'))}</h3><pre>${escapeHtml((data.pythonCode || fallbackCode).split('\n').slice(0, 14).join('\n'))}</pre></div>

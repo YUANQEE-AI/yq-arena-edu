@@ -70,6 +70,7 @@ export const SimViewport3D = React.memo(
     const labelMetaRef = useRef<
       Array<{ entry: LabelAnchorEntry; raw: string; isCollision?: boolean; textEl?: HTMLSpanElement; domLbl?: { measured: boolean } }>
     >([]);
+    const markLabelsDirtyRef = useRef<(() => void) | null>(null);
     const sensorHudRef = useRef<HTMLDivElement | null>(null);
     const timerHudRef = useRef<HTMLDivElement | null>(null);
     const progressBarRef = useRef<HTMLDivElement | null>(null);
@@ -219,10 +220,13 @@ export const SimViewport3D = React.memo(
       threeApiRef.current = { renderer, threeScene, camera };
       const isTable = scene.mode === 'tabletop';
       const labelEntries: LabelAnchorEntry[] = [];
+      labelMetaRef.current = [];
 
       // RoomEnvironment IBL 环境反射光照（让玻璃窗、阳极铝、清漆车壳与水面呈现真实环境高光）
       const pmrem = new THREE.PMREMGenerator(renderer);
-      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      const roomEnv = new RoomEnvironment();
+      const envRT = pmrem.fromScene(roomEnv, 0.04);
+      roomEnv.dispose();
       threeScene.environment = envRT.texture;
       threeScene.environmentIntensity = isTable ? 0.72 : 0.56;
 
@@ -314,8 +318,15 @@ export const SimViewport3D = React.memo(
       threeScene.add(grid);
 
       // 高逼真 PBR 3D 场景道具 + 外围院墙栅栏景深环境细节
+      const beforePropsLen = labelEntries.length;
       for (const p of scene.props) {
         addRealisticProp(threeScene, p, isTable, labelEntries);
+      }
+      for (let i = beforePropsLen; i < labelEntries.length; i++) {
+        const entry = labelEntries[i];
+        const raw = entry.text;
+        entry.text = localizeAnchorLabel(raw, liveRef.current.locale);
+        labelMetaRef.current.push({ entry, raw });
       }
       addSceneEnvironmentDetails(threeScene, scene);
 
@@ -361,7 +372,14 @@ export const SimViewport3D = React.memo(
         if (a.type === 'obstacle') {
           const sz = a.size ?? [0.75, 0.54, 0.65];
           if (!a.moving) obstacleBoxes.push({ pos: [ax, ay, az], size: sz });
+          const beforeObsLen = labelEntries.length;
           const grp = buildRealisticObstacle(a, labelEntries);
+          for (let i = beforeObsLen; i < labelEntries.length; i++) {
+            const entry = labelEntries[i];
+            const raw = entry.text;
+            entry.text = localizeAnchorLabel(raw, liveRef.current.locale);
+            labelMetaRef.current.push({ entry, raw });
+          }
           threeScene.add(grp);
           movingObstacleMeshes.set(a.id, grp);
         } else if (a.type === 'object' && isTable) {
@@ -495,80 +513,118 @@ export const SimViewport3D = React.memo(
       threeScene.add(sensorGroup);
 
       const fanAngle = Math.PI * 0.48;
-      const lidarFanGeo = new THREE.CircleGeometry(1, 28, Math.PI / 2 - fanAngle / 2, fanAngle);
-      lidarFanGeo.rotateX(-Math.PI / 2);
-      const lidarFanMat = new THREE.MeshBasicMaterial({
-        color: '#10B981',
-        transparent: true,
-        opacity: 0.16,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const lidarFan = new THREE.Mesh(lidarFanGeo, lidarFanMat);
-
-      const rimPts: THREE.Vector3[] = [];
-      for (let i = 0; i <= 28; i++) {
-        const a = -fanAngle / 2 + (i / 28) * fanAngle;
-        rimPts.push(new THREE.Vector3(Math.sin(a), 0.005, Math.cos(a)));
-      }
-      const lidarRimMat = new THREE.LineBasicMaterial({ color: '#10B981', transparent: true, opacity: 0.72 });
-      const lidarRim = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rimPts), lidarRimMat);
-
-      const sweepMat = new THREE.LineBasicMaterial({ color: '#34D399', transparent: true, opacity: 0.92 });
-      const sweepPosArr = new Float32Array([0, 0.012, 0.12, 0, 0.012, 1.0]);
-      const sweepPosAttr = new THREE.BufferAttribute(sweepPosArr, 3);
-      sweepPosAttr.setUsage(THREE.DynamicDrawUsage);
-      const sweepGeo = new THREE.BufferGeometry();
-      sweepGeo.setAttribute('position', sweepPosAttr);
-      const sweepLine = new THREE.Line(sweepGeo, sweepMat);
-
-      const groundSensorLocal = new THREE.Group();
-      groundSensorLocal.position.y = 0.068;
-      groundSensorLocal.add(lidarFan, lidarRim, sweepLine);
-
-      const lockLineMat = new THREE.LineBasicMaterial({ color: '#EA5B18', transparent: true, opacity: 0.9 });
-      const lockPosArr = new Float32Array([0, 0.14, 0, 0, 0.14, 0.01]);
-      const lockPosAttr = new THREE.BufferAttribute(lockPosArr, 3);
-      lockPosAttr.setUsage(THREE.DynamicDrawUsage);
-      const lockLineGeo = new THREE.BufferGeometry();
-      lockLineGeo.setAttribute('position', lockPosAttr);
-      const lockLine = new THREE.Line(lockLineGeo, lockLineMat);
-      lockLine.visible = false;
-
-      const lockRingMat = new THREE.MeshBasicMaterial({
-        color: '#EA5B18',
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.78,
-        depthWrite: false,
-      });
-      const lockRing = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.17, 24), lockRingMat);
-      lockRing.rotation.x = -Math.PI / 2;
-      lockRing.position.y = 0.025;
-      lockRing.visible = false;
-
-      const armLaserMat = new THREE.LineBasicMaterial({ color: '#06B6D4', transparent: true, opacity: 0.9 });
-      const armLaserPosArr = new Float32Array([0, 0.28, 0.14, 0, 0.004, 0.14]);
-      const armLaserPosAttr = new THREE.BufferAttribute(armLaserPosArr, 3);
-      armLaserPosAttr.setUsage(THREE.DynamicDrawUsage);
-      const armLaserGeo = new THREE.BufferGeometry();
-      armLaserGeo.setAttribute('position', armLaserPosAttr);
-      const armLaserLine = new THREE.Line(armLaserGeo, armLaserMat);
-      const armSpotMat = new THREE.MeshBasicMaterial({
-        color: '#06B6D4',
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.72,
-        depthWrite: false,
-      });
-      const armSpotRing = new THREE.Mesh(new THREE.RingGeometry(0.018, 0.032, 24), armSpotMat);
-      armSpotRing.rotation.x = -Math.PI / 2;
-      armSpotRing.position.y = 0.005;
+      let groundSensors: {
+        groundSensorLocal: THREE.Group;
+        lidarFan: THREE.Mesh;
+        lidarFanMat: THREE.MeshBasicMaterial;
+        lidarRim: THREE.Line;
+        lidarRimMat: THREE.LineBasicMaterial;
+        sweepMat: THREE.LineBasicMaterial;
+        sweepPosArr: Float32Array;
+        sweepPosAttr: THREE.BufferAttribute;
+        lockLineMat: THREE.LineBasicMaterial;
+        lockPosArr: Float32Array;
+        lockPosAttr: THREE.BufferAttribute;
+        lockLine: THREE.Line;
+        lockRingMat: THREE.MeshBasicMaterial;
+        lockRing: THREE.Mesh;
+      } | null = null;
+      let tableSensors: {
+        armLaserPosArr: Float32Array;
+        armLaserPosAttr: THREE.BufferAttribute;
+        armSpotRing: THREE.Mesh;
+      } | null = null;
 
       if (isTable) {
+        const armLaserMat = new THREE.LineBasicMaterial({ color: '#06B6D4', transparent: true, opacity: 0.9 });
+        const armLaserPosArr = new Float32Array([0, 0.28, 0.14, 0, 0.004, 0.14]);
+        const armLaserPosAttr = new THREE.BufferAttribute(armLaserPosArr, 3);
+        armLaserPosAttr.setUsage(THREE.DynamicDrawUsage);
+        const armLaserGeo = new THREE.BufferGeometry();
+        armLaserGeo.setAttribute('position', armLaserPosAttr);
+        const armLaserLine = new THREE.Line(armLaserGeo, armLaserMat);
+        const armSpotMat = new THREE.MeshBasicMaterial({
+          color: '#06B6D4',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+        });
+        const armSpotRing = new THREE.Mesh(new THREE.RingGeometry(0.018, 0.032, 24), armSpotMat);
+        armSpotRing.rotation.x = -Math.PI / 2;
+        armSpotRing.position.y = 0.005;
         sensorGroup.add(armLaserLine, armSpotRing);
+        tableSensors = { armLaserPosArr, armLaserPosAttr, armSpotRing };
       } else {
+        const lidarFanGeo = new THREE.CircleGeometry(1, 28, Math.PI / 2 - fanAngle / 2, fanAngle);
+        lidarFanGeo.rotateX(-Math.PI / 2);
+        const lidarFanMat = new THREE.MeshBasicMaterial({
+          color: '#10B981',
+          transparent: true,
+          opacity: 0.16,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const lidarFan = new THREE.Mesh(lidarFanGeo, lidarFanMat);
+
+        const rimPts: THREE.Vector3[] = [];
+        for (let i = 0; i <= 28; i++) {
+          const a = -fanAngle / 2 + (i / 28) * fanAngle;
+          rimPts.push(new THREE.Vector3(Math.sin(a), 0.005, Math.cos(a)));
+        }
+        const lidarRimMat = new THREE.LineBasicMaterial({ color: '#10B981', transparent: true, opacity: 0.72 });
+        const lidarRim = new THREE.Line(new THREE.BufferGeometry().setFromPoints(rimPts), lidarRimMat);
+
+        const sweepMat = new THREE.LineBasicMaterial({ color: '#34D399', transparent: true, opacity: 0.92 });
+        const sweepPosArr = new Float32Array([0, 0.012, 0.12, 0, 0.012, 1.0]);
+        const sweepPosAttr = new THREE.BufferAttribute(sweepPosArr, 3);
+        sweepPosAttr.setUsage(THREE.DynamicDrawUsage);
+        const sweepGeo = new THREE.BufferGeometry();
+        sweepGeo.setAttribute('position', sweepPosAttr);
+        const sweepLine = new THREE.Line(sweepGeo, sweepMat);
+
+        const groundSensorLocal = new THREE.Group();
+        groundSensorLocal.position.y = 0.068;
+        groundSensorLocal.add(lidarFan, lidarRim, sweepLine);
+
+        const lockLineMat = new THREE.LineBasicMaterial({ color: '#EA5B18', transparent: true, opacity: 0.9 });
+        const lockPosArr = new Float32Array([0, 0.14, 0, 0, 0.14, 0.01]);
+        const lockPosAttr = new THREE.BufferAttribute(lockPosArr, 3);
+        lockPosAttr.setUsage(THREE.DynamicDrawUsage);
+        const lockLineGeo = new THREE.BufferGeometry();
+        lockLineGeo.setAttribute('position', lockPosAttr);
+        const lockLine = new THREE.Line(lockLineGeo, lockLineMat);
+        lockLine.visible = false;
+
+        const lockRingMat = new THREE.MeshBasicMaterial({
+          color: '#EA5B18',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false,
+        });
+        const lockRing = new THREE.Mesh(new THREE.RingGeometry(0.11, 0.17, 24), lockRingMat);
+        lockRing.rotation.x = -Math.PI / 2;
+        lockRing.position.y = 0.025;
+        lockRing.visible = false;
+
         sensorGroup.add(groundSensorLocal, lockLine, lockRing);
+        groundSensors = {
+          groundSensorLocal,
+          lidarFan,
+          lidarFanMat,
+          lidarRim,
+          lidarRimMat,
+          sweepMat,
+          sweepPosArr,
+          sweepPosAttr,
+          lockLineMat,
+          lockPosArr,
+          lockPosAttr,
+          lockLine,
+          lockRingMat,
+          lockRing,
+        };
       }
       let lastHudText = '';
 
@@ -742,6 +798,10 @@ export const SimViewport3D = React.memo(
       let cachedVpW = Math.max(100, container.clientWidth || 640);
       let cachedVpH = Math.max(100, container.clientHeight || 420);
       let labelsDirty = true;
+      markLabelsDirtyRef.current = () => {
+        labelsDirty = true;
+        needsImmediateRender = true;
+      };
       let resizeRaf = 0;
       const handleResize = () => {
         const w = Math.max(100, container.clientWidth);
@@ -1046,7 +1106,8 @@ export const SimViewport3D = React.memo(
         const hudEl = sensorHudRef.current;
         if (cur.sensorsEnabled && !compact) {
           sensorGroup.visible = true;
-          if (isTable) {
+          if (isTable && tableSensors) {
+            const { armLaserPosArr, armLaserPosAttr, armSpotRing } = tableSensors;
             const end = frame?.armEnd ?? [0, 0.28, 0.14];
             armLaserPosArr[0] = end[0];
             armLaserPosArr[1] = end[1];
@@ -1070,7 +1131,23 @@ export const SimViewport3D = React.memo(
               hudEl.textContent = nextTxt;
               hudEl.dataset.tone = 'info';
             }
-          } else {
+          } else if (groundSensors) {
+            const {
+              groundSensorLocal,
+              lidarFan,
+              lidarFanMat,
+              lidarRim,
+              lidarRimMat,
+              sweepMat,
+              sweepPosArr,
+              sweepPosAttr,
+              lockLineMat,
+              lockPosArr,
+              lockPosAttr,
+              lockLine,
+              lockRingMat,
+              lockRing,
+            } = groundSensors;
             const rx = frame ? frame.x : startPos[0];
             const rz = frame ? frame.z : startPos[2];
             const yaw = frame ? frame.yaw : 0;
@@ -1545,6 +1622,7 @@ export const SimViewport3D = React.memo(
         if (labelHost) {
           labelHost.replaceChildren();
         }
+        markLabelsDirtyRef.current = null;
         labelMetaRef.current = [];
         threeApiRef.current = null;
       };
@@ -1560,6 +1638,7 @@ export const SimViewport3D = React.memo(
         if (item.textEl) item.textEl.textContent = nextText;
         if (item.domLbl) item.domLbl.measured = false;
       }
+      markLabelsDirtyRef.current?.();
     }, [locale]);
 
     void plannedKey;

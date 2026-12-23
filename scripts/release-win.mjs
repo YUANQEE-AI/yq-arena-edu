@@ -7,8 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const tauriDir = path.join(rootDir, 'apps/desktop-tauri');
-const isWin = process.platform === 'win32';
-const bunCmd = isWin ? 'bun' : 'bun';
+const bunCmd = 'bun';
 
 const cargoBin = path.join(process.env.USERPROFILE || '', '.cargo', 'bin');
 const bunBin = path.join(process.env.USERPROFILE || '', '.bun', 'bin');
@@ -41,7 +40,15 @@ function auditDir(dirPath) {
         throw new Error(`安全审计失败：发布目录禁止包含敏感目录 ${full}`);
       }
       auditDir(full);
-    } else if (/private\.pem$/i.test(entry.name) || /\.yqlic\.json$/i.test(entry.name) || /^node\.exe$/i.test(entry.name)) {
+    } else if (
+      /private\.pem$/i.test(entry.name) ||
+      /\.yqlic\.json$/i.test(entry.name) ||
+      /\.yqvoucher\.json$/i.test(entry.name) ||
+      /\.key$/i.test(entry.name) ||
+      /^FIRST_RUN_SETUP_PASSWORD\.txt$/i.test(entry.name) ||
+      /^yq_master_key_.*\.json$/i.test(entry.name) ||
+      /^node\.exe$/i.test(entry.name)
+    ) {
       throw new Error(`安全审计失败：发布目录禁止包含 ${full}`);
     }
   }
@@ -62,7 +69,7 @@ run('node scripts/build-win-guard.mjs');
 
 // 4. 确保 Tauri CLI 依赖已安装
 if (!fs.existsSync(path.join(tauriDir, 'node_modules/@tauri-apps/cli'))) {
-  run(`${bunCmd} install --cwd apps/desktop-tauri`);
+  run(`${bunCmd} install --frozen-lockfile --cwd apps/desktop-tauri`);
 }
 
 // 5. 分别打包教师端和学生端，仅将本次构建的两份安装包放入分发目录。
@@ -73,7 +80,7 @@ const releaseDir = path.join(tauriDir, 'target/release');
 const nsisDir = path.join(releaseDir, 'bundle/nsis');
 const distributionDir = path.join(tauriDir, 'dist-installers');
 const architecture = process.arch === 'ia32' ? 'x86' : process.arch;
-const installerName = (productName) => `${productName}_${teacherConfig.version}_${architecture}-setup.exe`;
+const installerName = (productName, version) => `${productName}_${version}_${architecture}-setup.exe`;
 
 run(`${bunCmd} run --cwd apps/desktop-tauri build`);
 const teacherExe = path.join(releaseDir, 'yq-arena-desktop.exe');
@@ -87,7 +94,10 @@ try {
 
 auditDir(path.join(releaseDir, 'resources'));
 auditDir(nsisDir);
-const installers = [installerName(teacherConfig.productName), installerName(studentConfig.productName)];
+const installers = [
+  installerName(teacherConfig.productName, teacherConfig.version),
+  installerName(studentConfig.productName, studentConfig.version ?? teacherConfig.version),
+];
 fs.mkdirSync(distributionDir, { recursive: true });
 const lines = installers.map((name) => {
   const full = path.join(distributionDir, name);

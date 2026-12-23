@@ -36,6 +36,17 @@ import {
   round4,
 } from './collision.js';
 
+const FORBIDDEN_VAR_NAMES = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf']);
+const SAFE_VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/;
+
+function isSafeVarName(name: string): boolean {
+  return SAFE_VAR_NAME_RE.test(name) && !FORBIDDEN_VAR_NAMES.has(name);
+}
+
+function createInitialVariables(): Record<string, number> {
+  return Object.assign(Object.create(null) as Record<string, number>, { count: 0, retry: 0 });
+}
+
 /**
  * 一期默认轻量运行环境后端（RT-02 ~ RT-10）
  * 特点：纯 CPU 固定时间步 50Hz、零随机系统依赖、跨机器轨迹误差 0.0000m（远优于表 C-3 2cm 容差）。
@@ -67,7 +78,7 @@ export class LightweightKinematicBackend implements ISimulationBackend {
       readMetersAt: [],
       deliveriesDone: 0,
       actionsDone: [],
-      variables: { count: 0, retry: 0 },
+      variables: createInitialVariables(),
     };
   }
 
@@ -229,7 +240,7 @@ export class LightweightKinematicBackend implements ISimulationBackend {
     const recognizedAt: string[] = [];
     const readMetersAt: string[] = [];
     const actionsDone: string[] = [];
-    const variables: Record<string, number> = { count: 0, retry: 0 };
+    const variables: Record<string, number> = createInitialVariables();
     let deliveriesDone = 0;
     let hadCollision = false;
     let collisionPos: [number, number, number] | null = null;
@@ -1112,12 +1123,16 @@ export class LightweightKinematicBackend implements ISimulationBackend {
           }
           case 'set_var': {
             const vname = getStrParam(node, 'var_name', 'count');
-            variables[vname] = getNumParam(node, 'value', 0);
+            if (isSafeVarName(vname)) {
+              variables[vname] = getNumParam(node, 'value', 0);
+            }
             break;
           }
           case 'change_var': {
             const vname = getStrParam(node, 'var_name', 'count');
-            variables[vname] = (variables[vname] ?? 0) + getNumParam(node, 'delta', 1);
+            if (isSafeVarName(vname)) {
+              variables[vname] = (variables[vname] ?? 0) + getNumParam(node, 'delta', 1);
+            }
             break;
           }
           case 'duck_nod':

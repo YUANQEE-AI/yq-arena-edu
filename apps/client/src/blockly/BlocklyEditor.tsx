@@ -394,6 +394,8 @@ export const BlocklyEditor = React.memo(
     const hostRef = useRef<HTMLDivElement | null>(null);
     const wsRef = useRef<Blockly.WorkspaceSvg | null>(null);
     const suppressChangeRef = useRef(false);
+    const savedBlocklyStateRef = useRef<Record<string, unknown> | null>(null);
+    const prevUnitKeyRef = useRef<string | null>(null);
     const latestProgramRef = useRef(program);
     latestProgramRef.current = program;
     const [selectedCat, setSelectedCat] = useState<BlockCategory | null>(null);
@@ -438,6 +440,13 @@ export const BlocklyEditor = React.memo(
     useEffect(() => {
       const host = hostRef.current;
       if (!host) return;
+
+      const unitKey = `${unitId}|${allowedKey}|${anchorsKey}|${readOnly}`;
+      const isLocaleOnlyChange = prevUnitKeyRef.current === unitKey && savedBlocklyStateRef.current !== null;
+      if (prevUnitKeyRef.current !== unitKey) {
+        savedBlocklyStateRef.current = null;
+      }
+      prevUnitKeyRef.current = unitKey;
 
       const allowedSet = new Set(allowedBlocks);
       registerYqBlocks(anchors, globalParams, locale);
@@ -495,7 +504,22 @@ export const BlocklyEditor = React.memo(
       wsRef.current = ws;
 
       suppressChangeRef.current = true;
-      programToWorkspace(ws, latestProgramRef.current, allowedSet, globalParams);
+      let restoredFromState = false;
+      if (isLocaleOnlyChange && savedBlocklyStateRef.current) {
+        Blockly.Events.disable();
+        try {
+          Blockly.serialization.workspaces.load(savedBlocklyStateRef.current, ws);
+          restoredFromState = true;
+        } catch {
+          ws.clear();
+        } finally {
+          Blockly.Events.enable();
+        }
+        savedBlocklyStateRef.current = null;
+      }
+      if (!restoredFromState) {
+        programToWorkspace(ws, latestProgramRef.current, allowedSet, globalParams);
+      }
       ws.clearUndo();
       suppressChangeRef.current = false;
       onUndoRef.current?.(false, false);
@@ -541,6 +565,11 @@ export const BlocklyEditor = React.memo(
       ro.observe(host);
 
       return () => {
+        try {
+          savedBlocklyStateRef.current = Blockly.serialization.workspaces.save(ws) as Record<string, unknown>;
+        } catch {
+          savedBlocklyStateRef.current = null;
+        }
         cancelAnimationFrame(initialFitRaf);
         if (resizeRaf) cancelAnimationFrame(resizeRaf);
         ro.disconnect();

@@ -85,6 +85,9 @@ export const AudioSettingsPopover: React.FC = () => {
   const hasPrerecorded = isChineseLocale && Boolean(manifest && manifest.voices.length > 0);
   const activePrerecorded =
     manifest?.voices.find((v) => v.id === prefs.prerecordedVoiceId) ?? manifest?.voices[0] ?? null;
+  const effectiveSysVoiceUri = sysVoices.some((r) => r.voice.voiceURI === prefs.systemVoiceUri)
+    ? prefs.systemVoiceUri
+    : '';
 
   const rateOptions = [
     { value: 0.88, label: t('audio.rateSlow'), sub: '0.88×' },
@@ -245,7 +248,7 @@ export const AudioSettingsPopover: React.FC = () => {
                 <div className="mb-2 text-xs font-bold text-[#475569]">{t('audio.localVoicesTitle')}</div>
                 {sysVoices.length > 0 ? (
                   <Select
-                    value={prefs.systemVoiceUri}
+                    value={effectiveSysVoiceUri}
                     onValueChange={(uri) => {
                       setAudioPrefs({ voiceMode: 'system', systemVoiceUri: uri });
                     }}

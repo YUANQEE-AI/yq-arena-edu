@@ -16,10 +16,10 @@ import {
   Upload,
   Wifi,
 } from 'lucide-react';
-import { tLicenseType } from '@yq-edu/shared';
+import { getLocaleMeta, normalizeLocale, tLicenseType } from '@yq-edu/shared';
 import { StatusPill } from '../../components/AppChrome';
 import { ChinaRegionSelect } from '../../components/ChinaRegionSelect';
-import { apiRequest, buildDownloadUrl } from '../../api/client';
+import { apiRequest, downloadApiFile } from '../../api/client';
 import type { CloudConfigSummary, LicenseStatusResp } from './admin-types';
 
 export interface AdminLicenseCloudTabProps {
@@ -78,10 +78,16 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
   handleImportVoucher,
   handleImportPackOrUpdate,
   handleToggleRemoteSupport,
-  triggerDownload,
   flash,
 }) => {
   const lic = status.license;
+  const handleDownload = (path: string, fallbackFilename?: string, openInNewTab = false) => {
+    void downloadApiFile(path, 'admin', fallbackFilename, openInNewTab ? { openInNewTab: true } : undefined).catch((err) => {
+      if (!handleAuthExpired(err)) {
+        flash(err instanceof Error ? err.message : '下载失败', 'err');
+      }
+    });
+  };
   const [applyStatusLoading, setApplyStatusLoading] = useState(false);
   const [applySubmitting, setApplySubmitting] = useState(false);
   const [applyInfo, setApplyInfo] = useState<{
@@ -350,7 +356,10 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                         ],
                         [
                           '区域与默认语言',
-                          `${status.license_eval?.country_code ?? 'CN'} · ${status.license_eval?.locale === 'en-US' ? 'English (en-US)' : '简体中文 (zh-CN)'}`,
+                          (() => {
+                            const locMeta = getLocaleMeta(normalizeLocale(status.license_eval?.locale));
+                            return `${status.license_eval?.country_code ?? 'CN'} · ${locMeta.nativeLabel} (${locMeta.code})`;
+                          })(),
                         ],
                         [
                           '已开通课程包',
@@ -827,22 +836,22 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={buildDownloadUrl('/api/v1/exports/metering-statement?format=csv', 'admin')}
-                          className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1"
+                        <button
+                          type="button"
+                          onClick={() => handleDownload('/api/v1/exports/metering-statement?format=csv', 'metering_statement.csv')}
+                          className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Download className="h-3.5 w-3.5" />
                           导出对账 CSV
-                        </a>
-                        <a
-                          href={buildDownloadUrl('/api/v1/exports/metering-statement?format=html', 'admin')}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1"
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownload('/api/v1/exports/metering-statement?format=html', 'metering_statement.html', true)}
+                          className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Download className="h-3.5 w-3.5" />
                           打印对账单 (PDF)
-                        </a>
+                        </button>
                       </div>
                     </div>
 
@@ -942,13 +951,14 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                               </StatusPill>
                               <span className="truncate">{it.label}</span>
                             </button>
-                            <a
-                              href={buildDownloadUrl(`/api/v1/admin/samples/${it.file}`, 'admin')}
-                              className="yq-btn-tertiary yq-btn-sm shrink-0 text-[#475569] hover:text-[#0E3386]"
+                            <button
+                              type="button"
+                              onClick={() => handleDownload(`/api/v1/admin/samples/${encodeURIComponent(it.file)}`, it.file)}
+                              className="yq-btn-tertiary yq-btn-sm shrink-0 text-[#475569] hover:text-[#0E3386] cursor-pointer"
                               title="下载离线体验文件"
                             >
                               <Download className="h-3.5 w-3.5" />
-                            </a>
+                            </button>
                           </div>
                         ))}
                     </div>
@@ -972,7 +982,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                       try {
                         const r = await apiRequest<{ backup: { filename: string } }>('/api/v1/admin/backups', { method: 'POST', role: 'admin' });
                         await refreshAll();
-                        triggerDownload(buildDownloadUrl(`/api/v1/admin/backups/${r.backup.filename}/download`, 'admin'), r.backup.filename);
+                        await downloadApiFile(`/api/v1/admin/backups/${encodeURIComponent(r.backup.filename)}/download`, 'admin', r.backup.filename);
                         flash(`已生成加密备份 ${r.backup.filename} 并开始导出`);
                       } catch (err) {
                         if (!handleAuthExpired(err)) {
@@ -989,12 +999,13 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                 <div className="yq-panel p-5">
                   <div className="text-base font-black text-[#0F172A]">诊断</div>
                   <div className="mt-2 text-sm text-[#475569]">自动隐藏学生姓名、学号与作品内容，放心发送给售后排障</div>
-                  <a
-                    href={buildDownloadUrl('/api/v1/admin/diagnostics', 'admin')}
-                    className="yq-btn-secondary mt-4 flex w-full py-2.5 text-sm font-bold"
+                  <button
+                    type="button"
+                    onClick={() => handleDownload('/api/v1/admin/diagnostics', 'diagnostics.zip')}
+                    className="yq-btn-secondary mt-4 flex w-full py-2.5 text-sm font-bold cursor-pointer"
                   >
                     导出诊断包
-                  </a>
+                  </button>
                 </div>
 
                 <div className="yq-panel p-5">
