@@ -176,17 +176,17 @@ async fn seats_identify(
         }
     }
 
-    let active_ses: Option<(String, String, String, i64)> = state.db.with_conn(|c| {
+    let active_ses: Option<(String, String, i64)> = state.db.with_conn(|c| {
         c.query_row(
-            "SELECT session_id, class_id, plan_id, active_unit_index FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1",
+            "SELECT session_id, class_id, active_unit_index FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .ok()
         .flatten()
     });
-    let occupied_seats: Vec<i64> = if let Some((ref sid, _, _, _)) = active_ses {
+    let occupied_seats: Vec<i64> = if let Some((ref sid, _, _)) = active_ses {
         let mut v: Vec<i64> = state.get_online_seats_map(sid).keys().copied().collect();
         v.sort();
         v
@@ -218,13 +218,13 @@ async fn seats_identify(
         });
     }
 
-    let preview = if let Some((sid, cid, pid, uidx)) = active_ses {
+    let preview = if let Some((sid, cid, uidx)) = active_ses {
         let (_, display_names, display_mode, is_batch) = state.get_effective_seat_students(&sid, sno);
         let class_name: String = state.db.with_conn(|c| {
             c.query_row("SELECT name FROM classes WHERE class_id = ?1", params![&cid], |r| r.get(0))
                 .unwrap_or_default()
         });
-        state.build_unit_context_for_session(&pid, uidx).map(|(plan, _, _, _, _, task, _)| {
+        state.build_unit_context_for_session(&sid, uidx).map(|(plan, _, _, _, _, task, _)| {
             json!({
                 "session_id": sid,
                 "class_name": class_name,

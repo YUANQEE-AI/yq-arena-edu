@@ -846,6 +846,43 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       });
       await student7Ws.waitForEvent((m) => m.event === 'focus_lock' && m.locked === false);
 
+      const lastOnlineWork = srv.db.getSeatWork(sessionId, 7, 'BASE-XQ-03')!;
+      const saveWork = (savedAt: string, speed: number, submit = false) => srv.app.inject({
+        method: 'POST',
+        url: '/api/v1/student/works',
+        payload: {
+          session_id: sessionId,
+          seat_no: 7,
+          unit_id: 'BASE-XQ-03',
+          program: lastOnlineWork.program,
+          params: { ...lastOnlineWork.params, speed },
+          saved_at: savedAt,
+          submit,
+        },
+      });
+      const savedTime = Date.parse(lastOnlineWork.saved_at);
+      const obsoleteSave = await saveWork(new Date(savedTime - 1).toISOString(), 0.2);
+      expect(obsoleteSave.json().skipped_stale).toBe(true);
+      expect(srv.db.getSeatWork(sessionId, 7, 'BASE-XQ-03')?.params).toEqual(lastOnlineWork.params);
+
+      srv.db.db.exec(`
+        CREATE TRIGGER fail_replacement_for_test BEFORE INSERT ON sessions
+        BEGIN SELECT RAISE(ABORT, 'failed test write'); END;
+      `);
+      try {
+        const replacement = await srv.app.inject({
+          method: 'POST',
+          url: '/api/v1/sessions/start',
+          headers: { authorization: `Bearer ${teacherToken}` },
+          payload: { class_id: 'cls_3_2', plan_id: 'plan_xq_lesson2' },
+        });
+        expect(replacement.statusCode).toBe(500);
+        expect(srv.db.db.prepare('SELECT status FROM sessions WHERE session_id = ?').get(sessionId)?.status).toBe('active');
+        expect(srv.db.getSeatWork(sessionId, 7, 'BASE-XQ-03')?.status).toBe(lastOnlineWork.status);
+      } finally {
+        srv.db.db.exec('DROP TRIGGER fail_replacement_for_test');
+      }
+
       // 9. 下课收作品（TE-09）：未提交/退回作品自动提交，之后禁止再控制
       const endRes = await srv.app.inject({
         method: 'POST',
@@ -859,6 +896,13 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       const finalWork = srv.db.getSeatWork(sessionId, 7, 'BASE-XQ-03');
       expect(finalWork?.status).toBe('submitted');
       expect(finalWork?.auto_submitted).toBe(true);
+      expect(finalWork?.saved_at).toBe(lastOnlineWork.saved_at);
+      const resynced = await saveWork(new Date(savedTime + 1).toISOString(), 0.8, true);
+      expect(resynced.json()).toMatchObject({ ok: true, status: 'submitted' });
+      expect(srv.db.getSeatWork(sessionId, 7, 'BASE-XQ-03')).toMatchObject({
+        params: { speed: 0.8 },
+        auto_submitted: false,
+      });
 
       const postEndCtrl = await srv.app.inject({
         method: 'POST',

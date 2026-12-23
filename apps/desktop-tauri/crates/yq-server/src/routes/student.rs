@@ -1,14 +1,14 @@
 use crate::catalog::{catalog, get_scene_definition, get_scene_family_name, get_trained_replay, get_unit_bundle};
 use crate::db::SeatQuizUpsert;
-use crate::state::{api_error, AppState, SeatClaim};
+use crate::state::{api_error, meter_write_error, AppState, SeatClaim};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
+use chrono::{DateTime, SecondsFormat, Utc};
 use rand::RngCore;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -80,18 +80,18 @@ async fn student_join(
         }
     }
 
-    type ActiveSessionJoinRow = (String, String, String, i64, i64, i64, String, i64, String, i64, String, Option<String>);
+    type ActiveSessionJoinRow = (String, String, i64, i64, i64, String, i64, String, i64, String, Option<String>);
     let ses: Option<ActiveSessionJoinRow> =
         state.db.with_conn(|c| {
             let sql = if !class_code.is_empty() {
-                "SELECT session_id, class_id, plan_id, active_unit_index, paused, focus_locked, locked_seats_json, black_screen, black_screen_seats_json, input_locked, input_locked_seats_json, billing_mode FROM sessions WHERE status = 'active' AND class_code = ?1 ORDER BY started_at DESC LIMIT 1"
+                "SELECT session_id, class_id, active_unit_index, paused, focus_locked, locked_seats_json, black_screen, black_screen_seats_json, input_locked, input_locked_seats_json, billing_mode FROM sessions WHERE status = 'active' AND class_code = ?1 ORDER BY started_at DESC LIMIT 1"
             } else {
-                "SELECT session_id, class_id, plan_id, active_unit_index, paused, focus_locked, locked_seats_json, black_screen, black_screen_seats_json, input_locked, input_locked_seats_json, billing_mode FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1"
+                "SELECT session_id, class_id, active_unit_index, paused, focus_locked, locked_seats_json, black_screen, black_screen_seats_json, input_locked, input_locked_seats_json, billing_mode FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1"
             };
             let mapper = |r: &rusqlite::Row| {
                 Ok((
                     r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
-                    r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                    r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?,
                 ))
             };
             if !class_code.is_empty() {
@@ -101,7 +101,7 @@ async fn student_join(
             }
         });
 
-    let Some((session_id, class_id, plan_id, active_unit_index, paused, focus_locked, locked_j, black_screen, black_j, input_locked, input_j, billing_mode)) = ses else {
+    let Some((session_id, class_id, active_unit_index, paused, focus_locked, locked_j, black_screen, black_j, input_locked, input_j, billing_mode)) = ses else {
         if !class_code.is_empty() {
             let next_count = {
                 let mut t = state.trackers.lock().unwrap();
@@ -177,15 +177,13 @@ async fn student_join(
         let bm = billing_mode.as_deref().unwrap_or("study_tour");
         let st_key = student_nos.first().cloned().unwrap_or_else(|| format!("SEAT-{seat_no:02}"));
         if bm == "study_tour" {
-            if let Err((code, reason)) = state.db.deduct_study_tour_seat(&session_id, &class_id, seat_no, &st_key) {
-                return api_error(StatusCode::FORBIDDEN, code, "student", &[], Some(json!({ "detail": reason })));
+            if let Err(error) = state.db.deduct_study_tour_seat(&session_id, &class_id, seat_no, &st_key) {
+                return meter_write_error(error, "student");
             }
         } else if bm == "afterschool_430" {
-            let keys: Vec<String> = if student_nos.is_empty() { vec![st_key] } else { student_nos.clone() };
-            for k in keys {
-                if let Err((code, reason)) = state.db.record_afterschool_lesson(&class_id, &session_id, &k, Some(seat_no)) {
-                    return api_error(StatusCode::FORBIDDEN, code, "student", &[], Some(json!({ "detail": reason })));
-                }
+            let keys = if student_nos.is_empty() { std::slice::from_ref(&st_key) } else { &student_nos };
+            if let Err(error) = state.db.record_afterschool_lessons(&class_id, &session_id, keys, Some(seat_no)) {
+                return meter_write_error(error, "student");
             }
         }
     }
@@ -217,7 +215,7 @@ async fn student_join(
     }
 
     let Some((plan, plan_units, unit_index, unit_cfg, bundle, task, scene)) =
-        state.build_unit_context_for_session(&plan_id, active_unit_index)
+        state.build_unit_context_for_session(&session_id, active_unit_index)
     else {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "课程单元配置异常" }))).into_response();
     };
@@ -487,90 +485,87 @@ async fn student_works(State(state): State<AppState>, Json(body): Json<Value>) -
     let session_id = body.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let seat_no = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let unit_id = body.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
-    let ses_status: Option<String> = state.db.with_conn(|c| {
-        c.query_row("SELECT status FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
-    });
-    let Some(ses_status) = ses_status else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
-    };
-    let existing = state.db.get_seat_work(session_id, seat_no, unit_id);
-    let saved_at = body
-        .get("saved_at")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-    if let Some(ref ex) = existing {
-        if ex["status"].as_str() == Some("submitted") {
-            if ses_status == "active" {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({ "ok": false, "message": "作品已提交，如需修改请老师退回" })),
-                )
-                    .into_response();
+    let saved_at = match body.get("saved_at").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(value) => match DateTime::parse_from_rfc3339(value) {
+            Ok(time) => time.with_timezone(&Utc),
+            Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "作品保存时间无效" }))).into_response(),
+        },
+        None => Utc::now(),
+    }.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let (student_nos, _, _, _) = state.get_effective_seat_students(session_id, seat_no);
+    let submit = body.get("submit").and_then(Value::as_bool).unwrap_or(false);
+
+    let result = state.db.with_conn(|c| -> rusqlite::Result<(StatusCode, Value, bool)> {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+        let session_status: Option<String> = tx
+            .query_row("SELECT status FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get(0))
+            .optional()?;
+        let Some(session_status) = session_status else {
+            return Ok((StatusCode::NOT_FOUND, json!({ "ok": false, "message": "课堂不存在" }), false));
+        };
+        let existing: Option<(String, String, String, bool)> = tx
+            .query_row(
+                "SELECT work_id, status, saved_at, auto_submitted FROM works WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
+                params![session_id, seat_no, unit_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        if let Some((work_id, status, previous_saved_at, auto_submitted)) = &existing {
+            if status == "submitted" && session_status == "active" {
+                return Ok((StatusCode::CONFLICT, json!({ "ok": false, "message": "作品已提交，如需修改请老师退回" }), false));
             }
-            let auto_sub = ex["auto_submitted"].as_bool().unwrap_or(false);
-            let ex_saved = ex["saved_at"].as_str().unwrap_or("");
-            if !auto_sub || saved_at.as_str() <= ex_saved {
-                return Json(json!({
+            if saved_at <= *previous_saved_at || (status == "submitted" && !auto_submitted) {
+                return Ok((StatusCode::OK, json!({
                     "ok": true,
-                    "work_id": ex["work_id"],
-                    "status": ex["status"],
-                    "saved_at": ex_saved,
+                    "work_id": work_id,
+                    "status": status,
+                    "saved_at": previous_saved_at,
                     "skipped_stale": true,
-                }))
-                .into_response();
+                }), false));
             }
         }
-    }
 
-    let (student_nos, _, _, _) = state.get_effective_seat_students(session_id, seat_no);
-    let submit = body.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
-    let status = if submit || ses_status == "ended" {
-        "submitted"
-    } else {
-        "editing"
-    };
-    let work_id = existing
-        .as_ref()
-        .and_then(|w| w["work_id"].as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| {
+        let status = if submit || session_status == "ended" { "submitted" } else { "editing" };
+        let work_id = existing.map(|work| work.0).unwrap_or_else(|| {
             let mut rnd = [0u8; 2];
             rand::thread_rng().fill_bytes(&mut rnd);
             format!("wrk_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd))
         });
-
-    state.db.with_conn(|c| {
-        let _ = c.execute(
+        tx.execute(
             r#"INSERT INTO works (work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                ON CONFLICT(session_id, seat_no, unit_id) DO UPDATE SET
-                 student_nos_json = excluded.student_nos_json,
-                 program_json = excluded.program_json,
-                 params_json = excluded.params_json,
-                 weights_json = excluded.weights_json,
-                 saved_at = excluded.saved_at,
-                 status = excluded.status,
-                 auto_submitted = excluded.auto_submitted"#,
+                  student_nos_json = excluded.student_nos_json,
+                  program_json = excluded.program_json,
+                  params_json = excluded.params_json,
+                  weights_json = excluded.weights_json,
+                  saved_at = excluded.saved_at,
+                  status = excluded.status,
+                  auto_submitted = excluded.auto_submitted"#,
             params![
                 &work_id,
                 session_id,
                 seat_no,
-                serde_json::to_string(&student_nos).unwrap_or_else(|_| "[]".to_string()),
+                json!(student_nos).to_string(),
                 unit_id,
-                serde_json::to_string(body.get("program").unwrap_or(&json!([]))).unwrap_or_else(|_| "[]".to_string()),
-                serde_json::to_string(body.get("params").unwrap_or(&json!({}))).unwrap_or_else(|_| "{}".to_string()),
-                body.get("weights").filter(|v| !v.is_null()).map(|v| serde_json::to_string(v).unwrap_or_default()),
+                body.get("program").unwrap_or(&json!([])).to_string(),
+                body.get("params").unwrap_or(&json!({})).to_string(),
+                body.get("weights").filter(|v| !v.is_null()).map(Value::to_string),
                 &saved_at,
                 status,
-                if ses_status == "ended" { 1 } else { 0 },
+                session_status == "ended" && !submit,
             ],
-        );
+        )?;
+        tx.commit()?;
+        Ok((StatusCode::OK, json!({ "ok": true, "work_id": work_id, "status": status, "saved_at": saved_at }), true))
     });
-    state.broadcast_dashboard(session_id);
-    Json(json!({ "ok": true, "work_id": work_id, "status": status, "saved_at": saved_at })).into_response()
+    let Ok((status, response, changed)) = result else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "作品写入失败，请稍后重试" }))).into_response();
+    };
+    if changed {
+        state.broadcast_dashboard(session_id);
+    }
+    (status, Json(response)).into_response()
 }
 
 async fn student_quiz(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
@@ -644,17 +639,17 @@ async fn student_help(State(state): State<AppState>, Json(body): Json<Value>) ->
     let session_id = body.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let seat_no = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let active = body.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
-    let ses: Option<(String, i64)> = state.db.with_conn(|c| {
+    let ses: Option<i64> = state.db.with_conn(|c| {
         c.query_row(
-            "SELECT plan_id, active_unit_index FROM sessions WHERE session_id = ?1",
+            "SELECT active_unit_index FROM sessions WHERE session_id = ?1",
             params![session_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()
         .ok()
         .flatten()
     });
-    let Some((plan_id, uidx)) = ses else {
+    let Some(uidx) = ses else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
     };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -678,7 +673,7 @@ async fn student_help(State(state): State<AppState>, Json(body): Json<Value>) ->
                 .map(|s| s.to_string())
                 .or_else(|| {
                     state
-                        .build_unit_context_for_session(&plan_id, uidx)
+                        .build_unit_context_for_session(session_id, uidx)
                         .and_then(|(_, _, _, _, _, task, _)| task["unit_id"].as_str().map(|s| s.to_string()))
                 });
             let help_id = format!("hlp_{}_{seat_no}", Utc::now().timestamp_millis());

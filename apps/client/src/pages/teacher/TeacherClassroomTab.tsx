@@ -98,7 +98,9 @@ import {
   apiRequest,
   buildDownloadUrl,
   getAuthToken,
+  getServerBaseUrl,
   isDemoMode,
+  isDesktopClient,
   openClassroomWebSocket,
   setAuthToken,
   setRuntimeMode,
@@ -206,9 +208,13 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                     <button
                       type="button"
                       onClick={() => {
-                        const tok = getAuthToken('teacher') || '';
-                        const url = `${window.location.origin}${window.location.pathname}#/showcase${tok ? `?st=${encodeURIComponent(tok)}` : ''}`;
-                        window.open(url, '_blank', 'noopener');
+                        const token = getAuthToken('teacher');
+                        const desktopBase = isDesktopClient() ? getServerBaseUrl() : '';
+                        const url = new URL(desktopBase ? `${desktopBase}/showcase` : window.location.href);
+                        if (!desktopBase && url.protocol !== 'file:') url.pathname = '/showcase';
+                        url.search = '';
+                        url.hash = `/showcase${token ? `?st=${encodeURIComponent(token)}` : ''}`;
+                        window.open(url.href, '_blank', 'noopener');
                       }}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0C1316] px-3.5 text-sm font-bold text-white shadow-xs ring-1 ring-[#EA5B18]/60 transition hover:bg-[#EA5B18] cursor-pointer"
                       title="打开教室大屏展演模式"

@@ -109,6 +109,8 @@ import type { TeacherPortalCtx } from './TeacherPortal';
 
 export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
   const [syncingHq, setSyncingHq] = React.useState(false);
+  const [recordingAttendance, setRecordingAttendance] = React.useState(false);
+  const attendanceRequest = React.useRef<{ key: string; sessionId: string; inFlight: boolean } | null>(null);
   const [hqSync, setHqSync] = React.useState<{
     hq_connected: boolean;
     registered: boolean;
@@ -418,20 +420,32 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                         />
                         <button
                           type="button"
+                          disabled={recordingAttendance}
                           onClick={async () => {
-                            const nos = club430StudentInput.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean);
-                            if (!nos.length) return;
+                            const nos = [...new Set(club430StudentInput.split(/[,，\s]+/).map((x) => x.trim()).filter(Boolean))];
+                            if (!nos.length || attendanceRequest.current?.inFlight) return;
+                            const key = JSON.stringify([b.class_id, [...nos].sort()]);
+                            const request = attendanceRequest.current?.key === key
+                              ? attendanceRequest.current
+                              : { key, sessionId: `club430_${Date.now()}_${crypto.getRandomValues(new Uint32Array(1))[0].toString(16)}`, inFlight: false };
+                            attendanceRequest.current = request;
+                            request.inFlight = true;
+                            setRecordingAttendance(true);
                             try {
                               const r = await apiRequest<{ total_deducted: number; balance: number }>('/api/v1/metering/430-checkin', {
                                 method: 'POST',
                                 role: 'teacher',
-                                body: { class_id: b.class_id, student_nos: nos },
+                                body: { class_id: b.class_id, session_id: request.sessionId, student_nos: nos },
                               });
+                              attendanceRequest.current = null;
                               setClub430StudentInput('');
                               void apiRequest<NonNullable<typeof meterStatus>>('/api/v1/metering/status', { role: 'teacher' }).then(setMeterStatus).catch(() => {});
                               notify(`已登记 ${nos.length} 名社团学员 1 节课时（本次触发扣点 ${r.total_deducted} 点，剩余 ${r.balance} 点）`);
                             } catch (err) {
                               notify(err instanceof Error ? err.message : '课时登记失败', 'warn');
+                            } finally {
+                              request.inFlight = false;
+                              setRecordingAttendance(false);
                             }
                           }}
                           className="rounded-lg bg-[#0E3386] px-3 py-1 font-bold text-white cursor-pointer"

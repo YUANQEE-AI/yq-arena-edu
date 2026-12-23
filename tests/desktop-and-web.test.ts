@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_LOCAL_SERVER_URL,
   getDesktopBridge,
+  getServerBaseUrl,
   normalizeServerUrl,
   resolveApiBaseUrl,
   resolveWebSocketUrl,
+  setServerBaseUrl,
 } from '../apps/client/src/api/client';
 import { initTauriDesktopBridge } from '../apps/client/src/api/tauri-bridge';
 import { rankLanIpAddresses } from '../apps/server/src/discovery';
@@ -111,14 +113,19 @@ describe('Tauri 2 desktop bridge & Windows multi-NIC ranking', () => {
     });
 
     const fakeWindow: Record<string, unknown> = {
+      location: { protocol: 'http:', host: 'tauri.localhost' },
       __TAURI_INTERNALS__: {},
       __TAURI__: { core: { invoke }, event: { listen } },
       __YQ_TAURI_BOOT__: {
         isPackaged: true,
         launchedAtLogin: true,
+        watchdogRelaunched: true,
+        configuredSeatNo: 12,
         platform: 'win32',
+        edition: 'teacher',
         defaultServerUrl: 'http://192.168.1.100:8780',
       },
+      dispatchEvent: vi.fn(),
     };
     vi.stubGlobal('window', fakeWindow);
 
@@ -129,7 +136,20 @@ describe('Tauri 2 desktop bridge & Windows multi-NIC ranking', () => {
     expect(bridge?.isDesktop).toBe(true);
     expect(bridge?.isPackaged).toBe(true);
     expect(bridge?.launchedAtLogin).toBe(true);
+    expect(bridge?.watchdogRelaunched).toBe(true);
+    expect(bridge?.configuredSeatNo).toBe(12);
+    expect(bridge?.edition).toBe('teacher');
     expect(bridge?.defaultServerUrl).toBe('http://192.168.1.100:8780');
+    const storage = new Map<string, string>([['yq_server_base_url', 'http://192.168.1.99:8780']]);
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => { storage.set(k, v); },
+      removeItem: (k: string) => { storage.delete(k); },
+    });
+    expect(getServerBaseUrl()).toBe('http://192.168.1.100:8780');
+    setServerBaseUrl('192.168.1.50:8780/');
+    expect(storage.get('yq_server_base_url')).toBe('http://192.168.1.50:8780');
+    expect(fakeWindow.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'yq:server-changed' }));
 
     expect(await bridge?.getMacAddress()).toBe('6C:1F:F7:F3:DD:E9');
     expect(invoke).toHaveBeenCalledWith('yq_get_mac');
@@ -241,5 +261,11 @@ describe('Tauri 2 desktop bridge & Windows multi-NIC ranking', () => {
       .map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(events.some((e) => e.event === 'ready' && e.ok === true)).toBe(true);
     expect(events.some((e) => e.event === 'power_result' && e.ok === true && e.dry_run === true)).toBe(true);
+  });
+
+  it('checks the split student edition guard binary path in verify-lab-policy.ps1', () => {
+    const script = fs.readFileSync(path.join(rootDir, 'deploy/windows/verify-lab-policy.ps1'), 'utf8');
+    expect(script).toContain('YQ Arena 学生端\\resources\\native\\yq-system-guard.exe');
+    expect(script).toContain('YQArenaOSEduStudent');
   });
 });

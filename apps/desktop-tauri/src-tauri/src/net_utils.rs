@@ -2,7 +2,6 @@ use regex::Regex;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::OnceLock;
 
-pub const AUTO_LAUNCH_REG_NAME: &str = "YQArenaOSEdu";
 pub const AUTO_LAUNCH_FLAG: &str = "--autostart";
 
 fn virtual_iface_regex() -> &'static Regex {

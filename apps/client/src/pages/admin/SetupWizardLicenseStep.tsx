@@ -26,6 +26,7 @@ export interface SetupWizardLicenseStepProps {
   onBack: () => void;
   onSkipToAdmin: () => void;
   onActivated: () => void;
+  onAuthExpired: (error: unknown) => boolean;
   flash: (text: string, tone?: 'ok' | 'err' | 'warn') => void;
 }
 
@@ -70,6 +71,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
   onBack,
   onSkipToAdmin,
   onActivated,
+  onAuthExpired,
   flash,
 }) => {
   const [method, setMethod] = useState<'online' | 'offline'>('online');
@@ -92,6 +94,8 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
   const [checking, setChecking] = useState(false);
   const [autoPoll, setAutoPoll] = useState(true);
   const [lastCheckTime, setLastCheckTime] = useState<string | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const statusRequestInFlight = useRef(false);
 
   const [offlineText, setOfflineText] = useState('');
   const [importingOffline, setImportingOffline] = useState(false);
@@ -103,6 +107,9 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
   const serialEmpty = normSerial.length === 0;
   const serialMatched = !serialEmpty && (!normDetected || normSerial === normDetected);
   const serialMismatch = !serialEmpty && Boolean(normDetected) && normSerial !== normDetected;
+  const approved = applyInfo?.status === 'approved' || Boolean(applyInfo?.has_active_license);
+  const trackingApplication = approved || applyInfo?.status === 'pending';
+  const shouldPoll = trackingApplication || Boolean(pollError && !applyInfo);
 
   const hqConsoleUrl = hqApiUrl.replace(/\/api\/v1\/?$/i, '/');
 
@@ -122,17 +129,11 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
           license_updated?: boolean;
           message: string;
         }>('/api/v1/license/sync-online', { method: 'POST', role: 'admin' });
-        if (res.license_updated) {
-          flash('已成功拉取总部签发授权并完成本机硬件绑定验签！', 'ok');
-          notifyActivated();
-          return true;
-        }
-        // Double check discovery in case license was already active
         const disc = await apiRequest<{ has_valid_license?: boolean }>('/api/v1/discovery', {
           allowWhenSimOffline: true,
         });
         if (disc.has_valid_license) {
-          flash('已确认本机授权处于生效状态', 'ok');
+          flash(res.license_updated ? '已拉取并激活总部签发的授权' : '已确认本机授权处于生效状态', 'ok');
           notifyActivated();
           return true;
         }
@@ -141,21 +142,31 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
         }
         return false;
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401 && onAuthExpired(err)) return false;
         if (!silentIfNoLic) {
           flash(err instanceof Error ? err.message : '拉取授权失败', 'err');
         }
         return false;
       }
     },
-    [flash, notifyActivated],
+    [flash, notifyActivated, onAuthExpired],
   );
 
   const checkStatus = useCallback(
     async (options?: { manual?: boolean; pullIfApproved?: boolean }) => {
+      if (statusRequestInFlight.current || activatedGuardRef.current) return;
+      statusRequestInFlight.current = true;
       setChecking(true);
       try {
         const r = await apiRequest<ApplyStatusResp>('/api/v1/admin/license/apply-status', { role: 'admin' });
+        if (r.hq_reachable === false || r.status === 'unknown') {
+          const message = r.message || '暂未连接到总管理后台，请检查网络或后台地址';
+          setPollError(message);
+          if (options?.manual) flash(message, 'err');
+          return;
+        }
         setApplyInfo(r);
+        setPollError(null);
         setLastCheckTime(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
 
         if (r.status === 'approved' || r.has_active_license) {
@@ -169,21 +180,21 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
             flash(`申请单 ${r.application_id ?? ''} 正在等待总部管理员审批`, 'warn');
           } else if (r.status === 'rejected') {
             flash(`申请已被驳回：${r.review_note || '请核对资料后重新提交'}`, 'err');
-          } else if (r.hq_reachable === false) {
-            flash(r.message || '暂未连接到总管理后台，请检查网络或后台地址', 'err');
           } else {
             flash('暂未查询到该序列号的申请记录，请先在上方提交申请', 'warn');
           }
         }
       } catch (err) {
-        if (options?.manual) {
-          flash(err instanceof Error ? err.message : '查询审批状态失败', 'err');
-        }
+        if (err instanceof ApiError && err.status === 401 && onAuthExpired(err)) return;
+        const message = err instanceof Error ? err.message : '查询审批状态失败';
+        setPollError(message);
+        if (options?.manual) flash(message, 'err');
       } finally {
+        statusRequestInFlight.current = false;
         setChecking(false);
       }
     },
-    [flash, tryPullAndActivate],
+    [flash, onAuthExpired, tryPullAndActivate],
   );
 
   useEffect(() => {
@@ -197,12 +208,12 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
   }, [checkStatus]);
 
   useEffect(() => {
-    if (method !== 'online' || !autoPoll || applyInfo?.status !== 'pending') return;
+    if (method !== 'online' || !autoPoll || !shouldPoll) return;
     const timer = window.setInterval(() => {
       void checkStatus({ manual: false, pullIfApproved: true });
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [method, autoPoll, applyInfo?.status, checkStatus]);
+  }, [method, autoPoll, shouldPoll, checkStatus]);
 
   const handleSaveHqUrl = async () => {
     setSavingHq(true);
@@ -224,6 +235,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
   };
 
   const handleSubmitApplication = async () => {
+    if (submitting || statusRequestInFlight.current) return;
     if (serialEmpty) {
       flash('请先输入本机设备序列号', 'warn');
       return;
@@ -255,8 +267,9 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
         },
       );
       flash(r.message || `已提交序列号许可申请（${r.application_id ?? ''}），正在自动监听总部审批结果`, 'ok');
+      setApplyInfo({ status: 'pending', application_id: r.application_id });
       setAutoPoll(true);
-      await checkStatus({ manual: false, pullIfApproved: false });
+      await checkStatus({ manual: false, pullIfApproved: true });
     } catch (err) {
       flash(err instanceof Error ? err.message : '提交序列号许可申请失败', 'err');
     } finally {
@@ -340,17 +353,17 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
       {method === 'online' ? (
         <div className="space-y-3.5">
           {/* 动态审批追踪看板（待审批 / 已驳回 / 已批准） */}
-          {applyInfo?.status === 'pending' && (
+          {trackingApplication && (
             <div className="space-y-3 rounded-2xl border border-[#F4C4AC] bg-[#FFF8F3] p-4" data-testid="wizard-pending-tracker">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="flex items-start gap-2.5">
                   <Clock className="mt-0.5 h-4.5 w-4.5 shrink-0 animate-pulse text-[#EA5B18]" />
                   <div>
                     <div className="text-sm font-black text-[#9A3412]">
-                      许可申请已提交，等待总管理后台审批
+                       {approved ? '总部已批准，正在等待本机激活' : '许可申请已提交，等待总管理后台审批'}
                     </div>
                     <div className="mt-0.5 font-mono text-[11px] font-semibold text-[#7C2D12]">
-                      单号：{applyInfo.application_id} · 序列号：{discoveredSerial}
+                       单号：{applyInfo?.application_id} · 序列号：{discoveredSerial}
                     </div>
                   </div>
                 </div>
@@ -373,7 +386,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
                 <li className="flex items-center gap-2 font-bold text-[#EA5B18]">
                   <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${checking ? 'animate-spin' : ''}`} />
                   <span>
-                    2. 请前往总管理后台「授权管理」批准本单
+                     {approved ? '2. 总管理后台已批准本单' : '2. 请前往总管理后台「授权管理」批准本单'}
                     <span className="ml-1 font-mono text-[11px] font-normal text-[#7C2D12]">{hqConsoleUrl}</span>
                   </span>
                 </li>
@@ -409,6 +422,11 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
                 )}
               </div>
             </div>
+          )}
+          {pollError && (
+            <p role="status" className="text-xs text-[#9A3412]">
+              {pollError}{shouldPoll && autoPoll ? '，将继续自动重试。' : ''}
+            </p>
           )}
 
           {applyInfo?.status === 'rejected' && (
@@ -628,7 +646,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
             <div className="flex flex-wrap gap-2 pt-0.5">
               <button
                 type="button"
-                disabled={submitting || !serialMatched}
+                disabled={submitting || checking || !serialMatched}
                 onClick={() => void handleSubmitApplication()}
                 className="yq-btn-primary flex-1 min-w-[200px] inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >

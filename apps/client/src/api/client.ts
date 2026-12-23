@@ -14,9 +14,12 @@ export interface DesktopDiscoveryResult {
   venue_name?: string;
   version?: string;
   setup_completed?: boolean;
+  has_valid_license?: boolean;
+  runtime_mode?: RuntimeMode;
 }
 
 export type RuntimeMode = 'production' | 'demo';
+export type DesktopEdition = 'teacher' | 'student';
 
 const RUNTIME_MODE_KEY = 'yq_runtime_mode';
 
@@ -88,15 +91,18 @@ export interface DesktopBridge {
   isDesktop?: boolean;
   isPackaged?: boolean;
   launchedAtLogin?: boolean;
+  watchdogRelaunched?: boolean;
+  configuredSeatNo?: number | null;
   platform?: string;
+  edition?: DesktopEdition;
   defaultServerUrl?: string;
   getMacAddress: () => Promise<string | null>;
   discoverServer: () => Promise<DesktopDiscoveryResult | null>;
+  probeSchoolServer?: (url: string) => Promise<DesktopDiscoveryResult | null>;
   getCacheDir: () => Promise<string | null>;
   getAutoLaunch?: () => Promise<DesktopAutoLaunchStatus>;
   setAutoLaunch?: (enabled: boolean) => Promise<DesktopAutoLaunchStatus>;
   getHostStatus?: () => Promise<DesktopHostStatus>;
-  setDeploymentMode?: (mode: 'host' | 'client') => Promise<DesktopHostStatus>;
   setClassroomLock?: (locked: boolean) => Promise<{ locked: boolean; guard?: DesktopSystemGuardStatus }>;
   setBlackScreen?: (enabled: boolean, message?: string) => Promise<{ enabled: boolean; guard?: DesktopSystemGuardStatus }>;
   setInputLock?: (locked: boolean) => Promise<{ locked: boolean; guard?: DesktopSystemGuardStatus }>;
@@ -187,10 +193,11 @@ export function getRawConfiguredServerUrl(): string {
  * - 桌面端加载本地离线包（file:// 或 Tauri tauri.localhost）且未指定地址时回退到默认本机地址
  */
 export function getServerBaseUrl(): string {
-  const stored = getRawConfiguredServerUrl();
+  const desktop = getDesktopBridge();
+  const stored = desktop?.edition === 'teacher' ? '' : getRawConfiguredServerUrl();
   const protocol = typeof window !== 'undefined' ? window.location.protocol : '';
   const host = typeof window !== 'undefined' ? window.location.host : '';
-  const defaultDesktopUrl = getDesktopBridge()?.defaultServerUrl ?? '';
+  const defaultDesktopUrl = desktop?.defaultServerUrl ?? '';
   return resolveApiBaseUrl({ storedUrl: stored, defaultDesktopUrl, protocol, host });
 }
 
@@ -198,9 +205,12 @@ export function setServerBaseUrl(url: string): void {
   const clean = normalizeServerUrl(url);
   if (!clean) {
     localStorage.removeItem(SERVER_URL_KEY);
-    return;
+  } else {
+    localStorage.setItem(SERVER_URL_KEY, clean);
   }
-  localStorage.setItem(SERVER_URL_KEY, clean);
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof Event !== 'undefined') {
+    window.dispatchEvent(new Event('yq:server-changed'));
+  }
 }
 
 export function getAuthToken(role: 'teacher' | 'admin'): string | null {

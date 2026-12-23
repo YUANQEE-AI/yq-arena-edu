@@ -64,34 +64,40 @@ if (!fs.existsSync(path.join(tauriDir, 'node_modules/@tauri-apps/cli'))) {
   run(`${npmCmd} --prefix apps/desktop-tauri install`);
 }
 
-// 5. 构建 Tauri 2 Windows NSIS 安装包
+// 5. 分别打包教师端和学生端，仅将本次构建的两份安装包放入分发目录。
+const configDir = path.join(tauriDir, 'src-tauri');
+const teacherConfig = JSON.parse(fs.readFileSync(path.join(configDir, 'tauri.conf.json'), 'utf8'));
+const studentConfig = JSON.parse(fs.readFileSync(path.join(configDir, 'tauri.student.conf.json'), 'utf8'));
+const releaseDir = path.join(tauriDir, 'target/release');
+const nsisDir = path.join(releaseDir, 'bundle/nsis');
+const distributionDir = path.join(tauriDir, 'dist-installers');
+const architecture = process.arch === 'ia32' ? 'x86' : process.arch;
+const installerName = (productName) => `${productName}_${teacherConfig.version}_${architecture}-setup.exe`;
+
 run(`${npmCmd} --prefix apps/desktop-tauri run build`);
-
-// 6. 审计产物（确认零私钥、零测试授权、零 node.exe）
-const nsisDir = path.join(tauriDir, 'target/release/bundle/nsis');
-if (!fs.existsSync(nsisDir)) {
-  throw new Error(`未找到 Tauri NSIS 输出目录：${nsisDir}`);
+const teacherExe = path.join(releaseDir, 'yq-arena-desktop.exe');
+const teacherBinary = fs.readFileSync(teacherExe);
+try {
+  run(`${npmCmd} --prefix apps/desktop-tauri run build -- --config src-tauri/tauri.student.conf.json`);
+} finally {
+  // The student build uses the same Cargo target before Tauri renames the binary.
+  fs.writeFileSync(teacherExe, teacherBinary);
 }
-auditDir(path.join(tauriDir, 'target/release/resources'));
+
+auditDir(path.join(releaseDir, 'resources'));
 auditDir(nsisDir);
-
-const installers = fs
-  .readdirSync(nsisDir)
-  .filter((f) => /\.exe$/i.test(f))
-  .sort();
-if (installers.length === 0) {
-  throw new Error('未找到生成的 Tauri 2 NSIS 安装包 (.exe)');
-}
-
+const installers = [installerName(teacherConfig.productName), installerName(studentConfig.productName)];
+fs.mkdirSync(distributionDir, { recursive: true });
 const lines = installers.map((name) => {
-  const full = path.join(nsisDir, name);
+  const full = path.join(distributionDir, name);
+  fs.copyFileSync(path.join(nsisDir, name), full);
   const digest = sha256File(full);
   const mb = (fs.statSync(full).size / (1024 * 1024)).toFixed(2);
   console.log(`\n📦 Tauri 2 安装包就绪：${full}`);
   console.log(`   大小：${mb} MB | SHA-256：${digest}`);
   return `${digest}  ${name}`;
 });
-const sumsPath = path.join(nsisDir, 'SHA256SUMS.txt');
+const sumsPath = path.join(distributionDir, 'SHA256SUMS.txt');
 fs.writeFileSync(sumsPath, lines.join('\n') + '\n', 'utf8');
 console.log(`✅ 校验清单已生成：${sumsPath}`);
 console.log('✅ 安全审计通过：纯 Rust 内置校内服务端（零 node.exe），仅含厂商验签公钥，零私钥/零测试授权。');

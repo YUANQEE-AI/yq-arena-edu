@@ -403,21 +403,13 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
 
   app.post('/api/v1/metering/430-checkin', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
     const body = (req.body ?? {}) as { class_id?: string; session_id?: string; student_nos?: string[] };
-    if (!body.class_id || !Array.isArray(body.student_nos) || body.student_nos.length === 0) {
+    if (!body.class_id || !Array.isArray(body.student_nos) || body.student_nos.length === 0 || body.student_nos.some((student) => typeof student !== 'string' || !student.trim())) {
       return reply.code(400).send({ ok: false, message: '请选择 430 社团班与出勤学员' });
     }
     const sessionId = body.session_id || `club430_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-    let totalDeducted = 0;
-    const results: Array<{ student_no: string; uncredited_lessons: number; deducted_points: number }> = [];
-    for (const st of body.student_nos) {
-      const r = db.recordAfterSchoolLesson(body.class_id, sessionId, st.trim(), null);
-      if (!r.ok) {
-        return apiError(reply, 403, r.code, 'staff', undefined, { detail: r.reason });
-      }
-      totalDeducted += r.deducted_points;
-      results.push({ student_no: st.trim(), uncredited_lessons: r.uncredited_lessons, deducted_points: r.deducted_points });
-    }
-    return { ok: true, session_id: sessionId, total_deducted: totalDeducted, balance: db.getMeterState().balance, results };
+    const result = db.recordAfterSchoolLessons(body.class_id, sessionId, body.student_nos.map((student) => student.trim()));
+    if (!result.ok) return apiError(reply, 403, result.code, 'staff', undefined, { detail: result.reason });
+    return result;
   });
 
   app.get('/api/v1/exports/metering-statement', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {

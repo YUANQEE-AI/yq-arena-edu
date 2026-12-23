@@ -170,31 +170,42 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       }
     }
 
-    // 先结束旧的进行中课堂，并自动提交未交作品（TE-09）
-    const oldActive = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active'").all() as Array<{ session_id: string }>;
     const now = new Date().toISOString();
-    for (const old of oldActive) {
+    const classCode = String(1000 + crypto.randomInt(0, 9000));
+    const sessionId = `ses_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const planUnits = JSON.parse(String(plan.units_json)) as LessonPlanUnitConfig[];
+    if (!planUnits[0]) return reply.code(400).send({ ok: false, message: '课堂计划没有可下发的单元' });
+
+    const oldActive = db.writeTransaction(() => {
+      const active = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active'").all() as Array<{ session_id: string }>;
+      for (const old of active) {
+        db.db
+          .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1 WHERE session_id = ? AND status IN ('editing', 'returned')")
+          .run(old.session_id);
+        db.db
+          .prepare(
+            "UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]', ended_at = ? WHERE session_id = ?",
+          )
+          .run(now, old.session_id);
+      }
       db.db
-        .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1, saved_at = ? WHERE session_id = ? AND status IN ('editing', 'returned')")
-        .run(now, old.session_id);
-      db.db.prepare("UPDATE sessions SET status = 'ended', ended_at = ? WHERE session_id = ?").run(now, old.session_id);
+        .prepare(
+          `INSERT INTO sessions (session_id, class_id, plan_id, plan_title_snapshot, plan_units_snapshot_json, class_code, active_unit_index, paused, status, billing_mode, started_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'active', ?, ?)`,
+        )
+        .run(sessionId, body.class_id, body.plan_id, String(plan.title), String(plan.units_json), classCode, effectiveBilling, now);
+      return active;
+    });
+
+    for (const old of oldActive) {
       broadcastToStudents(old.session_id, { event: 'session_ended', session_id: old.session_id, ts: now });
+      broadcastToAgents({ event: 'session_ended', session_id: old.session_id, ts: now });
       broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: old.session_id, ts: now });
       activeSeatClaims.delete(old.session_id);
       runningSeatsBySession.delete(old.session_id);
       focusStateBySession.delete(old.session_id);
       guardStateBySession.delete(old.session_id);
     }
-
-    const classCode = String(1000 + crypto.randomInt(0, 9000));
-    const sessionId = `ses_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-    const planUnits = JSON.parse(String(plan.units_json)) as LessonPlanUnitConfig[];
-    db.db
-      .prepare(
-        `INSERT INTO sessions (session_id, class_id, plan_id, class_code, active_unit_index, paused, status, billing_mode, started_at)
-         VALUES (?, ?, ?, ?, 0, 0, 'active', ?, ?)`,
-      )
-      .run(sessionId, body.class_id, body.plan_id, classCode, effectiveBilling, now);
 
     db.logAudit(
       req.authUser!.username,
@@ -498,8 +509,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         if (db.evaluateCurrentLicense().expired) {
           return apiError(reply, 403, 'E405', 'staff');
         }
-        const plan = db.db.prepare('SELECT units_json FROM lesson_plans WHERE plan_id = ?').get(String(ses.plan_id)) as { units_json: string };
-        const planUnits = JSON.parse(plan.units_json) as LessonPlanUnitConfig[];
+        const { planUnits } = buildUnitContextForSession(ses);
         const targetIdx = body.unit_index !== undefined ? Number(body.unit_index) : Math.min(Number(ses.active_unit_index) + 1, planUnits.length - 1);
         if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= planUnits.length) {
           return reply.code(400).send({ ok: false, message: '没有更多单元可下发' });
@@ -521,14 +531,16 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       }
       case 'end': {
         // TE-09：下课时未提交的作品自动提交，并标注“下课自动提交”
-        db.db
-          .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1, saved_at = ? WHERE session_id = ? AND status IN ('editing', 'returned')")
-          .run(now, sessionId);
-        db.db
-          .prepare(
-            "UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]', ended_at = ? WHERE session_id = ?",
-          )
-          .run(now, sessionId);
+        db.writeTransaction(() => {
+          db.db
+            .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1 WHERE session_id = ? AND status IN ('editing', 'returned')")
+            .run(sessionId);
+          db.db
+            .prepare(
+              "UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]', ended_at = ? WHERE session_id = ?",
+            )
+            .run(now, sessionId);
+        });
         broadcastToStudents(sessionId, { event: 'black_screen', session_id: sessionId, enabled: false });
         broadcastToStudents(sessionId, { event: 'input_lock', session_id: sessionId, locked: false });
         broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: false });
@@ -599,7 +611,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     if (Number(resolved.changes ?? 0) > 0) {
       broadcastToStudents(sessionId, { event: 'help_resolved', session_id: sessionId, seat_no: Number(seatNo) }, Number(seatNo));
     }
-    broadcastToStudents(sessionId, { event: 'work_returned', session_id: sessionId, seat_no: Number(seatNo), unit_id: uid }, Number(seatNo));
+    broadcastToStudents(sessionId, { event: 'work_returned', session_id: sessionId, seat_no: Number(seatNo), unit_id: uid, ts: now }, Number(seatNo));
     broadcastDashboard(sessionId);
     return { ok: true };
   });

@@ -15,14 +15,54 @@ use std::collections::HashSet;
 use std::net::UdpSocket;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use system_guard::{SystemGuardController, SystemGuardStatus};
-use tauri::webview::DownloadEvent;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::webview::{DownloadEvent, NewWindowResponse};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 pub fn run_watchdog_cli(args: &[String]) {
     watchdog::run_watchdog_mode(args);
+}
+
+const STUDENT_IDENTIFIER: &str = "ai.yuanqee.arena.edu.student";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DesktopEdition {
+    Teacher,
+    Student,
+}
+
+impl DesktopEdition {
+    fn for_identifier(identifier: &str) -> Self {
+        if identifier == STUDENT_IDENTIFIER {
+            Self::Student
+        } else {
+            Self::Teacher
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Teacher => "teacher",
+            Self::Student => "student",
+        }
+    }
+
+    fn startup_key(self) -> &'static str {
+        match self {
+            Self::Teacher => "YQArenaOSEdu",
+            Self::Student => "YQArenaOSEduStudent",
+        }
+    }
+
+    fn cache_dir(self, base: &Path) -> PathBuf {
+        match self {
+            Self::Teacher => base.to_path_buf(),
+            Self::Student => base.join("student"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -36,12 +76,14 @@ struct LockFlags {
 }
 
 struct DesktopState {
+    edition: DesktopEdition,
     user_data_dir: PathBuf,
     exec_path: String,
     is_packaged: bool,
     launched_at_login: bool,
     custom_cache_dir: String,
     configured_server_url: String,
+    configured_seat_no: Option<u32>,
     embedded_server: Arc<EmbeddedServerManager>,
     system_guard: Arc<SystemGuardController>,
     locks: Mutex<LockFlags>,
@@ -69,6 +111,9 @@ impl DesktopState {
             .arg(format!("--client-exec={}", self.exec_path));
         if !self.configured_server_url.is_empty() {
             cmd.arg(format!("--client-arg=--server-url={}", self.configured_server_url));
+        }
+        if let Some(seat_no) = self.configured_seat_no {
+            cmd.arg(format!("--client-arg=--seat-no={seat_no}"));
         }
         if !self.custom_cache_dir.is_empty() {
             cmd.arg(format!("--client-arg=--cache-dir={}", self.custom_cache_dir));
@@ -116,7 +161,13 @@ impl DesktopState {
 
 async fn probe_http_discovery(base_url: &str, timeout_ms: u64) -> Option<Value> {
     let clean = normalize_http_url(base_url);
-    if clean.is_empty() {
+    let parsed = reqwest::Url::parse(&clean).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
         return None;
     }
     let client = reqwest::Client::builder()
@@ -128,8 +179,11 @@ async fn probe_http_discovery(base_url: &str, timeout_ms: u64) -> Option<Value> 
         return None;
     }
     let data = resp.json::<Value>().await.ok()?;
+    if data["service"].as_str() != Some("yq-arena-os-edu") {
+        return None;
+    }
     let serial = data.get("server_serial")?.as_str()?;
-    let port: u16 = reqwest::Url::parse(&clean).ok().and_then(|u| u.port()).unwrap_or(80);
+    let port = parsed.port_or_known_default()?;
     Some(json!({
         "service": "yq-arena-os-edu",
         "url": clean,
@@ -140,6 +194,8 @@ async fn probe_http_discovery(base_url: &str, timeout_ms: u64) -> Option<Value> 
         "venue_name": data.get("venue_name"),
         "version": data.get("server_version"),
         "setup_completed": data.get("setup_completed").and_then(|v| v.as_bool()).unwrap_or(false),
+        "has_valid_license": data.get("has_valid_license").and_then(|v| v.as_bool()).unwrap_or(false),
+        "runtime_mode": data.get("runtime_mode"),
     }))
 }
 
@@ -173,9 +229,12 @@ fn yq_get_mac() -> Option<String> {
 
 #[tauri::command]
 async fn yq_discover_server(state: State<'_, Arc<DesktopState>>) -> Result<Option<Value>, String> {
-    if state.embedded_server.get_mode() == "host" {
+    if state.embedded_server.is_host() {
         let local_url = format!("http://127.0.0.1:{}", state.embedded_server.port());
-        if let Some(found) = probe_http_discovery(&local_url, 1000).await {
+        return Ok(probe_http_discovery(&local_url, 1000).await);
+    }
+    if !state.configured_server_url.is_empty() {
+        if let Some(found) = probe_http_discovery(&state.configured_server_url, 1200).await {
             return Ok(Some(found));
         }
     }
@@ -208,19 +267,13 @@ async fn yq_discover_server(state: State<'_, Arc<DesktopState>>) -> Result<Optio
                 return Ok(Some(ok));
             }
         }
-        return Ok(Some(resp));
     }
-    let mut fallbacks = Vec::new();
-    if !state.configured_server_url.is_empty() {
-        fallbacks.push(state.configured_server_url.clone());
-    }
-    fallbacks.push("http://127.0.0.1:8780".to_string());
-    for f in fallbacks {
-        if let Some(ok) = probe_http_discovery(&f, 1200).await {
-            return Ok(Some(ok));
-        }
-    }
-    Ok(None)
+    Ok(probe_http_discovery("http://127.0.0.1:8780", 1200).await)
+}
+
+#[tauri::command]
+async fn yq_probe_school_server(url: String) -> Option<Value> {
+    probe_http_discovery(&url, 1800).await
 }
 
 #[tauri::command]
@@ -230,12 +283,13 @@ fn yq_get_cache_dir(state: State<'_, Arc<DesktopState>>) -> String {
 
 #[tauri::command]
 fn yq_get_auto_launch(state: State<'_, Arc<DesktopState>>) -> AutoLaunchState {
-    get_auto_launch_state(&state.exec_path, state.is_packaged, state.launched_at_login)
+    get_auto_launch_state(state.edition.startup_key(), &state.exec_path, state.is_packaged, state.launched_at_login)
 }
 
 #[tauri::command]
 fn yq_set_auto_launch(state: State<'_, Arc<DesktopState>>, enabled: bool) -> AutoLaunchState {
     set_auto_launch_state(
+        state.edition.startup_key(),
         enabled,
         &state.exec_path,
         state.is_packaged,
@@ -248,14 +302,6 @@ fn yq_set_auto_launch(state: State<'_, Arc<DesktopState>>, enabled: bool) -> Aut
 #[tauri::command]
 async fn yq_get_host_status(state: State<'_, Arc<DesktopState>>) -> Result<HostStatus, String> {
     Ok(state.embedded_server.get_status().await)
-}
-
-#[tauri::command]
-async fn yq_set_deployment_mode(
-    state: State<'_, Arc<DesktopState>>,
-    mode: String,
-) -> Result<HostStatus, String> {
-    Ok(state.embedded_server.set_deployment_mode(&mode).await)
 }
 
 #[tauri::command]
@@ -474,7 +520,63 @@ fn yq_window_start_dragging(app: AppHandle) -> Value {
     json!({ "ok": true })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewWindowAction {
+    InAppPopup,
+    ExternalBrowser,
+    Deny,
+}
+
+fn classify_new_window_url(url: &Url, local_port: u16, allow_external_browser: bool) -> NewWindowAction {
+    let raw = url.as_str();
+    if raw.chars().any(|c| c.is_control()) {
+        return NewWindowAction::Deny;
+    }
+    if url.scheme() == "about" && url.path().eq_ignore_ascii_case("blank") {
+        return NewWindowAction::InAppPopup;
+    }
+    if url.scheme() == "tauri" {
+        return NewWindowAction::InAppPopup;
+    }
+    if !matches!(url.scheme(), "http" | "https") {
+        return NewWindowAction::Deny;
+    }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if host == "tauri.localhost" || host.ends_with(".tauri.localhost") {
+        return NewWindowAction::InAppPopup;
+    }
+    let port = url.port_or_known_default();
+    if (host == "127.0.0.1" || host == "localhost") && port == Some(local_port) {
+        return NewWindowAction::InAppPopup;
+    }
+    if allow_external_browser {
+        NewWindowAction::ExternalBrowser
+    } else {
+        NewWindowAction::Deny
+    }
+}
+
+fn open_in_system_browser(url: &Url) {
+    if !matches!(url.scheme(), "http" | "https") || url.as_str().chars().any(|c| c.is_control()) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("explorer.exe").arg(url.as_str()).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url.as_str()).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(url.as_str()).spawn();
+    }
+}
+
 pub fn run(args: Vec<String>) {
+    let context = tauri::generate_context!();
+    let edition = DesktopEdition::for_identifier(&context.config().identifier);
     let configured_server_url = normalize_http_url(&{
         let a = get_cli_arg_value(&args, "--server-url=");
         if !a.is_empty() { a } else { std::env::var("YQ_SERVER_URL").unwrap_or_default() }
@@ -483,14 +585,32 @@ pub fn run(args: Vec<String>) {
         let a = get_cli_arg_value(&args, "--client-url=");
         if !a.is_empty() { a } else { std::env::var("YQ_CLIENT_URL").unwrap_or_default() }
     });
+    let configured_seat_no: Option<u32> = {
+        let a = get_cli_arg_value(&args, "--seat-no=");
+        let raw = if !a.is_empty() { a } else { std::env::var("YQ_SEAT_NO").unwrap_or_default() };
+        raw.trim().parse::<u32>().ok().filter(|n| *n > 0)
+    };
     let custom_cache_dir = {
         let a = get_cli_arg_value(&args, "--cache-dir=");
         if !a.is_empty() { a } else { std::env::var("YQ_CACHE_DIR").unwrap_or_default() }
     };
-    let cli_mode = get_cli_arg_value(&args, "--mode=");
+    let cache_override = (!custom_cache_dir.trim().is_empty())
+        .then(|| edition.cache_dir(Path::new(custom_cache_dir.trim())));
+    let webview_cache = cache_override.clone().or_else(|| {
+        (edition == DesktopEdition::Student)
+            .then(|| std::env::var_os("WEBVIEW2_USER_DATA_FOLDER"))
+            .flatten()
+            .map(|base| edition.cache_dir(&PathBuf::from(base)))
+    });
+    if let Some(path) = webview_cache {
+        if std::fs::create_dir_all(&path).is_ok() {
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", path);
+        }
+    }
     let cli_data_dir = get_cli_arg_value(&args, "--data-dir=");
     let demo_flag = args.iter().any(|a| a == "--demo");
     let launched_at_login = is_launched_at_login(&args);
+    let watchdog_relaunched = args.iter().any(|a| a == "--watchdog-relaunched");
     let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8780);
     let exec_path = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
@@ -515,13 +635,11 @@ pub fn run(args: Vec<String>) {
                 let handle = app.handle().clone();
                 *app_holder.lock().unwrap() = Some(handle.clone());
 
-                let user_data_dir = if !custom_cache_dir.is_empty() {
-                    PathBuf::from(&custom_cache_dir)
-                } else {
+                let user_data_dir = cache_override.clone().unwrap_or_else(|| {
                     app.path()
                         .app_data_dir()
-                        .unwrap_or_else(|_| std::env::temp_dir().join("yq-arena-edu"))
-                };
+                        .unwrap_or_else(|_| std::env::temp_dir().join("yq-arena-edu").join(edition.as_str()))
+                });
                 let _ = std::fs::create_dir_all(&user_data_dir);
 
                 let resource_dir = app.path().resource_dir().ok();
@@ -554,7 +672,7 @@ pub fn run(args: Vec<String>) {
 
                 let embedded_server = Arc::new(EmbeddedServerManager::new(
                     user_data_dir.clone(),
-                    &cli_mode,
+                    edition == DesktopEdition::Teacher,
                     &cli_data_dir,
                     demo_flag,
                     port,
@@ -567,12 +685,14 @@ pub fn run(args: Vec<String>) {
                 });
 
                 let desktop_state = Arc::new(DesktopState {
+                    edition,
                     user_data_dir,
                     exec_path: exec_path.clone(),
                     is_packaged,
                     launched_at_login,
                     custom_cache_dir: custom_cache_dir.clone(),
                     configured_server_url: configured_server_url.clone(),
+                    configured_seat_no,
                     embedded_server,
                     system_guard,
                     locks: Mutex::new(LockFlags::default()),
@@ -584,8 +704,15 @@ pub fn run(args: Vec<String>) {
                 let boot_json = json!({
                     "isPackaged": is_packaged,
                     "launchedAtLogin": launched_at_login,
+                    "watchdogRelaunched": watchdog_relaunched,
+                    "configuredSeatNo": configured_seat_no,
                     "platform": "win32",
-                    "defaultServerUrl": configured_server_url,
+                    "edition": edition.as_str(),
+                    "defaultServerUrl": if edition == DesktopEdition::Teacher {
+                        format!("http://127.0.0.1:{port}")
+                    } else {
+                        configured_server_url.clone()
+                    },
                 });
                 let init_js = format!("window.__YQ_TAURI_BOOT__ = {boot_json};");
 
@@ -597,8 +724,11 @@ pub fn run(args: Vec<String>) {
 
                 let dl_handle = handle.clone();
                 let dl_state = desktop_state.clone();
+                let popup_handle = handle.clone();
+                let popup_state = desktop_state.clone();
+                let popup_seq = Arc::new(AtomicU64::new(1));
                 let win = WebviewWindowBuilder::new(app, "main", url)
-                    .title("YQ Arena 具身智能教育实训平台")
+                    .title(app.config().product_name.as_deref().unwrap_or("YQ Arena"))
                     .inner_size(1366.0, 820.0)
                     .min_inner_size(1024.0, 680.0)
                     .decorations(false)
@@ -606,6 +736,44 @@ pub fn run(args: Vec<String>) {
                     .center()
                     .background_color(tauri::window::Color(243, 246, 250, 255))
                     .initialization_script(&init_js)
+                    .on_new_window(move |target_url, features| {
+                        let locked = {
+                            let lf = popup_state.locks.lock().unwrap();
+                            lf.classroom_locked || lf.black_screen_active || lf.input_locked_active
+                        };
+                        let allow_external = popup_state.edition == DesktopEdition::Teacher && !locked;
+                        match classify_new_window_url(&target_url, port, allow_external) {
+                            NewWindowAction::InAppPopup => {
+                                let seq = popup_seq.fetch_add(1, Ordering::Relaxed);
+                                let label = format!("yq-popup-{seq}");
+                                let blank: Url = "about:blank".parse().expect("valid about:blank");
+                                let builder = WebviewWindowBuilder::new(
+                                    &popup_handle,
+                                    label,
+                                    WebviewUrl::External(blank),
+                                )
+                                .title("YQ Arena")
+                                .inner_size(1200.0, 820.0)
+                                .min_inner_size(760.0, 540.0)
+                                .decorations(true)
+                                .window_features(features)
+                                .on_document_title_changed(|w, title| {
+                                    if !title.trim().is_empty() {
+                                        let _ = w.set_title(&title);
+                                    }
+                                });
+                                match builder.build() {
+                                    Ok(window) => NewWindowResponse::Create { window },
+                                    Err(_) => NewWindowResponse::Allow,
+                                }
+                            }
+                            NewWindowAction::ExternalBrowser => {
+                                open_in_system_browser(&target_url);
+                                NewWindowResponse::Deny
+                            }
+                            NewWindowAction::Deny => NewWindowResponse::Deny,
+                        }
+                    })
                     .on_download(move |_webview, event| {
                         match event {
                             DownloadEvent::Requested { destination, .. } => {
@@ -704,11 +872,11 @@ pub fn run(args: Vec<String>) {
         .invoke_handler(tauri::generate_handler![
             yq_get_mac,
             yq_discover_server,
+            yq_probe_school_server,
             yq_get_cache_dir,
             yq_get_auto_launch,
             yq_set_auto_launch,
             yq_get_host_status,
-            yq_set_deployment_mode,
             yq_set_classroom_lock,
             yq_set_black_screen,
             yq_set_input_lock,
@@ -724,7 +892,7 @@ pub fn run(args: Vec<String>) {
         ]);
 
     let app = builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Tauri application");
 
     let exit_st = state_holder.clone();
@@ -748,9 +916,38 @@ pub fn run(args: Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_safe_reveal_path;
+    use super::{classify_new_window_url, is_safe_reveal_path, NewWindowAction};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
+    use tauri::Url;
+
+    #[test]
+    fn new_window_classification_handles_showcase_print_and_external_links() {
+        assert_eq!(
+            classify_new_window_url(&Url::parse("about:blank").unwrap(), 8780, false),
+            NewWindowAction::InAppPopup
+        );
+        assert_eq!(
+            classify_new_window_url(&Url::parse("http://127.0.0.1:8780/showcase#/showcase?st=tok").unwrap(), 8780, false),
+            NewWindowAction::InAppPopup
+        );
+        assert_eq!(
+            classify_new_window_url(&Url::parse("http://tauri.localhost/showcase").unwrap(), 8780, false),
+            NewWindowAction::InAppPopup
+        );
+        assert_eq!(
+            classify_new_window_url(&Url::parse("https://edu.arena.yuanqee.cn/master/").unwrap(), 8780, true),
+            NewWindowAction::ExternalBrowser
+        );
+        assert_eq!(
+            classify_new_window_url(&Url::parse("https://edu.arena.yuanqee.cn/master/").unwrap(), 8780, false),
+            NewWindowAction::Deny
+        );
+        assert_eq!(
+            classify_new_window_url(&Url::parse("file:///C:/Windows/System32/cmd.exe").unwrap(), 8780, true),
+            NewWindowAction::Deny
+        );
+    }
 
     #[test]
     fn reveal_path_validation() {

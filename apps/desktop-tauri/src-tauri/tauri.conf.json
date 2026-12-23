@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "YQ Arena 具身智能教育实训平台",
+  "productName": "YQ Arena 教师端",
   "version": "2.0.0",
   "identifier": "ai.yuanqee.arena.edu",
   "build": {

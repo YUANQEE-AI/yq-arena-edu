@@ -1,9 +1,27 @@
 use crate::crypto::{compute_meter_ledger_hash, hash_voucher_id, sign_meter_guard_state};
 use crate::db::{ArenaDb, ServerConfigRow};
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
+
+pub enum MeterWriteError {
+    Rejected(&'static str, String),
+    Storage(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for MeterWriteError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl From<(&'static str, String)> for MeterWriteError {
+    fn from((code, reason): (&'static str, String)) -> Self {
+        Self::Rejected(code, reason)
+    }
+}
 
 impl ArenaDb {
     fn write_meter_guard_file_locked(&self, conn: &Connection, cfg: &ServerConfigRow) {
@@ -199,13 +217,14 @@ impl ArenaDb {
         voucher_id: Option<&str>,
         detail: &str,
         created_at: &str,
-    ) -> i64 {
+    ) -> rusqlite::Result<i64> {
         let (prev_balance, prev_hash): (i64, String) = conn
             .query_row(
                 "SELECT balance_after, entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
+            .optional()?
             .unwrap_or((0, "GENESIS".to_string()));
         let balance_after = prev_balance + delta_points;
         let entry = json!({
@@ -222,7 +241,7 @@ impl ArenaDb {
             "created_at": created_at,
         });
         let entry_hash = compute_meter_ledger_hash(&prev_hash, &entry, &cfg.master_key_hex);
-        let _ = conn.execute(
+        conn.execute(
             r#"INSERT INTO meter_ledger (
                 entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no,
                 student_key, voucher_id, detail, prev_hash, entry_hash, created_at
@@ -231,15 +250,18 @@ impl ArenaDb {
                 entry_type, delta_points, balance_after, billing_mode, class_id, session_id,
                 seat_no, student_key, voucher_id, detail, prev_hash, entry_hash, created_at,
             ],
-        );
-        let _ = conn.execute(
+        )?;
+        conn.execute(
             "UPDATE server_config SET last_monotonic_ts = ?1 WHERE id = 1",
             params![created_at],
-        );
+        )?;
+        Ok(balance_after)
+    }
+
+    fn checkpoint_meter_write(&self, conn: &Connection, cfg: &ServerConfigRow, created_at: &str) {
         let mut updated = cfg.clone();
         updated.last_monotonic_ts = Some(created_at.to_string());
         self.write_meter_guard_file_locked(conn, &updated);
-        balance_after
     }
 
     pub fn get_meter_state(&self) -> Value {
@@ -310,7 +332,7 @@ impl ArenaDb {
         })
     }
 
-    pub fn import_verified_voucher(&self, voucher: &Value, actor: &str) -> Result<(i64, i64, String), (&'static str, String)> {
+    pub fn import_verified_voucher(&self, voucher: &Value, actor: &str) -> Result<(i64, i64, String), MeterWriteError> {
         self.check_and_touch_monotonic_clock(Utc::now())?;
         let vid = voucher.pointer("/payload/voucher_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let points = voucher.pointer("/payload/points").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -319,45 +341,33 @@ impl ArenaDb {
         let cfg = self.get_config();
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
-        let dup = {
-            let conn = self.conn.lock().unwrap();
-            conn.query_row("SELECT voucher_id FROM meter_vouchers WHERE voucher_hash = ?1", params![&v_hash], |r| r.get::<_, String>(0))
-                .optional()
-                .ok()
-                .flatten()
-                .is_some()
-        };
+        let conn = self.conn.lock().unwrap();
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let dup = tx.query_row("SELECT voucher_id FROM meter_vouchers WHERE voucher_hash = ?1", params![&v_hash], |r| r.get::<_, String>(0))
+            .optional()?.is_some();
         if dup {
+            drop(tx);
+            drop(conn);
             self.log_audit(actor, "admin", "voucher_replay_blocked", &format!("拦截重复导入点卡：{vid}"));
-            return Err(("E407", format!("点卡 {vid} 已核销使用过，禁止重复充值")));
+            return Err(MeterWriteError::Rejected("E407", format!("点卡 {vid} 已核销使用过，禁止重复充值")));
         }
 
-        let balance = {
-            let conn = self.conn.lock().unwrap();
-            let _ = conn.execute(
-                "INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, imported_at, actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![&v_hash, &vid, points, tier_label, &now, actor],
-            );
-            self.append_meter_ledger_locked(
-                &conn,
-                &cfg,
-                "recharge",
-                points,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(&vid),
-                &format!("导入离线点卡充值包 {vid}（+{points} 点 · {tier_label}）"),
-                &now,
-            )
-        };
+        tx.execute(
+            "INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, imported_at, actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![&v_hash, &vid, points, tier_label, &now, actor],
+        )?;
+        let balance = self.append_meter_ledger_locked(
+            &tx, &cfg, "recharge", points, None, None, None, None, None, Some(&vid),
+            &format!("导入离线点卡充值包 {vid}（+{points} 点 · {tier_label}）"), &now,
+        )?;
+        tx.commit()?;
+        self.checkpoint_meter_write(&conn, &cfg, &now);
+        drop(conn);
         self.log_audit(actor, "admin", "import_voucher", &format!("成功导入点卡 {vid}，充值 {points} 点，当前余额 {balance} 点"));
         Ok((balance, points, vid))
     }
 
-    pub fn deduct_study_tour_seat(&self, session_id: &str, class_id: &str, seat_no: i64, student_key: &str) -> Result<(bool, i64), (&'static str, String)> {
+    pub fn deduct_study_tour_seat(&self, session_id: &str, class_id: &str, seat_no: i64, student_key: &str) -> Result<(bool, i64), MeterWriteError> {
         self.check_and_touch_monotonic_clock(Utc::now())?;
         let cfg = self.get_config();
         let conn = self.conn.lock().unwrap();
@@ -375,11 +385,12 @@ impl ArenaDb {
             return Ok((false, cur_bal));
         }
         if cur_bal < 1 {
-            return Err(("E406", "离线点数余额不足（0 点），请导入新点卡充值包".to_string()));
+            return Err(MeterWriteError::Rejected("E406", "离线点数余额不足（0 点），请导入新点卡充值包".to_string()));
         }
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
         let next = self.append_meter_ledger_locked(
-            &conn,
+            &tx,
             &cfg,
             "study_tour_deduct",
             -1,
@@ -391,7 +402,9 @@ impl ArenaDb {
             None,
             &format!("研学体验模式核销：{seat_no:02} 号座入座体验（-1 点）"),
             &now,
-        );
+        )?;
+        tx.commit()?;
+        self.checkpoint_meter_write(&conn, &cfg, &now);
         Ok((true, next))
     }
 
@@ -419,8 +432,11 @@ impl ArenaDb {
             return false;
         }
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let _ = self.append_meter_ledger_locked(
-            &conn,
+        let Ok(tx) = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate) else {
+            return false;
+        };
+        let result = self.append_meter_ledger_locked(
+            &tx,
             &cfg,
             "study_tour_grace_refund",
             1,
@@ -433,58 +449,62 @@ impl ArenaDb {
             &format!("研学 10 分钟内误入退座自动退回：{seat_no:02} 号座（+1 点）"),
             &now,
         );
+        if result.is_err() || tx.commit().is_err() {
+            return false;
+        }
+        self.checkpoint_meter_write(&conn, &cfg, &now);
         true
     }
 
-    pub fn record_afterschool_lesson(&self, class_id: &str, session_id: &str, student_key: &str, seat_no: Option<i64>) -> Result<(i64, i64, i64), (&'static str, String)> {
+    pub fn record_afterschool_lessons(&self, class_id: &str, session_id: &str, student_keys: &[String], seat_no: Option<i64>) -> Result<Value, MeterWriteError> {
         self.check_and_touch_monotonic_clock(Utc::now())?;
         let cfg = self.get_config();
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let conn = self.conn.lock().unwrap();
-        let _ = conn.execute(
-            "INSERT OR IGNORE INTO afterschool_attendance (class_id, student_no, session_id, credited, created_at) VALUES (?1, ?2, ?3, 0, ?4)",
-            params![class_id, student_key, session_id, &now],
-        );
-        let pending_ids: Vec<i64> = conn
-            .prepare("SELECT id FROM afterschool_attendance WHERE class_id = ?1 AND student_no = ?2 AND credited = 0 ORDER BY id ASC")
-            .and_then(|mut s| s.query_map(params![class_id, student_key], |r| r.get::<_, i64>(0)).map(|x| x.flatten().collect()))
-            .unwrap_or_default();
-        let mut deducted = 0i64;
-        let mut balance: i64 = conn
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let mut total_deducted = 0;
+        let mut balance: i64 = tx
             .query_row("SELECT balance_after FROM meter_ledger ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
-            .unwrap_or(0);
-        if pending_ids.len() >= 4 {
-            let blocks = (pending_ids.len() / 4) as i64;
-            if balance < blocks {
-                return Err(("E406", format!("430 课后社团扣点余额不足（需 {blocks} 点，当前 {balance} 点）")));
-            }
-            for id in &pending_ids[..(blocks as usize * 4)] {
-                let _ = conn.execute("UPDATE afterschool_attendance SET credited = 1 WHERE id = ?1", params![id]);
-            }
-            balance = self.append_meter_ledger_locked(
-                &conn,
-                &cfg,
-                "afterschool_430_deduct",
-                -blocks,
-                Some("afterschool_430"),
-                Some(class_id),
-                Some(session_id),
-                seat_no,
-                Some(student_key),
-                None,
-                &format!("公办 430 课后社团核销：学员 {student_key} 累计满 {} 节有效课时（-{blocks} 点）", blocks * 4),
-                &now,
-            );
-            deducted = blocks;
-        }
-        let remain: i64 = conn
-            .query_row(
+            .optional()?.unwrap_or(0);
+        let mut results = Vec::new();
+        let mut seen = HashSet::new();
+        for student_key in student_keys.iter().filter(|key| seen.insert(key.as_str())) {
+            tx.execute(
+                "INSERT OR IGNORE INTO afterschool_attendance (class_id, student_no, session_id, credited, created_at) VALUES (?1, ?2, ?3, 0, ?4)",
+                params![class_id, student_key, session_id, &now],
+            )?;
+            let pending: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM afterschool_attendance WHERE class_id = ?1 AND student_no = ?2 AND credited = 0",
                 params![class_id, student_key],
                 |r| r.get(0),
-            )
-            .unwrap_or(0);
-        Ok((remain, deducted, balance))
+            )?;
+            let blocks = pending / 4;
+            if balance < blocks {
+                return Err(MeterWriteError::Rejected("E406", format!("430 课后社团扣点余额不足（需 {} 点，当前 {} 点）", total_deducted + blocks, balance + total_deducted)));
+            }
+            if blocks > 0 {
+                tx.execute(
+                    "UPDATE afterschool_attendance SET credited = 1 WHERE id IN (
+                         SELECT id FROM afterschool_attendance
+                         WHERE class_id = ?1 AND student_no = ?2 AND credited = 0 ORDER BY id ASC LIMIT ?3
+                     )",
+                    params![class_id, student_key, blocks * 4],
+                )?;
+                balance = self.append_meter_ledger_locked(
+                    &tx, &cfg, "afterschool_430_deduct", -blocks, Some("afterschool_430"),
+                    Some(class_id), Some(session_id), seat_no, Some(student_key), None,
+                    &format!("公办 430 课后社团核销：学员 {student_key} 累计满 {} 节有效课时（-{blocks} 点）", blocks * 4),
+                    &now,
+                )?;
+                total_deducted += blocks;
+            }
+            results.push(json!({ "student_no": student_key, "uncredited_lessons": pending % 4, "deducted_points": blocks }));
+        }
+        tx.commit()?;
+        if total_deducted > 0 {
+            self.checkpoint_meter_write(&conn, &cfg, &now);
+        }
+        Ok(json!({ "ok": true, "session_id": session_id, "total_deducted": total_deducted, "balance": balance, "results": results }))
     }
 }
 

@@ -23,7 +23,7 @@ import type { ArenaDatabase } from '../db.js';
 
     const cfg = host.getConfig();
     const cls = host.db.prepare('SELECT * FROM classes WHERE class_id = ?').get(session.class_id as string) as Record<string, unknown> | undefined;
-    const plan = host.db.prepare('SELECT * FROM lesson_plans WHERE plan_id = ?').get(session.plan_id as string) as Record<string, unknown> | undefined;
+    const plan = host.getSessionPlan(sessionId);
     if (!cls || !plan) return null;
     const planUnits = JSON.parse(String(plan.units_json)) as Array<{ unit_id: string }>;
     const activeUnitIdx = Math.min(Number(session.active_unit_index) || 0, Math.max(0, planUnits.length - 1));

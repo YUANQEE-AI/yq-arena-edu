@@ -522,6 +522,25 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
         expect(chk.json().total_deducted).toBe(0);
         expect(chk.json().balance).toBe(500);
       }
+      meterSrv.db.db.exec(`
+        CREATE TRIGGER fail_second_attendance_for_test BEFORE INSERT ON afterschool_attendance
+        WHEN NEW.student_no = '430_STU_02'
+        BEGIN SELECT RAISE(ABORT, 'failed test write'); END;
+      `);
+      try {
+        const failedCheckin = await meterSrv.app.inject({
+          method: 'POST',
+          url: '/api/v1/metering/430-checkin',
+          headers: { authorization: `Bearer ${mTeacherTok}` },
+          payload: { class_id: clubCls, session_id: 'club_l4', student_nos: ['430_STU_01', '430_STU_02'] },
+        });
+        expect(failedCheckin.statusCode).toBe(500);
+        expect(meterSrv.db.getMeterState().balance).toBe(500);
+        expect(meterSrv.db.db.prepare("SELECT COUNT(*) AS count FROM afterschool_attendance WHERE session_id = 'club_l4'").get()?.count).toBe(0);
+        expect(meterSrv.db.checkAndTouchMonotonicClock().ok).toBe(true);
+      } finally {
+        meterSrv.db.db.exec('DROP TRIGGER fail_second_attendance_for_test');
+      }
       const chk4 = await meterSrv.app.inject({
         method: 'POST',
         url: '/api/v1/metering/430-checkin',

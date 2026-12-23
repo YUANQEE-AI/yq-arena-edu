@@ -91,8 +91,8 @@ export const LandingPage: React.FC<{
   const [autoLaunch, setAutoLaunch] = useState<{ supported: boolean; openAtLogin: boolean; launchedAtLogin: boolean } | null>(null);
   const [savingAutoLaunch, setSavingAutoLaunch] = useState(false);
   const [hostStatus, setHostStatus] = useState<DesktopHostStatus | null>(null);
-  const [switchingHostMode, setSwitchingHostMode] = useState(false);
   const desktopMode = isDesktopClient();
+  const teacherDesktop = getDesktopBridge()?.edition === 'teacher';
   const { locale, setLocale, messages } = useUiLocale();
   const heroStageRef = useRef<HTMLDivElement>(null);
 
@@ -113,26 +113,6 @@ export const LandingPage: React.FC<{
         .catch(() => {});
     }
   }, []);
-
-  const handleSwitchDeploymentMode = async (mode: 'host' | 'client') => {
-    const desktop = getDesktopBridge();
-    if (!desktop?.setDeploymentMode || switchingHostMode) return;
-    setSwitchingHostMode(true);
-    try {
-      const next = await desktop.setDeploymentMode(mode);
-      setHostStatus(next);
-      if (mode === 'host') {
-        setServerBaseUrl(next.localUrl);
-        setAddrInput('');
-      } else {
-        setServerBaseUrl('');
-        setAddrInput('');
-      }
-      void discover(true);
-    } finally {
-      setSwitchingHostMode(false);
-    }
-  };
 
   const handleToggleAutoLaunch = async () => {
     const desktop = getDesktopBridge();
@@ -172,7 +152,7 @@ export const LandingPage: React.FC<{
     const desktop = getDesktopBridge();
     try {
       // 若在 Tauri 2 桌面端，首次无固定地址或点击“重新发现”时执行局域网 UDP 广播与本机探测（SV-03）
-      if (desktop && (forceRediscover || !getRawConfiguredServerUrl())) {
+      if (desktop && !teacherDesktop && (forceRediscover || !getRawConfiguredServerUrl())) {
         const found = await desktop.discoverServer();
         if (found?.url) setServerBaseUrl(found.url);
       }
@@ -194,7 +174,7 @@ export const LandingPage: React.FC<{
       }
     } catch {
       // 若保存的旧局域网地址已失效，桌面端自动触发一次局域网重探测
-      if (desktop && !forceRediscover && getRawConfiguredServerUrl()) {
+      if (desktop && !teacherDesktop && !forceRediscover && getRawConfiguredServerUrl()) {
         try {
           const found = await desktop.discoverServer();
           if (found?.url) {
@@ -330,7 +310,7 @@ export const LandingPage: React.FC<{
             className="group inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white/65 px-3.5 py-1.5 text-xs font-semibold text-[#0F172A] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_0_0_1px_rgba(15,23,42,0.1),0_6px_16px_-8px_rgba(15,23,42,0.14)] backdrop-blur-md transition duration-200 hover:bg-[#EA5B18] hover:text-white hover:shadow-[0_8px_18px_-6px_rgba(234,91,24,0.42)] active:scale-[0.98] cursor-pointer"
           >
             <Settings2 className="size-3.5 text-[#EA5B18] transition-colors group-hover:text-white" />
-            <span>{locale === 'en-US' ? 'Server Settings' : '服务器地址设置'}</span>
+            <span>{locale === 'en-US' ? 'Server Settings' : teacherDesktop ? '教师主机设置' : '服务器地址设置'}</span>
           </button>
         </div>
       </header>
@@ -447,7 +427,7 @@ export const LandingPage: React.FC<{
               </div>
             )}
 
-            <section className="yq-reveal-3 relative grid gap-4 md:grid-cols-3 md:gap-5">
+            <section className={`yq-reveal-3 relative grid gap-4 md:gap-5 ${teacherDesktop ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
               {(
                 [
                   {
@@ -499,12 +479,12 @@ export const LandingPage: React.FC<{
                     action: '打开大屏看板',
                     badge: (
                       <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#0F766E] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,118,110,0.14)] backdrop-blur-md">
-                        免登录直达 · 大屏模式
+                        教师或管理员登录 · 大屏模式
                       </span>
                     ),
                   },
                 ] as const
-              ).map((card) => {
+              ).filter((card) => !teacherDesktop || card.role !== 'student').map((card) => {
                 const CardIcon = card.Icon;
                 return (
                   <button
@@ -695,9 +675,9 @@ export const LandingPage: React.FC<{
       {showAddrModal && (
         <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
           <div className="yq-scale-in w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl ring-1 ring-black/5">
-            <h3 className="text-lg font-black text-[#0F172A]">服务器地址设置</h3>
+            <h3 className="text-lg font-black text-[#0F172A]">{teacherDesktop ? '教师主机设置' : '服务器地址设置'}</h3>
             <p className="mt-1 text-sm text-[#475569]">
-              可指定校内服务器局域网地址，留空则使用默认地址。
+              {teacherDesktop ? '学生端通过下方的局域网地址连接这台教师主机。' : '可指定校内服务器局域网地址，留空则使用默认地址。'}
             </p>
             <div className="mt-3 space-y-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
               <div>
@@ -714,35 +694,6 @@ export const LandingPage: React.FC<{
             </div>
             {desktopMode && hostStatus?.bundledServerAvailable && (
               <div className="mt-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-[#0F172A]">本机部署模式</span>
-                  <div className="inline-flex rounded-lg border border-[#CBD5E1] bg-white p-0.5">
-                    <button
-                      type="button"
-                      disabled={switchingHostMode}
-                      onClick={() => void handleSwitchDeploymentMode('host')}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                        hostStatus.mode === 'host'
-                          ? 'bg-[#0E3386] text-white'
-                          : 'text-[#475569] hover:text-[#0F172A]'
-                      }`}
-                    >
-                      校内主机（含服务端）
-                    </button>
-                    <button
-                      type="button"
-                      disabled={switchingHostMode}
-                      onClick={() => void handleSwitchDeploymentMode('client')}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
-                        hostStatus.mode === 'client'
-                          ? 'bg-[#0E3386] text-white'
-                          : 'text-[#475569] hover:text-[#0F172A]'
-                      }`}
-                    >
-                      教室机位（纯客户端）
-                    </button>
-                  </div>
-                </div>
                 {hostStatus.mode === 'host' && (
                   <div className="mt-2 space-y-1 text-[11px] text-[#475569]">
                     <div>
@@ -791,15 +742,15 @@ export const LandingPage: React.FC<{
                 </button>
               </div>
             )}
-            <input
+            {!teacherDesktop && <input
               type="text"
               value={addrInput}
               onChange={(e) => setAddrInput(e.target.value)}
               placeholder="例如 http://192.168.1.100:8780"
               className="mt-3 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-sm outline-none focus:border-[#0E3183] focus:bg-white"
-            />
+            />}
             <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-              <button
+              {!teacherDesktop && <button
                 type="button"
                 onClick={() => {
                   setAddrInput('');
@@ -810,22 +761,22 @@ export const LandingPage: React.FC<{
                 className="rounded-xl border border-[#CBD5E1] px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
               >
                 恢复自动发现
-              </button>
+              </button>}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setShowAddrModal(false)}
                   className="rounded-xl border border-[#CBD5E1] px-4 py-2 text-sm font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
                 >
-                  取消
+                  {teacherDesktop ? '完成' : '取消'}
                 </button>
-                <button
+                {!teacherDesktop && <button
                   type="button"
                   onClick={handleSaveAddress}
                   className="yq-btn-action rounded-xl px-4 py-2 text-sm font-bold cursor-pointer"
                 >
                   保存并连接
-                </button>
+                </button>}
               </div>
             </div>
           </div>

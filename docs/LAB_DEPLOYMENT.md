@@ -14,26 +14,26 @@
 
 ## 二、Windows 学生机静默安装与还原卡适配
 
-在制作机房 Ghost / 噢易 / 云桌面母盘镜像时，使用管理员命令行执行静默安装：
+教师机安装 `YQ Arena 教师端_2.0.0_x64-setup.exe`，学生机镜像使用学生端安装包。两端可以同机安装，教师端保留 `%APPDATA%\ai.yuanqee.arena.edu` 中的已有机房数据和授权。学生端使用独立的 `%APPDATA%\ai.yuanqee.arena.edu.student`。
 
 ```bat
-:: 静默安装并默认开启开机自动启动（写入当前用户 HKCU\...\Run\YQArenaOSEdu，免管理员权限）
-"YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe" /S
+:: 全新安装时默认开启学生端开机自启动（HKCU\...\Run\YQArenaOSEduStudent）
+"YQ Arena 学生端_2.0.0_x64-setup.exe" /S
 
 :: 如不需要开机自动启动，可追加 /NOAUTOSTART 参数
-"YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe" /S /NOAUTOSTART
+"YQ Arena 学生端_2.0.0_x64-setup.exe" /S /NOAUTOSTART
 ```
-安装完成后也可随时在客户端首页右上角「服务器地址设置」中切换「开机自动启动」开关；卸载程序会自动清理开机自启动注册表项。
+学生端启动时自动发现教师主机。也可以填写教师端状态栏显示的局域网地址，再进入学生实训。机房快捷方式可附加 `--server-url=http://192.168.1.100:8780`。
 
 ### 还原保护分区外置缓存配置（`CL-11` / `NF-04`）
 若机房 C 盘装有冰点还原、联想同传或电子教室还原卡，建议将客户端离线缓存目录指向**不受还原保护的数据盘**（如 `D:\YQArenaCache`），以保存新开通课程包资源与断网暂存作品（缓存内**绝不含学生姓名或学号**）：
 
 - **方式 A（桌面快捷方式参数）**：
   ```bat
-  "%LOCALAPPDATA%\YQ Arena 具身智能教育实训平台\yq-arena-desktop.exe" --cache-dir=D:\YQArenaCache
+  "%LOCALAPPDATA%\YQ Arena 学生端\yq-arena-student.exe" --cache-dir=D:\YQArenaCache
   ```
 - **方式 B（系统环境变量）**：
-  设置 `YQ_CACHE_DIR=D:\YQArenaCache`。
+  设置 `YQ_CACHE_DIR=D:\YQArenaCache`。学生端的数据保存在该目录的 `student` 子目录。
 - **方式 C（全盘还原机房）**：
   无需额外配置，学生机每次开机后自动通过 `GET /api/v1/resources/manifest` 从校内服务器补齐新增课程包，且座位号按网卡 MAC 地址存于校内服务器，重启不丢失（`SV-04`）。
 
@@ -46,5 +46,5 @@
 ```bash
 cd yq-arena-os-edu
 pnpm desktop:install   # 首次安装 @tauri-apps/cli
-pnpm release:win       # 生成 apps/desktop-tauri/target/release/bundle/nsis/YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe
+pnpm release:win       # 在 apps/desktop-tauri/dist-installers 生成两份 NSIS 安装包和校验清单
 ```

@@ -95,12 +95,16 @@ export async function getUnsyncedDrafts(): Promise<CachedWorkDraft[]> {
   return all.filter((d) => !d.synced);
 }
 
-export async function markDraftSynced(key: string): Promise<void> {
+export async function markDraftSynced(key: string, savedAt: string): Promise<boolean> {
   const db = await getDb();
-  const item = (await db.get('drafts', key)) as CachedWorkDraft | undefined;
-  if (item) {
-    await db.put('drafts', { ...item, synced: true });
+  const tx = db.transaction('drafts', 'readwrite');
+  const item = (await tx.store.get(key)) as CachedWorkDraft | undefined;
+  const current = item && item.saved_at === savedAt && !item.synced;
+  if (current) {
+    await tx.store.put({ ...item, synced: true });
   }
+  await tx.done;
+  return Boolean(current);
 }
 
 export async function enqueuePendingRun(run: PendingRunUpload): Promise<void> {

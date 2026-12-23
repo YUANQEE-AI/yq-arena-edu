@@ -14,6 +14,7 @@ import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.repository.SchoolTeacherRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
@@ -351,6 +352,7 @@ public class DeviceHeartbeatService {
             Integer onlineSeats,
             String schoolNameHint,
             boolean silentPoll,
+            String installedLicenseSignature,
             DeviceAuthHeaders authHeaders
     ) {
         String now = auditChainService.nowIso();
@@ -492,8 +494,10 @@ public class DeviceHeartbeatService {
             licSummary.put("revoked_reason", lic.getRevokedReason());
             licSummary.put("issued_at", lic.getIssuedAt());
             resp.put("license", licSummary);
-            if ("active".equalsIgnoreCase(lic.getStatus()) && (!silentPoll || !pendingCmds.isEmpty())) {
-                resp.put("current_signed_license_json", lic.getSignedJson());
+            String signedLicense = lic.getSignedJson();
+            if ("active".equalsIgnoreCase(lic.getStatus()) && signedLicense != null &&
+                    (!silentPoll || !pendingCmds.isEmpty() || hasNewLicenseSignature(signedLicense, installedLicenseSignature))) {
+                resp.put("current_signed_license_json", signedLicense);
             }
         } else {
             resp.put("license", null);
@@ -506,6 +510,18 @@ public class DeviceHeartbeatService {
                             + (pendingCmds.isEmpty() ? "" : "，下发 " + pendingCmds.size() + " 条云控指令") + "）");
         }
         return resp;
+    }
+
+    private boolean hasNewLicenseSignature(String signedLicense, String installedSignature) {
+        if (installedSignature == null) {
+            return false;
+        }
+        try {
+            String signature = objectMapper.readTree(signedLicense).path("signature").asText("");
+            return !signature.isEmpty() && !signature.equals(installedSignature);
+        } catch (JsonProcessingException e) {
+            return false;
+        }
     }
 
     private boolean isHeartbeatPersistDue(String prevHeartbeatAt) {

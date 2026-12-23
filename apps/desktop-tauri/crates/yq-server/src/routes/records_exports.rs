@@ -483,10 +483,7 @@ async fn import_voucher(State(state): State<AppState>, headers: HeaderMap, req: 
         Ok((balance, points, voucher_id)) => {
             Json(json!({ "ok": true, "balance": balance, "points": points, "points_added": points, "voucher_id": voucher_id })).into_response()
         }
-        Err((code, reason)) => {
-            let st = if code == "E408" { StatusCode::FORBIDDEN } else { StatusCode::CONFLICT };
-            api_error(st, code, "staff", &[], Some(json!({ "detail": reason })))
-        }
+        Err(error) => crate::state::meter_write_error(error, "staff"),
     }
 }
 
@@ -500,6 +497,11 @@ async fn checkin_430(State(state): State<AppState>, headers: HeaderMap, Json(bod
     let Some(student_nos) = body.get("student_nos").and_then(|v| v.as_array()).filter(|a| !a.is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请选择 430 社团班与出勤学员" }))).into_response();
     };
+    let Some(students) = student_nos.iter().map(|student| {
+        student.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    }).collect::<Option<Vec<_>>>() else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请选择 430 社团班与出勤学员" }))).into_response();
+    };
     let mut rnd = [0u8; 2];
     rand::thread_rng().fill_bytes(&mut rnd);
     let session_id = body
@@ -508,21 +510,10 @@ async fn checkin_430(State(state): State<AppState>, headers: HeaderMap, Json(bod
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("club430_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd)));
-    let mut total_deducted = 0i64;
-    let mut results = Vec::new();
-    for st_v in student_nos {
-        let st = st_v.as_str().unwrap_or("").trim();
-        match state.db.record_afterschool_lesson(class_id, &session_id, st, None) {
-            Ok((uncredited, deducted, _)) => {
-                total_deducted += deducted;
-                results.push(json!({ "student_no": st, "uncredited_lessons": uncredited, "deducted_points": deducted }));
-            }
-            Err((code, reason)) => {
-                return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
-            }
-        }
+    match state.db.record_afterschool_lessons(class_id, &session_id, &students, None) {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => crate::state::meter_write_error(error, "staff"),
     }
-    Json(json!({ "ok": true, "session_id": session_id, "total_deducted": total_deducted, "balance": state.db.get_meter_state()["balance"], "results": results })).into_response()
 }
 
 async fn export_metering_statement(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {

@@ -54,7 +54,7 @@ export const AdminPortal: React.FC<{
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
   const [discoveredSerial, setDiscoveredSerial] = useState<string>('');
   const [lanIps, setLanIps] = useState<string[]>([]);
-  const [setupCompleted, setSetupCompleted] = useState<boolean>(false);
+  const [setupCompleted, setSetupCompleted] = useState<boolean | null>(null);
   const [hasValidLicense, setHasValidLicense] = useState<boolean>(false);
   const [localFirstRunOtp, setLocalFirstRunOtp] = useState<string | null>(null);
   const [username, setUsername] = useState('');
@@ -99,7 +99,7 @@ export const AdminPortal: React.FC<{
           setWizVenue(d.venue_name);
         }
       })
-      .catch(() => {});
+      .catch(() => setSetupCompleted((value) => value ?? false));
 
     const desktop = getDesktopBridge();
     if (desktop?.getHostStatus) {
@@ -158,6 +158,11 @@ export const AdminPortal: React.FC<{
 
   const flash = useCallback((text: string, tone: 'ok' | 'err' | 'warn' = 'ok') => {
     setBanner({ text, tone });
+  }, []);
+
+  const updateSetupState = useCallback((patch: { setupCompleted?: boolean; hasValidLicense?: boolean }) => {
+    if (patch.setupCompleted !== undefined) setSetupCompleted(patch.setupCompleted);
+    if (patch.hasValidLicense !== undefined) setHasValidLicense(patch.hasValidLicense);
   }, []);
 
   const triggerDownload = (url: string, filename?: string) => {
@@ -259,6 +264,9 @@ export const AdminPortal: React.FC<{
       } else if (!r.has_valid_license) {
         setWizardInitialStep(3);
         setWizardMode(true);
+      } else {
+        setWizardInitialStep(undefined);
+        setWizardMode(false);
       }
     } catch (err) {
       setLoginErr(err instanceof ApiError ? `${err.code ?? ''} ${err.message}` : '登录失败');
@@ -359,7 +367,10 @@ export const AdminPortal: React.FC<{
   };
 
 
-  if (wizardMode) {
+  if (wizardMode && setupCompleted === null) {
+    return <div className="flex min-h-[40vh] items-center justify-center text-sm text-slate-600" role="status">正在读取机房设置…</div>;
+  }
+  if (wizardMode && (!setupCompleted || authed)) {
     return (
       <AdminSetupWizard
         onGoHome={onGoHome}
@@ -367,7 +378,7 @@ export const AdminPortal: React.FC<{
         demoMode={demoMode}
         discoveredSerial={discoveredSerial}
         lanIps={lanIps}
-        setupCompleted={setupCompleted}
+        setupCompleted={Boolean(setupCompleted)}
         hasValidLicense={hasValidLicense}
         authed={authed}
         initialStep={wizardInitialStep}
@@ -388,10 +399,8 @@ export const AdminPortal: React.FC<{
         flash={flash}
         setWizardMode={setWizardMode}
         setAuthed={setAuthed}
-        onSetupStateChange={(patch) => {
-          if (patch.setupCompleted !== undefined) setSetupCompleted(patch.setupCompleted);
-          if (patch.hasValidLicense !== undefined) setHasValidLicense(patch.hasValidLicense);
-        }}
+        onSetupStateChange={updateSetupState}
+        onAuthExpired={handleAuthExpired}
       />
     );
   }
@@ -406,7 +415,7 @@ export const AdminPortal: React.FC<{
         roleTitle="学校管理端"
         roleMeta="授权 · 机位 · 备份恢复"
         formTitle="学校管理员登录"
-        formHint="请输入学校管理员账号与密码"
+        formHint={wizardMode && !hasValidLicense ? '请使用现有管理员账号登录，继续办理授权' : '请输入学校管理员账号与密码'}
         usernameLabel="账号"
         usernamePlaceholder="请输入管理员账号"
         username={username}

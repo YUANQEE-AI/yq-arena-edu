@@ -185,11 +185,9 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
           return apiError(reply, 403, deduct.code, 'student', undefined, { detail: deduct.reason });
         }
       } else if (sesBilling === 'afterschool_430') {
-        for (const stKey of seatInfo.studentNos.length ? seatInfo.studentNos : [studentKey]) {
-          const att = db.recordAfterSchoolLesson(String(sessionRow.class_id), sessionId, stKey, seatNo);
-          if (!att.ok) {
-            return apiError(reply, 403, att.code, 'student', undefined, { detail: att.reason });
-          }
+        const att = db.recordAfterSchoolLessons(String(sessionRow.class_id), sessionId, seatInfo.studentNos.length ? seatInfo.studentNos : [studentKey], seatNo);
+        if (!att.ok) {
+          return apiError(reply, 403, att.code, 'student', undefined, { detail: att.reason });
         }
       }
     }
@@ -420,54 +418,61 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       submit?: boolean;
       saved_at?: string;
     };
-    const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(body.session_id) as Record<string, unknown> | undefined;
-    if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
-
-    const existing = db.getSeatWork(body.session_id, Number(body.seat_no), body.unit_id);
-    const savedAt = body.saved_at || new Date().toISOString();
-    if (existing && existing.status === 'submitted') {
-      if (ses.status === 'active') {
-        return reply.code(409).send({ ok: false, message: '作品已提交，如需修改请老师退回' });
-      }
-      // 课堂已结束：拒绝较旧的离线草稿覆盖已提交的较新作品
-      if (!existing.auto_submitted || savedAt <= existing.saved_at) {
-        return { ok: true, work_id: existing.work_id, status: existing.status, saved_at: existing.saved_at, skipped_stale: true };
-      }
+    const timestamp = body.saved_at ? new Date(body.saved_at) : new Date();
+    if (Number.isNaN(timestamp.getTime())) {
+      return reply.code(400).send({ ok: false, message: '作品保存时间无效' });
     }
+    const savedAt = timestamp.toISOString();
+    const seatNo = Number(body.seat_no);
+    const outcome = db.writeTransaction(() => {
+      const session = db.db.prepare('SELECT status FROM sessions WHERE session_id = ?').get(body.session_id);
+      if (!session) return { code: 404, data: { ok: false, message: '课堂不存在' } };
 
-    const seatInfo = getEffectiveSeatStudents(body.session_id, Number(body.seat_no));
-    const status = body.submit || ses.status === 'ended' ? 'submitted' : 'editing';
-    const workId = existing?.work_id ?? `wrk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      const existing = db.getSeatWork(body.session_id, seatNo, body.unit_id);
+      if (existing?.status === 'submitted' && session.status === 'active') {
+        return { code: 409, data: { ok: false, message: '作品已提交，如需修改请老师退回' } };
+      }
+      if (existing && (savedAt <= existing.saved_at || (existing.status === 'submitted' && !existing.auto_submitted))) {
+        return {
+          code: 200,
+          data: { ok: true, work_id: existing.work_id, status: existing.status, saved_at: existing.saved_at, skipped_stale: true },
+        };
+      }
 
-    db.db
-      .prepare(
-        `INSERT INTO works (work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(session_id, seat_no, unit_id) DO UPDATE SET
-           student_nos_json = excluded.student_nos_json,
-           program_json = excluded.program_json,
-           params_json = excluded.params_json,
-           weights_json = excluded.weights_json,
-           saved_at = excluded.saved_at,
-           status = excluded.status,
-           auto_submitted = excluded.auto_submitted`,
-      )
-      .run(
-        workId,
-        body.session_id,
-        Number(body.seat_no),
-        JSON.stringify(seatInfo.studentNos),
-        body.unit_id,
-        JSON.stringify(body.program),
-        JSON.stringify(body.params ?? {}),
-        body.weights ? JSON.stringify(body.weights) : null,
-        savedAt,
-        status,
-        ses.status === 'ended' ? 1 : 0,
-      );
+      const seatInfo = getEffectiveSeatStudents(body.session_id, seatNo);
+      const status = body.submit || session.status === 'ended' ? 'submitted' : 'editing';
+      const workId = existing?.work_id ?? `wrk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+      db.db
+        .prepare(
+          `INSERT INTO works (work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(session_id, seat_no, unit_id) DO UPDATE SET
+             student_nos_json = excluded.student_nos_json,
+             program_json = excluded.program_json,
+             params_json = excluded.params_json,
+             weights_json = excluded.weights_json,
+             saved_at = excluded.saved_at,
+             status = excluded.status,
+             auto_submitted = excluded.auto_submitted`,
+        )
+        .run(
+          workId,
+          body.session_id,
+          seatNo,
+          JSON.stringify(seatInfo.studentNos),
+          body.unit_id,
+          JSON.stringify(body.program),
+          JSON.stringify(body.params ?? {}),
+          body.weights ? JSON.stringify(body.weights) : null,
+          savedAt,
+          status,
+          session.status === 'ended' && !body.submit ? 1 : 0,
+        );
+      return { code: 200, data: { ok: true, work_id: workId, status, saved_at: savedAt }, changed: true };
+    });
 
-    broadcastDashboard(body.session_id);
-    return { ok: true, work_id: workId, status, saved_at: savedAt };
+    if (outcome.changed) broadcastDashboard(body.session_id);
+    return reply.code(outcome.code).send(outcome.data);
   });
 
   // ============================================================================

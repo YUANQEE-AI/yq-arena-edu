@@ -271,6 +271,9 @@ impl CloudControlClient {
 
         let cfg = self.db.get_config();
         let hq_base = conn.hq_api_url.trim_end_matches('/').to_string();
+        let installed_signature = self.db.get_current_license()
+            .and_then(|license| license["signature"].as_str().map(str::to_string))
+            .unwrap_or_default();
         let online_seats = (self.get_online_seats)();
         let was_locked = self.state.lock().unwrap().locked;
         let mut license_updated = false;
@@ -297,6 +300,7 @@ impl CloudControlClient {
                 "online_seats": online_seats,
                 "school_name": cfg.school_name,
                 "silent": silent,
+                "installed_license_signature": installed_signature,
             }))
             .send()
             .await;
@@ -473,14 +477,17 @@ impl CloudControlClient {
                                     ack_status = "failed";
                                     ack_msg = format!("授权验签拒绝（{code}）：{reason}");
                                 }
-                                Ok(valid) => {
-                                    self.db.apply_verified_license(&valid);
+                                Ok(valid) if self.db.apply_verified_license(&valid, None).is_ok() => {
                                     license_updated = true;
                                     let p = &valid["payload"];
                                     let lid = p["license_id"].as_str().unwrap_or("");
                                     let seats = p["student_seats"].as_i64().unwrap_or(0);
                                     let pack_len = p["packs"].as_array().map(|a| a.len()).unwrap_or(0);
                                     ack_msg = format!("校端已验签并激活授权 {lid}（{seats} 席位，{pack_len} 个课程包）");
+                                }
+                                Ok(_) => {
+                                    ack_status = "failed";
+                                    ack_msg = "授权已通过验签，但未能保存到校端数据库".to_string();
                                 }
                             }
                         }
@@ -562,7 +569,7 @@ impl CloudControlClient {
         let snapshot = self.get_state();
         self.persist_state(&snapshot);
 
-        // Fallback: if HQ returned current_signed_license_json and local host lacks it or differs, verify & activate automatically
+        // Renewals keep the same license ID but have a different signature.
         if !license_updated {
             if let Some(raw_current) = data.get("current_signed_license_json") {
                 let parsed_opt: Option<Value> = match raw_current {
@@ -571,22 +578,7 @@ impl CloudControlClient {
                     _ => None,
                 };
                 if let Some(parsed_lic) = parsed_opt {
-                    let incoming_id = parsed_lic
-                        .pointer("/payload/license_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let local_lic = self.db.get_current_license();
-                    let local_id = local_lic
-                        .as_ref()
-                        .and_then(|l| l.pointer("/payload/license_id"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let local_is_demo_seed = local_lic
-                        .as_ref()
-                        .and_then(|l| l.get("signature"))
-                        .and_then(|v| v.as_str())
-                        == Some("DEMO_LOCAL_SEED");
-                    if !incoming_id.is_empty() && (local_lic.is_none() || local_is_demo_seed || local_id != incoming_id) {
+                    if parsed_lic["signature"].as_str().is_some_and(|signature| signature != installed_signature) {
                         let keys = self.db.get_trusted_public_keys();
                         if let Ok(valid) = verify_signed_license_file(
                             &parsed_lic,
@@ -594,18 +586,19 @@ impl CloudControlClient {
                             &keys,
                             Some(&expected_region),
                         ) {
-                            self.db.apply_verified_license(&valid);
-                            license_updated = true;
-                            let p = &valid["payload"];
-                            let lid = p["license_id"].as_str().unwrap_or("");
-                            let seats = p["student_seats"].as_i64().unwrap_or(0);
-                            let pack_len = p["packs"].as_array().map(|a| a.len()).unwrap_or(0);
-                            self.db.log_audit(
-                                "hq_cloud",
-                                "system",
-                                "cloud_sync_auto_license",
-                                &format!("联网同步自动验签并激活授权 {lid}（{seats} 席位，{pack_len} 个课程包）"),
-                            );
+                            if matches!(self.db.apply_verified_license(&valid, Some(&installed_signature)), Ok(true)) {
+                                license_updated = true;
+                                let p = &valid["payload"];
+                                let lid = p["license_id"].as_str().unwrap_or("");
+                                let seats = p["student_seats"].as_i64().unwrap_or(0);
+                                let pack_len = p["packs"].as_array().map(|a| a.len()).unwrap_or(0);
+                                self.db.log_audit(
+                                    "hq_cloud",
+                                    "system",
+                                    "cloud_sync_auto_license",
+                                    &format!("联网同步自动验签并激活授权 {lid}（{seats} 席位，{pack_len} 个课程包）"),
+                                );
+                            }
                         }
                     }
                 }

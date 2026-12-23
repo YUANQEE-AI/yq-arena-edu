@@ -1,4 +1,4 @@
-use crate::net_utils::{AUTO_LAUNCH_FLAG, AUTO_LAUNCH_REG_NAME};
+use crate::net_utils::AUTO_LAUNCH_FLAG;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,45 +43,46 @@ pub fn format_windows_auto_launch_command(
 }
 
 #[cfg(windows)]
-fn query_run_entry() -> Option<String> {
+fn query_run_entry(registry_name: &str) -> Option<String> {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let key = hkcu
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
         .ok()?;
-    key.get_value(AUTO_LAUNCH_REG_NAME).ok()
+    key.get_value(registry_name).ok()
 }
 
 #[cfg(windows)]
-fn is_disabled_by_taskmgr() -> bool {
+fn is_disabled_by_taskmgr(registry_name: &str) -> bool {
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let Ok(key) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run") else {
         return false;
     };
-    let Ok(val) = key.get_raw_value(AUTO_LAUNCH_REG_NAME) else {
+    let Ok(val) = key.get_raw_value(registry_name) else {
         return false;
     };
     val.bytes.first().is_some_and(|b| (b & 0x01) == 1)
 }
 
 pub fn get_auto_launch_state(
+    registry_name: &str,
     exec_path: &str,
     is_packaged: bool,
     launched_at_login: bool,
 ) -> AutoLaunchState {
     #[cfg(windows)]
     {
-        let value = query_run_entry();
-        let disabled = value.as_ref().is_some_and(|_| is_disabled_by_taskmgr());
+        let value = query_run_entry(registry_name);
+        let disabled = value.as_ref().is_some_and(|_| is_disabled_by_taskmgr(registry_name));
         AutoLaunchState {
             supported: true,
             open_at_login: value.is_some() && !disabled,
             launched_at_login,
             is_packaged,
-            registry_name: AUTO_LAUNCH_REG_NAME.to_string(),
+            registry_name: registry_name.to_string(),
             executable_path: exec_path.to_string(),
             command_line: value,
         }
@@ -93,7 +94,7 @@ pub fn get_auto_launch_state(
             open_at_login: false,
             launched_at_login,
             is_packaged,
-            registry_name: AUTO_LAUNCH_REG_NAME.to_string(),
+            registry_name: registry_name.to_string(),
             executable_path: exec_path.to_string(),
             command_line: None,
         }
@@ -101,6 +102,7 @@ pub fn get_auto_launch_state(
 }
 
 pub fn set_auto_launch_state(
+    registry_name: &str,
     enabled: bool,
     exec_path: &str,
     is_packaged: bool,
@@ -116,24 +118,24 @@ pub fn set_auto_launch_state(
         if enabled {
             if let Ok((key, _)) = hkcu.create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
                 let cmd = format_windows_auto_launch_command(exec_path, cache_dir, server_url);
-                let _ = key.set_value(AUTO_LAUNCH_REG_NAME, &cmd);
+                let _ = key.set_value(registry_name, &cmd);
             }
             if let Ok(key) = hkcu.open_subkey_with_flags(
                 r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
                 winreg::enums::KEY_SET_VALUE,
             ) {
-                let _ = key.delete_value(AUTO_LAUNCH_REG_NAME);
+                let _ = key.delete_value(registry_name);
             }
         } else if let Ok(key) = hkcu.open_subkey_with_flags(
             r"Software\Microsoft\Windows\CurrentVersion\Run",
             winreg::enums::KEY_SET_VALUE,
         ) {
-            let _ = key.delete_value(AUTO_LAUNCH_REG_NAME);
+            let _ = key.delete_value(registry_name);
         }
     }
     #[cfg(not(windows))]
     let _ = (enabled, cache_dir, server_url);
-    get_auto_launch_state(exec_path, is_packaged, launched_at_login)
+    get_auto_launch_state(registry_name, exec_path, is_packaged, launched_at_login)
 }
 
 #[cfg(test)]

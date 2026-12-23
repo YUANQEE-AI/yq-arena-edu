@@ -355,19 +355,19 @@ import { DEFAULT_DEMO_SCHOOL, DEFAULT_SERVER_SERIAL, type ArenaDatabase } from '
     const pastTime = new Date(Date.now() - 7 * 86400 * 1000).toISOString();
     host.db
       .prepare(
-        `INSERT INTO sessions (session_id, class_id, plan_id, class_code, active_unit_index, paused, status, started_at, ended_at)
-         VALUES ('ses_past_01', 'cls_3_2', 'plan_xq_lesson2', '1042', 0, 0, 'ended', ?, ?)`,
+        `INSERT INTO sessions (session_id, class_id, plan_id, plan_title_snapshot, plan_units_snapshot_json, class_code, active_unit_index, paused, status, started_at, ended_at)
+         VALUES ('ses_past_01', 'cls_3_2', 'plan_xq_lesson2', ?, ?, '1042', 0, 0, 'ended', ?, ?)`,
       )
-      .run(pastTime, pastTime);
+      .run(planXq.title, JSON.stringify(planXq.units), pastTime, pastTime);
 
     // 当前进行中的课堂（开箱即可在学生端 & 教师看板 W10 体验！）
     const activeStart = new Date(Date.now() - 14 * 60 * 1000).toISOString();
     host.db
       .prepare(
-        `INSERT INTO sessions (session_id, class_id, plan_id, class_code, active_unit_index, paused, status, started_at)
-         VALUES ('ses_live_01', 'cls_3_2', 'plan_xq_lesson2', '2027', 0, 0, 'active', ?)`,
+        `INSERT INTO sessions (session_id, class_id, plan_id, plan_title_snapshot, plan_units_snapshot_json, class_code, active_unit_index, paused, status, started_at)
+         VALUES ('ses_live_01', 'cls_3_2', 'plan_xq_lesson2', ?, ?, '2027', 0, 0, 'active', ?)`,
       )
-      .run(activeStart);
+      .run(planXq.title, JSON.stringify(planXq.units), activeStart);
 
     // 真实运行仿真引擎生成 07 号座位（张同学、李同学）等座位的确定性记录
     const xq03 = getUnitBundle('BASE-XQ-03')!;

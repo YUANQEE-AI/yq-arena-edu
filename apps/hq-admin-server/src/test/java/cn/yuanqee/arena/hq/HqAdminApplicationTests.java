@@ -876,7 +876,7 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.issued_license_id").value(issuedLicId));
 
         // 7. School node heartbeat pulls PUSH_LICENSE + signed_license_json + current_signed_license_json
-        mockMvc.perform(post("/api/v1/online/heartbeat")
+        MvcResult initialHeartbeat = mockMvc.perform(post("/api/v1/online/heartbeat")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -892,7 +892,41 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.hq_public_key_pem").isNotEmpty())
                 .andExpect(jsonPath("$.pending_commands[0].command_type").value("PUSH_LICENSE"))
                 .andExpect(jsonPath("$.pending_commands[0].payload.signed_license_json").isNotEmpty())
-                .andExpect(jsonPath("$.current_signed_license_json").isNotEmpty());
+                .andExpect(jsonPath("$.current_signed_license_json").isNotEmpty())
+                .andReturn();
+        JsonNode initial = objectMapper.readTree(initialHeartbeat.getResponse().getContentAsString());
+        String initialSignature = objectMapper.readTree(initial.path("current_signed_license_json").asText())
+                .path("signature").asText();
+        String commandId = initial.path("pending_commands").get(0).path("command_id").asText();
+        mockMvc.perform(post("/api/v1/online/commands/{id}/ack", commandId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("server_serial", serial, "status", "acked"))))
+                .andExpect(status().isOk());
+
+        String silentHeartbeat = objectMapper.writeValueAsString(Map.of(
+                "server_serial", serial, "silent", true, "installed_license_signature", initialSignature
+        ));
+        mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(silentHeartbeat))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.current_signed_license_json").doesNotExist());
+        mockMvc.perform(put("/api/v1/licenses/{id}", issuedLicId)
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"student_seats\":90}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.license.license_id").value(issuedLicId));
+        MvcResult renewedHeartbeat = mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(silentHeartbeat))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.current_signed_license_json").isNotEmpty())
+                .andReturn();
+        JsonNode renewed = objectMapper.readTree(renewedHeartbeat.getResponse().getContentAsString());
+        JsonNode renewedLicense = objectMapper.readTree(renewed.path("current_signed_license_json").asText());
+        assertThat(renewedLicense.path("payload").path("student_seats").asInt()).isEqualTo(90);
+        assertThat(renewedLicense.path("signature").asText()).isNotEqualTo(initialSignature);
     }
 
     @Test

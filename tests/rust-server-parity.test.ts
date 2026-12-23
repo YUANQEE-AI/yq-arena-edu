@@ -189,6 +189,23 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
     });
     expect(workRes.status).toBe(200);
 
+    const planList = await fetch(`${demoBase}/api/v1/lesson-plans?class_id=cls_3_2`, {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    }).then((response) => response.json()) as {
+      plans: Array<{ plan_id: string; class_id: string; title: string; units: Array<{ unit_id: string }> }>;
+    };
+    const plan = planList.plans.find((item) => item.plan_id === 'plan_xq_lesson2')!;
+    const editResponse = await fetch(`${demoBase}/api/v1/lesson-plans`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teacherToken}` },
+      body: JSON.stringify({ ...plan, units: [...plan.units].reverse() }),
+    });
+    expect(editResponse.status).toBe(200);
+    const replay = await fetch(`${demoBase}/api/v1/sessions/${sessionId}/replay?seat_no=7`, {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    }).then((response) => response.json());
+    expect(replay.work).toMatchObject({ unit_id: joinData.task.unit_id, status: 'submitted' });
+
     await fetch(`${demoBase}/api/v1/sessions/${sessionId}/control`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teacherToken}` },

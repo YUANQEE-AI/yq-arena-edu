@@ -282,6 +282,8 @@ function useTeacherPortalState(onGoHome: () => void) {
 
   // 实时课堂看板与投屏（W10）
   const [activeSession, setActiveSession] = useState<ActiveSessionInfo | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const activeSessionRequestRef = useRef(0);
   const [dashSeats, setDashSeats] = useState<SeatDashboardItem[]>([]);
   const [helpQueue, setHelpQueue] = useState<HelpRecord[]>([]);
   const [selectedSeatNo, setSelectedSeatNo] = useState<number>(7);
@@ -425,13 +427,16 @@ function useTeacherPortalState(onGoHome: () => void) {
   }, [fetchPlansRaw]);
 
   const loadActiveSession = useCallback(async () => {
+    const request = ++activeSessionRequestRef.current;
     const r = await apiRequest<{
       session: ActiveSessionInfo | null;
       seats?: SeatDashboardItem[];
       help_queue?: HelpRecord[];
     }>('/api/v1/sessions/active', { role: 'teacher' });
+    if (request !== activeSessionRequestRef.current) return;
+    activeSessionIdRef.current = r.session?.session_id ?? null;
     setActiveSession(r.session);
-    if (r.seats) setDashSeats(r.seats);
+    setDashSeats(r.session ? (r.seats ?? []) : []);
     setHelpQueue(r.session ? (r.help_queue ?? []) : []);
   }, []);
 
@@ -501,16 +506,28 @@ function useTeacherPortalState(onGoHome: () => void) {
       .then((m) => setMeterStatus(m))
       .catch(() => {});
 
+    const refreshClassroom = () => {
+      void loadActiveSession().catch((error) => { handleTeacherAuthErr(error); });
+    };
     const ws = openClassroomWebSocket({
       role: 'teacher',
-      onStatusChange: setWsConnected,
+      onStatusChange: (connected) => {
+        setWsConnected(connected);
+        if (connected) refreshClassroom();
+      },
       onMessage: (msg) => {
         if (msg.event === 'session_started') {
-          void loadActiveSession();
+          refreshClassroom();
+        } else if (msg.event === 'session_ended' && msg.session_id === activeSessionIdRef.current) {
+          refreshClassroom();
         } else if (msg.event === 'dashboard_refresh') {
-          const ended = msg.status === 'ended';
+          if (msg.session_id !== activeSessionIdRef.current) return;
+          if (msg.status === 'ended') {
+            refreshClassroom();
+            return;
+          }
           setDashSeats((msg.seats as SeatDashboardItem[]) ?? []);
-          setHelpQueue(ended ? [] : ((msg.help_queue as HelpRecord[]) ?? []));
+          setHelpQueue((msg.help_queue as HelpRecord[]) ?? []);
           const nextUid = String(msg.active_unit_id ?? '');
           const unitTitle = allCatalogUnitsRef.current.find((u) => u.unit_id === nextUid)?.title;
           setActiveSession((prev) =>
@@ -535,11 +552,14 @@ function useTeacherPortalState(onGoHome: () => void) {
                 }
               : prev,
           );
-          if (ended) setActiveSession(null);
         }
       },
     });
-    return () => ws.close();
+    return () => {
+      ++activeSessionRequestRef.current;
+      activeSessionIdRef.current = null;
+      ws.close();
+    };
   }, [authed]);
 
   // 切换班级时总是同步重置当前编辑中的课堂计划，防止跨班误覆盖原班级计划

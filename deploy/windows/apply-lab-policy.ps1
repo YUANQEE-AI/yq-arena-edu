@@ -36,9 +36,9 @@ function Resolve-ClientExe {
   param([string]$Explicit)
   if ($Explicit -and (Test-Path $Explicit)) { return $Explicit }
   $candidates = @(
-    (Join-Path $env:LOCALAPPDATA "YQ Arena 具身智能教育实训平台\yq-arena-desktop.exe"),
-    (Join-Path $env:ProgramFiles "YQ Arena 具身智能教育实训平台\yq-arena-desktop.exe"),
-    "C:\YQArenaOS\yq-arena-desktop.exe"
+    (Join-Path $env:LOCALAPPDATA "YQ Arena 学生端\yq-arena-student.exe"),
+    (Join-Path $env:ProgramFiles "YQ Arena 学生端\yq-arena-student.exe"),
+    "C:\YQArenaOS\yq-arena-student.exe"
   )
   foreach ($c in $candidates) {
     if (Test-Path $c) { return $c }
@@ -122,7 +122,7 @@ if ($DisableLockAndSwitch) {
 # 5. 安装常驻后台守护代理（Windows 计划任务，登录后常驻 Tauri 2 客户端连接校内服务器）
 if ($InstallWatchdogService) {
   $seatArg = if ($SeatNo -gt 0) { " --seat-no=$SeatNo" } else { "" }
-  $cmdArgs = "--autostart --mode=client --server-url=`"$ServerUrl`"$seatArg"
+  $cmdArgs = "--autostart --server-url=`"$ServerUrl`"$seatArg"
 
   if ($DryRun) {
     Write-Host "[DRY-RUN] 将注册计划任务 YQArenaWatchdog，启动参数：$resolvedClient $cmdArgs" -ForegroundColor Cyan

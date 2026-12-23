@@ -4,6 +4,7 @@ import { APP_VERSION } from '@yq-edu/shared';
 import {
   apiRequest,
   getDesktopBridge,
+  getServerBaseUrl,
   type DesktopDownloadEvent,
   type DesktopHostStatus,
 } from '../api/client';
@@ -36,7 +37,8 @@ export const DesktopTitleBar: React.FC<{
 
   if (!desktop || hidden) return null;
 
-  const pageLabel = ROUTE_TITLES[route] ?? '工作台';
+  const pageLabel = desktop.edition === 'student' && route === 'landing' ? '连接教师主机' : (ROUTE_TITLES[route] ?? '工作台');
+  const applicationName = desktop.edition === 'student' ? 'YQ Arena 学生端' : desktop.edition === 'teacher' ? 'YQ Arena 教师端' : 'YQ Arena 具身智能教育实训平台';
 
   const handleDragMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || e.detail !== 1) return;
@@ -65,7 +67,7 @@ export const DesktopTitleBar: React.FC<{
         />
         <span className="h-3 w-px shrink-0 bg-[#CBD5E1]" aria-hidden="true" />
         <span className="truncate text-[12px] font-bold tracking-tight text-[#0F172A] pointer-events-none">
-          YQ Arena 具身智能教育实训平台
+          {applicationName}
         </span>
         <span className="hidden rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[10.5px] font-bold text-[#0E3386] sm:inline-block pointer-events-none">
           {pageLabel}
@@ -156,11 +158,13 @@ export const DesktopStatusBar: React.FC<{
     if (!desktop || hidden || route === 'showcase') return;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 15_000);
-    const onLic = () => void refresh();
-    window.addEventListener('yq:license-updated', onLic);
+    const onRefresh = () => void refresh();
+    window.addEventListener('yq:license-updated', onRefresh);
+    window.addEventListener('yq:server-changed', onRefresh);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('yq:license-updated', onLic);
+      window.removeEventListener('yq:license-updated', onRefresh);
+      window.removeEventListener('yq:server-changed', onRefresh);
     };
   }, [desktop, hidden, route, refresh]);
 
@@ -182,8 +186,9 @@ export const DesktopStatusBar: React.FC<{
     window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
   };
 
-  const lanUrl = host?.lanUrl || (disc?.lan_ips?.[0] ? `http://${disc.lan_ips[0]}:8780` : '');
-  const runningOk = Boolean(disc) || Boolean(host?.running);
+  const student = desktop.edition === 'student';
+  const lanUrl = student ? '' : host?.lanUrl || (disc?.lan_ips?.[0] ? `http://${disc.lan_ips[0]}:8780` : '');
+  const runningOk = Boolean(disc) || (!student && Boolean(host?.running));
   const licLabel = !disc
     ? '连接中'
     : !disc.setup_completed
@@ -210,10 +215,11 @@ export const DesktopStatusBar: React.FC<{
             aria-hidden="true"
           />
           <Server className="h-3 w-3 text-[#64748B]" />
-          {host?.mode === 'client'
-            ? '学生终端模式'
+          {student || host?.mode === 'client'
+            ? (disc ? '已连接教师主机' : '等待连接教师主机')
             : `教师主机 · 本机服务 :${host?.port ?? 8780} ${runningOk ? '运行中' : '启动中'}`}
         </span>
+        {student && disc && <span className="truncate font-mono">{getServerBaseUrl()}</span>}
         {lanUrl && (
           <button
             type="button"
@@ -239,7 +245,7 @@ export const DesktopStatusBar: React.FC<{
             <span className="max-w-[160px] truncate">{lastDownload.fileName}</span>
           </button>
         )}
-        {disc?.server_serial && (
+        {!student && disc?.server_serial && (
           <button
             type="button"
             onClick={() => copyText(disc.server_serial!, 'serial')}
@@ -250,7 +256,7 @@ export const DesktopStatusBar: React.FC<{
             {copiedKey === 'serial' ? <Check className="h-3 w-3 text-[#16A34A]" /> : null}
           </button>
         )}
-        <span className={`font-bold ${licColor}`}>{licLabel}</span>
+        {!student && <span className={`font-bold ${licColor}`}>{licLabel}</span>}
         <span className="font-mono text-[10.5px] text-[#64748B]">v{APP_VERSION}</span>
       </div>
     </footer>

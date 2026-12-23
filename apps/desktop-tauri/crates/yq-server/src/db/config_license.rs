@@ -2,7 +2,7 @@ use crate::catalog::catalog;
 use crate::crypto::{decrypt_string, encrypt_string, evaluate_license_status, LicenseEvaluation};
 use crate::db::{ArenaDb, ServerConfigRow};
 use chrono::Utc;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -359,7 +359,7 @@ impl ArenaDb {
         );
     }
 
-    pub fn apply_verified_license(&self, license: &Value) {
+    pub fn apply_verified_license(&self, license: &Value, expected_signature: Option<&str>) -> rusqlite::Result<bool> {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let lic_id = license
             .pointer("/payload/license_id")
@@ -374,17 +374,32 @@ impl ArenaDb {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let conn = self.conn.lock().unwrap();
-        let _ = conn.execute("UPDATE licenses SET is_current = 0", []);
-        let _ = conn.execute(
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        if let Some(expected) = expected_signature {
+            let current: Option<String> = tx.query_row(
+                "SELECT signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            ).optional()?;
+            let parsed = current.and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+            let signature = parsed.as_ref().and_then(|value| value["signature"].as_str()).unwrap_or("");
+            if signature != expected {
+                return Ok(false);
+            }
+        }
+        tx.execute("UPDATE licenses SET is_current = 0", [])?;
+        tx.execute(
             "INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?1, ?2, ?3, 1)",
-            params![lic_id, serde_json::to_string(license).unwrap_or_default(), now],
-        );
+            params![lic_id, license.to_string(), now],
+        )?;
         if !school.is_empty() || !venue.is_empty() {
-            let _ = conn.execute(
+            tx.execute(
                 "UPDATE server_config SET school_name = ?1, venue_name = ?2 WHERE id = 1",
                 params![school, venue],
-            );
+            )?;
         }
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn get_authorized_pack_ids(&self) -> HashSet<String> {

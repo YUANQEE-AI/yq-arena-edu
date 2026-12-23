@@ -2,7 +2,7 @@ use crate::catalog::{get_scene_family_name, get_unit_bundle};
 use crate::db::{ArenaDb, FocusState, GuardState, OnlineSeatInfo};
 use chrono::{DateTime, Utc};
 use rand::RngCore;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -22,6 +22,15 @@ pub struct SeatQuizUpsert<'a> {
 type DashboardSessionRow = (String, String, i64, i64, i64, String, i64, String, i64, String, String, String, String);
 type SeatRegTuple = (Option<String>, Option<String>, Option<String>, Option<String>);
 type MetricsRunRow = (String, i64, String, String, String, Option<f64>, Option<f64>);
+
+pub(crate) fn read_session_plan(conn: &Connection, session_id: &str) -> rusqlite::Result<(String, String, String)> {
+    conn.query_row(
+        "SELECT s.plan_id, COALESCE(s.plan_title_snapshot, p.title), COALESCE(s.plan_units_snapshot_json, p.units_json)
+         FROM sessions s LEFT JOIN lesson_plans p ON p.plan_id = s.plan_id WHERE s.session_id = ?1",
+        params![session_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+}
 
 impl ArenaDb {
     pub fn get_seat_runs(&self, session_id: &str, seat_no: i64, unit_id: &str) -> Vec<Value> {
@@ -216,13 +225,7 @@ impl ArenaDb {
             )
             .ok()?;
 
-        let units_json: String = conn
-            .query_row(
-                "SELECT units_json FROM lesson_plans WHERE plan_id = ?1",
-                params![&plan_id],
-                |r| r.get(0),
-            )
-            .ok()?;
+        let (_, _, units_json) = read_session_plan(&conn, session_id).ok()?;
         let plan_units: Vec<Value> = serde_json::from_str(&units_json).unwrap_or_default();
         let idx = (active_unit_index.max(0) as usize).min(plan_units.len().saturating_sub(1));
         let active_unit_id = plan_units

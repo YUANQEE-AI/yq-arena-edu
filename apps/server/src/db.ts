@@ -40,7 +40,7 @@ import {
   deductStudyTourSeat as deductTourImpl,
   getMeterState as getMeterStateImpl,
   importVerifiedVoucher as importVoucherImpl,
-  recordAfterSchoolLesson as record430Impl,
+  recordAfterSchoolLessons as record430Impl,
   refundStudyTourGraceSeat as refundTourImpl,
 } from './db/metering.js';
 
@@ -425,13 +425,15 @@ export class ArenaDatabase {
   }
 
   public applyVerifiedLicense(license: SignedLicenseFile): void {
-    this.db.prepare('UPDATE licenses SET is_current = 0').run();
-    this.db
-      .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
-      .run(license.payload.license_id, JSON.stringify(license), new Date().toISOString());
-    this.db
-      .prepare('UPDATE server_config SET school_name = ?, venue_name = ? WHERE id = 1')
-      .run(license.payload.school_name, license.payload.venue_name);
+    this.writeTransaction(() => {
+      this.db.prepare('UPDATE licenses SET is_current = 0').run();
+      this.db
+        .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
+        .run(license.payload.license_id, JSON.stringify(license), new Date().toISOString());
+      this.db
+        .prepare('UPDATE server_config SET school_name = ?, venue_name = ? WHERE id = 1')
+        .run(license.payload.school_name, license.payload.venue_name);
+    });
   }
 
   public getAuthorizedPackIds(): Set<string> {
@@ -641,8 +643,33 @@ export class ArenaDatabase {
     return upsertSeatQuizImpl(this, params);
   }
 
+  public getSessionPlan(sessionId: string) {
+    return this.db.prepare(
+      `SELECT COALESCE(s.plan_title_snapshot, p.title) AS title,
+              COALESCE(s.plan_units_snapshot_json, p.units_json) AS units_json
+       FROM sessions s LEFT JOIN lesson_plans p ON p.plan_id = s.plan_id
+       WHERE s.session_id = ?`,
+    ).get(sessionId) as { title: string; units_json: string } | undefined;
+  }
+
   public getSeatWork(sessionId: string, seatNo: number, unitId: string): WorkRecord | null {
     return getSeatWorkImpl(this, sessionId, seatNo, unitId);
+  }
+
+  public writeTransaction<T>(write: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = write();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // SQLite can already have rolled back a failed write.
+      }
+      throw error;
+    }
   }
 
   public checkAndTouchMonotonicClock(now: Date = new Date()) {
@@ -665,7 +692,7 @@ export class ArenaDatabase {
     return refundTourImpl(this, sessionId, classId, seatNo);
   }
 
-  public recordAfterSchoolLesson(classId: string, sessionId: string, studentKey: string, seatNo?: number | null) {
-    return record430Impl(this, classId, sessionId, studentKey, seatNo);
+  public recordAfterSchoolLessons(classId: string, sessionId: string, studentKeys: string[], seatNo?: number | null) {
+    return record430Impl(this, classId, sessionId, studentKeys, seatNo);
   }
 }

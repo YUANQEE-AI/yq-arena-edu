@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -49,6 +49,7 @@ export interface AdminSetupWizardProps {
   setWizardMode: (v: boolean) => void;
   setAuthed: (v: boolean) => void;
   onSetupStateChange?: (patch: { setupCompleted?: boolean; hasValidLicense?: boolean }) => void;
+  onAuthExpired: (error: unknown) => boolean;
 }
 
 const STEPS: Array<{
@@ -119,6 +120,7 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
   setWizardMode,
   setAuthed,
   onSetupStateChange,
+  onAuthExpired,
 }) => {
   const resolveStartStep = (): WizardStep => {
     if (initialStep) return initialStep;
@@ -143,6 +145,11 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
   useEffect(() => {
     if (initialStep) setStep(initialStep);
   }, [initialStep]);
+
+  const handleActivated = useCallback(() => {
+    onSetupStateChange?.({ hasValidLicense: true });
+    setStep(4);
+  }, [onSetupStateChange]);
 
   const minLen = demoMode ? 6 : 8;
   const checkLen = wizNewPass.length >= minLen;
@@ -580,10 +587,8 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                   orgType={orgType}
                   onBack={() => setStep(2)}
                   onSkipToAdmin={() => setWizardMode(false)}
-                  onActivated={() => {
-                    onSetupStateChange?.({ hasValidLicense: true });
-                    setStep(4);
-                  }}
+                  onActivated={handleActivated}
+                  onAuthExpired={onAuthExpired}
                   flash={flash}
                 />
               )}

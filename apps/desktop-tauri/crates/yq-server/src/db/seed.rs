@@ -288,11 +288,13 @@ impl ArenaDb {
             );
 
             let _ = conn.execute(
-                "INSERT INTO sessions (session_id, class_id, plan_id, class_code, active_unit_index, paused, status, started_at, ended_at) VALUES ('ses_past_01', 'cls_3_2', 'plan_xq_lesson2', '1042', 0, 0, 'ended', ?1, ?1)",
+                "INSERT INTO sessions (session_id, class_id, plan_id, plan_title_snapshot, plan_units_snapshot_json, class_code, active_unit_index, paused, status, started_at, ended_at)
+                 SELECT 'ses_past_01', class_id, plan_id, title, units_json, '1042', 0, 0, 'ended', ?1, ?1 FROM lesson_plans WHERE plan_id = 'plan_xq_lesson2'",
                 params![&past_time],
             );
             let _ = conn.execute(
-                "INSERT INTO sessions (session_id, class_id, plan_id, class_code, active_unit_index, paused, status, started_at) VALUES ('ses_live_01', 'cls_3_2', 'plan_xq_lesson2', '2027', 0, 0, 'active', ?1)",
+                "INSERT INTO sessions (session_id, class_id, plan_id, plan_title_snapshot, plan_units_snapshot_json, class_code, active_unit_index, paused, status, started_at)
+                 SELECT 'ses_live_01', class_id, plan_id, title, units_json, '2027', 0, 0, 'active', ?1 FROM lesson_plans WHERE plan_id = 'plan_xq_lesson2'",
                 params![&active_start],
             );
 

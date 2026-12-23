@@ -33,7 +33,7 @@ pnpm release:win
 1. 导出课程目录与预计算结果至 `apps/desktop-tauri/crates/yq-server/assets/catalog-bundle.json`；
 2. 全量编译共享内核、仿真引擎、课程库、服务端与前端界面（`VITE_DESKTOP_BUILD=1` 相对路径）；
 3. 编译 Win32 底层守护助手至 `apps/desktop-tauri/src-tauri/resources/native/yq-system-guard.exe`；
-4. 构建生成 `apps/desktop-tauri/target/release/bundle/nsis/YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe`（约 14.3 MB），执行零私钥/零测试授权/零 `node.exe` 安全审计并生成 `SHA256SUMS.txt`。
+4. 在 `apps/desktop-tauri/dist-installers` 生成 `YQ Arena 教师端_2.0.0_x64-setup.exe`、`YQ Arena 学生端_2.0.0_x64-setup.exe` 和 `SHA256SUMS.txt`。
 
 > **可选：Windows 正版代码签名（消除 SmartScreen 未知发布者提示）**  
 > 在 Tauri 2 配置与构建机中配置 Authenticode 签名证书（`signtool`）后执行 `pnpm release:win`，即可对主程序与 NSIS 安装器完成签名。
@@ -56,17 +56,15 @@ pnpm tools:ledger
 
 ## 三、客户侧安装与部署方式（无需安装 Node.js / Git / 无需外网）
 
-同一份安装包 `YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe` 支持两种交付场景：
-
-1. **单机一体版 / 教师主机（默认模式）**
-   - 双击安装包向导安装，或执行 `"YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe" /S`。
+1. **教师主机**
+   - 安装 `YQ Arena 教师端_2.0.0_x64-setup.exe`。从旧版覆盖升级时保留同一个机房数据目录及设备授权。
    - 首次打开自动在进程内拉起纯 Rust 校内服务器（监听 `0.0.0.0:8780` 与 UDP `41234`），默认注册开机自动启动。
    - 管理员按向导输入首次一次性初始化密码（界面支持本机一键读取，同时写入 `%APPDATA%\ai.yuanqee.arena.edu\server-data\FIRST_RUN_SETUP_PASSWORD.txt`，激活完成后自动销毁），设置管理员密码并导入 `.yqlic.json` 即刻激活。
    - 激活后，同局域网其他学生机既可直接用桌面浏览器访问 `http://<教师主机IP>:8780`（由内置 `AssetResolver` 直接提供静态前端），也可安装桌面客户端自动发现连接。
 
-2. **机房 20–40 台学生机（纯客户端模式）**
+2. **学生机**
    ```bat
-   "YQ Arena 具身智能教育实训平台_2.0.0_x64-setup.exe" /S /CLIENTONLY
+   "YQ Arena 学生端_2.0.0_x64-setup.exe" /S
    ```
-   - 不启动本地服务端，开机自启后自动通过 UDP 41234 发现教室主机并上报本机物理网卡 MAC 自动入座。
-   - 如需关闭开机自启动，可追加 `/NOAUTOSTART` 参数；也可随时在客户端首页右上角「服务器地址设置」中切换部署模式或开机自启开关。
+   - 学生端自动发现教师主机，也支持填写地址。进入学生实训后按机位或班级码入座，由教师主机统一管理授权。
+   - 两端可在同一台 Windows 电脑上安装和运行，学生端可使用 `http://127.0.0.1:8780` 连接。初次静默安装时可追加 `/NOAUTOSTART`。

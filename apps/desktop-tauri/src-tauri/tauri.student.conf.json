@@ -1,0 +1,6 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "YQ Arena 学生端",
+  "mainBinaryName": "yq-arena-student",
+  "identifier": "ai.yuanqee.arena.edu.student"
+}

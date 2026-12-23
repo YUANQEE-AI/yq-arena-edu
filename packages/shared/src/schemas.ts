@@ -573,7 +573,7 @@ export type ClassroomPushEvent =
   | { event: 'reset_all'; session_id: string; ts: string }
   | { event: 'clear_all'; session_id: string; ts: string }
   | { event: 'session_ended'; session_id: string; ts: string }
-  | { event: 'work_returned'; session_id: string; seat_no: number; unit_id: string }
+  | { event: 'work_returned'; session_id: string; seat_no: number; unit_id: string; ts?: string }
   | { event: 'help_resolved'; session_id: string; seat_no: number }
   | { event: 'seating_updated'; session_id: string; seat_no: number }
   | {

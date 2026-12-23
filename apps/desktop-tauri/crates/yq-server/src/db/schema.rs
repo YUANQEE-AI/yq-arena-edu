@@ -114,6 +114,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         session_id TEXT PRIMARY KEY,
         class_id TEXT NOT NULL REFERENCES classes(class_id) ON DELETE CASCADE,
         plan_id TEXT NOT NULL,
+        plan_title_snapshot TEXT,
+        plan_units_snapshot_json TEXT,
         class_code TEXT NOT NULL,
         active_unit_index INTEGER NOT NULL DEFAULT 0,
         paused INTEGER NOT NULL DEFAULT 0,
@@ -318,6 +320,15 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     add_col("sessions", "input_locked", "input_locked INTEGER NOT NULL DEFAULT 0")?;
     add_col("sessions", "input_locked_seats_json", "input_locked_seats_json TEXT NOT NULL DEFAULT '[]'")?;
     add_col("sessions", "billing_mode", "billing_mode TEXT")?;
+    add_col("sessions", "plan_title_snapshot", "plan_title_snapshot TEXT")?;
+    add_col("sessions", "plan_units_snapshot_json", "plan_units_snapshot_json TEXT")?;
+    conn.execute(
+        "UPDATE sessions SET
+            plan_title_snapshot = COALESCE(plan_title_snapshot, (SELECT title FROM lesson_plans WHERE plan_id = sessions.plan_id)),
+            plan_units_snapshot_json = COALESCE(plan_units_snapshot_json, (SELECT units_json FROM lesson_plans WHERE plan_id = sessions.plan_id))
+         WHERE plan_title_snapshot IS NULL OR plan_units_snapshot_json IS NULL",
+        [],
+    )?;
     add_col("server_config", "lab_seat_claim_mode", "lab_seat_claim_mode INTEGER NOT NULL DEFAULT 0")?;
     add_col("server_config", "last_monotonic_ts", "last_monotonic_ts TEXT")?;
     add_col("server_config", "meter_security_locked", "meter_security_locked INTEGER NOT NULL DEFAULT 0")?;

@@ -1,9 +1,10 @@
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { LandingPage } from './pages/LandingPage';
+import { StudentConnectionPage } from './pages/StudentConnectionPage';
 import { DesktopOnlyGate } from './components/DesktopOnlyGate';
 import { DemoWatermarkOverlay } from './components/DemoWatermarkOverlay';
 import { DesktopDownloadToast, DesktopStatusBar, DesktopTitleBar } from './components/DesktopShell';
-import { apiRequest, getDesktopBridge, isDesktopClient } from './api/client';
+import { apiRequest, getDesktopBridge, isDesktopClient, type DesktopEdition } from './api/client';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from './utils/device-guard';
 
 const StudentFlow = React.lazy(() =>
@@ -35,6 +36,12 @@ const RouteFallback: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
 );
 
 type AppRoute = 'landing' | 'student' | 'teacher' | 'admin' | 'wizard' | 'showcase';
+
+function routeForEdition(route: AppRoute, edition?: DesktopEdition): AppRoute {
+  if (edition === 'student' && route !== 'student') return 'landing';
+  if (edition === 'teacher' && route === 'student') return 'landing';
+  return route;
+}
 
 function mapSegmentToRoute(seg: string): AppRoute | null {
   const s = seg.toLowerCase();
@@ -78,7 +85,9 @@ function readCurrentRoute(): AppRoute {
 }
 
 export const App: React.FC = () => {
-  const [route, setRoute] = useState<AppRoute>(readCurrentRoute);
+  const edition = getDesktopBridge()?.edition;
+  const [route, setRoute] = useState<AppRoute>(() => routeForEdition(readCurrentRoute(), edition));
+  const [studentAutoConnect, setStudentAutoConnect] = useState(true);
   const [studentLocked, setStudentLocked] = useState(false);
   const [watermarkText, setWatermarkText] = useState<string | null>(null);
   const [winMaximized, setWinMaximized] = useState(false);
@@ -112,14 +121,18 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void refreshWatermark();
-    const onLicUpdated = () => void refreshWatermark();
-    window.addEventListener('yq:license-updated', onLicUpdated);
-    return () => window.removeEventListener('yq:license-updated', onLicUpdated);
+    const onRefresh = () => void refreshWatermark();
+    window.addEventListener('yq:license-updated', onRefresh);
+    window.addEventListener('yq:server-changed', onRefresh);
+    return () => {
+      window.removeEventListener('yq:license-updated', onRefresh);
+      window.removeEventListener('yq:server-changed', onRefresh);
+    };
   }, [refreshWatermark, route]);
 
   useEffect(() => {
     const onRouteChange = () => {
-      const next = readCurrentRoute();
+      const next = routeForEdition(readCurrentRoute(), edition);
       if (studentLocked && next !== 'student') {
         if (window.location.protocol !== 'file:') {
           window.history.replaceState({}, '', '/pupil');
@@ -142,13 +155,14 @@ export const App: React.FC = () => {
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('orientationchange', onViewportChange);
     };
-  }, [studentLocked]);
+  }, [edition, studentLocked]);
 
   if (desktopBlockReason) {
     return <DesktopOnlyGate reason={desktopBlockReason} />;
   }
 
   const navigate = (next: AppRoute) => {
+    next = routeForEdition(next, edition);
     if (studentLocked && next !== 'student') return;
     if (next !== 'student') setStudentLocked(false);
     setRoute(next);
@@ -166,7 +180,10 @@ export const App: React.FC = () => {
   if (route === 'student') {
     page = (
       <StudentFlow
-        onGoHome={() => navigate('landing')}
+        onGoHome={() => {
+          setStudentAutoConnect(false);
+          navigate('landing');
+        }}
         onClassroomLockChange={setStudentLocked}
       />
     );
@@ -178,6 +195,8 @@ export const App: React.FC = () => {
     page = <AdminPortal startInWizard onGoHome={() => navigate('landing')} onGoTeacher={() => navigate('teacher')} />;
   } else if (route === 'showcase') {
     page = <ShowcaseDashboard onGoHome={() => navigate('landing')} />;
+  } else if (edition === 'student') {
+    page = <StudentConnectionPage autoEnter={studentAutoConnect} onEnter={() => navigate('student')} />;
   } else {
     page = <LandingPage onSelectRole={(r) => navigate(r)} />;
   }

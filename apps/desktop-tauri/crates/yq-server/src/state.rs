@@ -3,6 +3,8 @@ use crate::cloud_control::CloudControlClient;
 use crate::crypto::{verify_auth_token, AuthTokenPayload};
 use crate::db::{FocusState, GuardState, OnlineSeatInfo};
 use crate::db::ArenaDb;
+use crate::db::classroom::read_session_plan;
+use crate::db::metering::MeterWriteError;
 use crate::discovery::get_lan_ip_addresses;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -470,19 +472,10 @@ impl AppState {
 
     pub fn build_unit_context_for_session(
         &self,
-        plan_id: &str,
+        session_id: &str,
         active_unit_index: i64,
     ) -> Option<SessionUnitContext> {
-        let (title, units_json): (String, String) = self.db.with_conn(|c| {
-            c.query_row(
-                "SELECT title, units_json FROM lesson_plans WHERE plan_id = ?1",
-                params![plan_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .ok()
-            .flatten()
-        })?;
+        let (plan_id, title, units_json) = self.db.with_conn(|c| read_session_plan(c, session_id)).ok()?;
         let plan_units: Vec<Value> = serde_json::from_str(&units_json).unwrap_or_default();
         if plan_units.is_empty() {
             return None;
@@ -610,6 +603,19 @@ pub fn normalize_client_ip(raw: Option<&str>) -> String {
         "127.0.0.1".to_string()
     } else {
         first.to_string()
+    }
+}
+
+pub fn meter_write_error(error: MeterWriteError, audience: &str) -> Response {
+    match error {
+        MeterWriteError::Rejected(code, detail) => {
+            let status = if code == "E407" { StatusCode::CONFLICT } else { StatusCode::FORBIDDEN };
+            api_error(status, code, audience, &[], Some(json!({ "detail": detail })))
+        }
+        MeterWriteError::Storage(error) => {
+            eprintln!("Metering write failed: {error}");
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "课时或点数未保存，请稍后重试" }))).into_response()
+        }
     }
 }
 

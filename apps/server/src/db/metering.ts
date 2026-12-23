@@ -170,7 +170,6 @@ import type { ArenaDatabase } from '../db.js';
         createdAt,
       );
     host.db.prepare('UPDATE server_config SET last_monotonic_ts = ? WHERE id = 1').run(createdAt);
-    writeMeterGuardFile(host);
     return balanceAfter;
   }
 
@@ -236,6 +235,7 @@ import type { ArenaDatabase } from '../db.js';
         created_at: now,
       });
       host.db.exec('COMMIT');
+      writeMeterGuardFile(host);
       host.logAudit(actor, 'admin', 'import_voucher', `成功导入点卡 ${voucher.payload.voucher_id}，充值 ${voucher.payload.points} 点，当前余额 ${balance} 点`);
       return { ok: true, balance, points: voucher.payload.points, voucher_id: voucher.payload.voucher_id };
     } catch (err) {
@@ -250,121 +250,132 @@ import type { ArenaDatabase } from '../db.js';
     seatNo: number,
     studentKey: string,
   ): { ok: true; charged: boolean; balance: number } | { ok: false; code: 'E406' | 'E408'; reason: string } {
-    const integrity = checkAndTouchMonotonicClock(host, );
+    const integrity = checkAndTouchMonotonicClock(host);
     if (!integrity.ok) return integrity;
 
-    const netCharged = host.db
-      .prepare(
-        `SELECT COALESCE(SUM(delta_points), 0) as s FROM meter_ledger
-         WHERE session_id = ? AND seat_no = ? AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')`,
-      )
-      .get(sessionId, seatNo) as { s: number };
-    if (Number(netCharged.s) < 0) {
-      return { ok: true, charged: false, balance: host.getMeterState().balance };
-    }
+    const outcome = host.writeTransaction((): { ok: true; charged: boolean; balance: number } | { ok: false; code: 'E406'; reason: string } => {
+      const netCharged = host.db
+        .prepare(
+          `SELECT COALESCE(SUM(delta_points), 0) as s FROM meter_ledger
+           WHERE session_id = ? AND seat_no = ? AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')`,
+        )
+        .get(sessionId, seatNo) as { s: number };
+      if (Number(netCharged.s) < 0) {
+        return { ok: true, charged: false, balance: host.getMeterState().balance };
+      }
 
-    const state = host.getMeterState();
-    if (state.balance < 1) {
-      return { ok: false, code: 'E406', reason: '离线点数余额不足（0 点），请导入新点卡充值包' };
-    }
-    const balance = appendMeterLedger(host, {
-      entry_type: 'study_tour_deduct',
-      delta_points: -1,
-      billing_mode: 'study_tour',
-      class_id: classId,
-      session_id: sessionId,
-      seat_no: seatNo,
-      student_key: studentKey,
-      detail: `研学体验模式核销：${String(seatNo).padStart(2, '0')} 号座入座体验（-1 点）`,
+      const state = host.getMeterState();
+      if (state.balance < 1) {
+        return { ok: false, code: 'E406', reason: '离线点数余额不足（0 点），请导入新点卡充值包' };
+      }
+      const balance = appendMeterLedger(host, {
+        entry_type: 'study_tour_deduct',
+        delta_points: -1,
+        billing_mode: 'study_tour',
+        class_id: classId,
+        session_id: sessionId,
+        seat_no: seatNo,
+        student_key: studentKey,
+        detail: `研学体验模式核销：${String(seatNo).padStart(2, '0')} 号座入座体验（-1 点）`,
+      });
+      return { ok: true, charged: true, balance };
     });
-    return { ok: true, charged: true, balance };
+
+    if (outcome.ok && outcome.charged) {
+      writeMeterGuardFile(host);
+    }
+    return outcome;
   }
 
   export function refundStudyTourGraceSeat(host: ArenaDatabase, sessionId: string, classId: string, seatNo: number): boolean {
-    const ses = host.db.prepare('SELECT started_at FROM sessions WHERE session_id = ?').get(sessionId) as
-      | { started_at: string }
-      | undefined;
-    if (!ses) return false;
-    const elapsedMs = Date.now() - Date.parse(ses.started_at);
-    if (elapsedMs > 10 * 60 * 1000) return false;
+    const refunded = host.writeTransaction(() => {
+      const ses = host.db.prepare('SELECT started_at FROM sessions WHERE session_id = ?').get(sessionId) as
+        | { started_at: string }
+        | undefined;
+      if (!ses) return false;
+      const elapsedMs = Date.now() - Date.parse(ses.started_at);
+      if (elapsedMs > 10 * 60 * 1000) return false;
 
-    const netCharged = host.db
-      .prepare(
-        `SELECT COALESCE(SUM(delta_points), 0) as s FROM meter_ledger
-         WHERE session_id = ? AND seat_no = ? AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')`,
-      )
-      .get(sessionId, seatNo) as { s: number };
-    if (Number(netCharged.s) >= 0) return false;
+      const netCharged = host.db
+        .prepare(
+          `SELECT COALESCE(SUM(delta_points), 0) as s FROM meter_ledger
+           WHERE session_id = ? AND seat_no = ? AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')`,
+        )
+        .get(sessionId, seatNo) as { s: number };
+      if (Number(netCharged.s) >= 0) return false;
 
-    appendMeterLedger(host, {
-      entry_type: 'study_tour_grace_refund',
-      delta_points: 1,
-      billing_mode: 'study_tour',
-      class_id: classId,
-      session_id: sessionId,
-      seat_no: seatNo,
-      detail: `研学 10 分钟内误入退座自动退回：${String(seatNo).padStart(2, '0')} 号座（+1 点）`,
+      appendMeterLedger(host, {
+        entry_type: 'study_tour_grace_refund',
+        delta_points: 1,
+        billing_mode: 'study_tour',
+        class_id: classId,
+        session_id: sessionId,
+        seat_no: seatNo,
+        detail: `研学 10 分钟内误入退座自动退回：${String(seatNo).padStart(2, '0')} 号座（+1 点）`,
+      });
+      return true;
     });
-    return true;
+    if (refunded) {
+      writeMeterGuardFile(host);
+    }
+    return refunded;
   }
 
-  export function recordAfterSchoolLesson(host: ArenaDatabase,
+  export function recordAfterSchoolLessons(host: ArenaDatabase,
     classId: string,
     sessionId: string,
-    studentKey: string,
+    studentKeys: string[],
     seatNo?: number | null,
-  ): { ok: true; uncredited_lessons: number; deducted_points: number; balance: number } | { ok: false; code: 'E406' | 'E408'; reason: string } {
-    const integrity = checkAndTouchMonotonicClock(host, );
+  ) {
+    const integrity = checkAndTouchMonotonicClock(host);
     if (!integrity.ok) return integrity;
 
     const now = new Date().toISOString();
-    host.db
-      .prepare(
-        `INSERT OR IGNORE INTO afterschool_attendance (class_id, student_no, session_id, credited, created_at)
-         VALUES (?, ?, ?, 0, ?)`,
-      )
-      .run(classId, studentKey, sessionId, now);
-
-    const pendingRows = host.db
-      .prepare('SELECT id FROM afterschool_attendance WHERE class_id = ? AND student_no = ? AND credited = 0 ORDER BY id ASC')
-      .all(classId, studentKey) as Array<{ id: number }>;
-
-    let deductedPoints = 0;
-    let balance = host.getMeterState().balance;
-    if (pendingRows.length >= 4) {
-      const blocks = Math.floor(pendingRows.length / 4);
-      if (balance < blocks) {
-        return { ok: false, code: 'E406', reason: `430 课后社团扣点余额不足（需 ${blocks} 点，当前 ${balance} 点）` };
+    const outcome = host.writeTransaction(() => {
+      const attendance = host.db.prepare(
+        `SELECT COUNT(CASE WHEN credited = 0 THEN 1 END) AS pending,
+                COUNT(CASE WHEN session_id = ? THEN 1 END) AS already_recorded
+         FROM afterschool_attendance WHERE class_id = ? AND student_no = ?`,
+      );
+      const students = [...new Set(studentKeys)].map((studentNo) => {
+        const row = attendance.get(sessionId, classId, studentNo) as { pending: number; already_recorded: number };
+        const lessons = row.pending + (row.already_recorded ? 0 : 1);
+        return { student_no: studentNo, uncredited_lessons: lessons % 4, deducted_points: Math.floor(lessons / 4) };
+      });
+      const totalDeducted = students.reduce((total, student) => total + student.deducted_points, 0);
+      const current = host.db.prepare('SELECT balance_after FROM meter_ledger ORDER BY id DESC LIMIT 1').get();
+      let balance = Number(current?.balance_after ?? 0);
+      if (balance < totalDeducted) {
+        return { ok: false as const, code: 'E406' as const, reason: `430 课后社团扣点余额不足（需 ${totalDeducted} 点，当前 ${balance} 点）` };
       }
-      const consumeIds = pendingRows.slice(0, blocks * 4).map((r) => r.id);
-      host.db.exec('BEGIN');
-      try {
-        for (const id of consumeIds) {
-          host.db.prepare('UPDATE afterschool_attendance SET credited = 1 WHERE id = ?').run(id);
-        }
+
+      const insert = host.db.prepare(
+        'INSERT OR IGNORE INTO afterschool_attendance (class_id, student_no, session_id, credited, created_at) VALUES (?, ?, ?, 0, ?)',
+      );
+      const credit = host.db.prepare(
+        `UPDATE afterschool_attendance SET credited = 1 WHERE id IN (
+           SELECT id FROM afterschool_attendance
+           WHERE class_id = ? AND student_no = ? AND credited = 0 ORDER BY id ASC LIMIT ?
+         )`,
+      );
+      for (const { student_no: student, deducted_points: points } of students) {
+        insert.run(classId, student, sessionId, now);
+        if (points === 0) continue;
+        credit.run(classId, student, points * 4);
         balance = appendMeterLedger(host, {
           entry_type: 'afterschool_430_deduct',
-          delta_points: -blocks,
+          delta_points: -points,
           billing_mode: 'afterschool_430',
           class_id: classId,
           session_id: sessionId,
           seat_no: seatNo ?? null,
-          student_key: studentKey,
-          detail: `公办 430 课后社团核销：学员 ${studentKey} 累计满 ${blocks * 4} 节有效课时（-${blocks} 点）`,
+          student_key: student,
+          detail: `公办 430 课后社团核销：学员 ${student} 累计满 ${points * 4} 节有效课时（-${points} 点）`,
           created_at: now,
         });
-        deductedPoints = blocks;
-        host.db.exec('COMMIT');
-      } catch (err) {
-        host.db.exec('ROLLBACK');
-        throw err;
       }
-    }
-
-    const remain = (
-      host.db
-        .prepare('SELECT COUNT(*) as c FROM afterschool_attendance WHERE class_id = ? AND student_no = ? AND credited = 0')
-        .get(classId, studentKey) as { c: number }
-    ).c;
-    return { ok: true, uncredited_lessons: remain, deducted_points: deductedPoints, balance };
+      return { ok: true as const, session_id: sessionId, total_deducted: totalDeducted, balance, results: students };
+    });
+    if (outcome.ok && outcome.total_deducted > 0) writeMeterGuardFile(host);
+    return outcome;
   }

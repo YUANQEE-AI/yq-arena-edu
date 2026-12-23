@@ -1,7 +1,6 @@
 use crate::net_utils::get_preferred_lan_ip;
 use regex::Regex;
 use serde::Serialize;
-use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -24,8 +23,7 @@ pub struct HostStatus {
 }
 
 pub struct EmbeddedServerManager {
-    user_data_dir: PathBuf,
-    config_file: PathBuf,
+    is_host: bool,
     data_dir: PathBuf,
     static_client_dir: Option<PathBuf>,
     embedded_asset_resolver: Option<EmbeddedAssetFn>,
@@ -35,19 +33,8 @@ pub struct EmbeddedServerManager {
 }
 
 struct InnerState {
-    mode: String,
     running: Option<RunningServer>,
     last_error: Option<String>,
-}
-
-fn read_mode_from_json(path: &Path) -> Option<String> {
-    let raw = fs::read_to_string(path).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    match val.get("mode").and_then(|v| v.as_str()) {
-        Some("client") => Some("client".to_string()),
-        Some("host") => Some("host".to_string()),
-        _ => None,
-    }
 }
 
 pub fn extract_first_run_otp(data_dir: &Path) -> Option<String> {
@@ -80,14 +67,15 @@ async fn check_server_health(base_url: &str, timeout_ms: u64) -> bool {
 impl EmbeddedServerManager {
     pub fn new(
         user_data_dir: PathBuf,
-        cli_mode: &str,
+        is_host: bool,
         cli_data_dir: &str,
         demo_flag: bool,
         port: u16,
         embedded_asset_resolver: Option<EmbeddedAssetFn>,
     ) -> Self {
-        let config_file = user_data_dir.join("desktop-config.json");
-        let data_dir = if !cli_data_dir.is_empty() {
+        let data_dir = if !is_host {
+            user_data_dir.clone()
+        } else if !cli_data_dir.is_empty() {
             PathBuf::from(cli_data_dir)
         } else if let Ok(env_dd) = std::env::var("YQ_DATA_DIR") {
             if !env_dd.trim().is_empty() {
@@ -97,26 +85,6 @@ impl EmbeddedServerManager {
             }
         } else {
             user_data_dir.join("server-data")
-        };
-
-        let installer_mode = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("deployment-mode.json")))
-            .and_then(|p| read_mode_from_json(&p));
-
-        let env_mode = std::env::var("YQ_DESKTOP_MODE").ok();
-        let saved_mode = read_mode_from_json(&config_file);
-
-        let mode = if cli_mode == "client" || cli_mode == "host" {
-            cli_mode.to_string()
-        } else if matches!(env_mode.as_deref(), Some("client") | Some("host")) {
-            env_mode.unwrap()
-        } else if let Some(m) = saved_mode {
-            m
-        } else if let Some(m) = installer_mode {
-            m
-        } else {
-            "host".to_string()
         };
 
         let demo_mode = demo_flag || std::env::var("YQ_MODE").as_deref() == Ok("demo");
@@ -133,15 +101,13 @@ impl EmbeddedServerManager {
         .find(|p| p.join("index.html").exists());
 
         Self {
-            user_data_dir,
-            config_file,
+            is_host,
             data_dir,
             static_client_dir,
             embedded_asset_resolver,
             port,
             demo_mode,
             inner: Mutex::new(InnerState {
-                mode,
                 running: None,
                 last_error: None,
             }),
@@ -152,8 +118,8 @@ impl EmbeddedServerManager {
         self.port
     }
 
-    pub fn get_mode(&self) -> String {
-        self.inner.lock().unwrap().mode.clone()
+    pub fn is_host(&self) -> bool {
+        self.is_host
     }
 
     pub fn stop(&self) {
@@ -164,8 +130,7 @@ impl EmbeddedServerManager {
     }
 
     pub async fn start_if_host(&self) -> HostStatus {
-        let mode = self.get_mode();
-        if mode != "host" {
+        if !self.is_host {
             return self.get_status().await;
         }
         let local_url = format!("http://127.0.0.1:{}", self.port);
@@ -217,26 +182,26 @@ impl EmbeddedServerManager {
 
     pub async fn get_status(&self) -> HostStatus {
         let local_url = format!("http://127.0.0.1:{}", self.port);
-        let (mode, managed, last_error) = {
+        let (managed, last_error) = {
             let g = self.inner.lock().unwrap();
-            (g.mode.clone(), g.running.is_some(), g.last_error.clone())
+            (g.running.is_some(), g.last_error.clone())
         };
-        let running = if mode == "host" {
+        let running = if self.is_host {
             managed || check_server_health(&local_url, 500).await
         } else {
             false
         };
         let lan_ip = get_preferred_lan_ip();
         HostStatus {
-            mode: mode.clone(),
-            bundled_server_available: true,
+            mode: if self.is_host { "host" } else { "client" }.to_string(),
+            bundled_server_available: self.is_host,
             running,
             managed_by_us: managed,
             port: self.port,
             local_url,
             lan_url: format!("http://{lan_ip}:{}", self.port),
             data_dir: self.data_dir.to_string_lossy().to_string(),
-            first_run_otp: if mode == "host" {
+            first_run_otp: if self.is_host {
                 extract_first_run_otp(&self.data_dir)
             } else {
                 None
@@ -245,27 +210,4 @@ impl EmbeddedServerManager {
         }
     }
 
-    pub async fn set_deployment_mode(&self, next_mode: &str) -> HostStatus {
-        let normalized = if next_mode == "client" { "client" } else { "host" };
-        {
-            let mut g = self.inner.lock().unwrap();
-            g.mode = normalized.to_string();
-        }
-        let _ = fs::create_dir_all(&self.user_data_dir);
-        let mut prev = fs::read_to_string(&self.config_file)
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .unwrap_or_else(|| json!({}));
-        if let Some(m) = prev.as_object_mut() {
-            m.insert("mode".to_string(), json!(normalized));
-        }
-        let _ = fs::write(&self.config_file, serde_json::to_string_pretty(&prev).unwrap_or_default());
-
-        if normalized == "client" {
-            self.stop();
-            self.get_status().await
-        } else {
-            self.start_if_host().await
-        }
-    }
 }

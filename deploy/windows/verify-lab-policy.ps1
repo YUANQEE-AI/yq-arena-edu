@@ -24,11 +24,15 @@ function Read-Dword {
 $taskMgr = (Read-Dword "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System" "DisableTaskMgr") -eq 1
 $winKeys = (Read-Dword "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" "NoWinKeys") -eq 1
 $lockWs  = (Read-Dword "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System" "DisableLockWorkstation") -eq 1
-$autoRun = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "YQArenaOSEdu" -ErrorAction SilentlyContinue).YQArenaOSEdu
+$autoRun = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "YQArenaOSEduStudent" -ErrorAction SilentlyContinue).YQArenaOSEduStudent
 $watchdogTask = Get-ScheduledTask -TaskName "YQArenaWatchdog" -ErrorAction SilentlyContinue
 
 $guardCandidates = @(
   (Join-Path $PSScriptRoot "..\..\apps\desktop-tauri\src-tauri\resources\native\yq-system-guard.exe"),
+  (Join-Path $env:LOCALAPPDATA "YQ Arena 学生端\resources\native\yq-system-guard.exe"),
+  (Join-Path $env:ProgramFiles "YQ Arena 学生端\resources\native\yq-system-guard.exe"),
+  (Join-Path $env:LOCALAPPDATA "YQ Arena 教师端\resources\native\yq-system-guard.exe"),
+  (Join-Path $env:ProgramFiles "YQ Arena 教师端\resources\native\yq-system-guard.exe"),
   (Join-Path $env:LOCALAPPDATA "YQ Arena 具身智能教育实训平台\resources\native\yq-system-guard.exe"),
   (Join-Path $env:ProgramFiles "YQ Arena 具身智能教育实训平台\resources\native\yq-system-guard.exe")
 )

@@ -182,6 +182,7 @@ export function createCloudControlClient(
 
     const cfg = db.getConfig();
     const hqBase = conn.hq_api_url;
+    const installedSignature = db.getCurrentLicense()?.signature ?? '';
     const onlineSeats = getOnlineSeatsCount();
     const wasLocked = state.locked;
     let licenseUpdated = false;
@@ -198,6 +199,7 @@ export function createCloudControlClient(
           online_seats: onlineSeats,
           school_name: cfg.school_name,
           silent: Boolean(opts?.silent),
+          installed_license_signature: installedSignature,
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -338,18 +340,15 @@ export function createCloudControlClient(
         db.logAudit('hq_cloud', 'system', `cloud_cmd_${cmd.command_type.toLowerCase()}`, `${cmd.command_id}: ${ackMsg}`);
       }
 
-      // 兜底：若总部随心跳返回了 current_signed_license_json 且本机尚未激活或 license_id 不同，自动验签激活
+      // 同一授权编号的续期和扩容会产生新的签名。
       if (!licenseUpdated && data.current_signed_license_json) {
         try {
           const rawCurrent = data.current_signed_license_json;
           const parsedCurrent =
             typeof rawCurrent === 'string' ? (JSON.parse(rawCurrent) as Record<string, unknown>) : (rawCurrent as Record<string, unknown>);
-          const incomingPayload = parsedCurrent?.payload as { license_id?: string } | undefined;
-          const incomingId = incomingPayload?.license_id ?? '';
-          const localLic = db.getCurrentLicense();
-          const localId = localLic?.payload?.license_id ?? '';
-          const localIsDemo = localLic?.signature === 'DEMO_LOCAL_SEED';
-          if (incomingId && (!localLic || localIsDemo || localId !== incomingId)) {
+          const incomingSignature = parsedCurrent?.signature;
+          const currentSignature = db.getCurrentLicense()?.signature ?? '';
+          if (typeof incomingSignature === 'string' && incomingSignature !== installedSignature && currentSignature === installedSignature) {
             const verified = verifySignedLicenseFile(
               parsedCurrent,
               cfg.server_serial,

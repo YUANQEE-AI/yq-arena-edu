@@ -626,14 +626,18 @@ export const TeacherPrepTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => 
                             onClick={async () => {
                               const pid = await saveCurrentPlan();
                               if (!pid) return;
-                              await apiRequest('/api/v1/sessions/start', {
-                                method: 'POST',
-                                role: 'teacher',
-                                body: { class_id: selectedClassId, plan_id: pid },
-                              });
-                              await loadActiveSession();
-                              setTab('classroom');
-                              notify('已开课！学生机将自动出现开始页面');
+                              try {
+                                await apiRequest('/api/v1/sessions/start', {
+                                  method: 'POST',
+                                  role: 'teacher',
+                                  body: { class_id: selectedClassId, plan_id: pid },
+                                });
+                                await loadActiveSession();
+                                setTab('classroom');
+                                notify('已开课！学生机将自动出现开始页面');
+                              } catch (error) {
+                                notify(error instanceof Error ? error.message : '开课失败', 'warn');
+                              }
                             }}
                             className="yq-btn-primary ml-auto inline-flex items-center gap-1.5 rounded-xl bg-[#EA5B18] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#D44D0F] cursor-pointer"
                           >

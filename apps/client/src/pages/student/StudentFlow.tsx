@@ -195,7 +195,11 @@ export const StudentFlow: React.FC<{
   // W01 班级码进入（纯触控大数字键盘，零键盘输入 ST-02）
   const [classCodeInput, setClassCodeInput] = useState('');
   const [codeStep, setCodeStep] = useState(1);
-  const [pickedSeat, setPickedSeat] = useState<number>(7);
+  const [pickedSeat, setPickedSeat] = useState<number>(() => {
+    const cliSeat = getDesktopBridge()?.configuredSeatNo;
+    return typeof cliSeat === 'number' && cliSeat >= 1 && cliSeat <= MAX_STUDENT_SEATS ? cliSeat : 7;
+  });
+  const autoJoinedSessionRef = useRef<string | null>(null);
   const [codeError, setCodeError] = useState<string | null>(null);
   const [codeConflictSeat, setCodeConflictSeat] = useState<number | null>(null);
   const [lockCountdown, setLockCountdown] = useState(0);
@@ -248,6 +252,14 @@ export const StudentFlow: React.FC<{
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [workStatus, setWorkStatus] = useState<'editing' | 'submitted' | 'returned' | 'pending_sync'>('editing');
+  const latestWorkWriteRef = useRef<{ key: string; savedAt: string; submit: boolean } | null>(null);
+  const workClockRef = useRef(0);
+  const bumpWorkClock = useCallback((ts?: string | null) => {
+    const parsed = Date.parse(ts ?? '');
+    if (Number.isFinite(parsed) && parsed > workClockRef.current) {
+      workClockRef.current = parsed;
+    }
+  }, []);
   const [lastSavedText, setLastSavedText] = useState<string>('已自动保存');
   const [helpActive, setHelpActive] = useState(false);
   const [classPaused, setClassPaused] = useState(false);
@@ -382,6 +394,9 @@ export const StudentFlow: React.FC<{
     setIsPausedRun(false);
     wsRef.current?.close();
     wsRef.current = null;
+    if (activeClaimRef.current?.session_id) {
+      autoJoinedSessionRef.current = activeClaimRef.current.session_id;
+    }
     releaseActiveSeat(false);
     setCtx(null);
     setScreen('start');
@@ -612,7 +627,18 @@ export const StudentFlow: React.FC<{
     for (const p of data.task.params) defaultParams[p.name] = p.default;
 
     let restoredWeights: Record<string, number> | undefined;
+    latestWorkWriteRef.current = null;
+    bumpWorkClock(data.work?.saved_at);
+    bumpWorkClock(localDraft?.saved_at);
+    if (data.seat_no > 0) {
+      try {
+        localStorage.setItem('yq_last_joined_seat_no', String(data.seat_no));
+      } catch {
+        // ignore storage errors
+      }
+    }
     if (localDraft && !localDraft.synced && (!data.work || localDraft.saved_at > data.work.saved_at)) {
+      latestWorkWriteRef.current = { key: localDraft.key, savedAt: localDraft.saved_at, submit: Boolean(localDraft.submit) };
       setProgram(localDraft.program);
       setParams({ ...defaultParams, ...localDraft.params });
       restoredWeights = localDraft.weights;
@@ -695,7 +721,13 @@ export const StudentFlow: React.FC<{
   const persistWork = useCallback(
     async (nextProg: Program, nextParams: Record<string, number>, submit = false) => {
       if (isPreview || !ctx) return;
-      const savedAt = new Date().toISOString();
+      const key = `${ctx.session_id}:${ctx.seat_no}:${ctx.task.unit_id}`;
+      const previous = latestWorkWriteRef.current;
+      workClockRef.current = Math.max(Date.now(), workClockRef.current + 1);
+      const savedAt = new Date(workClockRef.current).toISOString();
+      const submitting = submit || (previous?.key === key && previous.submit);
+      const attempt = { key, savedAt, submit: submitting };
+      latestWorkWriteRef.current = attempt;
       // 始终先写入零姓名本地缓存
       await saveLocalDraft({
         session_id: ctx.session_id,
@@ -704,13 +736,13 @@ export const StudentFlow: React.FC<{
         program: nextProg,
         params: nextParams,
         weights: ctx.level === 4 ? weights : undefined,
-        submit,
+        submit: submitting,
         saved_at: savedAt,
         synced: false,
       }).catch(() => {});
 
       try {
-        const res = await apiRequest<{ ok: true; status: 'editing' | 'submitted' }>('/api/v1/student/works', {
+        const res = await apiRequest<{ ok: true; status: 'editing' | 'returned' | 'submitted'; saved_at?: string; skipped_stale?: boolean }>('/api/v1/student/works', {
           method: 'POST',
           body: {
             session_id: ctx.session_id,
@@ -719,23 +751,34 @@ export const StudentFlow: React.FC<{
             program: nextProg,
             params: nextParams,
             weights: ctx.level === 4 ? weights : undefined,
-            submit,
+            submit: submitting,
             saved_at: savedAt,
           },
         });
-        await markDraftSynced(`${ctx.session_id}:${ctx.seat_no}:${ctx.task.unit_id}`).catch(() => {});
+        bumpWorkClock(res.saved_at);
+        await markDraftSynced(key, savedAt).catch(() => {});
+        if (latestWorkWriteRef.current !== attempt) return;
+        attempt.submit = false;
         setWorkStatus(res.status);
-        setLastSavedText(submit ? '已提交到老师电脑' : `已保存 ${new Date().toTimeString().slice(0, 5)}`);
-        if (submit) {
+        if (res.skipped_stale) {
+          setLastSavedText('服务器已有更新的作品版本');
+          if (submitting) showToast('本次提交未覆盖服务器上的作品，请核对后重试', 'warn');
+          return;
+        }
+        setLastSavedText(res.status === 'submitted' ? '已提交到老师电脑' : `已保存 ${new Date().toTimeString().slice(0, 5)}`);
+        if (submitting && res.status === 'submitted') {
           setShowResultModal(false);
           setScreen('submitted');
           showToast('作品已提交', 'ok');
           speakAuto('作品已提交', { delayMs: 220 });
         }
       } catch (err) {
+        if (latestWorkWriteRef.current !== attempt) return;
         // 区分业务终态（409 已提交 / 404 课堂已结束）与真实断网，避免污染离线补传队列
         if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
-          await markDraftSynced(`${ctx.session_id}:${ctx.seat_no}:${ctx.task.unit_id}`).catch(() => {});
+          await markDraftSynced(key, savedAt).catch(() => {});
+          if (latestWorkWriteRef.current !== attempt) return;
+          attempt.submit = false;
           if (err.status === 409) {
             setWorkStatus('submitted');
             setLastSavedText('作品已提交（如需修改请老师退回）');
@@ -767,12 +810,15 @@ export const StudentFlow: React.FC<{
     const drafts = await getUnsyncedDrafts().catch(() => []);
     const runs = await getPendingRuns().catch(() => []);
     let flushed = 0;
-    let activeSubmitted = false;
-    const curCtx = ctxRef.current;
+    let activeSubmission: { draft: (typeof drafts)[number]; accepted: boolean } | undefined;
+    const isActiveDraft = (draft: (typeof drafts)[number]) => {
+      const active = ctxRef.current;
+      return active && draft.session_id === active.session_id && draft.seat_no === active.seat_no && draft.unit_id === active.task.unit_id;
+    };
 
     for (const d of drafts) {
       try {
-        await apiRequest('/api/v1/student/works', {
+        const res = await apiRequest<{ status: string; saved_at?: string; skipped_stale?: boolean }>('/api/v1/student/works', {
           method: 'POST',
           body: {
             session_id: d.session_id,
@@ -785,28 +831,29 @@ export const StudentFlow: React.FC<{
             saved_at: d.saved_at,
           },
         });
-        await markDraftSynced(d.key);
-        flushed++;
-        if (
-          d.submit &&
-          curCtx &&
-          d.session_id === curCtx.session_id &&
-          d.seat_no === curCtx.seat_no &&
-          d.unit_id === curCtx.task.unit_id
-        ) {
-          activeSubmitted = true;
+        bumpWorkClock(res.saved_at);
+        const current = await markDraftSynced(d.key, d.saved_at);
+        if (!current) continue;
+        if (!res.skipped_stale) flushed++;
+        if (latestWorkWriteRef.current?.key === d.key && latestWorkWriteRef.current.savedAt === d.saved_at) {
+          latestWorkWriteRef.current.submit = false;
+        }
+        if (res.status === 'submitted' && isActiveDraft(d)) {
+          activeSubmission = { draft: d, accepted: !res.skipped_stale };
+        } else if (res.skipped_stale && d.submit && isActiveDraft(d)) {
+          showToast('离线提交未覆盖服务器上的较新作品，请核对后重试', 'warn');
+          setWorkStatus((status) => status === 'pending_sync' ? 'editing' : status);
+          setLastSavedText('服务器已有更新的作品版本');
         }
       } catch (err) {
         if (err instanceof ApiError && (err.status === 409 || err.status === 404 || err.status === 400)) {
-          await markDraftSynced(d.key).catch(() => {});
-          if (
-            err.status === 409 &&
-            curCtx &&
-            d.session_id === curCtx.session_id &&
-            d.seat_no === curCtx.seat_no &&
-            d.unit_id === curCtx.task.unit_id
-          ) {
-            activeSubmitted = true;
+          const current = await markDraftSynced(d.key, d.saved_at).catch(() => false);
+          if (!current) continue;
+          if (latestWorkWriteRef.current?.key === d.key && latestWorkWriteRef.current.savedAt === d.saved_at) {
+            latestWorkWriteRef.current.submit = false;
+          }
+          if (err.status === 409 && isActiveDraft(d)) {
+            activeSubmission = { draft: d, accepted: false };
           }
           continue;
         }
@@ -831,9 +878,12 @@ export const StudentFlow: React.FC<{
     const remD = await getUnsyncedDrafts().catch(() => []);
     const remR = await getPendingRuns().catch(() => []);
     setPendingCount(remD.length + remR.length);
-    if (activeSubmitted) {
+    const latestWrite = latestWorkWriteRef.current;
+    if (activeSubmission && isActiveDraft(activeSubmission.draft) &&
+      (latestWrite?.key !== activeSubmission.draft.key || latestWrite.savedAt === activeSubmission.draft.saved_at)) {
       setWorkStatus('submitted');
-      setLastSavedText('已补传并提交到老师电脑');
+      setLastSavedText(activeSubmission.accepted ? '已补传并提交到老师电脑' : '服务器上的作品已提交');
+      if (activeSubmission.draft.submit) setScreen('submitted');
     } else if (flushed > 0) {
       setWorkStatus((s) => (s === 'pending_sync' ? 'editing' : s));
       setLastSavedText(`已补传 ${flushed} 条记录`);
@@ -881,6 +931,31 @@ export const StudentFlow: React.FC<{
   sessionEndedRef.current = sessionEnded;
   const refreshIdentifyRef = useRef(() => refreshIdentify(simSeatMac, simMacManual));
   refreshIdentifyRef.current = () => refreshIdentify(simSeatMac, simMacManual);
+
+  // 开机自启 / Kiosk 单应用 / 看门狗防强杀拉起：检测到活跃课堂与已知座位时自动入课并恢复教师锁定态
+  useEffect(() => {
+    if (isPreview || screen !== 'start' || !identify?.active_session) return;
+    const desktop = getDesktopBridge();
+    const shouldAutoJoin = Boolean(
+      desktop?.launchedAtLogin || desktop?.watchdogRelaunched || desktop?.configuredSeatNo,
+    );
+    if (!shouldAutoJoin) return;
+    const sid = identify.active_session.session_id;
+    if (autoJoinedSessionRef.current === sid) return;
+    let lastSeat: number | null = null;
+    if (desktop?.watchdogRelaunched) {
+      try {
+        const raw = Number(localStorage.getItem('yq_last_joined_seat_no') ?? '');
+        if (Number.isInteger(raw) && raw >= 1) lastSeat = raw;
+      } catch {
+        // ignore storage errors
+      }
+    }
+    const targetSeat = identify.seat_no ?? desktop?.configuredSeatNo ?? lastSeat;
+    if (!targetSeat || targetSeat < 1 || targetSeat > seatCapacity) return;
+    autoJoinedSessionRef.current = sid;
+    void joinSeatRef.current({ seatNo: targetSeat, forceReclaim: true });
+  }, [isPreview, screen, identify, seatCapacity]);
 
   useEffect(() => {
     if (isPreview || !ctx || simOffline) {
@@ -966,6 +1041,8 @@ export const StudentFlow: React.FC<{
           setShowResultModal(false);
           showToast(formatErrorMessage('E207', 'student'), 'info');
         } else if (ev === 'clear_all') {
+          bumpWorkClock(typeof msg.ts === 'string' ? msg.ts : null);
+          latestWorkWriteRef.current = null;
           setIsPlaying(false);
           setIsPausedRun(false);
           setPlayTime(0);
@@ -995,6 +1072,7 @@ export const StudentFlow: React.FC<{
             setInputLocked(false);
             setPowerNotice(null);
             setHelpActive(false);
+            latestWorkWriteRef.current = null;
             setCtx(null);
             setScreen('start');
             void refreshIdentifyRef.current();
@@ -1014,6 +1092,7 @@ export const StudentFlow: React.FC<{
           setScreen('submitted');
           showToast('下课啦，作品已自动提交并保存', 'ok');
         } else if (ev === 'work_returned' && Number(msg.seat_no) === curCtx.seat_no) {
+          bumpWorkClock(typeof msg.ts === 'string' ? msg.ts : null);
           setWorkStatus('returned');
           setHelpActive(false);
           setLastSavedText('老师已退回，可继续修改');

@@ -59,6 +59,7 @@ public class OnlineVerifyController {
                 body.onlineSeats(),
                 body.schoolName(),
                 Boolean.TRUE.equals(body.silent()),
+                body.installedLicenseSignature(),
                 new DeviceHeartbeatService.DeviceAuthHeaders(
                         req.getMethod(),
                         "/api/v1/online/heartbeat",

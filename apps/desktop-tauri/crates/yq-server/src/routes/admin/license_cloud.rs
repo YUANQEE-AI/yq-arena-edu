@@ -45,7 +45,9 @@ pub(super) async fn import_license(State(state): State<AppState>, headers: Heade
             return api_error(StatusCode::BAD_REQUEST, code, "staff", &[], Some(json!({ "detail": reason })));
         }
     };
-    state.db.apply_verified_license(&valid);
+    if state.db.apply_verified_license(&valid, None).is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "授权未保存，请稍后重试" }))).into_response();
+    }
     let p = &valid["payload"];
     state.db.log_audit(
         &user.username,

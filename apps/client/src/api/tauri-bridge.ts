@@ -1,9 +1,12 @@
-import type { DesktopBridge, DesktopDownloadEvent } from './client';
+import type { DesktopBridge, DesktopDiscoveryResult, DesktopDownloadEvent, DesktopEdition } from './client';
 
 interface TauriBootMeta {
   isPackaged?: boolean;
   launchedAtLogin?: boolean;
+  watchdogRelaunched?: boolean;
+  configuredSeatNo?: number | null;
   platform?: string;
+  edition?: DesktopEdition;
   defaultServerUrl?: string;
 }
 
@@ -85,15 +88,18 @@ export function initTauriDesktopBridge(): void {
     isDesktop: true,
     isPackaged: Boolean(boot.isPackaged),
     launchedAtLogin: Boolean(boot.launchedAtLogin),
+    watchdogRelaunched: Boolean(boot.watchdogRelaunched),
+    configuredSeatNo: typeof boot.configuredSeatNo === 'number' && boot.configuredSeatNo > 0 ? boot.configuredSeatNo : null,
     platform: boot.platform || 'win32',
+    edition: boot.edition,
     defaultServerUrl: boot.defaultServerUrl || '',
     getMacAddress: () => invoke<string | null>('yq_get_mac'),
     discoverServer: () => invoke('yq_discover_server'),
+    probeSchoolServer: (url) => invoke<DesktopDiscoveryResult | null>('yq_probe_school_server', { url }),
     getCacheDir: () => invoke<string | null>('yq_get_cache_dir'),
     getAutoLaunch: () => invoke('yq_get_auto_launch'),
     setAutoLaunch: (enabled) => invoke('yq_set_auto_launch', { enabled: Boolean(enabled) }),
     getHostStatus: () => invoke('yq_get_host_status'),
-    setDeploymentMode: (mode) => invoke('yq_set_deployment_mode', { mode }),
     setClassroomLock: (locked) => invoke('yq_set_classroom_lock', { locked: Boolean(locked) }),
     setBlackScreen: (enabled, message) =>
       invoke('yq_set_black_screen', { enabled: Boolean(enabled), message: message || '' }),

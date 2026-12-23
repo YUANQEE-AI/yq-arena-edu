@@ -12,7 +12,7 @@
 | **校内管理端（`/admin`）与商业授权** | `SV-01` ~ `SV-18` · `IF-01` ~ `IF-31` | 首次设置向导（`SV-02`）；支持 **EDU-H1（永久买断） / EDU-S1（年租订阅） / EDU-Y1（研学与 430 计次点数） / DEMO-KIT（90 天便携演示盒）** 四类 Ed25519 签名授权，以及离线点数充值包（`.yqvoucher.json`，防重放 `E407`、零余额拦截 `E406`、防篡改 `E408`）、课程包（`.yqpack.json`）与更新包（`.yqupd.json`，预备份与失败自动回滚 `E404`）；机位登记与机房策略工具包下载；AES-256-GCM 加密备份（`.yqbak`）与零 PII 脱敏诊断包（`.zip`）；支持**纯离线局域网**与**总部云控在线同步**双模运行 |
 | **总部多单位云控台** | `apps/hq-admin-server` & `apps/client/src/hq/` | Java Spring Boot 总部总控服务，支持多校设备在线心跳监控、云端签发/续期/下发授权与点数充值包、课程包分发、TOTP 双因素认证与全链路审计日志 |
 | **课程库与 50Hz 确定性仿真引擎** | `packages/curriculum` & `packages/sim-engine` | 基础课程库 24 个 P0 单元 + 3 套扩展课程包（公园巡检、YQ MicroDuck、YQ 风火轮）+ 校园专属场景 = **48 个可运行单元 / 8 套场景**；纯 CPU 50Hz 固定步长确定性运动学引擎（Mulberry32 种子 PRNG，1×/2×/4× 判定一致，10 次重复误差 `0.0000m`）、SO-101 机械臂解析逆运动学、独立碰撞检测模块与 `ISimulationBackend` 扩展抽象层 |
-| **桌面端与双服务端架构** | `apps/desktop-tauri` & `apps/server` | Windows 桌面端全面基于 **Tauri 2 + WebView2 + 内置纯 Rust Axum `yq-server`**（NSIS 安装包约 **14.3 MB**，零 `node.exe`，仅含厂商验签公钥，支持 `/S` 静默安装、`/CLIENTONLY`、`/NOAUTOSTART` 与开机自启动）；同时保留 **Node 22 + Fastify 5 + `node:sqlite`** 服务端与 Docker 部署支持，双端数据库与接口行为通过跨运行时 Parity E2E 校验 |
+| **桌面端与双服务端架构** | `apps/desktop-tauri` & `apps/server` | Windows 分别提供 **YQ Arena 教师端**和**YQ Arena 学生端**。教师端运行内置 Rust Axum 校内服务，学生端连接教师主机。两端支持同机安装及 `/S`、`/NOAUTOSTART`。网页校端可通过 **Node 22 + Fastify 5 + `node:sqlite`** 或 Docker 部署。 |
 
 ## 二、仓库目录结构
 
@@ -83,8 +83,8 @@ pnpm dev:server:fresh
 # Windows Tauri 2 + 纯 Rust 内置服务端桌面客户端
 pnpm desktop:install     # 首次安装 Tauri 2 CLI 依赖
 pnpm dev:desktop         # 启动前端热更新 + Tauri 2 桌面端（内置纯 Rust 服务端）
-pnpm release:win         # 导出课程目录、编译守护助手并生成 NSIS 安装包与 SHA256SUMS.txt
-pnpm start:desktop       # 启动已构建的 Release 桌面端（yq-arena-desktop.exe）
+pnpm release:win         # 在 apps/desktop-tauri/dist-installers 生成教师端、学生端安装包与 SHA256SUMS.txt
+pnpm start:desktop       # 启动已构建的 Release 教师端（yq-arena-desktop.exe）
 
 # 容器部署（根目录已提供 Dockerfile 与 docker-compose.yml）
 docker compose up -d

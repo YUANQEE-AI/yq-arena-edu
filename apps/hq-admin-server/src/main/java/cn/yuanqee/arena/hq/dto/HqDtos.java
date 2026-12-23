@@ -214,6 +214,7 @@ public final class HqDtos {
             @JsonProperty("client_version") String clientVersion,
             @JsonProperty("online_seats") Integer onlineSeats,
             @JsonProperty("school_name") String schoolName,
+            @JsonProperty("installed_license_signature") @Size(max = 256) String installedLicenseSignature,
             Boolean silent
     ) {}
 

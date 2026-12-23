@@ -132,8 +132,22 @@ public class HqPlatformService {
             boolean silentPoll,
             DeviceAuthHeaders authHeaders
     ) {
+        return handleSchoolHeartbeat(
+                serverSerial, clientVersion, onlineSeats, schoolNameHint, silentPoll, null, authHeaders
+        );
+    }
+
+    public Map<String, Object> handleSchoolHeartbeat(
+            String serverSerial,
+            String clientVersion,
+            Integer onlineSeats,
+            String schoolNameHint,
+            boolean silentPoll,
+            String installedLicenseSignature,
+            DeviceAuthHeaders authHeaders
+    ) {
         return deviceHeartbeatService.handleSchoolHeartbeat(
-                serverSerial, clientVersion, onlineSeats, schoolNameHint, silentPoll,
+                serverSerial, clientVersion, onlineSeats, schoolNameHint, silentPoll, installedLicenseSignature,
                 authHeaders != null ? authHeaders.toHeartbeatHeaders() : null
         );
     }

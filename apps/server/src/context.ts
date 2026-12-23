@@ -227,9 +227,8 @@ export function createServerContext(db: ArenaDatabase) {
   };
 
   const buildUnitContextForSession = (sessionRow: Record<string, unknown>) => {
-    const plan = db.db
-      .prepare('SELECT * FROM lesson_plans WHERE plan_id = ?')
-      .get(String(sessionRow.plan_id)) as Record<string, unknown>;
+    const plan = db.getSessionPlan(String(sessionRow.session_id));
+    if (!plan?.units_json) throw new Error('课堂计划不存在');
     const planUnits = JSON.parse(String(plan.units_json)) as LessonPlanUnitConfig[];
     const idx = Math.min(Number(sessionRow.active_unit_index) || 0, Math.max(0, planUnits.length - 1));
     const unitCfg = planUnits[idx];
