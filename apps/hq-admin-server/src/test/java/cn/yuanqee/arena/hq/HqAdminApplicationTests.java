@@ -1202,10 +1202,48 @@ class HqAdminApplicationTests {
         assertThat(rawVoucherNoteAfter).startsWith("ENC:v1:").isNotEqualTo(rawVoucherNoteBefore);
         assertThat(rawAuditDetailAfter).startsWith("ENC:v1:").isNotEqualTo(rawAuditDetailBefore);
 
-        // Audit hash chain remains 100% intact after re-encrypting hq_audit_logs
+        // Audit hash chain remains 100% intact after re-encrypting hq_audit_logs (keyset-streamed verification)
         mockMvc.perform(get("/api/v1/audit-logs/verify-chain")
                         .header("Authorization", "Bearer " + superToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.intact").value(true));
+                .andExpect(jsonPath("$.intact").value(true))
+                .andExpect(jsonPath("$.verified_logs").isNumber());
+
+        // 9. P1 true database SQL pagination across licenses, vouchers, teachers, and applications
+        mockMvc.perform(get("/api/v1/licenses?page=0&size=2")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.licenses.length()").value(2))
+                .andExpect(jsonPath("$.pagination.size").value(2))
+                .andExpect(jsonPath("$.pagination.total").isNumber());
+
+        mockMvc.perform(get("/api/v1/vouchers?page=0&size=1")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vouchers.length()").value(1))
+                .andExpect(jsonPath("$.pagination.size").value(1));
+
+        mockMvc.perform(get("/api/v1/teachers?page=0&size=2")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.teachers.length()").value(2))
+                .andExpect(jsonPath("$.pagination.size").value(2));
+
+        mockMvc.perform(get("/api/v1/license-applications?page=0&size=1")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.applications.length()").value(1))
+                .andExpect(jsonPath("$.pagination.size").value(1));
+
+        // 10. P1 streaming audit CSV export with bounded limit
+        MvcResult csvStreamRes = mockMvc.perform(get("/api/v1/audit-logs/export?limit=5")
+                        .header("Authorization", "Bearer " + superToken)
+                        .header("X-Real-IP", "10.99.0.55"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String csvText = csvStreamRes.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(csvText).startsWith("\uFEFF日志编号,");
+        String[] csvLines = csvText.trim().split("\\r?\\n");
+        assertThat(csvLines.length).isLessThanOrEqualTo(6); // header + at most 5 rows
     }
 }

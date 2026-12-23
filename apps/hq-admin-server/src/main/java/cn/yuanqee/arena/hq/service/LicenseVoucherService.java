@@ -20,6 +20,11 @@ import cn.yuanqee.arena.hq.repository.PointVoucherRepository;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.persistence.criteria.Predicate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -139,29 +144,31 @@ public class LicenseVoucherService {
         return out;
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> listLicenses(String orgId, String licenseType, boolean includeHistory, int page, int size) {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(300, size));
-        List<LicenseRecord> rows;
-        if (orgId != null && !orgId.isBlank()) {
-            rows = licenseRepo.findByOrgIdOrderByIssuedAtDesc(orgId);
-        } else if (!includeHistory) {
-            rows = licenseRepo.findByCurrentTrueOrderByIssuedAtDesc();
-        } else {
-            rows = licenseRepo.findAllByOrderByIssuedAtDesc();
-        }
-        List<Map<String, Object>> filtered = rows.stream()
-                .filter(l -> includeHistory || l.isCurrent())
-                .filter(l -> licenseType == null || licenseType.isBlank() || "all".equals(licenseType) || licenseType.equalsIgnoreCase(l.getLicenseType()))
-                .map(this::serializeLicense)
-                .toList();
-        int from = Math.min(safePage * safeSize, filtered.size());
-        int to = Math.min(from + safeSize, filtered.size());
-        int totalPages = (int) Math.ceil((double) filtered.size() / safeSize);
+        Specification<LicenseRecord> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (orgId != null && !orgId.isBlank()) {
+                predicates.add(cb.equal(root.get("orgId"), orgId.trim()));
+            }
+            if (!includeHistory) {
+                predicates.add(cb.isTrue(root.get("current")));
+            }
+            if (licenseType != null && !licenseType.isBlank() && !"all".equalsIgnoreCase(licenseType.trim())) {
+                predicates.add(cb.equal(cb.lower(root.get("licenseType")), licenseType.trim().toLowerCase()));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        Page<LicenseRecord> pg = licenseRepo.findAll(
+                spec,
+                PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "issuedAt"))
+        );
         return Map.of(
                 "ok", true,
-                "licenses", filtered.subList(from, to),
-                "pagination", new PageMeta(safePage, safeSize, filtered.size(), totalPages)
+                "licenses", pg.getContent().stream().map(this::serializeLicense).toList(),
+                "pagination", new PageMeta(pg.getNumber(), pg.getSize(), pg.getTotalElements(), pg.getTotalPages())
         );
     }
 
@@ -412,11 +419,23 @@ public class LicenseVoucherService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "授权记录不存在"));
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> listVouchers(String orgId) {
-        List<PointVoucher> vouchers = (orgId != null && !orgId.isBlank())
-                ? voucherRepo.findByOrgIdOrderByIssuedAtDesc(orgId)
-                : voucherRepo.findAllByOrderByIssuedAtDesc();
-        List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
+        return listVouchers(orgId, 0, 200);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> listVouchers(String orgId, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(300, size));
+        boolean scopedOrg = orgId != null && !orgId.isBlank();
+        Page<PointVoucher> voucherPage = scopedOrg
+                ? voucherRepo.findByOrgIdOrderByIssuedAtDesc(orgId.trim(), PageRequest.of(safePage, safeSize))
+                : voucherRepo.findAllByOrderByIssuedAtDesc(PageRequest.of(safePage, safeSize));
+
+        List<Organization> orgs = scopedOrg
+                ? orgRepo.findById(orgId.trim()).map(List::of).orElse(List.of())
+                : orgRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(0, 500)).getContent();
         List<Map<String, Object>> balances = orgs.stream().map(o -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("org_id", o.getOrgId());
@@ -427,14 +446,18 @@ public class LicenseVoucherService {
             m.put("total_consumed", o.getTotalConsumedPoints());
             return m;
         }).toList();
-        return Map.of(
-                "ok", true,
-                "vouchers", vouchers,
-                "balances", balances,
-                "ledger", (orgId != null && !orgId.isBlank())
-                        ? ledgerRepo.findTop100ByOrgIdOrderByCreatedAtDesc(orgId)
-                        : ledgerRepo.findTop200ByOrderByCreatedAtDesc()
-        );
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("vouchers", voucherPage.getContent());
+        resp.put("balances", balances);
+        resp.put("ledger", scopedOrg
+                ? ledgerRepo.findTop100ByOrgIdOrderByCreatedAtDesc(orgId.trim())
+                : ledgerRepo.findTop200ByOrderByCreatedAtDesc());
+        resp.put("pagination", new PageMeta(
+                voucherPage.getNumber(), voucherPage.getSize(),
+                voucherPage.getTotalElements(), voucherPage.getTotalPages()
+        ));
+        return resp;
     }
 
     @Transactional

@@ -16,4 +16,6 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, String>, Jpa
     Page<AuditLog> findByOrgIdOrderByCreatedAtDesc(String orgId, Pageable pageable);
     Optional<AuditLog> findTopByChainSeqIsNotNullOrderByChainSeqDesc();
     List<AuditLog> findByChainSeqIsNotNullOrderByChainSeqAsc();
+    List<AuditLog> findTop500ByChainSeqGreaterThanOrderByChainSeqAsc(long lastChainSeq);
+    long countByChainSeqIsNotNull();
 }

@@ -28,9 +28,13 @@ public class LicenseApplicationController {
 
     @GetMapping
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
-    @Operation(summary = "查询校端序列号许可申请列表（待审核优先）")
-    public Map<String, Object> listApplications(@RequestParam(required = false) String status) {
-        return licenseApplicationService.listApplications(status);
+    @Operation(summary = "分页查询校端序列号许可申请列表（待审核优先）")
+    public Map<String, Object> listApplications(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, defaultValue = "0") int page,
+            @RequestParam(required = false, defaultValue = "200") int size
+    ) {
+        return licenseApplicationService.listApplications(status, page, size);
     }
 
     @PostMapping("/{applicationId}/approve")

@@ -2,6 +2,7 @@ package cn.yuanqee.arena.hq.service;
 
 import cn.yuanqee.arena.hq.dto.HqDtos.CreateTeacherRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.GrantPackRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
 import cn.yuanqee.arena.hq.dto.HqDtos.SavePackRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.UpdateTeacherRequest;
 import cn.yuanqee.arena.hq.entity.CoursePackRelease;
@@ -16,6 +17,8 @@ import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.repository.SchoolTeacherRepository;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -65,17 +68,25 @@ public class TeacherAndPackService {
         this.objectMapper = objectMapper;
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> listTeachers(String orgId) {
-        List<SchoolTeacher> rows = (orgId != null && !orgId.isBlank() && !"all".equals(orgId))
-                ? teacherRepo.findByOrgIdOrderByCreatedAtAsc(orgId)
-                : teacherRepo.findAllByOrderByCreatedAtDesc();
+        return listTeachers(orgId, 0, 200);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> listTeachers(String orgId, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(300, size));
+        Page<SchoolTeacher> pg = (orgId != null && !orgId.isBlank() && !"all".equals(orgId))
+                ? teacherRepo.findByOrgIdOrderByCreatedAtAsc(orgId.trim(), PageRequest.of(safePage, safeSize))
+                : teacherRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(safePage, safeSize));
 
         Map<String, Integer> quotaByOrg = new HashMap<>();
         for (LicenseRecord lic : licenseRepo.findByCurrentTrueOrderByIssuedAtDesc()) {
             quotaByOrg.putIfAbsent(lic.getOrgId(), lic.getTeacherAccounts());
         }
 
-        List<Map<String, Object>> list = rows.stream().map(t -> {
+        List<Map<String, Object>> list = pg.getContent().stream().map(t -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("uid", t.getUid());
             m.put("org_id", t.getOrgId());
@@ -90,7 +101,12 @@ public class TeacherAndPackService {
             m.put("updated_at", t.getUpdatedAt());
             return m;
         }).toList();
-        return Map.of("ok", true, "teachers", list, "quotas", quotaByOrg);
+        return Map.of(
+                "ok", true,
+                "teachers", list,
+                "quotas", quotaByOrg,
+                "pagination", new PageMeta(pg.getNumber(), pg.getSize(), pg.getTotalElements(), pg.getTotalPages())
+        );
     }
 
     @Transactional

@@ -13,6 +13,9 @@ public interface EncryptedDataFileRepository extends JpaRepository<EncryptedData
     long countByStorageBackend(String storageBackend);
     List<EncryptedDataFile> findByStorageBackendAndFileCategoryNot(String storageBackend, String excludedCategory);
 
+    @Query("SELECT COALESCE(SUM(f.encryptedBytes), 0) FROM EncryptedDataFile f")
+    long sumEncryptedBytes();
+
     @Query("""
             SELECT new cn.yuanqee.arena.hq.repository.EncryptedFileSummaryView(
                 f.fileId, f.fileCategory, f.orgId, f.refId, f.fileName, f.mimeType,

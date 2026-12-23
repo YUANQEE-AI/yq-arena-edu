@@ -8,13 +8,13 @@ import cn.yuanqee.arena.hq.aop.AuditAction;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
@@ -54,8 +54,8 @@ public class AnalyticsController {
     @GetMapping("/export")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
     @AuditAction(action = "export_analytics_csv", summary = "导出多维运营统计 CSV 报表")
-    @Operation(summary = "按组合筛选条件导出运营统计 CSV 报表（受 HEAVY 档分布式限流保护）")
-    public ResponseEntity<byte[]> exportCsv(
+    @Operation(summary = "按组合筛选条件流式导出运营统计 CSV 报表（受 HEAVY 档分布式限流保护）")
+    public void exportCsv(
             @RequestParam(required = false) String dateFrom,
             @RequestParam(required = false) String dateTo,
             @RequestParam(required = false) String granularity,
@@ -66,23 +66,23 @@ public class AnalyticsController {
             @RequestParam(required = false) String licenseTypes,
             @RequestParam(required = false) String skus,
             @RequestParam(required = false) String regionKeyword,
-            @RequestParam(required = false) String keyword
-    ) {
+            @RequestParam(required = false) String keyword,
+            HttpServletResponse response
+    ) throws IOException {
         AnalyticsFilterRequest filter = fromQueryParams(dateFrom, dateTo, granularity, orgTypes, statuses,
                 networkStatus, deviceAuthMode, licenseTypes, skus, regionKeyword, keyword);
-        byte[] csv = analyticsExportService.exportAnalyticsCsv(filter);
         String filename = "yq_arena_analytics_" + LocalDate.now() + ".csv";
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(filename))
-                .header(HttpHeaders.CONTENT_TYPE, "text/csv; charset=utf-8")
-                .body(csv);
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(filename));
+        response.setHeader(HttpHeaders.CONTENT_TYPE, "text/csv; charset=utf-8");
+        analyticsExportService.writeAnalyticsCsv(filter, response.getOutputStream());
     }
 
     @GetMapping("/export-xlsx")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
     @AuditAction(action = "export_analytics_xlsx", summary = "导出多 Sheet 运营统计 Excel 报表")
-    @Operation(summary = "按组合筛选条件流式导出多 Sheet Excel (.xlsx) 运营统计报表（EasyExcel，受 HEAVY 档限流保护）")
-    public ResponseEntity<byte[]> exportXlsx(
+    @Operation(summary = "按组合筛选条件零缓冲流式导出多 Sheet Excel (.xlsx) 运营统计报表（EasyExcel，受 HEAVY 档限流保护）")
+    public void exportXlsx(
             @RequestParam(required = false) String dateFrom,
             @RequestParam(required = false) String dateTo,
             @RequestParam(required = false) String granularity,
@@ -93,16 +93,16 @@ public class AnalyticsController {
             @RequestParam(required = false) String licenseTypes,
             @RequestParam(required = false) String skus,
             @RequestParam(required = false) String regionKeyword,
-            @RequestParam(required = false) String keyword
-    ) {
+            @RequestParam(required = false) String keyword,
+            HttpServletResponse response
+    ) throws IOException {
         AnalyticsFilterRequest filter = fromQueryParams(dateFrom, dateTo, granularity, orgTypes, statuses,
                 networkStatus, deviceAuthMode, licenseTypes, skus, regionKeyword, keyword);
-        byte[] xlsx = analyticsExportService.exportAnalyticsExcel(filter);
         String filename = "yq_arena_analytics_" + LocalDate.now() + ".xlsx";
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(filename))
-                .contentType(MediaType.parseMediaType(XLSX_MEDIA_TYPE))
-                .body(xlsx);
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, StringSupport.attachmentDisposition(filename));
+        response.setHeader(HttpHeaders.CONTENT_TYPE, XLSX_MEDIA_TYPE);
+        analyticsExportService.writeAnalyticsExcel(filter, response.getOutputStream());
     }
 
     private static AnalyticsFilterRequest fromQueryParams(

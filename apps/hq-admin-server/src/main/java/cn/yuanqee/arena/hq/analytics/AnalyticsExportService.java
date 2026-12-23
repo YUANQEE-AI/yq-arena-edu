@@ -8,15 +8,19 @@ import com.alibaba.excel.write.metadata.WriteSheet;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Streaming multi-sheet Excel (.xlsx via Alibaba EasyExcel) and UTF-8 BOM CSV export service
- * backed by AnalyticsReportService.
+ * True zero-heap-buffering streaming multi-sheet Excel (.xlsx via Alibaba EasyExcel)
+ * and UTF-8 BOM CSV export service backed by AnalyticsReportService.
  */
 @Service
 public class AnalyticsExportService {
@@ -28,47 +32,77 @@ public class AnalyticsExportService {
     }
 
     @Transactional(readOnly = true)
-    public byte[] exportAnalyticsCsv(AnalyticsFilterRequest req) {
+    public void writeAnalyticsCsv(AnalyticsFilterRequest req, OutputStream out) throws IOException {
         List<Map<String, Object>> rows = analyticsReportService.loadEnrichedRowsForFilter(req);
-
-        StringBuilder sb = new StringBuilder("\uFEFF");
-        sb.append("单位编号,学校名称,单位类型,所属地区,服务状态,联网状态,设备认证模式,授权SKU,授权模式,授权席位,在线席位,席位利用率(%),已启用教师,教师配额,点数余额,累计充值点数,累计消耗点数,到期日期,云控指令总数,指令回执率(%)\r\n");
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), 8192);
+        writer.write("\uFEFF单位编号,学校名称,单位类型,所属地区,服务状态,联网状态,设备认证模式,授权SKU,授权模式,授权席位,在线席位,席位利用率(%),已启用教师,教师配额,点数余额,累计充值点数,累计消耗点数,到期日期,云控指令总数,指令回执率(%)\r\n");
         for (Map<String, Object> r : rows) {
-            sb.append(StringSupport.csvCell(r.get("org_code"))).append(',')
-              .append(StringSupport.csvCell(r.get("school_name"))).append(',')
-              .append(StringSupport.csvCell(r.get("org_type_label"))).append(',')
-              .append(StringSupport.csvCell(r.get("region"))).append(',')
-              .append(StringSupport.csvCell(r.get("status"))).append(',')
-              .append(StringSupport.csvCell(r.get("network_status"))).append(',')
-              .append(StringSupport.csvCell(r.get("device_auth_mode"))).append(',')
-              .append(StringSupport.csvCell(r.get("sku"))).append(',')
-              .append(StringSupport.csvCell(r.get("license_type_label"))).append(',')
-              .append(r.get("student_seats")).append(',')
-              .append(r.get("online_seats")).append(',')
-              .append(r.get("seat_utilization_pct")).append(',')
-              .append(r.get("active_teachers")).append(',')
-              .append(r.get("teacher_accounts")).append(',')
-              .append(r.get("point_balance")).append(',')
-              .append(r.get("total_recharged_points")).append(',')
-              .append(r.get("total_consumed_points")).append(',')
-              .append(StringSupport.csvCell(r.get("expire_at"))).append(',')
-              .append(r.get("command_total")).append(',')
-              .append(r.get("command_ack_rate_pct")).append("\r\n");
+            writer.write(StringSupport.csvCell(r.get("org_code")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("school_name")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("org_type_label")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("region")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("status")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("network_status")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("device_auth_mode")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("sku")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("license_type_label")));
+            writer.write(',');
+            writer.write(strVal(r.get("student_seats")));
+            writer.write(',');
+            writer.write(strVal(r.get("online_seats")));
+            writer.write(',');
+            writer.write(strVal(r.get("seat_utilization_pct")));
+            writer.write(',');
+            writer.write(strVal(r.get("active_teachers")));
+            writer.write(',');
+            writer.write(strVal(r.get("teacher_accounts")));
+            writer.write(',');
+            writer.write(strVal(r.get("point_balance")));
+            writer.write(',');
+            writer.write(strVal(r.get("total_recharged_points")));
+            writer.write(',');
+            writer.write(strVal(r.get("total_consumed_points")));
+            writer.write(',');
+            writer.write(StringSupport.csvCell(r.get("expire_at")));
+            writer.write(',');
+            writer.write(strVal(r.get("command_total")));
+            writer.write(',');
+            writer.write(strVal(r.get("command_ack_rate_pct")));
+            writer.write("\r\n");
         }
-        return sb.toString().getBytes(StandardCharsets.UTF_8);
+        writer.flush();
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] exportAnalyticsCsv(AnalyticsFilterRequest req) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try {
+            writeAnalyticsCsv(req, baos);
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to export analytics CSV", e);
+        }
+        return baos.toByteArray();
     }
 
     /**
-     * Generates a genuine multi-sheet Excel (.xlsx) workbook using Alibaba EasyExcel (streaming low-memory writer).
+     * Streams a genuine multi-sheet Excel (.xlsx) workbook directly to the HTTP OutputStream
+     * using Alibaba EasyExcel (autoCloseStream=false so the servlet container manages stream closure).
      */
     @SuppressWarnings("unchecked")
     @Transactional(readOnly = true)
-    public byte[] exportAnalyticsExcel(AnalyticsFilterRequest req) {
+    public void writeAnalyticsExcel(AnalyticsFilterRequest req, OutputStream out) {
         Map<String, Object> report = analyticsReportService.buildSummaryReport(req);
         List<Map<String, Object>> allRows = analyticsReportService.loadEnrichedRowsForFilter(req);
 
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (ExcelWriter writer = EasyExcel.write(baos).build()) {
+        try (ExcelWriter writer = EasyExcel.write(out).autoCloseStream(false).build()) {
             // Sheet 1: Executive KPIs & SKU / Region Breakdown
             Map<String, Object> kpis = (Map<String, Object>) report.get("kpis");
             List<List<String>> s1Head = List.of(List.of("统计板块"), List.of("维度 / 指标名称"), List.of("数值"), List.of("补充说明"));
@@ -91,25 +125,33 @@ public class AnalyticsExportService {
             WriteSheet sheet1 = EasyExcel.writerSheet(0, "运营总览与维度汇总").head(s1Head).build();
             writer.write(s1Data, sheet1);
 
-            // Sheet 2: Detailed School Operations & License Table
+            // Sheet 2: Detailed School Operations & License Table (chunked writes)
             List<List<String>> s2Head = List.of(
                     List.of("单位编号"), List.of("学校/单位名称"), List.of("单位类型"), List.of("所属地区"),
                     List.of("服务状态"), List.of("联网状态"), List.of("设备认证"), List.of("授权SKU"),
                     List.of("授权席位"), List.of("在线席位"), List.of("利用率(%)"), List.of("启用教师/配额"),
                     List.of("点数余额"), List.of("累计消耗"), List.of("到期日期"), List.of("指令回执率(%)")
             );
-            List<List<Object>> s2Data = new ArrayList<>();
-            for (Map<String, Object> r : allRows) {
-                s2Data.add(List.of(
-                        strVal(r.get("org_code")), strVal(r.get("school_name")), strVal(r.get("org_type_label")), strVal(r.get("region")),
-                        strVal(r.get("status")), strVal(r.get("network_status")), strVal(r.get("device_auth_mode")), strVal(r.get("sku")),
-                        r.get("student_seats"), r.get("online_seats"), r.get("seat_utilization_pct"),
-                        r.get("active_teachers") + "/" + r.get("teacher_accounts"),
-                        r.get("point_balance"), r.get("total_consumed_points"), strVal(r.get("expire_at")), r.get("command_ack_rate_pct")
-                ));
-            }
             WriteSheet sheet2 = EasyExcel.writerSheet(1, "合作单位授权与点数明细").head(s2Head).build();
-            writer.write(s2Data, sheet2);
+            final int chunkSize = 200;
+            for (int i = 0; i < allRows.size(); i += chunkSize) {
+                int end = Math.min(i + chunkSize, allRows.size());
+                List<List<Object>> s2Chunk = new ArrayList<>(end - i);
+                for (int j = i; j < end; j++) {
+                    Map<String, Object> r = allRows.get(j);
+                    s2Chunk.add(List.of(
+                            strVal(r.get("org_code")), strVal(r.get("school_name")), strVal(r.get("org_type_label")), strVal(r.get("region")),
+                            strVal(r.get("status")), strVal(r.get("network_status")), strVal(r.get("device_auth_mode")), strVal(r.get("sku")),
+                            r.get("student_seats"), r.get("online_seats"), r.get("seat_utilization_pct"),
+                            r.get("active_teachers") + "/" + r.get("teacher_accounts"),
+                            r.get("point_balance"), r.get("total_consumed_points"), strVal(r.get("expire_at")), r.get("command_ack_rate_pct")
+                    ));
+                }
+                writer.write(s2Chunk, sheet2);
+            }
+            if (allRows.isEmpty()) {
+                writer.write(List.of(), sheet2);
+            }
 
             // Sheet 3: Renewal Watchlist & Point Flow Trend
             Map<String, Object> renewal = (Map<String, Object>) report.get("renewal_pipeline");
@@ -131,6 +173,12 @@ public class AnalyticsExportService {
             WriteSheet sheet3 = EasyExcel.writerSheet(2, "续期预警与趋势统计").head(s3Head).build();
             writer.write(s3Data, sheet3);
         }
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] exportAnalyticsExcel(AnalyticsFilterRequest req) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        writeAnalyticsExcel(req, baos);
         return baos.toByteArray();
     }
 

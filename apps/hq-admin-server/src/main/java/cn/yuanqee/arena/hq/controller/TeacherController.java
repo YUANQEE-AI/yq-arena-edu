@@ -26,9 +26,13 @@ public class TeacherController {
 
     @GetMapping("/teachers")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
-    @Operation(summary = "查询各校教师账号列表与单位名额上限")
-    public Map<String, Object> listTeachers(@RequestParam(required = false) String orgId) {
-        return teacherAndPackService.listTeachers(orgId);
+    @Operation(summary = "分页查询各校教师账号列表与单位名额上限")
+    public Map<String, Object> listTeachers(
+            @RequestParam(required = false) String orgId,
+            @RequestParam(required = false, defaultValue = "0") int page,
+            @RequestParam(required = false, defaultValue = "200") int size
+    ) {
+        return teacherAndPackService.listTeachers(orgId, page, size);
     }
 
     @PostMapping("/teachers")

@@ -3,6 +3,7 @@ package cn.yuanqee.arena.hq.service;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.dto.HqDtos.ApproveLicenseApplicationRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.LicenseApplyRequest;
+import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
 import cn.yuanqee.arena.hq.dto.HqDtos.RejectLicenseApplicationRequest;
 import cn.yuanqee.arena.hq.entity.CloudControlCommand;
 import cn.yuanqee.arena.hq.entity.LicenseApplication;
@@ -16,6 +17,8 @@ import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -188,23 +191,23 @@ public class LicenseApplicationService {
 
     @Transactional(readOnly = true)
     public Map<String, Object> listApplications(String status) {
+        return listApplications(status, 0, 200);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> listApplications(String status, int page, int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(300, size));
         String filter = status == null ? "" : status.trim().toLowerCase();
-        List<LicenseApplication> rows;
-        if (!filter.isEmpty() && !"all".equals(filter)) {
-            rows = appRepo.findByStatusOrderByCreatedAtDesc(filter);
-        } else {
-            rows = appRepo.findAllByOrderByCreatedAtDesc();
-        }
-        // Sort pending first while preserving descending created_at within each bucket
-        List<LicenseApplication> ordered = new ArrayList<>(rows);
-        ordered.sort(Comparator
-                .comparing((LicenseApplication a) -> !"pending".equalsIgnoreCase(a.getStatus()))
-                .thenComparing(LicenseApplication::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())));
+        Page<LicenseApplication> pg = (!filter.isEmpty() && !"all".equals(filter))
+                ? appRepo.findByStatusOrderByCreatedAtDesc(filter, PageRequest.of(safePage, safeSize))
+                : appRepo.findAllPendingFirst(PageRequest.of(safePage, safeSize));
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
         resp.put("pending_count", appRepo.countByStatus("pending"));
-        resp.put("applications", ordered.stream().map(this::serializeApplication).toList());
+        resp.put("applications", pg.getContent().stream().map(this::serializeApplication).toList());
+        resp.put("pagination", new PageMeta(pg.getNumber(), pg.getSize(), pg.getTotalElements(), pg.getTotalPages()));
         return resp;
     }
 

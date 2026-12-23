@@ -108,9 +108,13 @@ public class LicenseVoucherController {
 
     @GetMapping("/vouchers")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
-    @Operation(summary = "查询全平台点卡签发记录、余额与流水账本")
-    public Map<String, Object> listVouchers(@RequestParam(required = false) String orgId) {
-        return licenseVoucherService.listVouchers(orgId);
+    @Operation(summary = "分页查询全平台点卡签发记录、余额与流水账本")
+    public Map<String, Object> listVouchers(
+            @RequestParam(required = false) String orgId,
+            @RequestParam(required = false, defaultValue = "0") int page,
+            @RequestParam(required = false, defaultValue = "200") int size
+    ) {
+        return licenseVoucherService.listVouchers(orgId, page, size);
     }
 
     @PostMapping("/vouchers/issue")

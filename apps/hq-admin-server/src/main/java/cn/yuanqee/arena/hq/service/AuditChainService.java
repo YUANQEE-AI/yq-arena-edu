@@ -5,12 +5,19 @@ import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
 import cn.yuanqee.arena.hq.entity.AuditLog;
 import cn.yuanqee.arena.hq.repository.AuditLogRepository;
 import cn.yuanqee.arena.hq.util.StringSupport;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
@@ -23,9 +30,13 @@ import java.util.*;
 public class AuditChainService {
 
     private static final String AUDIT_GENESIS_HASH = "0000000000000000000000000000000000000000000000000000000000000000";
+    public static final int DEFAULT_EXPORT_MAX_ROWS = 50_000;
 
     private final AuditLogRepository auditRepo;
     private final JdbcTemplate jdbcTemplate;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public AuditChainService(AuditLogRepository auditRepo, JdbcTemplate jdbcTemplate) {
         this.auditRepo = auditRepo;
@@ -82,10 +93,15 @@ public class AuditChainService {
         );
     }
 
+    /**
+     * Keyset-paginated O(1)-heap streaming verification of the tamper-evident SHA-256 audit hash chain.
+     * Clears the JPA persistence context between 500-row batches so arbitrarily large audit logs never OOM.
+     */
+    @Transactional(readOnly = true)
     public Map<String, Object> verifyAuditChain() {
         long totalLogs = auditRepo.count();
-        List<AuditLog> chained = auditRepo.findByChainSeqIsNotNullOrderByChainSeqAsc();
-        long legacyUnhashed = Math.max(0L, totalLogs - chained.size());
+        long chainedTotal = auditRepo.countByChainSeqIsNotNull();
+        long legacyUnhashed = Math.max(0L, totalLogs - chainedTotal);
 
         String expectedPrev = AUDIT_GENESIS_HASH;
         long expectedSeq = 1L;
@@ -95,46 +111,63 @@ public class AuditChainService {
         String brokenReason = null;
         String latestHash = AUDIT_GENESIS_HASH;
         long latestSeq = 0L;
+        long verifiedCount = 0L;
+        long cursorSeq = 0L;
 
-        for (AuditLog row : chained) {
-            long seq = row.getChainSeq() != null ? row.getChainSeq() : -1L;
-            if (seq != expectedSeq) {
-                intact = false;
-                brokenAtSeq = seq;
-                brokenLogId = row.getLogId();
-                brokenReason = "审计序号断链（期望 #" + expectedSeq + "，实际 #" + seq + "）";
+        while (true) {
+            List<AuditLog> batch = auditRepo.findTop500ByChainSeqGreaterThanOrderByChainSeqAsc(cursorSeq);
+            if (batch.isEmpty()) {
                 break;
             }
-            if (!expectedPrev.equals(row.getPrevHash())) {
-                intact = false;
-                brokenAtSeq = seq;
-                brokenLogId = row.getLogId();
-                brokenReason = "前序哈希不匹配（可能存在历史日志删改）";
+            for (AuditLog row : batch) {
+                long seq = row.getChainSeq() != null ? row.getChainSeq() : -1L;
+                if (seq != expectedSeq) {
+                    intact = false;
+                    brokenAtSeq = seq;
+                    brokenLogId = row.getLogId();
+                    brokenReason = "审计序号断链（期望 #" + expectedSeq + "，实际 #" + seq + "）";
+                    break;
+                }
+                if (!expectedPrev.equals(row.getPrevHash())) {
+                    intact = false;
+                    brokenAtSeq = seq;
+                    brokenLogId = row.getLogId();
+                    brokenReason = "前序哈希不匹配（可能存在历史日志删改）";
+                    break;
+                }
+                String recomputed = computeAuditChainHash(
+                        seq, expectedPrev, row.getLogId(), row.getOrgId(),
+                        row.getActor(), row.getRole(), row.getAction(), row.getDetail(), row.getCreatedAt()
+                );
+                if (!recomputed.equals(row.getEntryHash())) {
+                    intact = false;
+                    brokenAtSeq = seq;
+                    brokenLogId = row.getLogId();
+                    brokenReason = "摘要校验失败（日志内容疑似被外部篡改）";
+                    break;
+                }
+                expectedPrev = recomputed;
+                latestHash = recomputed;
+                latestSeq = seq;
+                cursorSeq = seq;
+                expectedSeq++;
+                verifiedCount++;
+            }
+            if (entityManager != null) {
+                entityManager.clear();
+            }
+            if (!intact || batch.size() < 500) {
                 break;
             }
-            String recomputed = computeAuditChainHash(
-                    seq, expectedPrev, row.getLogId(), row.getOrgId(),
-                    row.getActor(), row.getRole(), row.getAction(), row.getDetail(), row.getCreatedAt()
-            );
-            if (!recomputed.equals(row.getEntryHash())) {
-                intact = false;
-                brokenAtSeq = seq;
-                brokenLogId = row.getLogId();
-                brokenReason = "摘要校验失败（日志内容疑似被外部篡改）";
-                break;
-            }
-            expectedPrev = recomputed;
-            latestHash = recomputed;
-            latestSeq = seq;
-            expectedSeq++;
         }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
         out.put("intact", intact);
-        out.put("algorithm", "SHA-256 Hash Chain");
+        out.put("algorithm", "SHA-256 Hash Chain (Keyset Streamed)");
         out.put("total_logs", totalLogs);
-        out.put("chained_logs", chained.size());
+        out.put("chained_logs", chainedTotal);
+        out.put("verified_logs", verifiedCount);
         out.put("legacy_unhashed_logs", legacyUnhashed);
         out.put("latest_seq", latestSeq);
         out.put("latest_hash", latestHash);
@@ -180,19 +213,59 @@ public class AuditChainService {
         );
     }
 
-    public byte[] exportAuditLogsCsv() {
-        List<AuditLog> rows = auditRepo.findTop300ByOrderByCreatedAtDesc();
-        StringBuilder sb = new StringBuilder("\uFEFF日志编号,时间,所属单位,操作人,角色,动作,详情\r\n");
-        for (AuditLog l : rows) {
-            sb.append(StringSupport.csvCell(l.getLogId())).append(',')
-              .append(StringSupport.csvCell(l.getCreatedAt())).append(',')
-              .append(StringSupport.csvCell(l.getSchoolName())).append(',')
-              .append(StringSupport.csvCell(l.getActor())).append(',')
-              .append(StringSupport.csvCell(l.getRole())).append(',')
-              .append(StringSupport.csvCell(l.getAction())).append(',')
-              .append(StringSupport.csvCell(l.getDetail())).append("\r\n");
+    @Transactional(readOnly = true)
+    public void writeAuditLogsCsv(OutputStream out, int maxRows) throws IOException {
+        int safeLimit = Math.max(1, Math.min(DEFAULT_EXPORT_MAX_ROWS, maxRows));
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), 8192);
+        writer.write("\uFEFF日志编号,时间,所属单位,操作人,角色,动作,详情\r\n");
+
+        int written = 0;
+        int pageNum = 0;
+        final int pageSize = 500;
+        while (written < safeLimit) {
+            Page<AuditLog> page = auditRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(pageNum, pageSize));
+            if (page.isEmpty()) {
+                break;
+            }
+            for (AuditLog l : page.getContent()) {
+                if (written >= safeLimit) break;
+                writer.write(StringSupport.csvCell(l.getLogId()));
+                writer.write(',');
+                writer.write(StringSupport.csvCell(l.getCreatedAt()));
+                writer.write(',');
+                writer.write(StringSupport.csvCell(l.getSchoolName()));
+                writer.write(',');
+                writer.write(StringSupport.csvCell(l.getActor()));
+                writer.write(',');
+                writer.write(StringSupport.csvCell(l.getRole()));
+                writer.write(',');
+                writer.write(StringSupport.csvCell(l.getAction()));
+                writer.write(',');
+                writer.write(StringSupport.csvCell(l.getDetail()));
+                writer.write("\r\n");
+                written++;
+            }
+            writer.flush();
+            if (entityManager != null) {
+                entityManager.clear();
+            }
+            if (!page.hasNext()) {
+                break;
+            }
+            pageNum++;
         }
-        return sb.toString().getBytes(StandardCharsets.UTF_8);
+        writer.flush();
+    }
+
+    @Transactional(readOnly = true)
+    public byte[] exportAuditLogsCsv() {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try {
+            writeAuditLogsCsv(baos, DEFAULT_EXPORT_MAX_ROWS);
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to export audit logs CSV", e);
+        }
+        return baos.toByteArray();
     }
 
     private static String computeAuditChainHash(

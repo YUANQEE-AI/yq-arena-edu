@@ -52,6 +52,9 @@ public class SystemMonitoringService {
     private final AuditLogRepository auditRepo;
     private final String appVersion;
     private final String backupDir;
+    private final String logDir;
+    private final String appEndpoint;
+    private final String redisEndpoint;
 
     private final ConcurrentLinkedDeque<Map<String, Object>> history = new ConcurrentLinkedDeque<>();
     private final AtomicInteger lastOnlineNodes = new AtomicInteger(0);
@@ -73,7 +76,12 @@ public class SystemMonitoringService {
             AuditLogRepository auditRepo,
             MeterRegistry meterRegistry,
             @Value("${yq.hq.version:3.0.0}") String appVersion,
-            @Value("${yq.hq.pg-backup-dir:/opt/yq-hq-admin/pg-backups}") String backupDir
+            @Value("${yq.hq.pg-backup-dir:/opt/yq-hq-admin/pg-backups}") String backupDir,
+            @Value("${yq.hq.log-dir:/opt/yq-hq-admin/logs}") String logDir,
+            @Value("${server.address:127.0.0.1}") String serverAddress,
+            @Value("${server.port:18790}") int serverPort,
+            @Value("${spring.data.redis.host:127.0.0.1}") String redisHost,
+            @Value("${spring.data.redis.port:16380}") int redisPort
     ) {
         this.topologyHolder = topologyHolder;
         this.jdbcTemplate = jdbcTemplate;
@@ -89,6 +97,9 @@ public class SystemMonitoringService {
         this.auditRepo = auditRepo;
         this.appVersion = appVersion;
         this.backupDir = backupDir;
+        this.logDir = logDir;
+        this.appEndpoint = serverAddress + ":" + serverPort;
+        this.redisEndpoint = redisHost + ":" + redisPort;
         Gauge.builder("yq_hq_online_nodes", lastOnlineNodes, AtomicInteger::get)
                 .description("Online school nodes tracked by HQ monitoring").register(meterRegistry);
         Gauge.builder("yq_hq_online_seats", lastOnlineSeats, AtomicInteger::get)
@@ -115,14 +126,19 @@ public class SystemMonitoringService {
             double redisMs = toDouble(redisTel.get("ping_ms"));
             Map<String, Object> traffic = traceIdFilter.getTrafficSnapshot();
 
-            List<Organization> orgs = orgRepo.findAll();
+            // Lightweight zero-decryption SQL projection (avoids AES-GCM decrypting every org every 10s)
+            List<Map<String, Object>> orgRows = jdbcTemplate.queryForList(
+                    "SELECT org_id, network_status, online_seats FROM hq_organizations"
+            );
             Set<String> liveRedisIds = redisMiddleware.getLiveOnlineOrgIds();
             int onlineNodes = 0;
             int onlineSeats = 0;
-            for (Organization o : orgs) {
-                if ("online".equalsIgnoreCase(o.getNetworkStatus()) || liveRedisIds.contains(o.getOrgId())) {
+            for (Map<String, Object> row : orgRows) {
+                String oid = String.valueOf(row.get("org_id"));
+                String netStatus = row.get("network_status") != null ? String.valueOf(row.get("network_status")) : "";
+                if ("online".equalsIgnoreCase(netStatus) || liveRedisIds.contains(oid)) {
                     onlineNodes++;
-                    onlineSeats += o.getOnlineSeats();
+                    onlineSeats += toInt(row.get("online_seats"));
                 }
             }
 
@@ -217,7 +233,7 @@ public class SystemMonitoringService {
         appSvc.put("name", "总部核心服务");
         appSvc.put("status", appStatus);
         appSvc.put("version", "v" + appVersion + " · Java " + System.getProperty("java.version"));
-        appSvc.put("endpoint", "127.0.0.1:18790");
+        appSvc.put("endpoint", appEndpoint);
         appSvc.put("latency_ms", toDouble(traffic.get("avg_latency_ms")));
         appSvc.put("summary", "运行 " + formatUptime(toLong(runtime.get("uptime_seconds")))
                 + " · 堆内存 " + runtime.get("jvm_heap_usage_pct") + "% · 异常 " + err5xx);
@@ -238,7 +254,7 @@ public class SystemMonitoringService {
         dbSvc.put("name", "数据库服务");
         dbSvc.put("status", dbStatus);
         dbSvc.put("version", String.valueOf(db.get("short_version")) + " · Flyway " + db.get("flyway_schema_version"));
-        dbSvc.put("endpoint", "127.0.0.1:15432");
+        dbSvc.put("endpoint", resolveDbEndpoint());
         dbSvc.put("latency_ms", dbPing);
         dbSvc.put("summary", "连接 " + db.get("active_pg_connections") + "/" + db.get("max_pg_connections")
                 + " · 归档 " + db.get("vault_files") + " 份 · 体积 " + db.get("db_size_mb") + " MB");
@@ -260,7 +276,7 @@ public class SystemMonitoringService {
         redisSvc.put("name", "缓存服务");
         redisSvc.put("status", redisStatus);
         redisSvc.put("version", String.valueOf(redis.get("redis_version")));
-        redisSvc.put("endpoint", "127.0.0.1:16380");
+        redisSvc.put("endpoint", redisEndpoint);
         redisSvc.put("latency_ms", redisPing);
         redisSvc.put("summary", "内存 " + redis.get("used_memory_human")
                 + " · 键数 " + redis.get("cached_keys")
@@ -346,9 +362,9 @@ public class SystemMonitoringService {
         double hostRamPct = hostRamTotalBytes > 0
                 ? round1(((hostRamTotalBytes - Math.max(0, hostRamFreeBytes)) * 100.0) / hostRamTotalBytes) : 0.0;
 
-        File rootDir = new File("/");
-        long diskTotal = rootDir.getTotalSpace();
-        long diskUsable = rootDir.getUsableSpace();
+        File diskProbe = resolveDiskProbeDir();
+        long diskTotal = diskProbe.getTotalSpace();
+        long diskUsable = diskProbe.getUsableSpace();
         double diskTotalGb = diskTotal > 0 ? round1(diskTotal / (1024.0 * 1024.0 * 1024.0)) : 0.0;
         double diskFreeGb = diskUsable > 0 ? round1(diskUsable / (1024.0 * 1024.0 * 1024.0)) : 0.0;
         double diskUsedPct = diskTotal > 0 ? round1(((diskTotal - diskUsable) * 100.0) / diskTotal) : 0.0;
@@ -431,9 +447,7 @@ public class SystemMonitoringService {
         Map<String, Object> hikari = topologyHolder.extractHikariMetrics(topologyHolder.getPrimaryDataSource());
 
         long vaultFiles = fileRepo.count();
-        long vaultBytes = fileVault.listFileSummaries().stream()
-                .mapToLong(f -> ((Number) f.get("encrypted_bytes")).longValue())
-                .sum();
+        long vaultBytes = fileRepo.sumEncryptedBytes();
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("connected", connected);
@@ -674,6 +688,37 @@ public class SystemMonitoringService {
         } catch (Exception e) {
             return -1.0;
         }
+    }
+
+    private String resolveDbEndpoint() {
+        try {
+            String rawUrl = topologyHolder.getPrimaryDataSource() != null
+                    ? topologyHolder.getPrimaryDataSource().getJdbcUrl()
+                    : null;
+            if (rawUrl == null || rawUrl.isBlank()) return "primary-db";
+            String masked = DataSourceTopologyHolder.maskJdbcUrl(rawUrl);
+            int idx = masked.indexOf("://");
+            if (idx > 0) {
+                String after = masked.substring(idx + 3);
+                int slash = after.indexOf('/');
+                return slash > 0 ? after.substring(0, slash) : after;
+            }
+            return masked.length() > 48 ? masked.substring(0, 48) : masked;
+        } catch (Exception e) {
+            return "primary-db";
+        }
+    }
+
+    private File resolveDiskProbeDir() {
+        for (String candidate : List.of(backupDir, logDir, ".")) {
+            if (candidate != null && !candidate.isBlank()) {
+                File f = new File(candidate);
+                if (f.exists() && f.getTotalSpace() > 0) {
+                    return f;
+                }
+            }
+        }
+        return new File("/");
     }
 
     private static String formatUptime(long sec) {
