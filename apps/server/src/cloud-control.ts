@@ -1,8 +1,130 @@
 import crypto from 'node:crypto';
-import { verifySignedLicenseFile, verifySignedTeacherRoster } from './crypto.js';
+import { verifyCanonical, verifySignedLicenseFile, verifySignedTeacherRoster } from './crypto.js';
 import type { ArenaDatabase } from './db.js';
 
 export const DEFAULT_OFFICIAL_HQ_API_URL = 'https://edu.arena.yuanqee.cn/master/api/v1';
+
+function isPrivateIpv4Octets(a: number, b: number): boolean {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
+  const host = rawHostname.trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+
+  // IPv4 dotted-quad check (WHATWG URL normalizes decimal/octal/hex IPv4 into dotted-quad)
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    return isPrivateIpv4Octets(a, b);
+  }
+
+  // IPv6 loopback / unspecified / link-local / ULA / IPv4-mapped IPv6
+  if (host.includes(':')) {
+    const compact = host.split('%')[0];
+    if (
+      compact === '::1' ||
+      compact === '::' ||
+      compact === '0:0:0:0:0:0:0:1' ||
+      compact === '0:0:0:0:0:0:0:0'
+    ) {
+      return true;
+    }
+    if (/^fe[89ab][0-9a-f]:/i.test(compact) || /^f[cd][0-9a-f]{2}:/i.test(compact)) {
+      return true;
+    }
+    // IPv4-mapped IPv6 in dotted form: ::ffff:127.0.0.1
+    const v4MappedDotted = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(compact);
+    if (v4MappedDotted) {
+      return isPrivateIpv4Octets(Number(v4MappedDotted[1]), Number(v4MappedDotted[2]));
+    }
+    // IPv4-mapped IPv6 in normalized hex form from WHATWG URL: ::ffff:7f00:1
+    const v4MappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(compact);
+    if (v4MappedHex) {
+      const hi = parseInt(v4MappedHex[1], 16);
+      const a = (hi >> 8) & 0xff;
+      const b = hi & 0xff;
+      return isPrivateIpv4Octets(a, b);
+    }
+  }
+
+  return false;
+}
+
+export function validateHqApiUrl(
+  rawUrl: string,
+  productionMode: boolean,
+): { ok: true; url: string } | { ok: false; message: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F\s]/.test(trimmed)) {
+    return { ok: false, message: '官网总部总控地址包含空白或控制字符' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, message: '官网总部总控地址格式不正确，请填写有效的 http:// 或 https:// 地址' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, message: '官网总部总控地址仅允许使用 http:// 或 https:// 协议' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, message: '官网总部总控地址不允许包含内嵌账号密码凭据' };
+  }
+  if (parsed.search || parsed.hash) {
+    return { ok: false, message: '官网总部总控地址不允许包含查询参数或片段' };
+  }
+
+  const allowInsecure = process.env.YQ_ALLOW_INSECURE_HQ_URL === '1';
+  if (productionMode && !allowInsecure) {
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, message: '正式生产模式要求总部总控地址必须使用 HTTPS（https://）' };
+    }
+    if (isPrivateOrLoopbackHost(parsed.hostname)) {
+      return { ok: false, message: '正式生产模式禁止将总部总控地址指向本机回环、私网或内网域名' };
+    }
+  }
+
+  return { ok: true, url: parsed.toString().replace(/\/+$/, '') };
+}
+
+export function verifyHqPublicKeySignature(
+  pem: string,
+  sigB64: unknown,
+  rootPublicKeyPem: string,
+): boolean {
+  if (typeof sigB64 !== 'string' || !sigB64.trim()) return false;
+  const cleanPem = pem.trim();
+  const cleanSig = sigB64.trim();
+  try {
+    const rawOk = crypto.verify(
+      null,
+      Buffer.from(cleanPem, 'utf8'),
+      rootPublicKeyPem,
+      Buffer.from(cleanSig, 'base64'),
+    );
+    if (rawOk) return true;
+  } catch {
+    // fall through to canonical JSON check
+  }
+  return verifyCanonical({ hq_public_key_pem: cleanPem }, cleanSig, rootPublicKeyPem);
+}
 
 export interface CloudPolicyState {
   hq_connected: boolean;
@@ -181,7 +303,23 @@ export function createCloudControlClient(
     }
 
     const cfg = db.getConfig();
-    const hqBase = conn.hq_api_url;
+    const urlCheck = validateHqApiUrl(conn.hq_api_url, db.productionMode);
+    if (!urlCheck.ok) {
+      state.hq_connected = false;
+      return {
+        ok: true,
+        hq_connected: false,
+        registered: state.registered,
+        synced_at: new Date().toISOString(),
+        message: urlCheck.message,
+        executed_commands: executed,
+        license_updated: false,
+        teachers_changed: 0,
+        cloud_policy: { ...state },
+        hq_data: null,
+      };
+    }
+    const hqBase = urlCheck.url;
     const installedSignature = db.getCurrentLicense()?.signature ?? '';
     const onlineSeats = getOnlineSeatsCount();
     const wasLocked = state.locked;
@@ -225,9 +363,31 @@ export function createCloudControlClient(
         };
       }
 
-      // 固定经总部认证返回的验签公钥（使后续 PUSH_LICENSE 及从官网下载的离线授权文件均可被校端验签）
+      // 固定经总部认证返回的验签公钥（生产模式严防未签名私网/HTTP 注入与静默替换已固定公钥）
       if (typeof data.hq_public_key_pem === 'string' && data.hq_public_key_pem.includes('BEGIN PUBLIC KEY')) {
-        db.updateCloudConfig({ hq_public_key_pem: data.hq_public_key_pem });
+        const incomingPem = data.hq_public_key_pem.trim();
+        const existingPem = db.getPinnedHqPublicKeyPem();
+        const allowInsecure = process.env.YQ_ALLOW_INSECURE_HQ_URL === '1';
+        const hasValidRootSig = verifyHqPublicKeySignature(incomingPem, data.hq_public_key_sig, db.publicKeyPem);
+        let isSecurePublicHq = false;
+        try {
+          const parsedBase = new URL(hqBase);
+          isSecurePublicHq = parsedBase.protocol === 'https:' && !isPrivateOrLoopbackHost(parsedBase.hostname);
+        } catch {
+          isSecurePublicHq = false;
+        }
+
+        if (db.productionMode) {
+          if (!allowInsecure && !isSecurePublicHq && !hasValidRootSig) {
+            db.logAudit('hq_cloud', 'system', 'hq_public_key_rejected', '生产模式拒绝来自非 HTTPS 或私网地址的未签名总部公钥');
+          } else if (existingPem && existingPem !== incomingPem && !hasValidRootSig) {
+            db.logAudit('hq_cloud', 'system', 'hq_public_key_rotation_rejected', '拒绝未经厂商根私钥签名的总部公钥替换');
+          } else if (existingPem !== incomingPem) {
+            db.updateCloudConfig({ hq_public_key_pem: incomingPem });
+          }
+        } else if (existingPem !== incomingPem) {
+          db.updateCloudConfig({ hq_public_key_pem: incomingPem });
+        }
       }
 
       const policy = (data.cloud_policy ?? {}) as {
@@ -478,7 +638,11 @@ export function createCloudControlClient(
 
   const submitLicenseApplication = async (body: Record<string, unknown>, actor: string) => {
     const cfg = db.getConfig();
-    const hqBase = effectiveHqBaseUrl();
+    const urlCheck = validateHqApiUrl(effectiveHqBaseUrl(), db.productionMode);
+    if (!urlCheck.ok) {
+      return { status: 400, data: { ok: false, message: urlCheck.message } };
+    }
+    const hqBase = urlCheck.url;
     const pickStr = (k: string, fallback: string) => {
       const v = typeof body[k] === 'string' ? String(body[k]).trim() : '';
       return v || fallback;
@@ -533,7 +697,17 @@ export function createCloudControlClient(
 
   const getLicenseApplicationStatus = async () => {
     const cfg = db.getConfig();
-    const hqBase = effectiveHqBaseUrl();
+    const urlCheck = validateHqApiUrl(effectiveHqBaseUrl(), db.productionMode);
+    if (!urlCheck.ok) {
+      return {
+        ok: true,
+        hq_reachable: false,
+        server_serial: cfg.server_serial,
+        status: 'unknown',
+        message: urlCheck.message,
+      };
+    }
+    const hqBase = urlCheck.url;
     try {
       const resp = await fetch(`${hqBase}/online/license-apply/status?server_serial=${encodeURIComponent(cfg.server_serial)}`, {
         signal: AbortSignal.timeout(6000),

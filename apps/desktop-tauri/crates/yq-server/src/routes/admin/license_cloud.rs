@@ -1,5 +1,5 @@
 use super::{read_json_or_multipart, AdminQ};
-use crate::cloud_control::DEFAULT_OFFICIAL_HQ_API_URL;
+use crate::cloud_control::{validate_hq_api_url, DEFAULT_OFFICIAL_HQ_API_URL};
 use crate::crypto::{
     verify_signed_course_pack_file, verify_signed_license_file, verify_signed_update_pack_file,
 };
@@ -9,7 +9,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
-use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::fs;
@@ -113,16 +112,19 @@ pub(super) async fn put_cloud_config(State(state): State<AppState>, headers: Hea
         if raw_val.is_null() || raw_val.as_str().unwrap_or("").trim().is_empty() {
             url_patch = Some(Some(String::new()));
         } else {
-            let raw = raw_val.as_str().unwrap_or("").trim().trim_end_matches('/');
-            let re = Regex::new(r"(?i)^https?://[^\s/]+").unwrap();
-            if !re.is_match(raw) {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({ "ok": false, "message": "官网总部总控地址格式不正确，请以 http:// 或 https:// 开头" })),
-                )
-                    .into_response();
+            let raw = raw_val.as_str().unwrap_or("");
+            match validate_hq_api_url(raw, state.db.production_mode) {
+                Ok(valid_url) => {
+                    url_patch = Some(Some(valid_url));
+                }
+                Err(msg) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "message": msg })),
+                    )
+                        .into_response();
+                }
             }
-            url_patch = Some(Some(raw.to_string()));
         }
     }
     let sync_enabled = body.get("hq_sync_enabled").and_then(|v| v.as_bool());
@@ -192,7 +194,8 @@ pub(super) async fn import_pack(State(state): State<AppState>, headers: HeaderMa
         }
     }
     let cfg = state.db.get_config();
-    let keys = state.db.get_trusted_public_keys();
+    // P0-LIC-2: Course packs and update packs MUST be verified ONLY against the vendor root public key
+    let keys = state.db.get_vendor_root_public_keys();
     let fmt = raw_json.get("format").and_then(|v| v.as_str()).unwrap_or("");
 
     if fmt == "yq-update-pack-v1" {
@@ -205,7 +208,12 @@ pub(super) async fn import_pack(State(state): State<AppState>, headers: HeaderMa
                 return api_error(StatusCode::BAD_REQUEST, code, "staff", &[], Some(json!({ "detail": reason })));
             }
         };
-        let pre_bak = state.db.create_encrypted_backup("pre_upgrade").unwrap_or(json!({}));
+        let db_for_bak = state.db.clone();
+        let pre_bak = tokio::task::spawn_blocking(move || db_for_bak.create_encrypted_backup("pre_upgrade"))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or(json!({}));
         let bak_name = pre_bak["filename"].as_str().unwrap_or("").to_string();
         let prev_ver = cfg.server_version.clone();
         let prev_cv = cfg.client_version.clone();

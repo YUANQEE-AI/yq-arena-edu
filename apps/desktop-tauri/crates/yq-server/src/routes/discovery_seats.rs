@@ -1,5 +1,5 @@
 use crate::catalog::{catalog, format_error_message};
-use crate::state::{normalize_client_ip, AppState};
+use crate::state::{extract_client_ip, normalize_client_ip, AppState};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -21,11 +21,27 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/seats/claim", post(seats_claim))
 }
 
-async fn get_discovery(State(state): State<AppState>) -> Json<Value> {
-    Json(state.build_discovery_payload())
+#[derive(Deserialize)]
+struct DiscoveryQuery {
+    token: Option<String>,
 }
 
-async fn switch_demo_school(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+async fn get_discovery(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DiscoveryQuery>,
+) -> Json<Value> {
+    let is_staff = state
+        .require_role(&headers, q.token.as_deref(), &["teacher", "admin"])
+        .is_ok();
+    Json(state.build_discovery_payload(is_staff))
+}
+
+async fn switch_demo_school(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     if state.db.production_mode {
         return (
             StatusCode::FORBIDDEN,
@@ -55,7 +71,8 @@ async fn switch_demo_school(State(state): State<AppState>, Json(body): Json<Valu
             .into_response();
     }
     state.db.switch_demo_school(requested, true);
-    Json(state.build_discovery_payload()).into_response()
+    let is_staff = state.require_role(&headers, None, &["teacher", "admin"]).is_ok();
+    Json(state.build_discovery_payload(is_staff)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -97,14 +114,15 @@ async fn seats_identify(
     Json(body): Json<Value>,
 ) -> Json<Value> {
     let cfg = state.db.get_config();
-    let peer_ip = addr.map(|c| c.0.ip().to_string());
-    let xff = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
     let body_ip = if !state.db.production_mode {
         body.get("ip_address").and_then(|v| v.as_str())
     } else {
         None
     };
-    let client_ip = normalize_client_ip(body_ip.or(xff).or(peer_ip.as_deref()));
+    let client_ip = match body_ip {
+        Some(ip) => normalize_client_ip(Some(ip)),
+        None => extract_client_ip(&headers, addr.as_ref()),
+    };
 
     let mut seat_row: Option<(i64, Option<String>, Option<String>, bool)> = None;
     let mut matched_by: Option<&'static str> = None;
@@ -289,9 +307,7 @@ async fn seats_claim(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("dev_{}", hex::encode(rnd)));
 
-    let peer_ip = addr.map(|c| c.0.ip().to_string());
-    let xff = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    let client_ip = normalize_client_ip(xff.or(peer_ip.as_deref()));
+    let client_ip = extract_client_ip(&headers, addr.as_ref());
     let ip_opt = if !client_ip.is_empty() && client_ip != "127.0.0.1" {
         Some(client_ip)
     } else {

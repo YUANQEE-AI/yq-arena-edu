@@ -4,10 +4,10 @@ use crate::exports::{
     build_certificates_html, build_grades_csv, build_grades_xlsx, build_meter_statement_csv,
     build_meter_statement_html, build_portfolio_printable_html, GradeExportRow,
 };
-use crate::state::{api_error, AppState};
+use crate::state::{api_error, content_disposition_attachment, AppState};
 use axum::body::Bytes;
 use axum::extract::{Multipart, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -259,7 +259,7 @@ async fn export_grades(State(state): State<AppState>, headers: HeaderMap, Query(
                         unit_id: u["unit_id"].as_str().unwrap_or("").to_string(),
                         unit_title: u["title"].as_str().unwrap_or("").to_string(),
                         run_count: u["run_count"].as_i64().unwrap_or(0),
-                        help_count: pf["total_helps"].as_i64().unwrap_or(0),
+                        help_count: u["help_count"].as_i64().unwrap_or(0),
                         best_outcome: u["best_outcome"].as_str().map(|s| s.to_string()),
                         best_duration_s: u["best_duration_s"].as_f64(),
                         auto_score_ref: u["auto_score_ref"].as_f64(),
@@ -271,19 +271,37 @@ async fn export_grades(State(state): State<AppState>, headers: HeaderMap, Query(
         }
     }
 
-    let fmt = q.format.as_deref().unwrap_or("xlsx");
-    state.db.log_audit(&user.username, "teacher", "export_grades", &format!("导出成绩 {fmt}（共 {} 行，仅限校内使用）", rows.len()));
+    let fmt = q.format.as_deref().unwrap_or("xlsx").to_string();
+    let row_count = rows.len();
+    state.db.log_audit(&user.username, "teacher", "export_grades", &format!("导出成绩 {fmt}（共 {row_count} 行，仅限校内使用）"));
     if fmt == "csv" {
+        let csv_bytes = match tokio::task::spawn_blocking(move || build_grades_csv(&rows)).await {
+            Ok(b) => b,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e.to_string() }))).into_response(),
+        };
         let mut h = HeaderMap::new();
-        h.insert(header::CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
-        h.insert(header::CONTENT_DISPOSITION, format!(r#"attachment; filename="grades_{class_id}.csv""#).parse().unwrap());
-        return (h, build_grades_csv(&rows)).into_response();
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+        h.insert(
+            header::CONTENT_DISPOSITION,
+            content_disposition_attachment(&format!("grades_{class_id}.csv")),
+        );
+        return (h, csv_bytes).into_response();
     }
-    match build_grades_xlsx(&cls_name, &rows) {
+    let xlsx_res = tokio::task::spawn_blocking(move || build_grades_xlsx(&cls_name, &rows))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match xlsx_res {
         Ok(buf) => {
             let mut h = HeaderMap::new();
-            h.insert(header::CONTENT_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".parse().unwrap());
-            h.insert(header::CONTENT_DISPOSITION, format!(r#"attachment; filename="grades_{class_id}.xlsx""#).parse().unwrap());
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            );
+            h.insert(
+                header::CONTENT_DISPOSITION,
+                content_disposition_attachment(&format!("grades_{class_id}.xlsx")),
+            );
             (h, buf).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e }))).into_response(),
@@ -471,7 +489,8 @@ async fn import_voucher(State(state): State<AppState>, headers: HeaderMap, req: 
     };
 
     let cfg = state.db.get_config();
-    let keys = state.db.get_trusted_public_keys();
+    // P0-LIC-2: Vouchers MUST be verified ONLY against the compiled-in vendor root public key
+    let keys = state.db.get_vendor_root_public_keys();
     let verified = match verify_signed_voucher_file(&raw_json, &cfg.server_serial, &keys) {
         Ok(v) => v,
         Err((code, reason)) => {
@@ -528,8 +547,11 @@ async fn export_metering_statement(State(state): State<AppState>, headers: Heade
     state.db.log_audit(&user.username, &user.role, "export_metering_statement", &format!("导出研学/430计次核销对账单（{fmt}）"));
     if fmt == "csv" {
         let mut h = HeaderMap::new();
-        h.insert(header::CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
-        h.insert(header::CONTENT_DISPOSITION, format!(r#"attachment; filename="metering_statement_{}.csv""#, cfg.server_serial).parse().unwrap());
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+        h.insert(
+            header::CONTENT_DISPOSITION,
+            content_disposition_attachment(&format!("metering_statement_{}.csv", cfg.server_serial)),
+        );
         return (h, build_meter_statement_csv(&entries)).into_response();
     }
     let html = build_meter_statement_html(
@@ -647,7 +669,7 @@ async fn download_sample(
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "示例文件不存在" }))).into_response();
     };
     let mut h = HeaderMap::new();
-    h.insert(header::CONTENT_TYPE, "application/json; charset=utf-8".parse().unwrap());
-    h.insert(header::CONTENT_DISPOSITION, format!(r#"attachment; filename="{safe}""#).parse().unwrap());
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    h.insert(header::CONTENT_DISPOSITION, content_disposition_attachment(safe));
     (h, bytes).into_response()
 }

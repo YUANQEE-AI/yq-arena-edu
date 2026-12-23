@@ -23,9 +23,13 @@ async fn main() {
         std::env::var("YQ_DATA_DIR").unwrap_or_else(|_| "./data/server-rust".to_string()),
     );
     let backup_dir = std::env::var("YQ_BACKUP_DIR").ok().map(PathBuf::from);
-    let server_serial = std::env::var("YQ_SERVER_SERIAL")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
+    let server_serial = if production_mode {
+        None
+    } else {
+        std::env::var("YQ_SERVER_SERIAL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    };
     let static_client_dir = std::env::var("YQ_STATIC_CLIENT_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -43,6 +47,7 @@ async fn main() {
         production_mode,
         vendor_public_key_pem: None,
         server_serial,
+        default_hq_api_url: None,
         static_client_dir,
         embedded_asset_resolver: None,
     })

@@ -73,11 +73,26 @@ async function main() {
   }
   console.log('══════════════════════════════════════════════════════════════');
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     clearInterval(dailyBackupTimer);
-    discovery.close();
-    await app.close();
-    db.db.close();
+    try {
+      discovery.close();
+    } catch {
+      // ignore
+    }
+    try {
+      await app.close();
+    } catch {
+      // ignore
+    }
+    try {
+      db.db.close();
+    } catch {
+      // ignore
+    }
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

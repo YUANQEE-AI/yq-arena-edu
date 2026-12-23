@@ -4,6 +4,21 @@ use std::sync::OnceLock;
 
 const CATALOG_JSON: &str = include_str!("../assets/catalog-bundle.json");
 
+pub const SUPPORTED_LOCALES: [&str; 4] = ["zh-CN", "zh-TW", "pt-PT", "en-US"];
+
+pub fn normalize_locale(raw: &str) -> &'static str {
+    match raw.trim() {
+        "zh-TW" | "zh-Hant" | "zh-HK" | "zh-MO" => "zh-TW",
+        "pt-PT" | "pt-BR" | "pt" => "pt-PT",
+        "en-US" | "en-GB" | "en" => "en-US",
+        _ => "zh-CN",
+    }
+}
+
+pub fn is_supported_locale(raw: &str) -> bool {
+    SUPPORTED_LOCALES.contains(&raw.trim())
+}
+
 pub struct Catalog {
     pub raw: Value,
     pub app_version: String,
@@ -20,6 +35,11 @@ pub struct Catalog {
     pub course_packs: Vec<Value>,
     pub semester_templates: Vec<Value>,
     pub error_catalog: Map<String, Value>,
+    pub error_catalog_i18n: Map<String, Value>,
+    pub messages_zh_cn: Map<String, Value>,
+    pub messages_zh_tw: Map<String, Value>,
+    pub messages_pt_pt: Map<String, Value>,
+    pub messages_en_us: Map<String, Value>,
     pub demo_seed_runs: Value,
 }
 
@@ -109,6 +129,26 @@ pub fn catalog() -> &'static Catalog {
             Value::Object(map) => map,
             _ => Map::new(),
         };
+        let error_catalog_i18n = match take(&mut obj, "error_catalog_i18n") {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let messages_zh_cn = match take(&mut obj, "messages_zh_cn") {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let messages_zh_tw = match take(&mut obj, "messages_zh_tw") {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let messages_pt_pt = match take(&mut obj, "messages_pt_pt") {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        let messages_en_us = match take(&mut obj, "messages_en_us") {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
         let demo_seed_runs = take(&mut obj, "demo_seed_runs");
 
         Catalog {
@@ -127,6 +167,11 @@ pub fn catalog() -> &'static Catalog {
             course_packs,
             semester_templates,
             error_catalog,
+            error_catalog_i18n,
+            messages_zh_cn,
+            messages_zh_tw,
+            messages_pt_pt,
+            messages_en_us,
             demo_seed_runs,
         }
     })
@@ -191,8 +236,32 @@ pub fn can_switch_unit_to_scene(required_anchor_ids: &[String], target_scene_id:
     (missing.is_empty(), missing)
 }
 
-pub fn format_error_message(code: &str, audience: &str, vars: &[(&str, String)]) -> String {
-    let Some(entry) = catalog().error_catalog.get(code) else {
+pub fn get_messages_for_locale(locale: &str) -> &'static Map<String, Value> {
+    let cat = catalog();
+    match normalize_locale(locale) {
+        "zh-TW" => &cat.messages_zh_tw,
+        "pt-PT" => &cat.messages_pt_pt,
+        "en-US" => &cat.messages_en_us,
+        _ => &cat.messages_zh_cn,
+    }
+}
+
+pub fn format_error_message_localized(
+    code: &str,
+    audience: &str,
+    vars: &[(&str, String)],
+    locale: &str,
+) -> String {
+    let cat = catalog();
+    let norm = normalize_locale(locale);
+    let localized_entry = if norm != "zh-CN" {
+        cat.error_catalog_i18n
+            .get(norm)
+            .and_then(|m| m.get(code))
+    } else {
+        None
+    };
+    let Some(entry) = localized_entry.or_else(|| cat.error_catalog.get(code)) else {
         return format!("错误 {code}");
     };
     let student_msg = entry.get("studentMessage").and_then(|v| v.as_str());
@@ -208,6 +277,10 @@ pub fn format_error_message(code: &str, audience: &str, vars: &[(&str, String)])
         out = out.replace(&format!("{{{k}}}"), v);
     }
     out
+}
+
+pub fn format_error_message(code: &str, audience: &str, vars: &[(&str, String)]) -> String {
+    format_error_message_localized(code, audience, vars, "zh-CN")
 }
 
 pub fn max_open_params_for_level(level: i64) -> usize {
@@ -242,5 +315,25 @@ pub fn t_outcome(outcome: &str) -> &str {
         "timeout" => "超时",
         "aborted" => "中止",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_serves_all_four_locales_and_e410() {
+        for loc in SUPPORTED_LOCALES {
+            assert!(!get_messages_for_locale(loc).is_empty(), "messages missing for {loc}");
+            let msg_staff = format_error_message_localized("E410", "staff", &[], loc);
+            let msg_student = format_error_message_localized("E410", "student", &[], loc);
+            assert!(!msg_staff.contains("错误 E410"), "E410 missing for {loc} staff");
+            assert!(!msg_student.contains("错误 E410"), "E410 missing for {loc} student");
+        }
+        assert_eq!(normalize_locale("zh-TW"), "zh-TW");
+        assert_eq!(normalize_locale("pt-PT"), "pt-PT");
+        assert_eq!(normalize_locale("en-US"), "en-US");
+        assert_eq!(normalize_locale("zh-CN"), "zh-CN");
     }
 }

@@ -1,8 +1,10 @@
 use crate::catalog::{catalog, get_scene_definition, get_scene_family_name, get_trained_replay, get_unit_bundle};
 use crate::db::SeatQuizUpsert;
-use crate::state::{api_error, meter_write_error, AppState, SeatClaim};
+use crate::state::{
+    api_error, extract_client_ip, meter_write_error, AppState, ClassCodeFailure, SeatClaim,
+};
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -25,8 +27,23 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/student/help", post(student_help))
 }
 
+fn extract_claim_token<'a>(headers: &'a HeaderMap, body: &'a Value) -> Option<&'a str> {
+    body.get("claim_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get("x-yq-claim-token")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
 async fn student_join(
     State(state): State<AppState>,
+    headers: HeaderMap,
     addr: Option<ConnectInfo<SocketAddr>>,
     Json(body): Json<Value>,
 ) -> Response {
@@ -51,23 +68,24 @@ async fn student_join(
 
     let seat_no_raw = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let class_code = body.get("class_code").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let client_key = body
-        .get("client_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .or_else(|| addr.map(|a| a.0.ip().to_string()))
-        .unwrap_or_else(|| "unknown".to_string());
+    // Key class_code rate limiting by peer socket IP (or trusted proxy header only when YQ_TRUST_PROXY=1)
+    let client_ip = extract_client_ip(&headers, addr.as_ref());
+    let client_key = if client_ip.is_empty() {
+        "unknown".to_string()
+    } else {
+        client_ip
+    };
 
     let now_ms = Utc::now().timestamp_millis();
     if !class_code.is_empty() {
-        let locked_until = state
-            .trackers
-            .lock()
-            .unwrap()
-            .class_code_failures
-            .get(&client_key)
-            .map(|(_, lu)| *lu)
-            .unwrap_or(0);
+        let locked_until = {
+            let mut t = state.trackers.lock().unwrap();
+            t.prune_class_code_failures(now_ms);
+            t.class_code_failures
+                .get(&client_key)
+                .map(|f| f.locked_until_ms)
+                .unwrap_or(0)
+        };
         if locked_until > now_ms {
             let retry_s = ((locked_until - now_ms) as f64 / 1000.0).ceil() as i64;
             return api_error(
@@ -105,14 +123,22 @@ async fn student_join(
         if !class_code.is_empty() {
             let next_count = {
                 let mut t = state.trackers.lock().unwrap();
-                let entry = t.class_code_failures.entry(client_key.clone()).or_insert((0, 0));
-                entry.0 += 1;
-                if entry.0 >= 5 {
-                    entry.0 = 0;
-                    entry.1 = now_ms + 60_000;
+                t.prune_class_code_failures(now_ms);
+                let entry = t.class_code_failures.entry(client_key.clone()).or_insert(
+                    ClassCodeFailure {
+                        count: 0,
+                        locked_until_ms: 0,
+                        last_seen_ms: now_ms,
+                    },
+                );
+                entry.last_seen_ms = now_ms;
+                entry.count += 1;
+                if entry.count >= 5 {
+                    entry.count = 0;
+                    entry.locked_until_ms = now_ms + 60_000;
                     5
                 } else {
-                    entry.0
+                    entry.count
                 }
             };
             if next_count >= 5 {
@@ -140,7 +166,8 @@ async fn student_join(
         state.trackers.lock().unwrap().class_code_failures.remove(&client_key);
     }
 
-    if seat_no_raw < 1 || seat_no_raw > catalog().max_student_seats {
+    let seat_capacity = state.db.get_seat_capacity();
+    if seat_no_raw < 1 || seat_no_raw > seat_capacity {
         return api_error(StatusCode::BAD_REQUEST, "E105", "student", &[("n", seat_no_raw.to_string())], None);
     }
     let seat_no = seat_no_raw;
@@ -392,10 +419,18 @@ async fn demo_kit_unit(State(state): State<AppState>, Path(unit_id): Path<String
     .into_response()
 }
 
-async fn student_runs(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+async fn student_runs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let session_id = body.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let seat_no = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let unit_id = body.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
+    let seat_capacity = state.db.get_seat_capacity();
+    if seat_no < 1 || seat_no > seat_capacity {
+        return api_error(StatusCode::BAD_REQUEST, "E105", "student", &[("n", seat_no.to_string())], None);
+    }
     let exists: bool = state.db.with_conn(|c| {
         c.query_row("SELECT 1 FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get::<_, i64>(0))
             .optional()
@@ -405,6 +440,9 @@ async fn student_runs(State(state): State<AppState>, Json(body): Json<Value>) ->
     });
     if !exists {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
+    }
+    if let Err(resp) = state.verify_student_claim(session_id, seat_no, extract_claim_token(&headers, &body)) {
+        return resp;
     }
     let (student_nos, display_names, _, _) = state.get_effective_seat_students(session_id, seat_no);
     let mut rnd = [0u8; 3];
@@ -481,10 +519,21 @@ async fn student_runs(State(state): State<AppState>, Json(body): Json<Value>) ->
     Json(json!({ "ok": true, "run_id": run_id, "recent_runs": recent })).into_response()
 }
 
-async fn student_works(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+async fn student_works(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let session_id = body.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let seat_no = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let unit_id = body.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
+    let seat_capacity = state.db.get_seat_capacity();
+    if seat_no < 1 || seat_no > seat_capacity {
+        return api_error(StatusCode::BAD_REQUEST, "E105", "student", &[("n", seat_no.to_string())], None);
+    }
+    if let Err(resp) = state.verify_student_claim(session_id, seat_no, extract_claim_token(&headers, &body)) {
+        return resp;
+    }
     let saved_at = match body.get("saved_at").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         Some(value) => match DateTime::parse_from_rfc3339(value) {
             Ok(time) => time.with_timezone(&Utc),
@@ -568,13 +617,21 @@ async fn student_works(State(state): State<AppState>, Json(body): Json<Value>) -
     (status, Json(response)).into_response()
 }
 
-async fn student_quiz(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+async fn student_quiz(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let Some(session_id) = body.get("session_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少课堂、座位或单元标识" }))).into_response();
     };
     let Some(seat_no) = body.get("seat_no").and_then(|v| v.as_i64()).filter(|n| *n > 0) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少课堂、座位或单元标识" }))).into_response();
     };
+    let seat_capacity = state.db.get_seat_capacity();
+    if seat_no < 1 || seat_no > seat_capacity {
+        return api_error(StatusCode::BAD_REQUEST, "E105", "student", &[("n", seat_no.to_string())], None);
+    }
     let Some(unit_id) = body.get("unit_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少课堂、座位或单元标识" }))).into_response();
     };
@@ -587,6 +644,9 @@ async fn student_quiz(State(state): State<AppState>, Json(body): Json<Value>) ->
     });
     if !exists {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
+    }
+    if let Err(resp) = state.verify_student_claim(session_id, seat_no, extract_claim_token(&headers, &body)) {
+        return resp;
     }
     let Some(bundle) = get_unit_bundle(unit_id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "单元不存在" }))).into_response();
@@ -635,10 +695,18 @@ async fn student_quiz(State(state): State<AppState>, Json(body): Json<Value>) ->
     Json(json!({ "ok": true, "quiz_state": saved })).into_response()
 }
 
-async fn student_help(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+async fn student_help(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
     let session_id = body.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let seat_no = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let active = body.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+    let seat_capacity = state.db.get_seat_capacity();
+    if seat_no < 1 || seat_no > seat_capacity {
+        return api_error(StatusCode::BAD_REQUEST, "E105", "student", &[("n", seat_no.to_string())], None);
+    }
     let ses: Option<i64> = state.db.with_conn(|c| {
         c.query_row(
             "SELECT active_unit_index FROM sessions WHERE session_id = ?1",
@@ -652,6 +720,9 @@ async fn student_help(State(state): State<AppState>, Json(body): Json<Value>) ->
     let Some(uidx) = ses else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
     };
+    if let Err(resp) = state.verify_student_claim(session_id, seat_no, extract_claim_token(&headers, &body)) {
+        return resp;
+    }
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     if active {
         let already: bool = state.db.with_conn(|c| {

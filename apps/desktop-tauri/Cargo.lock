@@ -5582,6 +5582,7 @@ dependencies = [
  "tokio",
  "tower",
  "tower-http",
+ "url",
  "winreg 0.52.0",
  "zip",
 ]

@@ -14,17 +14,19 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use db::{ArenaDb, ArenaDbOptions};
-use discovery::{start_lan_discovery_responder, DiscoveryServerInfo};
+use discovery::{is_private_lan_ipv4, start_lan_discovery_responder, DiscoveryServerInfo};
 use serde_json::json;
 use state::AppState;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+use tower::ServiceExt;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
+use url::{Host, Url};
 
 pub type EmbeddedAssetFn = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
 
@@ -41,6 +43,7 @@ pub struct ServerOptions {
     pub production_mode: bool,
     pub vendor_public_key_pem: Option<String>,
     pub server_serial: Option<String>,
+    pub default_hq_api_url: Option<String>,
     pub static_client_dir: Option<PathBuf>,
     pub embedded_asset_resolver: Option<EmbeddedAssetFn>,
 }
@@ -67,6 +70,66 @@ impl RunningServer {
     }
 }
 
+pub fn is_allowed_cors_origin(origin: &HeaderValue) -> bool {
+    let Ok(raw) = origin.to_str() else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(extra) = std::env::var("YQ_CORS_ALLOWED_ORIGINS") {
+        if extra
+            .split(',')
+            .map(str::trim)
+            .any(|allowed| !allowed.is_empty() && allowed.eq_ignore_ascii_case(trimmed))
+        {
+            return true;
+        }
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.scheme() == "tauri" {
+        return parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("localhost"));
+    }
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(Host::Domain(d)) => {
+            let lower = d.to_ascii_lowercase();
+            if lower == "localhost"
+                || lower == "tauri.localhost"
+                || lower.ends_with(".tauri.localhost")
+            {
+                return true;
+            }
+            if let Ok(ip) = lower.parse::<IpAddr>() {
+                return match ip {
+                    IpAddr::V4(v4) => v4.is_loopback() || is_private_lan_ipv4(v4),
+                    IpAddr::V6(v6) => {
+                        v6.is_loopback()
+                            || (v6.segments()[0] & 0xfe00) == 0xfc00
+                            || (v6.segments()[0] & 0xffc0) == 0xfe80
+                    }
+                };
+            }
+            false
+        }
+        Some(Host::Ipv4(v4)) => v4.is_loopback() || is_private_lan_ipv4(v4),
+        Some(Host::Ipv6(v6)) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || is_private_lan_ipv4(v4))
+        }
+        None => false,
+    }
+}
+
 pub fn build_router(
     state: AppState,
     static_client_dir: Option<PathBuf>,
@@ -85,7 +148,9 @@ pub fn build_router(
     };
 
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::mirror_request())
+        .allow_origin(AllowOrigin::predicate(|origin, _parts| {
+            is_allowed_cors_origin(origin)
+        }))
         .allow_credentials(true)
         .allow_methods([
             Method::GET,
@@ -113,7 +178,19 @@ pub fn build_router(
         let serve = ServeDir::new(&dir)
             .precompressed_gzip()
             .fallback(ServeFile::new(index));
-        router = router.fallback_service(serve);
+        router = router.fallback(move |req: Request<axum::body::Body>| {
+            let serve = serve.clone();
+            async move {
+                let raw_path = req.uri().path();
+                if raw_path == "/api" || raw_path.starts_with("/api/") {
+                    return api_not_found().await.into_response();
+                }
+                match serve.oneshot(req).await {
+                    Ok(resp) => resp.into_response(),
+                    Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            }
+        });
     } else if let Some(resolver) = embedded_asset_resolver {
         router = router.fallback(move |req: Request<axum::body::Body>| {
             let resolver = resolver.clone();
@@ -179,6 +256,7 @@ pub async fn start_server(opts: ServerOptions) -> Result<RunningServer, String> 
         production_mode: opts.production_mode,
         vendor_public_key_pem: opts.vendor_public_key_pem,
         server_serial: opts.server_serial,
+        default_hq_api_url: opts.default_hq_api_url,
     })?);
     let state = AppState::new(db.clone());
     let router = build_router(
@@ -257,4 +335,41 @@ pub async fn start_server(opts: ServerOptions) -> Result<RunningServer, String> 
         udp_shutdown,
         cloud_shutdown,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_cors_origin;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn cors_origin_predicate_allows_local_tauri_and_lan_only() {
+        for ok in [
+            "http://localhost:5173",
+            "http://127.0.0.1:8780",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "tauri://localhost",
+            "http://192.168.10.50:8780",
+            "http://10.20.30.40:8780",
+            "http://172.16.0.9:8780",
+        ] {
+            assert!(
+                is_allowed_cors_origin(&HeaderValue::from_str(ok).unwrap()),
+                "should allow {ok}"
+            );
+        }
+        for bad in [
+            "https://evil.example.com",
+            "http://8.8.8.8:8780",
+            "https://172.32.0.1",
+            "file://",
+            "null",
+        ] {
+            assert!(
+                !is_allowed_cors_origin(&HeaderValue::from_str(bad).unwrap()),
+                "should reject {bad}"
+            );
+        }
+    }
 }

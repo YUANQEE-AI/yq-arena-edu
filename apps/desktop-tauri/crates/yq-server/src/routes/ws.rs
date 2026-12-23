@@ -1,6 +1,6 @@
 use crate::crypto::verify_auth_token;
 use crate::db::{FocusState, GuardState};
-use crate::state::{AppState, WsClientEntry};
+use crate::state::{AppState, WsClientEntry, WS_CLIENT_CHANNEL_CAPACITY};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
@@ -11,12 +11,14 @@ use futures_util::{SinkExt, StreamExt};
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
+use subtle::ConstantTimeEq;
 use tokio::sync::mpsc;
 
 #[derive(Debug, Deserialize)]
 struct WsQuery {
     role: Option<String>,
     token: Option<String>,
+    claim_token: Option<String>,
     seat_no: Option<i64>,
     session_id: Option<String>,
     client_version: Option<String>,
@@ -25,6 +27,30 @@ struct WsQuery {
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/ws", get(ws_handler))
+}
+
+fn check_claim_match(
+    trackers: &crate::state::RuntimeTrackers,
+    session_id: &str,
+    seat_no: i64,
+    provided: Option<&str>,
+) -> bool {
+    let expected_opt = trackers
+        .active_seat_claims
+        .get(session_id)
+        .and_then(|m| m.get(&seat_no))
+        .map(|c| c.claim_token.as_str())
+        .filter(|s| !s.is_empty());
+    match expected_opt {
+        None => true,
+        Some(expected) => provided
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|given| {
+                given.len() == expected.len()
+                    && bool::from(given.as_bytes().ct_eq(expected.as_bytes()))
+            }),
+    }
 }
 
 async fn ws_handler(
@@ -55,11 +81,11 @@ async fn ws_handler(
             verify_auth_token(raw_tok, &secret)
         };
         let allowed = if let Some(ref u) = verified {
-            let active: Option<i64> = state.db.with_conn(|c| {
+            let row: Option<(i64, i64)> = state.db.with_conn(|c| {
                 c.query_row(
-                    "SELECT active FROM users WHERE uid = ?1 AND role = ?2",
+                    "SELECT active, COALESCE(token_version, 1) FROM users WHERE uid = ?1 AND role = ?2",
                     params![&u.uid, &u.role],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .ok()
@@ -70,12 +96,29 @@ async fn ws_handler(
             } else {
                 u.role == role
             };
-            ok_role && active == Some(1)
+            ok_role && matches!(row, Some((1, db_tv)) if db_tv == u.tv)
         } else {
             false
         };
         if !allowed {
             return axum::http::StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+
+    let seat_capacity = state.db.get_seat_capacity();
+    if role == "student" {
+        if let Some(sno) = q.seat_no {
+            if sno < 1 || sno > seat_capacity {
+                return axum::http::StatusCode::FORBIDDEN.into_response();
+            }
+            if let Some(ref sid) = q.session_id {
+                if state
+                    .verify_student_claim(sid, sno, q.claim_token.as_deref())
+                    .is_err()
+                {
+                    return axum::http::StatusCode::FORBIDDEN.into_response();
+                }
+            }
         }
     }
 
@@ -103,23 +146,26 @@ async fn ws_handler(
             role,
             resolved_seat_no,
             q.session_id,
+            q.claim_token,
             q.client_version,
             mac_address,
         )
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_socket(
     socket: WebSocket,
     state: AppState,
     role: String,
     seat_no: Option<i64>,
     session_id: Option<String>,
+    claim_token: Option<String>,
     client_version: Option<String>,
     mac_address: Option<String>,
 ) {
     let (mut sender, mut receiver) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::channel::<String>(WS_CLIENT_CHANNEL_CAPACITY);
 
     let ws_id = {
         let mut t = state.trackers.lock().unwrap();
@@ -133,6 +179,7 @@ async fn handle_socket(
                 role: role.clone(),
                 seat_no,
                 session_id: session_id.clone(),
+                claim_token,
                 client_version,
                 mac_address,
                 hostname: None,
@@ -173,39 +220,78 @@ async fn handle_socket(
         let msg_type = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match msg_type {
             "register" => {
+                let cap = state.db.get_seat_capacity();
                 let notify_sid = {
                     let mut t = state.trackers.lock().unwrap();
+                    let cur_entry_meta = t.ws_clients.get(&ws_id).map(|e| {
+                        (
+                            e.role.clone(),
+                            e.session_id.clone(),
+                            e.seat_no,
+                            e.claim_token.clone(),
+                        )
+                    });
                     let mut sid_opt = None;
                     let mut guard_update = None;
-                    if let Some(entry) = t.ws_clients.get_mut(&ws_id) {
-                        if let Some(sno) = msg.get("seat_no").and_then(|v| v.as_i64()) {
-                            entry.seat_no = Some(sno);
-                        }
-                        if let Some(sid) = msg.get("session_id").and_then(|v| v.as_str()) {
-                            entry.session_id = Some(sid.to_string());
-                        }
-                        if let Some(cv) = msg.get("client_version").and_then(|v| v.as_str()) {
-                            entry.client_version = Some(cv.to_string());
-                        }
-                        let plat = msg.get("client_platform").and_then(|v| v.as_str());
-                        if matches!(plat, Some("desktop") | Some("web")) {
-                            entry.client_platform = plat.map(|s| s.to_string());
-                        }
-                        let osg = msg.get("os_guard_active").and_then(|v| v.as_bool());
-                        if let Some(b) = osg {
-                            entry.os_guard_active = b;
-                        }
-                        if entry.client_platform.is_some() || osg.is_some() {
-                            if let (Some(sid), Some(seat_no)) = (&entry.session_id, entry.seat_no) {
-                                guard_update = Some((
-                                    sid.clone(),
-                                    seat_no,
-                                    osg,
-                                    entry.client_platform.clone(),
-                                ));
+                    if let Some((e_role, cur_sid, cur_sno, cur_tok)) = cur_entry_meta {
+                        let next_sno = msg.get("seat_no").and_then(|v| v.as_i64()).or(cur_sno);
+                        let next_sid = msg
+                            .get("session_id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .or(cur_sid);
+                        let next_tok = msg
+                            .get("claim_token")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .or(cur_tok);
+
+                        let authorized = if e_role == "student" {
+                            if let Some(sno) = next_sno {
+                                if sno < 1 || sno > cap {
+                                    false
+                                } else if let Some(ref sid) = next_sid {
+                                    check_claim_match(&t, sid, sno, next_tok.as_deref())
+                                } else {
+                                    true
+                                }
+                            } else {
+                                true
+                            }
+                        } else {
+                            true
+                        };
+
+                        if authorized {
+                            if let Some(entry) = t.ws_clients.get_mut(&ws_id) {
+                                entry.seat_no = next_sno;
+                                entry.session_id = next_sid;
+                                entry.claim_token = next_tok;
+                                if let Some(cv) = msg.get("client_version").and_then(|v| v.as_str()) {
+                                    entry.client_version = Some(cv.to_string());
+                                }
+                                let plat = msg.get("client_platform").and_then(|v| v.as_str());
+                                if matches!(plat, Some("desktop") | Some("web")) {
+                                    entry.client_platform = plat.map(|s| s.to_string());
+                                }
+                                let osg = msg.get("os_guard_active").and_then(|v| v.as_bool());
+                                if let Some(b) = osg {
+                                    entry.os_guard_active = b;
+                                }
+                                if entry.client_platform.is_some() || osg.is_some() {
+                                    if let (Some(sid), Some(sno)) = (&entry.session_id, entry.seat_no) {
+                                        guard_update = Some((
+                                            sid.clone(),
+                                            sno,
+                                            osg,
+                                            entry.client_platform.clone(),
+                                        ));
+                                    }
+                                }
+                                sid_opt = entry.session_id.clone();
                             }
                         }
-                        sid_opt = entry.session_id.clone();
                     }
                     if let Some((sid, sno, osg, plat)) = guard_update {
                         let gmap = t.guard_state_by_session.entry(sid).or_default();
@@ -273,10 +359,14 @@ async fn handle_socket(
             "guard_state" => {
                 let notify = {
                     let mut t = state.trackers.lock().unwrap();
-                    let ids = t
-                        .ws_clients
-                        .get(&ws_id)
-                        .and_then(|e| Some((e.session_id.clone()?, e.seat_no?)));
+                    let ids = t.ws_clients.get(&ws_id).and_then(|e| {
+                        let sid = e.session_id.clone()?;
+                        let sno = e.seat_no?;
+                        if e.role == "student" && !check_claim_match(&t, &sid, sno, e.claim_token.as_deref()) {
+                            return None;
+                        }
+                        Some((sid, sno))
+                    });
                     if let Some((sid, sno)) = ids {
                         let gmap = t.guard_state_by_session.entry(sid.clone()).or_default();
                         let prev = gmap.get(&sno).cloned().unwrap_or(GuardState {
@@ -311,10 +401,14 @@ async fn handle_socket(
             "running_state" => {
                 let notify = {
                     let mut t = state.trackers.lock().unwrap();
-                    let ids = t
-                        .ws_clients
-                        .get(&ws_id)
-                        .and_then(|e| Some((e.session_id.clone()?, e.seat_no?)));
+                    let ids = t.ws_clients.get(&ws_id).and_then(|e| {
+                        let sid = e.session_id.clone()?;
+                        let sno = e.seat_no?;
+                        if e.role == "student" && !check_claim_match(&t, &sid, sno, e.claim_token.as_deref()) {
+                            return None;
+                        }
+                        Some((sid, sno))
+                    });
                     if let Some((sid, sno)) = ids {
                         let set = t.running_seats_by_session.entry(sid.clone()).or_default();
                         if msg.get("running").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -334,10 +428,14 @@ async fn handle_socket(
             "focus_state" => {
                 let notify = {
                     let mut t = state.trackers.lock().unwrap();
-                    let ids = t
-                        .ws_clients
-                        .get(&ws_id)
-                        .and_then(|e| Some((e.session_id.clone()?, e.seat_no?)));
+                    let ids = t.ws_clients.get(&ws_id).and_then(|e| {
+                        let sid = e.session_id.clone()?;
+                        let sno = e.seat_no?;
+                        if e.role == "student" && !check_claim_match(&t, &sid, sno, e.claim_token.as_deref()) {
+                            return None;
+                        }
+                        Some((sid, sno))
+                    });
                     if let Some((sid, sno)) = ids {
                         let fmap = t.focus_state_by_session.entry(sid.clone()).or_default();
                         let prev = fmap.get(&sno).cloned().unwrap_or(FocusState {

@@ -173,7 +173,7 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
         if (pf) {
           db.db
             .prepare('INSERT INTO portfolio_snapshots (snapshot_id, class_id, student_no, semester, payload_enc, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-            .run(`pfs_${Date.now()}_${st.student_no}`, classId, st.student_no, String(cls.semester), db.encryptStudentName(JSON.stringify(pf)), now);
+            .run(`pfs_${Date.now()}_${st.student_no}_${crypto.randomBytes(3).toString('hex')}`, classId, st.student_no, String(cls.semester), db.encryptStudentName(JSON.stringify(pf)), now);
         }
       }
       db.logAudit(req.authUser!.username, req.authUser!.role, 'archive_class', `归档班级并生成 ${studs.length} 份学习档案快照`);
@@ -188,9 +188,9 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
     if (!cls) return reply.code(404).send({ ok: false, message: '研学批次不存在' });
     const sesRows = db.db.prepare('SELECT session_id FROM sessions WHERE class_id = ?').all(classId) as Array<{ session_id: string }>;
     for (const s of sesRows) {
-      activeSeatClaims.delete(s.session_id);
-      runningSeatsBySession.delete(s.session_id);
+      ctx.clearSessionRuntimeState(s.session_id);
     }
+    classCodeFailures.clear();
     db.db.prepare('DELETE FROM classes WHERE class_id = ?').run(classId);
     db.logAudit(req.authUser!.username, req.authUser!.role, 'purge_batch', `彻底清理研学批次 ${classId} 的全部作品与过程记录`);
     return { ok: true, message: '研学批次全部记录已从数据库清理，本机备份副本将随 30 天保留期滚动删除。' };
@@ -436,11 +436,12 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
     if (body.units.length > 2) {
       return reply.code(400).send({ ok: false, message: '一节课最多编排 2 个单元' });
     }
+    const evalLic = db.evaluateCurrentLicense();
     const authPacks = db.getAuthorizedPackIds();
     for (const u of body.units) {
       const bundle = getUnitBundle(u.unit_id);
       if (!bundle) return reply.code(404).send({ ok: false, message: `单元 ${u.unit_id} 不存在` });
-      if (!authPacks.has(bundle.task.pack_id)) {
+      if (evalLic.license_type !== 'demo' && !authPacks.has(bundle.task.pack_id)) {
         return apiError(reply, 403, 'E402', 'staff');
       }
       const maxParams = maxOpenParamsForLevel(u.level as DifficultyLevel);
@@ -465,6 +466,9 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
         const targetScene = SCENE_DEFINITIONS[u.override_scene_id];
         if (!targetScene) {
           return reply.code(400).send({ ok: false, message: `目标场景 ${u.override_scene_id} 不存在` });
+        }
+        if (evalLic.license_type !== 'demo' && !authPacks.has(targetScene.packId)) {
+          return apiError(reply, 403, 'E402', 'staff');
         }
         const origScene = getSceneDefinition(bundle.task.scene.scene_id);
         if (origScene.mode !== targetScene.mode) {
@@ -511,6 +515,30 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
     const { target_class_id } = (req.body ?? {}) as { target_class_id?: string };
     const orig = db.db.prepare('SELECT * FROM lesson_plans WHERE plan_id = ?').get(planId) as Record<string, unknown> | undefined;
     if (!orig || !target_class_id) return reply.code(404).send({ ok: false, message: '课堂计划或目标班级不存在' });
+    const targetCls = db.db
+      .prepare('SELECT class_id, archived FROM classes WHERE class_id = ?')
+      .get(target_class_id) as { class_id: string; archived: number } | undefined;
+    if (!targetCls) return reply.code(404).send({ ok: false, message: '目标班级不存在' });
+    if (targetCls.archived) return reply.code(400).send({ ok: false, message: '已归档班级只读' });
+
+    const evalLic = db.evaluateCurrentLicense();
+    if (evalLic.license_type !== 'demo') {
+      const authPacks = db.getAuthorizedPackIds();
+      const origUnits = JSON.parse(String(orig.units_json || '[]')) as LessonPlanUnitConfig[];
+      for (const u of origUnits) {
+        const bundle = getUnitBundle(u.unit_id);
+        if (bundle && !authPacks.has(bundle.task.pack_id)) {
+          return apiError(reply, 403, 'E402', 'staff');
+        }
+        if (u.override_scene_id) {
+          const targetScene = SCENE_DEFINITIONS[u.override_scene_id];
+          if (targetScene && !authPacks.has(targetScene.packId)) {
+            return apiError(reply, 403, 'E402', 'staff');
+          }
+        }
+      }
+    }
+
     const newId = `plan_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
     const now = new Date().toISOString();
     db.db

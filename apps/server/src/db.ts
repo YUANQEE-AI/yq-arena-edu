@@ -4,7 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_STUDENT_SEATS,
   MAX_STUDENT_SEATS,
+  normalizeLocale,
   type LicensePayload,
+  type Locale,
   type MeterBillingMode,
   type RunRecord,
   type SeatDashboardItem,
@@ -71,7 +73,7 @@ export interface ServerConfigRow {
   last_monotonic_ts: string | null;
   meter_security_locked: boolean;
   meter_security_reason: string | null;
-  default_locale: 'zh-CN' | 'en-US';
+  default_locale: Locale;
 }
 
 export interface ArenaDatabaseOptions {
@@ -113,14 +115,8 @@ export class ArenaDatabase {
     fs.mkdirSync(this.backupDir, { recursive: true });
 
     if (this.productionMode) {
-      // 正式商业版严禁在客户机器生成或持有厂商私钥（SV-16）
-      const externalPubPath = process.env.YQ_VENDOR_PUBLIC_KEY_PATH?.trim();
-      const loadedPub =
-        options?.vendorPublicKeyPem ??
-        (externalPubPath && fs.existsSync(externalPubPath)
-          ? fs.readFileSync(externalPubPath, 'utf8')
-          : EMBEDDED_VENDOR_PUBLIC_KEY_PEM);
-      this.publicKeyPem = loadedPub;
+      // 正式商业版严禁在客户机器生成或持有厂商私钥，且仅认编译内嵌厂商根公钥（SV-16）
+      this.publicKeyPem = options?.vendorPublicKeyPem ?? EMBEDDED_VENDOR_PUBLIC_KEY_PEM;
       this.vendorPrivateKeyPem = null;
     } else {
       fs.mkdirSync(this.sampleDir, { recursive: true });
@@ -145,7 +141,7 @@ export class ArenaDatabase {
     const cfgCount = (this.db.prepare('SELECT COUNT(*) as c FROM server_config').get() as { c: number }).c;
     if (isNew || cfgCount === 0) {
       const serial = this.productionMode
-        ? (options?.serverSerial ?? getMachineServerSerial(dataDir))
+        ? (options?.serverSerial ?? getMachineServerSerial(dataDir, true))
         : (options?.serverSerial ?? DEFAULT_SERVER_SERIAL);
       this.bootstrap(this.productionMode ? true : Boolean(options?.freshInstall), serial);
     } else if (!this.productionMode && this.getConfig().school_name === LEGACY_DEMO_SCHOOL) {
@@ -223,7 +219,7 @@ export class ArenaDatabase {
       last_monotonic_ts: r.last_monotonic_ts ? String(r.last_monotonic_ts) : null,
       meter_security_locked: Boolean(r.meter_security_locked),
       meter_security_reason: r.meter_security_reason ? String(r.meter_security_reason) : null,
-      default_locale: r.default_locale === 'en-US' ? 'en-US' : 'zh-CN',
+      default_locale: normalizeLocale(r.default_locale ? String(r.default_locale) : undefined),
     };
   }
 
@@ -246,13 +242,18 @@ export class ArenaDatabase {
     return JSON.parse(row.signed_json) as SignedLicenseFile;
   }
 
-  public getTrustedPublicKeys(): string[] {
+  public getPinnedHqPublicKeyPem(): string | null {
     const row = this.db
       .prepare('SELECT hq_public_key_pem FROM server_config WHERE id = 1')
       .get() as { hq_public_key_pem?: string | null } | undefined;
-    const keys = [this.publicKeyPem];
     const hqPub = row?.hq_public_key_pem ? String(row.hq_public_key_pem).trim() : '';
-    if (hqPub && hqPub.includes('BEGIN PUBLIC KEY') && !keys.includes(hqPub)) {
+    return hqPub && hqPub.includes('BEGIN PUBLIC KEY') ? hqPub : null;
+  }
+
+  public getTrustedPublicKeys(): string[] {
+    const keys = [this.publicKeyPem];
+    const hqPub = this.getPinnedHqPublicKeyPem();
+    if (hqPub && !keys.includes(hqPub)) {
       keys.push(hqPub);
     }
     return keys;
@@ -439,8 +440,8 @@ export class ArenaDatabase {
         .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
         .run(license.payload.license_id, JSON.stringify(license), new Date().toISOString());
       this.db
-        .prepare('UPDATE server_config SET school_name = ?, venue_name = ? WHERE id = 1')
-        .run(license.payload.school_name, license.payload.venue_name);
+        .prepare('UPDATE server_config SET school_name = ?, venue_name = ?, default_locale = ? WHERE id = 1')
+        .run(license.payload.school_name, license.payload.venue_name, normalizeLocale(license.payload.locale));
     });
   }
 
@@ -481,56 +482,65 @@ export class ArenaDatabase {
   public syncHqTeachers(
     teachers: Array<{ uid?: string; username?: string; display_name?: string; password_hash?: string; active?: boolean }>,
   ): { changed: number; total: number } {
-    const now = new Date().toISOString();
-    const seenUids = new Set<string>();
-    let changed = 0;
+    return this.writeTransaction(() => {
+      const now = new Date().toISOString();
+      const seenUids = new Set<string>();
+      let changed = 0;
 
-    for (const t of teachers) {
-      const rawUid = String(t.uid ?? '').trim();
-      const username = String(t.username ?? '').trim();
-      const displayName = String(t.display_name ?? username).trim();
-      const pwHash = String(t.password_hash ?? '').trim();
-      const active = t.active === false ? 0 : 1;
-      if (!rawUid || !username || !pwHash) continue;
+      for (const t of teachers) {
+        const rawUid = String(t.uid ?? '').trim();
+        const username = String(t.username ?? '').trim();
+        const displayName = String(t.display_name ?? username).trim();
+        const pwHash = String(t.password_hash ?? '').trim();
+        const active = t.active === false ? 0 : 1;
+        if (!rawUid || !username || !pwHash) continue;
 
-      const localUid = rawUid.startsWith('hq_') ? rawUid : `hq_${rawUid}`;
-      seenUids.add(localUid);
+        const localUid = rawUid.startsWith('hq_') ? rawUid : `hq_${rawUid}`;
+        seenUids.add(localUid);
 
-      const existing = this.db
-        .prepare('SELECT uid, role, display_name, password_hash, active FROM users WHERE username = ?')
-        .get(username) as { uid: string; role: string; display_name: string; password_hash: string; active: number } | undefined;
+        const existing = this.db
+          .prepare('SELECT uid, role, display_name, password_hash, active FROM users WHERE username = ?')
+          .get(username) as { uid: string; role: string; display_name: string; password_hash: string; active: number } | undefined;
 
-      if (existing) {
-        if (existing.role !== 'teacher') continue; // Never overwrite local admin account
-        if (existing.display_name !== displayName || existing.password_hash !== pwHash || existing.active !== active) {
+        if (existing) {
+          if (existing.role !== 'teacher') continue; // Never overwrite local admin account
+          if (existing.display_name !== displayName || existing.password_hash !== pwHash || existing.active !== active) {
+            const shouldBumpTokenVersion = existing.password_hash !== pwHash || (existing.active === 1 && active === 0);
+            this.db
+              .prepare(
+                `UPDATE users
+                 SET display_name = ?, password_hash = ?, active = ?,
+                     token_version = token_version + ?,
+                     failed_attempts = 0, locked_until = NULL, updated_at = ?
+                 WHERE username = ? AND role = 'teacher'`,
+              )
+              .run(displayName, pwHash, active, shouldBumpTokenVersion ? 1 : 0, now, username);
+            changed += 1;
+          }
+        } else {
           this.db
             .prepare(
-              "UPDATE users SET display_name = ?, password_hash = ?, active = ?, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE username = ? AND role = 'teacher'",
+              "INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?, ?, ?, 'teacher', ?, ?, ?, ?)",
             )
-            .run(displayName, pwHash, active, now, username);
+            .run(localUid, username, displayName, pwHash, active, now, now);
           changed += 1;
         }
-      } else {
-        this.db
-          .prepare(
-            "INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?, ?, ?, 'teacher', ?, ?, ?, ?)",
-          )
-          .run(localUid, username, displayName, pwHash, active, now, now);
-        changed += 1;
       }
-    }
 
-    const syncedActive = this.db
-      .prepare("SELECT uid FROM users WHERE role = 'teacher' AND uid LIKE 'hq_%' AND active = 1")
-      .all() as Array<{ uid: string }>;
-    for (const row of syncedActive) {
-      if (!seenUids.has(row.uid)) {
-        this.db.prepare('UPDATE users SET active = 0, updated_at = ? WHERE uid = ?').run(now, row.uid);
-        changed += 1;
+      const syncedActive = this.db
+        .prepare("SELECT uid FROM users WHERE role = 'teacher' AND uid LIKE 'hq_%' AND active = 1")
+        .all() as Array<{ uid: string }>;
+      for (const row of syncedActive) {
+        if (!seenUids.has(row.uid)) {
+          this.db
+            .prepare('UPDATE users SET active = 0, token_version = token_version + 1, updated_at = ? WHERE uid = ?')
+            .run(now, row.uid);
+          changed += 1;
+        }
       }
-    }
 
-    return { changed, total: seenUids.size };
+      return { changed, total: seenUids.size };
+    });
   }
 
   public encryptStudentName(name: string): string {
@@ -636,8 +646,8 @@ export class ArenaDatabase {
     return computeMetricsImpl(this);
   }
 
-  public deleteStudentCompletely(studentNo: string) {
-    return deleteStudentImpl(this, studentNo);
+  public deleteStudentCompletely(studentNo: string, actor?: string, actorRole?: string) {
+    return deleteStudentImpl(this, studentNo, actor, actorRole);
   }
 
   public getSeatRuns(sessionId: string, seatNo: number, unitId: string): RunRecord[] {

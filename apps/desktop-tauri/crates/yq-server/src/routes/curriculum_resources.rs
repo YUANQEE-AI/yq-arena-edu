@@ -3,9 +3,9 @@ use crate::catalog::{
     get_semester_plan_template, get_trained_replay, get_unit_bundle, max_open_params_for_level,
 };
 use crate::exports::build_semester_syllabus_html;
-use crate::state::AppState;
+use crate::state::{api_error, content_disposition_attachment, AppState};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -58,29 +58,48 @@ async fn resources_manifest(State(state): State<AppState>) -> Json<Value> {
 #[derive(Deserialize)]
 struct UnitQuery {
     scene_id: Option<String>,
+    token: Option<String>,
 }
 
-async fn resource_unit(Path(unit_id): Path<String>, Query(q): Query<UnitQuery>) -> Response {
+async fn resource_unit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(unit_id): Path<String>,
+    Query(q): Query<UnitQuery>,
+) -> Response {
     let Some(bundle) = get_unit_bundle(&unit_id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "单元不存在" }))).into_response();
     };
+    let eval_lic = state.db.evaluate_current_license();
+    if eval_lic.license_type != "demo" {
+        let pack_id = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
+        if !state.db.get_authorized_pack_ids().contains(pack_id) {
+            return api_error(StatusCode::FORBIDDEN, "E403", "staff", &[], None);
+        }
+    }
     let default_sid = bundle.pointer("/task/scene/scene_id").and_then(|v| v.as_str()).unwrap_or("");
     let scene_id = q.scene_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(default_sid);
     let mut task = bundle["task"].clone();
     if let Some(s_obj) = task.get_mut("scene").and_then(|v| v.as_object_mut()) {
         s_obj.insert("scene_id".to_string(), Value::String(scene_id.to_string()));
     }
-    Json(json!({
+    let is_staff = state
+        .require_role(&headers, q.token.as_deref(), &["teacher", "admin"])
+        .is_ok();
+    let mut payload = json!({
         "ok": true,
         "task": task,
         "scene": get_scene_definition(scene_id),
         "initial_program": bundle["initialProgram"],
-        "reference_program": bundle["referenceProgram"],
         "trained_replay": get_trained_replay(&unit_id, q.scene_id.as_deref()),
-        "teacher_guide_md": bundle["teacherGuideMd"],
-        "slide_outline": bundle["slideOutline"],
-    }))
-    .into_response()
+    });
+    if is_staff {
+        let m = payload.as_object_mut().unwrap();
+        m.insert("reference_program".to_string(), bundle["referenceProgram"].clone());
+        m.insert("teacher_guide_md".to_string(), bundle["teacherGuideMd"].clone());
+        m.insert("slide_outline".to_string(), bundle["slideOutline"].clone());
+    }
+    Json(payload).into_response()
 }
 
 #[derive(Deserialize)]
@@ -377,6 +396,19 @@ async fn import_semester(
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "学期课标套餐不存在" }))).into_response();
     };
     let lessons = tpl["lessons"].as_array().cloned().unwrap_or_default();
+    let eval_lic = state.db.evaluate_current_license();
+    if eval_lic.license_type != "demo" {
+        let auth_packs = state.db.get_authorized_pack_ids();
+        for lesson in &lessons {
+            let uid = lesson["unit_id"].as_str().unwrap_or("");
+            if let Some(bundle) = get_unit_bundle(uid) {
+                let pid = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
+                if !auth_packs.contains(pid) {
+                    return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
+                }
+            }
+        }
+    }
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut created_ids = Vec::new();
     state.db.with_conn(|c| {
@@ -485,13 +517,9 @@ async fn export_syllabus(
     );
     if q.format.as_deref() == Some("doc") {
         let mut h = HeaderMap::new();
-        h.insert(header::CONTENT_TYPE, "application/msword; charset=utf-8".parse().unwrap());
-        h.insert(
-            header::CONTENT_DISPOSITION,
-            format!(r#"attachment; filename="syllabus_{}.doc""#, tpl["template_id"].as_str().unwrap_or("plan"))
-                .parse()
-                .unwrap(),
-        );
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/msword; charset=utf-8"));
+        let fname = format!("syllabus_{}.doc", tpl["template_id"].as_str().unwrap_or("plan"));
+        h.insert(header::CONTENT_DISPOSITION, content_disposition_attachment(&fname));
         return (h, format!("\u{FEFF}{html}")).into_response();
     }
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()

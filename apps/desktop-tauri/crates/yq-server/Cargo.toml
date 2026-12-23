@@ -38,6 +38,7 @@ subtle = "2"
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "fs", "compression-gzip"] }
+url = "2"
 zip = { version = ">=2.1, <2.3", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]

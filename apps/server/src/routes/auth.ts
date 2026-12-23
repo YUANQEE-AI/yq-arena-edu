@@ -7,6 +7,7 @@ import {
   formatErrorMessage,
   MAX_STUDENT_SEATS,
   maxOpenParamsForLevel,
+  normalizeLocale,
   TrainingJobRequestSchema,
   type ClassroomPushEvent,
   type DifficultyLevel,
@@ -117,6 +118,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
           username: String(u.username),
           role: String(u.role) as 'teacher' | 'admin',
           displayName: String(u.display_name),
+          tv: Number(u.token_version ?? 1),
         },
         cfg.token_secret_hex,
       );
@@ -185,7 +187,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       return apiError(reply, 401, 'E107', 'staff');
     }
     db.db
-      .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE uid = ?')
+      .prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE uid = ?')
       .run(hashPassword(body.new_password), new Date().toISOString(), req.authUser!.uid);
     db.logAudit(req.authUser!.username, req.authUser!.role, 'change_password', '修改本人登录密码');
     return { ok: true };
@@ -207,17 +209,28 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       return apiError(reply, 403, 'E107', 'staff');
     }
 
-    // 防止已初始化后被用于绕过登录锁定暴破管理员密码（TE-01 / SV-02）
+    // 初始化前后均强制校验锁定状态，彻底封堵首次初始化 OTP 与管理员密码爆破
+    const lockedUntil = adminRow.locked_until ? new Date(String(adminRow.locked_until)).getTime() : 0;
+    if (Number.isFinite(lockedUntil) && lockedUntil > Date.now()) {
+      const retryAfter = Math.ceil((lockedUntil - Date.now()) / 1000);
+      return reply.code(423).send({
+        ok: false,
+        code: 'E107',
+        message: `账号已临时锁定，请 ${retryAfter} 秒后重试`,
+        locked: true,
+        retry_after_s: retryAfter,
+      });
+    }
+
+    // 已完成初始化后再次调用 setup-wizard 必须持有有效且未吊销的 admin Bearer 令牌
     if (cfg.setup_completed) {
-      const hdr = req.headers.authorization;
-      const rawTok = hdr?.startsWith('Bearer ') ? hdr.slice(7) : '';
-      const caller = rawTok ? verifyAuthToken(rawTok, cfg.token_secret_hex) : null;
+      const caller = ctx.tryAuthenticateStaff(req, ['admin']);
       if (!caller || caller.role !== 'admin') {
-        const lockedUntil = adminRow.locked_until ? new Date(String(adminRow.locked_until)).getTime() : 0;
-        if (lockedUntil > Date.now()) {
-          const retryAfter = Math.ceil((lockedUntil - Date.now()) / 1000);
-          return reply.code(423).send({ ok: false, code: 'E107', message: `账号已临时锁定，请 ${retryAfter} 秒后重试`, retry_after_s: retryAfter });
-        }
+        return reply.code(403).send({
+          ok: false,
+          code: 'E107',
+          message: '系统已完成首次初始化，重新执行设置向导需要管理员身份认证',
+        });
       }
     }
 
@@ -228,7 +241,17 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       db.db
         .prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE uid = ?')
         .run(fails >= 5 ? 0 : fails, lockAt, String(adminRow.uid));
-      return apiError(reply, 401, 'E107', 'staff');
+      db.logAudit(
+        String(adminRow.username),
+        'admin',
+        'setup_wizard_failed',
+        fails >= 5 ? '设置向导连续输错 5 次锁定 5 分钟' : `设置向导密码错误（第 ${fails} 次）`,
+      );
+      return apiError(reply, lockAt ? 423 : 401, 'E107', 'staff', undefined, {
+        locked: Boolean(lockAt),
+        remaining_attempts: Math.max(0, 5 - fails),
+        ...(lockAt ? { retry_after_s: 300 } : {}),
+      });
     }
     db.db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?').run(String(adminRow.uid));
     if (!body.school_name?.trim() || !body.venue_name?.trim()) {
@@ -246,12 +269,15 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       return reply.code(400).send({ ok: false, message: '管理员新密码至少 6 位' });
     }
 
+    let licenseLocale: string | null = null;
     if (body.license_json) {
       const expectedRegion = (process.env.YQ_REGION_CODE || 'CN').trim().toUpperCase();
+      // 首次初始化向导严格仅认编译内嵌厂商根公钥（db.publicKeyPem）
       const v = verifySignedLicenseFile(body.license_json, cfg.server_serial, db.publicKeyPem, expectedRegion);
       if (!v.ok) {
         return apiError(reply, 400, v.code, 'staff', undefined, { detail: v.reason });
       }
+      licenseLocale = normalizeLocale(v.license.payload.locale);
       db.db.prepare('UPDATE licenses SET is_current = 0').run();
       db.db
         .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
@@ -259,21 +285,37 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
     }
 
     const now = new Date().toISOString();
+    let tokenVersion = Number(adminRow.token_version ?? 1);
     if (newPass) {
+      tokenVersion += 1;
       db.db
-        .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE uid = ?')
-        .run(hashPassword(newPass), now, String(adminRow.uid));
+        .prepare('UPDATE users SET password_hash = ?, token_version = ?, updated_at = ? WHERE uid = ?')
+        .run(hashPassword(newPass), tokenVersion, now, String(adminRow.uid));
     }
     db.db
       .prepare(
-        `UPDATE server_config SET school_name = ?, venue_name = ?, network_address = ?, setup_completed = 1, initial_admin_otp = NULL WHERE id = 1`,
+        `UPDATE server_config
+         SET school_name = ?, venue_name = ?, network_address = ?, setup_completed = 1, initial_admin_otp = NULL,
+             default_locale = COALESCE(?, default_locale)
+         WHERE id = 1`,
       )
-      .run(body.school_name.trim(), body.venue_name.trim(), (body.network_address ?? cfg.network_address).trim());
+      .run(
+        body.school_name.trim(),
+        body.venue_name.trim(),
+        (body.network_address ?? cfg.network_address).trim(),
+        licenseLocale,
+      );
     db.clearFirstRunPasswordFile();
 
     db.logAudit('admin', 'admin', 'setup_wizard', `完成首次设置向导：${body.school_name} · ${body.venue_name}`);
     const token = createAuthToken(
-      { uid: String(adminRow.uid), username: String(adminRow.username), role: 'admin', displayName: String(adminRow.display_name) },
+      {
+        uid: String(adminRow.uid),
+        username: String(adminRow.username),
+        role: 'admin',
+        displayName: String(adminRow.display_name),
+        tv: tokenVersion,
+      },
       cfg.token_secret_hex,
     );
     return {

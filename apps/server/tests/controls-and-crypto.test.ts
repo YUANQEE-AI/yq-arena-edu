@@ -491,7 +491,15 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
     });
     expect(okChg.statusCode).toBe(200);
 
-    // 新密码可登录，再改回原密码
+    // 改密后旧令牌必须立即失效（token_version 吊销）
+    const revokedOld = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/classes',
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(revokedOld.statusCode).toBe(401);
+
+    // 新密码可登录，再改回原密码并刷新 teacherToken 供后续用例使用
     const relogin = await srv.app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
@@ -504,6 +512,13 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       headers: { authorization: `Bearer ${relogin.json().token}` },
       payload: { old_password: 'teacherNew456', new_password: 'teacher123' },
     });
+    const refreshedTeacher = await srv.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'teacher', password: 'teacher123', role: 'teacher' },
+    });
+    expect(refreshedTeacher.statusCode).toBe(200);
+    teacherToken = refreshedTeacher.json().token;
 
     // 独立隔离账号测试防爆破：先扩容并建测试教师，连错 5 次返回 423 锁定
     await srv.app.inject({
@@ -582,15 +597,19 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       payload: { seat_no: 7, class_code: classCode, client_id: 'ctrl_s7' },
     });
     expect(join7.statusCode).toBe(200);
+    let claimToken7 = join7.json().claim_token as string;
     const join3 = await srv.app.inject({
       method: 'POST',
       url: '/api/v1/student/join',
       payload: { seat_no: 3, class_code: classCode, client_id: 'ctrl_s3' },
     });
     expect(join3.statusCode).toBe(200);
+    const claimToken3 = join3.json().claim_token as string;
 
-    // 连接真实学生 WebSocket 与教师 WebSocket
-    const student7Ws = await connectWs(`${wsBaseUrl}/ws?role=student&session_id=${encodeURIComponent(sessionId)}&seat_no=7`);
+    // 连接真实学生 WebSocket（携带合法 claim_token）与教师 WebSocket
+    const student7Ws = await connectWs(
+      `${wsBaseUrl}/ws?role=student&session_id=${encodeURIComponent(sessionId)}&seat_no=7&claim_token=${encodeURIComponent(claimToken7)}`,
+    );
     const teacherWs = await connectWs(`${wsBaseUrl}/ws?role=teacher&token=${encodeURIComponent(teacherToken)}&session_id=${encodeURIComponent(sessionId)}`);
 
     try {
@@ -646,7 +665,7 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       await srv.app.inject({
         method: 'POST',
         url: '/api/v1/student/works',
-        payload: { session_id: sessionId, seat_no: 7, unit_id: 'BASE-XQ-03', program: customProg, params: { speed: 0.7 } },
+        payload: { session_id: sessionId, seat_no: 7, claim_token: claimToken7, unit_id: 'BASE-XQ-03', program: customProg, params: { speed: 0.7 } },
       });
 
       const unconfirmedClear = await srv.app.inject({
@@ -682,12 +701,12 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       await srv.app.inject({
         method: 'POST',
         url: '/api/v1/student/help',
-        payload: { session_id: sessionId, seat_no: 3, unit_id: 'BASE-XQ-03', active: true },
+        payload: { session_id: sessionId, seat_no: 3, claim_token: claimToken3, unit_id: 'BASE-XQ-03', active: true },
       });
       await srv.app.inject({
         method: 'POST',
         url: '/api/v1/student/help',
-        payload: { session_id: sessionId, seat_no: 7, unit_id: 'BASE-XQ-03', active: true },
+        payload: { session_id: sessionId, seat_no: 7, claim_token: claimToken7, unit_id: 'BASE-XQ-03', active: true },
       });
       const activeDash = (
         await srv.app.inject({
@@ -710,7 +729,7 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       await srv.app.inject({
         method: 'POST',
         url: '/api/v1/student/works',
-        payload: { session_id: sessionId, seat_no: 7, unit_id: 'BASE-XQ-03', program: customProg, params: { speed: 0.7 }, submit: true },
+        payload: { session_id: sessionId, seat_no: 7, claim_token: claimToken7, unit_id: 'BASE-XQ-03', program: customProg, params: { speed: 0.7 }, submit: true },
       });
       await srv.app.inject({
         method: 'POST',
@@ -819,6 +838,7 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       ).json();
       expect(rejoin7.focus_locked).toBe(true);
       expect(rejoin7.seat_locked).toBe(true);
+      claimToken7 = rejoin7.claim_token as string;
 
       await srv.app.inject({
         method: 'POST',
@@ -853,6 +873,7 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
         payload: {
           session_id: sessionId,
           seat_no: 7,
+          claim_token: claimToken7,
           unit_id: 'BASE-XQ-03',
           program: lastOnlineWork.program,
           params: { ...lastOnlineWork.params, speed },

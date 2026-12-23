@@ -1,4 +1,6 @@
-use crate::crypto::{verify_signed_license_file, verify_signed_teacher_roster};
+use crate::crypto::{
+    verify_hq_public_key_delegation, verify_signed_license_file, verify_signed_teacher_roster,
+};
 use crate::db::{CommandAck, PersistedCloudPolicy};
 use crate::db::ArenaDb;
 use chrono::Utc;
@@ -8,12 +10,108 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use url::{Host, Url};
 
 type HmacSha256 = Hmac<Sha256>;
 
 pub const DEFAULT_OFFICIAL_HQ_API_URL: &str = "https://edu.arena.yuanqee.cn/master/api/v1";
+
+fn is_restricted_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+}
+
+fn is_restricted_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_restricted_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || is_ula || is_link_local
+}
+
+pub fn is_restricted_hq_host(parsed: &Url) -> bool {
+    match parsed.host() {
+        None => true,
+        Some(Host::Ipv4(ip)) => is_restricted_ipv4(ip),
+        Some(Host::Ipv6(ip)) => is_restricted_ipv6(ip),
+        Some(Host::Domain(raw_domain)) => {
+            let d = raw_domain.trim_end_matches('.').to_ascii_lowercase();
+            if d.is_empty()
+                || d == "localhost"
+                || d.ends_with(".localhost")
+                || d.ends_with(".local")
+                || d.ends_with(".internal")
+                || d.ends_with(".lan")
+                || d.ends_with(".home.arpa")
+            {
+                return true;
+            }
+            if let Ok(ip) = d.parse::<IpAddr>() {
+                return match ip {
+                    IpAddr::V4(v4) => is_restricted_ipv4(v4),
+                    IpAddr::V6(v6) => is_restricted_ipv6(v6),
+                };
+            }
+            false
+        }
+    }
+}
+
+pub fn is_secure_https_public_hq(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && !is_restricted_hq_host(&parsed)
+}
+
+pub fn validate_hq_api_url(raw: &str, production_mode: bool) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("官网总部总控地址包含非法空白或控制字符".to_string());
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| "官网总部总控地址格式不正确，请以 http:// 或 https:// 开头".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("官网总部总控地址仅支持 http:// 或 https:// 协议".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("官网总部总控地址不允许包含用户名或密码".to_string());
+    }
+    if parsed.host().is_none() {
+        return Err("官网总部总控地址缺少有效主机名".to_string());
+    }
+    let allow_insecure = std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1");
+    if production_mode && !allow_insecure {
+        if parsed.scheme() != "https" {
+            return Err("正式商业版要求官网总部总控地址使用 https:// 加密协议".to_string());
+        }
+        if is_restricted_hq_host(&parsed) {
+            return Err("正式商业版禁止将总部总控地址指向本机回环或内网保留地址".to_string());
+        }
+    }
+    Ok(trimmed.to_string())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloudPolicyState {
@@ -83,6 +181,21 @@ impl CloudControlClient {
 
     pub fn get_state(&self) -> CloudPolicyState {
         self.state.lock().unwrap().clone()
+    }
+
+    pub fn reload_from_db(&self) {
+        let p = self.db.get_persisted_cloud_policy();
+        {
+            let mut st = self.state.lock().unwrap();
+            st.hq_connected = false;
+            st.registered = p.registered;
+            st.locked = p.locked;
+            st.lock_reason = p.lock_reason;
+            st.announcement = p.announcement;
+            st.synced_at = p.synced_at;
+            st.last_command_ack = p.last_command_ack;
+        }
+        *self.login_sync_cooldown_until.lock().unwrap() = None;
     }
 
     pub fn get_config_summary(&self) -> CloudConfigSummary {
@@ -270,7 +383,54 @@ impl CloudControlClient {
         }
 
         let cfg = self.db.get_config();
-        let hq_base = conn.hq_api_url.trim_end_matches('/').to_string();
+        let hq_base = match validate_hq_api_url(&conn.hq_api_url, self.db.production_mode) {
+            Ok(valid) if !valid.is_empty() => valid,
+            Ok(_) => String::new(),
+            Err(reason) => {
+                let snapshot = {
+                    let mut st = self.state.lock().unwrap();
+                    st.hq_connected = false;
+                    st.clone()
+                };
+                self.db.log_audit(
+                    "hq_cloud",
+                    "system",
+                    "cloud_sync_url_rejected",
+                    &format!("已拦截不合规的总部同步地址：{reason}"),
+                );
+                return json!({
+                    "ok": true,
+                    "hq_connected": false,
+                    "registered": snapshot.registered,
+                    "synced_at": now_fallback,
+                    "message": reason,
+                    "executed_commands": executed,
+                    "license_updated": false,
+                    "teachers_changed": 0,
+                    "cloud_policy": snapshot,
+                    "hq_data": null,
+                });
+            }
+        };
+        if hq_base.is_empty() {
+            let snapshot = {
+                let mut st = self.state.lock().unwrap();
+                st.hq_connected = false;
+                st.clone()
+            };
+            return json!({
+                "ok": true,
+                "hq_connected": false,
+                "registered": snapshot.registered,
+                "synced_at": now_fallback,
+                "message": "尚未配置官网总部总控端地址，当前使用本机离线授权",
+                "executed_commands": executed,
+                "license_updated": false,
+                "teachers_changed": 0,
+                "cloud_policy": snapshot,
+                "hq_data": null,
+            });
+        }
         let installed_signature = self.db.get_current_license()
             .and_then(|license| license["signature"].as_str().map(str::to_string))
             .unwrap_or_default();
@@ -379,9 +539,53 @@ impl CloudControlClient {
             });
         }
 
-        if let Some(hq_pub) = data.get("hq_public_key_pem").and_then(|v| v.as_str()) {
+        if let Some(hq_pub) = data.get("hq_public_key_pem").and_then(|v| v.as_str()).map(str::trim) {
             if hq_pub.contains("BEGIN PUBLIC KEY") {
-                self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
+                let allow_insecure = std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1");
+                if self.db.production_mode && !allow_insecure {
+                    let hq_sig = data
+                        .get("hq_public_key_sig")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let has_valid_vendor_sig = hq_sig.is_some_and(|sig| {
+                        verify_hq_public_key_delegation(hq_pub, sig, &self.db.public_key_pem)
+                    });
+                    let existing_pin = self.db.get_hq_public_key_pem();
+                    let secure_origin = is_secure_https_public_hq(&hq_base);
+
+                    if !secure_origin && !has_valid_vendor_sig {
+                        self.db.log_audit(
+                            "hq_cloud",
+                            "system",
+                            "hq_public_key_rejected",
+                            "拒绝接受来自非 HTTPS 或私网地址的未签名总部公钥",
+                        );
+                    } else if let Some(ref pinned) = existing_pin {
+                        if pinned != hq_pub {
+                            if has_valid_vendor_sig {
+                                self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
+                                self.db.log_audit(
+                                    "hq_cloud",
+                                    "system",
+                                    "hq_public_key_rotated",
+                                    "已通过厂商根公钥委托签名校验并更新总部验签公钥",
+                                );
+                            } else {
+                                self.db.log_audit(
+                                    "hq_cloud",
+                                    "system",
+                                    "hq_public_key_swap_rejected",
+                                    "已拦截未经厂商根公钥签名的总部公钥静默替换请求",
+                                );
+                            }
+                        }
+                    } else {
+                        self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
+                    }
+                } else {
+                    self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
+                }
             }
         }
 
@@ -696,7 +900,17 @@ impl CloudControlClient {
         actor: &str,
     ) -> (axum::http::StatusCode, Value) {
         let cfg = self.db.get_config();
-        let hq_base = self.effective_hq_base_url();
+        let raw_hq_base = self.effective_hq_base_url();
+        let hq_base = match validate_hq_api_url(&raw_hq_base, self.db.production_mode) {
+            Ok(v) if !v.is_empty() => v,
+            Ok(_) => DEFAULT_OFFICIAL_HQ_API_URL.to_string(),
+            Err(reason) => {
+                return (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    json!({ "ok": false, "message": reason }),
+                );
+            }
+        };
         let pick_str = |k: &str, fallback: &str| -> String {
             body.get(k)
                 .and_then(|v| v.as_str())
@@ -781,7 +995,23 @@ impl CloudControlClient {
 
     pub async fn get_license_application_status(&self) -> (axum::http::StatusCode, Value) {
         let cfg = self.db.get_config();
-        let hq_base = self.effective_hq_base_url();
+        let raw_hq_base = self.effective_hq_base_url();
+        let hq_base = match validate_hq_api_url(&raw_hq_base, self.db.production_mode) {
+            Ok(v) if !v.is_empty() => v,
+            Ok(_) => DEFAULT_OFFICIAL_HQ_API_URL.to_string(),
+            Err(reason) => {
+                return (
+                    axum::http::StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "hq_reachable": false,
+                        "server_serial": cfg.server_serial,
+                        "status": "unknown",
+                        "message": reason,
+                    }),
+                );
+            }
+        };
         let encoded_serial = url_encode_segment(&cfg.server_serial);
         let url = format!("{hq_base}/online/license-apply/status?server_serial={encoded_serial}");
         let resp_res = self
@@ -847,4 +1077,47 @@ fn url_encode_segment(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_hq_api_url_strictly_in_production_and_demo() {
+        assert!(validate_hq_api_url(DEFAULT_OFFICIAL_HQ_API_URL, true).is_ok());
+        assert!(validate_hq_api_url("https://hq.yuanqee.cn/api/v1", true).is_ok());
+
+        for bad_prod in [
+            "http://edu.arena.yuanqee.cn/api/v1",
+            "https://localhost:8443/api/v1",
+            "https://127.0.0.1:8443/api/v1",
+            "https://0.0.0.0/api/v1",
+            "https://[::1]/api/v1",
+            "https://10.0.0.1/api/v1",
+            "https://172.16.0.5/api/v1",
+            "https://172.31.255.1/api/v1",
+            "https://192.168.1.10/api/v1",
+            "https://169.254.169.254/latest",
+            "https://[fe80::1]/api/v1",
+            "https://[fc00::1]/api/v1",
+            "https://[fd12::1]/api/v1",
+            "https://printer.local/api/v1",
+            "https://hq.internal/api/v1",
+            "https://user:pass@hq.yuanqee.cn/api/v1",
+            "https://hq.yuanqee.cn/api\n/v1",
+            "ftp://hq.yuanqee.cn/api/v1",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_hq_api_url(bad_prod, true).is_err(),
+                "production should reject {bad_prod}"
+            );
+        }
+
+        // Demo mode allows loopback http for local test harness while still blocking userinfo/non-http
+        assert!(validate_hq_api_url("http://127.0.0.1:8088/api/v1", false).is_ok());
+        assert!(validate_hq_api_url("http://user:pass@127.0.0.1:8088/api/v1", false).is_err());
+        assert!(validate_hq_api_url("javascript:alert(1)", false).is_err());
+    }
 }

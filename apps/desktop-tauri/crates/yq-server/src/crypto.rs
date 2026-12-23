@@ -102,6 +102,34 @@ pub fn verify_with_any_key(data: &Value, signature_b64: &str, public_keys: &[Str
     false
 }
 
+/// Verify an Ed25519 delegation signature issued by the embedded vendor root key
+/// authorizing an HQ public key PEM (accepts either raw UTF-8 PEM bytes or canonical JSON
+/// `{ "hq_public_key_pem": <trimmed pem> }`).
+pub fn verify_hq_public_key_delegation(
+    hq_pub_pem: &str,
+    signature_b64: &str,
+    vendor_root_key_pem: &str,
+) -> bool {
+    let trimmed = hq_pub_pem.trim();
+    if !trimmed.contains("BEGIN PUBLIC KEY") || signature_b64.trim().is_empty() {
+        return false;
+    }
+    let wrapped = json!({ "hq_public_key_pem": trimmed });
+    if verify_canonical(&wrapped, signature_b64, vendor_root_key_pem) {
+        return true;
+    }
+    let Ok(vk) = VerifyingKey::from_public_key_pem(vendor_root_key_pem.trim()) else {
+        return false;
+    };
+    let Ok(sig_bytes) = B64.decode(signature_b64.trim()) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+        return false;
+    };
+    vk.verify(trimmed.as_bytes(), &sig).is_ok()
+}
+
 /// Optional demo-mode helper: reads an existing vendor public key from disk if present.
 /// Production builds NEVER store or generate private keys.
 pub fn load_public_key_or_embedded(public_key_path: &Path, embedded: &str) -> String {
@@ -181,6 +209,15 @@ pub fn verify_signed_license_file(
             "E401",
             format!("服务器序列号不符（文件绑定 {serial}，本机为 {expected_serial}）"),
         ));
+    }
+
+    if let Some(locale_val) = payload.get("locale").filter(|v| !v.is_null()) {
+        match locale_val.as_str() {
+            Some(loc) if crate::catalog::is_supported_locale(loc) => {}
+            _ => {
+                return Err(("E401", "离线授权文件语言配置不受支持（仅支持 zh-CN / zh-TW / pt-PT / en-US）".to_string()));
+            }
+        }
     }
 
     if let (Some(exp_cc), Some(file_cc)) = (
@@ -423,6 +460,7 @@ pub fn evaluate_license_status(license: Option<&Value>, now: DateTime<Utc>) -> L
         .get("locale")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
+        .map(crate::catalog::normalize_locale)
         .unwrap_or("zh-CN")
         .to_string();
 
@@ -647,6 +685,10 @@ pub fn decrypt_string(b64: &str, key_hex: &str) -> Result<String, String> {
     String::from_utf8(plain).map_err(|e| e.to_string())
 }
 
+fn default_token_version() -> i64 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthTokenPayload {
     pub uid: String,
@@ -654,6 +696,8 @@ pub struct AuthTokenPayload {
     pub role: String,
     #[serde(rename = "displayName")]
     pub display_name: String,
+    #[serde(default = "default_token_version")]
+    pub tv: i64,
     pub exp: i64,
 }
 
@@ -662,6 +706,7 @@ pub fn create_auth_token(
     username: &str,
     role: &str,
     display_name: &str,
+    token_version: i64,
     secret_hex: &str,
     ttl_sec: i64,
 ) -> String {
@@ -670,6 +715,7 @@ pub fn create_auth_token(
         username: username.to_string(),
         role: role.to_string(),
         display_name: display_name.to_string(),
+        tv: token_version,
         exp: Utc::now().timestamp() + ttl_sec,
     };
     let body = B64URL.encode(serde_json::to_vec(&full).unwrap_or_default());
@@ -753,10 +799,63 @@ mod tests {
     #[test]
     fn auth_token_roundtrip() {
         let secret = generate_master_key_hex();
-        let tok = create_auth_token("u1", "teacher", "teacher", "陈老师", &secret, 600);
+        let tok = create_auth_token("u1", "teacher", "teacher", "陈老师", 3, &secret, 600);
         let parsed = verify_auth_token(&tok, &secret).unwrap();
         assert_eq!(parsed.username, "teacher");
+        assert_eq!(parsed.tv, 3);
         assert!(verify_auth_token(&tok, &generate_master_key_hex()).is_none());
+    }
+
+    #[test]
+    fn license_verifies_all_four_locales_and_rejects_invalid() {
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        let pem = sk
+            .verifying_key()
+            .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+            .unwrap();
+        for loc in ["zh-CN", "zh-TW", "pt-PT", "en-US"] {
+            let payload = json!({
+                "license_id": "LIC-LOC-1",
+                "server_serial": "YQSRV-0001-0002",
+                "school_name": "Test School",
+                "locale": loc,
+            });
+            let sig = B64.encode(sk.sign(canonical_json(&payload).as_bytes()).to_bytes());
+            let raw = json!({ "format": "yq-license-v2", "payload": payload, "signature": sig });
+            let ok = verify_signed_license_file(&raw, "YQSRV-0001-0002", std::slice::from_ref(&pem), None).unwrap();
+            let eval = evaluate_license_status(Some(&ok["payload"]), Utc::now());
+            assert_eq!(eval.locale, loc);
+        }
+        let bad_payload = json!({
+            "license_id": "LIC-LOC-BAD",
+            "server_serial": "YQSRV-0001-0002",
+            "school_name": "Test School",
+            "locale": "fr-FR",
+        });
+        let bad_sig = B64.encode(sk.sign(canonical_json(&bad_payload).as_bytes()).to_bytes());
+        let bad_raw = json!({ "format": "yq-license-v2", "payload": bad_payload, "signature": bad_sig });
+        assert!(verify_signed_license_file(&bad_raw, "YQSRV-0001-0002", &[pem], None).is_err());
+    }
+
+    #[test]
+    fn hq_public_key_delegation_verification() {
+        let root_sk = SigningKey::from_bytes(&[21u8; 32]);
+        let root_pem = root_sk
+            .verifying_key()
+            .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+            .unwrap();
+        let hq_sk = SigningKey::from_bytes(&[22u8; 32]);
+        let hq_pem = hq_sk
+            .verifying_key()
+            .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+            .unwrap();
+        let raw_sig = B64.encode(root_sk.sign(hq_pem.trim().as_bytes()).to_bytes());
+        assert!(verify_hq_public_key_delegation(&hq_pem, &raw_sig, &root_pem));
+        let wrapped = json!({ "hq_public_key_pem": hq_pem.trim() });
+        let wrapped_sig = B64.encode(root_sk.sign(canonical_json(&wrapped).as_bytes()).to_bytes());
+        assert!(verify_hq_public_key_delegation(&hq_pem, &wrapped_sig, &root_pem));
+        let rogue_sig = B64.encode(hq_sk.sign(hq_pem.trim().as_bytes()).to_bytes());
+        assert!(!verify_hq_public_key_delegation(&hq_pem, &rogue_sig, &root_pem));
     }
 
     #[test]

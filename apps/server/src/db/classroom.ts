@@ -375,17 +375,21 @@ import type { ArenaDatabase } from '../db.js';
    * SV-18 / IF-30：按学号彻底删除该生花名册、座次、作品、运行记录、求助与档案
    * （若该座为双人同座，仅从 student_nos_json 移除该学号，不破坏同桌数据；若仅该生一人则整条删除！）
    */
-  export function deleteStudentCompletely(host: ArenaDatabase, studentNo: string): {
+  export function deleteStudentCompletely(
+    host: ArenaDatabase,
+    studentNo: string,
+    actor = 'admin',
+    actorRole = 'admin',
+  ): {
     deleted: boolean;
     removedRuns: number;
     removedWorks: number;
     removedEvals: number;
     removedHelps: number;
   } {
-    const exists = Boolean(host.db.prepare('SELECT student_no FROM students WHERE student_no = ?').get(studentNo));
-    let touchedRosterOrSeat = exists;
-    host.db.exec('BEGIN');
-    try {
+    return host.writeTransaction(() => {
+      const exists = Boolean(host.db.prepare('SELECT student_no FROM students WHERE student_no = ?').get(studentNo));
+      let touchedRosterOrSeat = exists;
       // 1. 座次表
       const seatMaps = host.db.prepare('SELECT class_id, seat_no, student_nos_json FROM seat_maps').all() as Array<{
         class_id: string;
@@ -512,23 +516,34 @@ import type { ArenaDatabase } from '../db.js';
       removedQuizzes++;
     }
 
-    // 6. 评价、档案快照与花名册
+    // 6. 评价、档案快照、430 考勤与花名册
     const evInfo = host.db.prepare('DELETE FROM evaluations WHERE student_no = ?').run(studentNo);
     const removedEvals = Number(evInfo.changes ?? 0);
     const snapInfo = host.db.prepare('DELETE FROM portfolio_snapshots WHERE student_no = ?').run(studentNo);
     const removedSnaps = Number(snapInfo.changes ?? 0);
+    const attInfo = host.db.prepare('DELETE FROM afterschool_attendance WHERE student_no = ?').run(studentNo);
+    const removedAttendance = Number(attInfo.changes ?? 0);
     host.db.prepare('DELETE FROM students WHERE student_no = ?').run(studentNo);
 
-    const anyRemoved = touchedRosterOrSeat || removedRuns > 0 || removedWorks > 0 || removedEvals > 0 || removedHelps > 0 || removedQuizzes > 0 || removedSnaps > 0;
+    const anyRemoved =
+      touchedRosterOrSeat ||
+      removedRuns > 0 ||
+      removedWorks > 0 ||
+      removedEvals > 0 ||
+      removedHelps > 0 ||
+      removedQuizzes > 0 ||
+      removedSnaps > 0 ||
+      removedAttendance > 0;
     if (anyRemoved) {
-      host.logAudit('admin', 'admin', 'delete_student', `已按学号彻底删除 1 名学生的全部数据（本机备份副本随 30 天保留期滚动删除）`);
+      host.logAudit(
+        actor,
+        actorRole,
+        'delete_student',
+        `已按学号彻底删除 1 名学生的全部数据（本机备份副本随 30 天保留期滚动删除）`,
+      );
     }
-    host.db.exec('COMMIT');
     return { deleted: anyRemoved, removedRuns, removedWorks, removedEvals, removedHelps };
-    } catch (err) {
-      host.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 
   export function getSeatRuns(host: ArenaDatabase, sessionId: string, seatNo: number, unitId: string): RunRecord[] {

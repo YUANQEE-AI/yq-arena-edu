@@ -1,22 +1,28 @@
-use crate::catalog::{format_error_message, get_scene_definition, get_unit_bundle};
+use crate::catalog::{format_error_message_localized, get_scene_definition, get_unit_bundle};
 use crate::cloud_control::CloudControlClient;
 use crate::crypto::{verify_auth_token, AuthTokenPayload};
-use crate::db::{FocusState, GuardState, OnlineSeatInfo};
-use crate::db::ArenaDb;
 use crate::db::classroom::read_session_plan;
 use crate::db::metering::MeterWriteError;
+use crate::db::{ArenaDb, FocusState, GuardState, OnlineSeatInfo};
 use crate::discovery::get_lan_ip_addresses;
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::UnboundedSender;
+use subtle::ConstantTimeEq;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::mpsc::Sender;
 
 const DASHBOARD_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
+pub const WS_CLIENT_CHANNEL_CAPACITY: usize = 64;
+const MAX_CLASS_CODE_FAILURE_ENTRIES: usize = 2048;
+const CLASS_CODE_STALE_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, Clone)]
 pub struct SeatClaim {
@@ -25,13 +31,21 @@ pub struct SeatClaim {
     pub claimed_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ClassCodeFailure {
+    pub count: i64,
+    pub locked_until_ms: i64,
+    pub last_seen_ms: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct WsClientEntry {
     pub id: u64,
-    pub tx: UnboundedSender<String>,
+    pub tx: Sender<String>,
     pub role: String,
     pub seat_no: Option<i64>,
     pub session_id: Option<String>,
+    pub claim_token: Option<String>,
     pub client_version: Option<String>,
     pub mac_address: Option<String>,
     pub hostname: Option<String>,
@@ -47,7 +61,7 @@ pub struct RuntimeTrackers {
     pub running_seats_by_session: HashMap<String, HashSet<i64>>,
     pub focus_state_by_session: HashMap<String, HashMap<i64, FocusState>>,
     pub guard_state_by_session: HashMap<String, HashMap<i64, GuardState>>,
-    pub class_code_failures: HashMap<String, (i64, i64)>,
+    pub class_code_failures: HashMap<String, ClassCodeFailure>,
     pub last_dashboard_push: HashMap<String, Instant>,
     pub pending_dashboard_sessions: HashSet<String>,
 }
@@ -68,6 +82,31 @@ impl Default for RuntimeTrackers {
     }
 }
 
+impl RuntimeTrackers {
+    pub fn prune_class_code_failures(&mut self, now_ms: i64) {
+        self.class_code_failures.retain(|_, f| {
+            if f.locked_until_ms > 0 {
+                f.locked_until_ms > now_ms
+            } else {
+                now_ms.saturating_sub(f.last_seen_ms) <= CLASS_CODE_STALE_MS
+            }
+        });
+        while self.class_code_failures.len() >= MAX_CLASS_CODE_FAILURE_ENTRIES {
+            let oldest = self
+                .class_code_failures
+                .iter()
+                .min_by_key(|(_, f)| f.last_seen_ms)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    self.class_code_failures.remove(&k);
+                }
+                None => break,
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<ArenaDb>,
@@ -75,13 +114,217 @@ pub struct AppState {
     pub cloud_control: CloudControlClient,
 }
 
+fn broadcast_to_students_with(
+    trackers: &Arc<Mutex<RuntimeTrackers>>,
+    session_id: &str,
+    payload: &Value,
+    only_seat_no: Option<i64>,
+) {
+    let raw = serde_json::to_string(payload).unwrap_or_default();
+    let event_name = payload.get("event").and_then(|v| v.as_str()).unwrap_or("");
+    let mut dead = Vec::new();
+    let mut t = trackers.lock().unwrap();
+    for (id, c) in &t.ws_clients {
+        if c.role != "student" {
+            continue;
+        }
+        if let Some(ref c_sid) = c.session_id {
+            if c_sid != session_id && event_name != "session_started" {
+                continue;
+            }
+        }
+        if let Some(target) = only_seat_no {
+            if c.seat_no != Some(target) {
+                continue;
+            }
+        }
+        match c.tx.try_send(raw.clone()) {
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Closed(_)) => dead.push(*id),
+        }
+    }
+    for id in dead {
+        t.ws_clients.remove(&id);
+    }
+}
+
+fn broadcast_to_showcase_and_teachers_with(
+    trackers: &Arc<Mutex<RuntimeTrackers>>,
+    payload: &Value,
+) {
+    let raw = serde_json::to_string(payload).unwrap_or_default();
+    let mut dead = Vec::new();
+    let mut t = trackers.lock().unwrap();
+    for (id, c) in &t.ws_clients {
+        if c.role == "teacher" || c.role == "showcase" {
+            match c.tx.try_send(raw.clone()) {
+                Ok(()) | Err(TrySendError::Full(_)) => {}
+                Err(TrySendError::Closed(_)) => dead.push(*id),
+            }
+        }
+    }
+    for id in dead {
+        t.ws_clients.remove(&id);
+    }
+}
+
+fn flush_dashboard_now_with(
+    db: &Arc<ArenaDb>,
+    trackers: &Arc<Mutex<RuntimeTrackers>>,
+    session_id: &str,
+) {
+    let (online, running, focus_map, guard_map, agent_seats) = {
+        let mut t = trackers.lock().unwrap();
+        let has_watchers = t
+            .ws_clients
+            .values()
+            .any(|c| c.role == "teacher" || c.role == "showcase");
+        if !has_watchers {
+            return;
+        }
+        t.last_dashboard_push.insert(session_id.to_string(), Instant::now());
+        let mut online = HashMap::new();
+        if let Some(claims) = t.active_seat_claims.get(session_id) {
+            for (sno, info) in claims {
+                online.insert(
+                    *sno,
+                    OnlineSeatInfo {
+                        client_version: info.client_version.clone(),
+                    },
+                );
+            }
+        }
+        for c in t.ws_clients.values() {
+            if c.role == "student" && c.session_id.as_deref() == Some(session_id) {
+                if let Some(sno) = c.seat_no {
+                    online.insert(
+                        sno,
+                        OnlineSeatInfo {
+                            client_version: c.client_version.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        let running = t
+            .running_seats_by_session
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default();
+        let focus = t.focus_state_by_session.get(session_id).cloned();
+        let guard = t.guard_state_by_session.get(session_id).cloned();
+        let agents: HashSet<i64> = t
+            .ws_clients
+            .values()
+            .filter(|c| c.role == "agent")
+            .filter_map(|c| c.seat_no)
+            .collect();
+        (online, running, focus, guard, agents)
+    };
+
+    let Some((seats, help_queue, session, active_unit_id)) = db.build_dashboard(
+        session_id,
+        &online,
+        &running,
+        focus_map.as_ref(),
+        guard_map.as_ref(),
+        Some(&agent_seats),
+    ) else {
+        return;
+    };
+
+    let locked_seats: Value =
+        serde_json::from_str(session["locked_seats_json"].as_str().unwrap_or("[]"))
+            .unwrap_or(json!([]));
+    let black_seats: Value =
+        serde_json::from_str(session["black_screen_seats_json"].as_str().unwrap_or("[]"))
+            .unwrap_or(json!([]));
+    let input_seats: Value =
+        serde_json::from_str(session["input_locked_seats_json"].as_str().unwrap_or("[]"))
+            .unwrap_or(json!([]));
+
+    let msg = json!({
+        "event": "dashboard_refresh",
+        "session_id": session_id,
+        "seats": seats,
+        "help_queue": help_queue,
+        "paused": session["paused"].as_bool().unwrap_or(false),
+        "focus_locked": session["focus_locked"].as_bool().unwrap_or(false),
+        "locked_seats": locked_seats,
+        "black_screen": session["black_screen"].as_bool().unwrap_or(false),
+        "black_screen_seats": black_seats,
+        "input_locked": session["input_locked"].as_bool().unwrap_or(false),
+        "input_locked_seats": input_seats,
+        "unit_index": session["active_unit_index"].as_i64().unwrap_or(0),
+        "active_unit_id": active_unit_id,
+        "status": session["status"].as_str().unwrap_or("active"),
+    });
+    broadcast_to_showcase_and_teachers_with(trackers, &msg);
+}
+
+fn broadcast_dashboard_with(
+    db: &Arc<ArenaDb>,
+    trackers: &Arc<Mutex<RuntimeTrackers>>,
+    session_id: &str,
+) {
+    let should_run_now = {
+        let mut t = trackers.lock().unwrap();
+        let has_watchers = t
+            .ws_clients
+            .values()
+            .any(|c| c.role == "teacher" || c.role == "showcase");
+        if !has_watchers {
+            return;
+        }
+        let now = Instant::now();
+        let recent = t
+            .last_dashboard_push
+            .get(session_id)
+            .is_some_and(|prev| now.duration_since(*prev) < DASHBOARD_COALESCE_INTERVAL);
+        if recent {
+            let newly_scheduled = t.pending_dashboard_sessions.insert(session_id.to_string());
+            if newly_scheduled {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let db_c = db.clone();
+                    let tr_c = trackers.clone();
+                    let sid = session_id.to_string();
+                    handle.spawn(async move {
+                        tokio::time::sleep(DASHBOARD_COALESCE_INTERVAL).await;
+                        let should_flush = {
+                            let mut tr = tr_c.lock().unwrap();
+                            tr.pending_dashboard_sessions.remove(&sid)
+                        };
+                        if should_flush {
+                            flush_dashboard_now_with(&db_c, &tr_c, &sid);
+                        }
+                    });
+                    return;
+                }
+                t.pending_dashboard_sessions.remove(session_id);
+            } else {
+                return;
+            }
+        }
+        t.last_dashboard_push.insert(session_id.to_string(), now);
+        t.pending_dashboard_sessions.remove(session_id);
+        true
+    };
+    if should_run_now {
+        flush_dashboard_now_with(db, trackers, session_id);
+    }
+}
+
 impl AppState {
     pub fn new(db: Arc<ArenaDb>) -> Self {
         let trackers = Arc::new(Mutex::new(RuntimeTrackers::default()));
-        let db_for_count = db.clone();
-        let trackers_for_count = trackers.clone();
+        // Use Weak references inside CloudControlClient callbacks to avoid any Arc cycle
+        let weak_db_count = Arc::downgrade(&db);
+        let weak_tr_count = Arc::downgrade(&trackers);
         let get_online_count = Arc::new(move || -> usize {
-            let active_sid: Option<String> = db_for_count.with_conn(|c| {
+            let (Some(db_c), Some(tr_c)) = (weak_db_count.upgrade(), weak_tr_count.upgrade()) else {
+                return 0;
+            };
+            let active_sid: Option<String> = db_c.with_conn(|c| {
                 c.query_row(
                     "SELECT session_id FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1",
                     [],
@@ -92,7 +335,7 @@ impl AppState {
                 .flatten()
             });
             let Some(sid) = active_sid else { return 0 };
-            let t = trackers_for_count.lock().unwrap();
+            let t = tr_c.lock().unwrap();
             let mut set = HashSet::new();
             if let Some(claims) = t.active_seat_claims.get(&sid) {
                 for sno in claims.keys() {
@@ -109,60 +352,126 @@ impl AppState {
             set.len()
         });
 
-        let state_ref_lock: Arc<Mutex<Option<AppState>>> = Arc::new(Mutex::new(None));
-        let ref_for_lock = state_ref_lock.clone();
-        let ref_for_policy = state_ref_lock.clone();
+        let weak_db_lock = Arc::downgrade(&db);
+        let weak_tr_lock = Arc::downgrade(&trackers);
+        let weak_db_policy = Arc::downgrade(&db);
+        let weak_tr_policy = Arc::downgrade(&trackers);
 
         let cloud_control = CloudControlClient::new(
             db.clone(),
             get_online_count,
             Arc::new(move |reason: String| {
-                if let Some(st) = ref_for_lock.lock().unwrap().as_ref() {
-                    let active_sids: Vec<String> = st.db.with_conn(|c| {
-                        c.prepare("SELECT session_id FROM sessions WHERE status = 'active'")
-                            .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
-                            .unwrap_or_default()
+                let (Some(db_l), Some(tr_l)) = (weak_db_lock.upgrade(), weak_tr_lock.upgrade()) else {
+                    return;
+                };
+                let active_sids: Vec<String> = db_l.with_conn(|c| {
+                    c.prepare("SELECT session_id FROM sessions WHERE status = 'active'")
+                        .and_then(|mut s| {
+                            s.query_map([], |r| r.get::<_, String>(0))
+                                .map(|x| x.flatten().collect())
+                        })
+                        .unwrap_or_default()
+                });
+                for sid in &active_sids {
+                    db_l.with_conn(|c| {
+                        let _ = c.execute("UPDATE sessions SET paused = 1 WHERE session_id = ?1", params![sid]);
                     });
-                    for sid in &active_sids {
-                        st.db.with_conn(|c| {
-                            let _ = c.execute("UPDATE sessions SET paused = 1 WHERE session_id = ?1", params![sid]);
-                        });
-                        st.broadcast_to_students(
-                            sid,
-                            &json!({ "event": "pause_all", "session_id": sid, "paused": true }),
-                            None,
-                        );
-                        st.broadcast_dashboard(sid);
-                    }
-                    st.db.log_audit(
-                        "hq_cloud",
-                        "system",
-                        "cloud_lockdown_broadcast",
-                        &format!("总部远程锁定已立即暂停 {} 个进行中课堂：{reason}", active_sids.len()),
+                    broadcast_to_students_with(
+                        &tr_l,
+                        sid,
+                        &json!({ "event": "pause_all", "session_id": sid, "paused": true }),
+                        None,
                     );
+                    broadcast_dashboard_with(&db_l, &tr_l, sid);
                 }
+                db_l.log_audit(
+                    "hq_cloud",
+                    "system",
+                    "cloud_lockdown_broadcast",
+                    &format!("总部远程锁定已立即暂停 {} 个进行中课堂：{reason}", active_sids.len()),
+                );
             }),
             Arc::new(move || {
-                if let Some(st) = ref_for_policy.lock().unwrap().as_ref() {
-                    let active_sids: Vec<String> = st.db.with_conn(|c| {
-                        c.prepare("SELECT session_id FROM sessions WHERE status = 'active'")
-                            .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
-                            .unwrap_or_default()
-                    });
-                    for sid in &active_sids {
-                        st.broadcast_dashboard(sid);
-                    }
+                let (Some(db_p), Some(tr_p)) = (weak_db_policy.upgrade(), weak_tr_policy.upgrade()) else {
+                    return;
+                };
+                let active_sids: Vec<String> = db_p.with_conn(|c| {
+                    c.prepare("SELECT session_id FROM sessions WHERE status = 'active'")
+                        .and_then(|mut s| {
+                            s.query_map([], |r| r.get::<_, String>(0))
+                                .map(|x| x.flatten().collect())
+                        })
+                        .unwrap_or_default()
+                });
+                for sid in &active_sids {
+                    broadcast_dashboard_with(&db_p, &tr_p, sid);
                 }
             }),
         );
 
-        let app_state = Self {
+        Self {
             db,
             trackers,
             cloud_control,
+        }
+    }
+
+    pub fn clear_session_trackers(&self, session_id: &str) {
+        let mut t = self.trackers.lock().unwrap();
+        t.active_seat_claims.remove(session_id);
+        t.running_seats_by_session.remove(session_id);
+        t.focus_state_by_session.remove(session_id);
+        t.guard_state_by_session.remove(session_id);
+        t.last_dashboard_push.remove(session_id);
+        t.pending_dashboard_sessions.remove(session_id);
+    }
+
+    pub fn clear_all_trackers(&self) {
+        let mut t = self.trackers.lock().unwrap();
+        t.active_seat_claims.clear();
+        t.running_seats_by_session.clear();
+        t.focus_state_by_session.clear();
+        t.guard_state_by_session.clear();
+        t.class_code_failures.clear();
+        t.last_dashboard_push.clear();
+        t.pending_dashboard_sessions.clear();
+    }
+
+    pub fn verify_student_claim(
+        &self,
+        session_id: &str,
+        seat_no: i64,
+        provided_token: Option<&str>,
+    ) -> Result<(), Response> {
+        let expected_opt = {
+            let t = self.trackers.lock().unwrap();
+            t.active_seat_claims
+                .get(session_id)
+                .and_then(|m| m.get(&seat_no))
+                .map(|c| c.claim_token.clone())
+                .filter(|tok| !tok.is_empty())
         };
-        *state_ref_lock.lock().unwrap() = Some(app_state.clone());
-        app_state
+        if let Some(expected) = expected_opt {
+            let ok = provided_token
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|given| {
+                    given.len() == expected.len()
+                        && bool::from(given.as_bytes().ct_eq(expected.as_bytes()))
+                });
+            if !ok {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "code": "E102",
+                        "message": "座位会话凭证无效或已被其他设备接管，请重新入座",
+                    })),
+                )
+                    .into_response());
+            }
+        }
+        Ok(())
     }
 
     pub fn get_online_agent_seats(&self) -> HashSet<i64> {
@@ -203,31 +512,7 @@ impl AppState {
     }
 
     pub fn broadcast_to_students(&self, session_id: &str, payload: &Value, only_seat_no: Option<i64>) {
-        let raw = serde_json::to_string(payload).unwrap_or_default();
-        let event_name = payload.get("event").and_then(|v| v.as_str()).unwrap_or("");
-        let mut dead = Vec::new();
-        let mut t = self.trackers.lock().unwrap();
-        for (id, c) in &t.ws_clients {
-            if c.role != "student" {
-                continue;
-            }
-            if let Some(ref c_sid) = c.session_id {
-                if c_sid != session_id && event_name != "session_started" {
-                    continue;
-                }
-            }
-            if let Some(target) = only_seat_no {
-                if c.seat_no != Some(target) {
-                    continue;
-                }
-            }
-            if c.tx.send(raw.clone()).is_err() {
-                dead.push(*id);
-            }
-        }
-        for id in dead {
-            t.ws_clients.remove(&id);
-        }
+        broadcast_to_students_with(&self.trackers, session_id, payload, only_seat_no);
     }
 
     pub fn broadcast_to_agents(&self, payload: &Value, only_seat_no: Option<i64>) {
@@ -243,8 +528,9 @@ impl AppState {
                     continue;
                 }
             }
-            if c.tx.send(raw.clone()).is_err() {
-                dead.push(*id);
+            match c.tx.try_send(raw.clone()) {
+                Ok(()) | Err(TrySendError::Full(_)) => {}
+                Err(TrySendError::Closed(_)) => dead.push(*id),
             }
         }
         for id in dead {
@@ -253,155 +539,11 @@ impl AppState {
     }
 
     pub fn broadcast_to_showcase_and_teachers(&self, payload: &Value) {
-        let raw = serde_json::to_string(payload).unwrap_or_default();
-        let mut dead = Vec::new();
-        let mut t = self.trackers.lock().unwrap();
-        for (id, c) in &t.ws_clients {
-            if (c.role == "teacher" || c.role == "showcase") && c.tx.send(raw.clone()).is_err() {
-                dead.push(*id);
-            }
-        }
-        for id in dead {
-            t.ws_clients.remove(&id);
-        }
+        broadcast_to_showcase_and_teachers_with(&self.trackers, payload);
     }
 
     pub fn broadcast_dashboard(&self, session_id: &str) {
-        let should_run_now = {
-            let mut t = self.trackers.lock().unwrap();
-            let has_watchers = t
-                .ws_clients
-                .values()
-                .any(|c| c.role == "teacher" || c.role == "showcase");
-            if !has_watchers {
-                return;
-            }
-            let now = Instant::now();
-            let recent = t
-                .last_dashboard_push
-                .get(session_id)
-                .is_some_and(|prev| now.duration_since(*prev) < DASHBOARD_COALESCE_INTERVAL);
-            if recent {
-                let newly_scheduled = t.pending_dashboard_sessions.insert(session_id.to_string());
-                if newly_scheduled {
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        let st = self.clone();
-                        let sid = session_id.to_string();
-                        handle.spawn(async move {
-                            tokio::time::sleep(DASHBOARD_COALESCE_INTERVAL).await;
-                            let should_flush = {
-                                let mut tr = st.trackers.lock().unwrap();
-                                tr.pending_dashboard_sessions.remove(&sid)
-                            };
-                            if should_flush {
-                                st.flush_dashboard_now(&sid);
-                            }
-                        });
-                        return;
-                    }
-                    // Fallback outside Tokio runtime: flush immediately
-                    t.pending_dashboard_sessions.remove(session_id);
-                } else {
-                    return;
-                }
-            }
-            t.last_dashboard_push.insert(session_id.to_string(), now);
-            t.pending_dashboard_sessions.remove(session_id);
-            true
-        };
-        if should_run_now {
-            self.flush_dashboard_now(session_id);
-        }
-    }
-
-    fn flush_dashboard_now(&self, session_id: &str) {
-        let (online, running, focus_map, guard_map, agent_seats) = {
-            let mut t = self.trackers.lock().unwrap();
-            let has_watchers = t
-                .ws_clients
-                .values()
-                .any(|c| c.role == "teacher" || c.role == "showcase");
-            if !has_watchers {
-                return;
-            }
-            t.last_dashboard_push.insert(session_id.to_string(), Instant::now());
-            let mut online = HashMap::new();
-            if let Some(claims) = t.active_seat_claims.get(session_id) {
-                for (sno, info) in claims {
-                    online.insert(
-                        *sno,
-                        OnlineSeatInfo {
-                            client_version: info.client_version.clone(),
-                        },
-                    );
-                }
-            }
-            for c in t.ws_clients.values() {
-                if c.role == "student" && c.session_id.as_deref() == Some(session_id) {
-                    if let Some(sno) = c.seat_no {
-                        online.insert(
-                            sno,
-                            OnlineSeatInfo {
-                                client_version: c.client_version.clone(),
-                            },
-                        );
-                    }
-                }
-            }
-            let running = t
-                .running_seats_by_session
-                .get(session_id)
-                .cloned()
-                .unwrap_or_default();
-            let focus = t.focus_state_by_session.get(session_id).cloned();
-            let guard = t.guard_state_by_session.get(session_id).cloned();
-            let agents: HashSet<i64> = t
-                .ws_clients
-                .values()
-                .filter(|c| c.role == "agent")
-                .filter_map(|c| c.seat_no)
-                .collect();
-            (online, running, focus, guard, agents)
-        };
-
-        let Some((seats, help_queue, session, active_unit_id)) = self.db.build_dashboard(
-            session_id,
-            &online,
-            &running,
-            focus_map.as_ref(),
-            guard_map.as_ref(),
-            Some(&agent_seats),
-        ) else {
-            return;
-        };
-
-        let locked_seats: Value =
-            serde_json::from_str(session["locked_seats_json"].as_str().unwrap_or("[]"))
-                .unwrap_or(json!([]));
-        let black_seats: Value =
-            serde_json::from_str(session["black_screen_seats_json"].as_str().unwrap_or("[]"))
-                .unwrap_or(json!([]));
-        let input_seats: Value =
-            serde_json::from_str(session["input_locked_seats_json"].as_str().unwrap_or("[]"))
-                .unwrap_or(json!([]));
-
-        let msg = json!({
-            "event": "dashboard_refresh",
-            "session_id": session_id,
-            "seats": seats,
-            "help_queue": help_queue,
-            "paused": session["paused"].as_bool().unwrap_or(false),
-            "focus_locked": session["focus_locked"].as_bool().unwrap_or(false),
-            "locked_seats": locked_seats,
-            "black_screen": session["black_screen"].as_bool().unwrap_or(false),
-            "black_screen_seats": black_seats,
-            "input_locked": session["input_locked"].as_bool().unwrap_or(false),
-            "input_locked_seats": input_seats,
-            "unit_index": session["active_unit_index"].as_i64().unwrap_or(0),
-            "active_unit_id": active_unit_id,
-            "status": session["status"].as_str().unwrap_or("active"),
-        });
-        self.broadcast_to_showcase_and_teachers(&msg);
+        broadcast_dashboard_with(&self.db, &self.trackers, session_id);
     }
 
     pub fn require_role(
@@ -439,24 +581,24 @@ impl AppState {
             )
                 .into_response());
         }
-        let active: Option<i64> = self.db.with_conn(|c| {
+        let row: Option<(i64, i64)> = self.db.with_conn(|c| {
             c.query_row(
-                "SELECT active FROM users WHERE uid = ?1 AND role = ?2",
+                "SELECT active, COALESCE(token_version, 1) FROM users WHERE uid = ?1 AND role = ?2",
                 params![&user.uid, &user.role],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .ok()
             .flatten()
         });
-        if active != Some(1) {
-            return Err((
+        match row {
+            Some((1, db_tv)) if db_tv == user.tv => Ok(user),
+            _ => Err((
                 StatusCode::FORBIDDEN,
-                Json(json!({ "ok": false, "code": "E107", "message": "账号已停用或不存在，请重新登录" })),
+                Json(json!({ "ok": false, "code": "E107", "message": "账号已停用、密码已变更或凭证已失效，请重新登录" })),
             )
-                .into_response());
+                .into_response()),
         }
-        Ok(user)
     }
 
     pub fn get_effective_seat_students(
@@ -572,7 +714,7 @@ impl AppState {
         Some((plan_obj, plan_units, idx, unit_cfg, bundle, task, scene))
     }
 
-    pub fn build_discovery_payload(&self) -> Value {
+    pub fn build_discovery_payload(&self, include_class_code: bool) -> Value {
         let cfg = self.db.get_config();
         let lic = self.db.get_current_license();
         let eval_lic = self.db.evaluate_current_license();
@@ -581,15 +723,18 @@ impl AppState {
                 "SELECT session_id, class_id, class_code, active_unit_index, paused, started_at, billing_mode FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1",
                 [],
                 |r| {
-                    Ok(json!({
-                        "session_id": r.get::<_, String>(0)?,
-                        "class_id": r.get::<_, String>(1)?,
-                        "class_code": r.get::<_, String>(2)?,
-                        "active_unit_index": r.get::<_, i64>(3)?,
-                        "paused": r.get::<_, i64>(4)?,
-                        "started_at": r.get::<_, String>(5)?,
-                        "billing_mode": r.get::<_, Option<String>>(6)?,
-                    }))
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("session_id".to_string(), json!(r.get::<_, String>(0)?));
+                    obj.insert("class_id".to_string(), json!(r.get::<_, String>(1)?));
+                    let code: String = r.get(2)?;
+                    if include_class_code {
+                        obj.insert("class_code".to_string(), json!(code));
+                    }
+                    obj.insert("active_unit_index".to_string(), json!(r.get::<_, i64>(3)?));
+                    obj.insert("paused".to_string(), json!(r.get::<_, i64>(4)?));
+                    obj.insert("started_at".to_string(), json!(r.get::<_, String>(5)?));
+                    obj.insert("billing_mode".to_string(), json!(r.get::<_, Option<String>>(6)?));
+                    Ok(Value::Object(obj))
                 },
             )
             .optional()
@@ -639,6 +784,7 @@ impl AppState {
             "meter_security_locked": meter_state.as_ref().and_then(|m| m["security_locked"].as_bool()).unwrap_or(false),
             "country_code": eval_lic.country_code,
             "locale": eval_lic.locale,
+            "default_locale": cfg.default_locale,
             "occupied_seats": occupied_seats,
             "active_session": active_ses,
             "cloud_policy": self.cloud_control.get_state(),
@@ -667,6 +813,62 @@ pub fn normalize_client_ip(raw: Option<&str>) -> String {
     }
 }
 
+pub fn extract_client_ip(headers: &HeaderMap, addr: Option<&ConnectInfo<SocketAddr>>) -> String {
+    let trust_proxy = std::env::var("YQ_TRUST_PROXY").as_deref() == Ok("1");
+    let xff = if trust_proxy {
+        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+    } else {
+        None
+    };
+    let peer_ip = addr.map(|c| c.0.ip().to_string());
+    normalize_client_ip(xff.or(peer_ip.as_deref()))
+}
+
+fn percent_encode_rfc5987(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Safe Content-Disposition header builder that never panics under `panic = "abort"`.
+/// Provides an ASCII fallback `filename="..."` plus RFC 5987 `filename*=UTF-8''...`.
+pub fn content_disposition_attachment(filename: &str) -> HeaderValue {
+    let cleaned: String = filename
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '/' | ';'))
+        .collect();
+    let ascii_fallback: String = cleaned
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ascii_safe = if ascii_fallback.trim_matches(['_', '.']).is_empty() {
+        "download".to_string()
+    } else {
+        ascii_fallback
+    };
+    let utf8_name = if cleaned.is_empty() {
+        ascii_safe.as_str()
+    } else {
+        cleaned.as_str()
+    };
+    let encoded = percent_encode_rfc5987(utf8_name);
+    let raw = format!("attachment; filename=\"{ascii_safe}\"; filename*=UTF-8''{encoded}");
+    HeaderValue::from_str(&raw)
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment; filename=\"download\""))
+}
+
 pub fn meter_write_error(error: MeterWriteError, audience: &str) -> Response {
     match error {
         MeterWriteError::Rejected(code, detail) => {
@@ -687,12 +889,23 @@ pub fn api_error(
     vars: &[(&str, String)],
     extra: Option<Value>,
 ) -> Response {
+    api_error_locale(status, code, audience, vars, extra, "zh-CN")
+}
+
+pub fn api_error_locale(
+    status: StatusCode,
+    code: &str,
+    audience: &str,
+    vars: &[(&str, String)],
+    extra: Option<Value>,
+    locale: &str,
+) -> Response {
     let mut obj = serde_json::Map::new();
     obj.insert("ok".to_string(), Value::Bool(false));
     obj.insert("code".to_string(), Value::String(code.to_string()));
     obj.insert(
         "message".to_string(),
-        Value::String(format_error_message(code, audience, vars)),
+        Value::String(format_error_message_localized(code, audience, vars, locale)),
     );
     if let Some(Value::Object(m)) = extra {
         for (k, v) in m {
@@ -700,4 +913,49 @@ pub fn api_error(
         }
     }
     (status, Json(Value::Object(obj))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::ArenaDbOptions;
+
+    #[test]
+    fn content_disposition_handles_non_ascii_and_control_chars_without_panicking() {
+        let hv1 = content_disposition_attachment("三年级成绩单\r\n\";evil.xlsx");
+        let s1 = hv1.to_str().unwrap();
+        assert!(s1.starts_with("attachment; filename=\""));
+        assert!(s1.contains("filename*=UTF-8''"));
+        assert!(!s1.contains('\r') && !s1.contains('\n'));
+
+        let hv2 = content_disposition_attachment("");
+        assert!(hv2.to_str().unwrap().contains("filename=\"download\""));
+
+        let hv3 = content_disposition_attachment("grades_cls_3_2.csv");
+        assert!(hv3.to_str().unwrap().contains("filename=\"grades_cls_3_2.csv\""));
+    }
+
+    #[test]
+    fn app_state_has_no_arc_reference_cycle() {
+        let tmp = std::env::temp_dir().join(format!("yq-cycle-test-{}", rand::random::<u64>()));
+        let db = Arc::new(
+            ArenaDb::open(ArenaDbOptions {
+                data_dir: tmp.clone(),
+                backup_dir: None,
+                fresh_install: false,
+                production_mode: false,
+                vendor_public_key_pem: None,
+                server_serial: None,
+                default_hq_api_url: None,
+            })
+            .unwrap(),
+        );
+        let weak_db = Arc::downgrade(&db);
+        let state = AppState::new(db);
+        let weak_tr = Arc::downgrade(&state.trackers);
+        drop(state);
+        assert!(weak_db.upgrade().is_none(), "ArenaDb leaked via Arc cycle");
+        assert!(weak_tr.upgrade().is_none(), "RuntimeTrackers leaked via Arc cycle");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

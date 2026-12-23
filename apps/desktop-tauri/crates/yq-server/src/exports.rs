@@ -1,9 +1,12 @@
 use crate::catalog::{t_grade, t_outcome};
 use calamine::{open_workbook_auto_from_rs, Data, Reader};
+use regex::Regex;
 use rust_xlsxwriter::{Color, Format, Workbook};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write};
+use std::sync::OnceLock;
+use url::Url;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -31,9 +34,19 @@ pub struct RosterRow {
 
 pub fn escape_csv_cell(v: &str) -> String {
     let mut s = v.to_string();
-    let starts_danger = matches!(s.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r'));
-    let is_num = s == "-" || (s.starts_with('-') && s[1..].parse::<f64>().is_ok());
-    if starts_danger && !is_num {
+    let first = s.chars().next();
+    let first_non_ws = s
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}')
+        .chars()
+        .next();
+    let starts_ctrl_or_danger = matches!(first, Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n'));
+    let trimmed_danger = matches!(first_non_ws, Some('=' | '+' | '-' | '@'));
+    let is_plain_negative_num = s == "-"
+        || (s.starts_with('-')
+            && !s.contains('\n')
+            && !s.contains('\r')
+            && s[1..].parse::<f64>().is_ok_and(|n| n.is_finite()));
+    if (starts_ctrl_or_danger || trimmed_danger) && !is_plain_negative_num {
         s.insert(0, '\'');
     }
     if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
@@ -41,6 +54,47 @@ pub fn escape_csv_cell(v: &str) -> String {
     } else {
         s
     }
+}
+
+pub fn validate_lab_server_url(raw: &str) -> Result<String, String> {
+    static ASCII_URL_RE: OnceLock<Regex> = OnceLock::new();
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("服务器地址不能为空".to_string());
+    }
+    let re = ASCII_URL_RE.get_or_init(|| Regex::new(r"^[a-zA-Z0-9.:/_-]+$").unwrap());
+    if !re.is_match(trimmed) {
+        return Err("服务器地址包含不允许的字符（仅允许字母、数字及 . : / _ -）".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "服务器地址格式无效".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("服务器地址仅支持 http:// 或 https://".to_string());
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.host_str().is_none_or(|h| h.is_empty())
+    {
+        return Err("服务器地址不允许包含凭据、查询参数或非法主机名".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn sanitize_shell_display_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\'' | '`' | '$' | ';' | '(' | ')' | '{' | '}' | '[' | ']'
+                )
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(80)
+        .collect()
 }
 
 pub fn escape_html(v: &str) -> String {
@@ -325,25 +379,34 @@ pub fn build_lab_policy_kit_zip(
     venue_name: &str,
     files: &HashMap<String, String>,
 ) -> Result<Vec<u8>, String> {
-    let safe_url = if server_url.trim().is_empty() {
+    let candidate_url = if server_url.trim().is_empty() {
         "http://127.0.0.1:8780"
     } else {
         server_url.trim()
     };
+    let safe_url = validate_lab_server_url(candidate_url)?;
+    let safe_url_xml = escape_html(&safe_url);
+    let safe_school = sanitize_shell_display_text(school_name);
+    let safe_venue = sanitize_shell_display_text(venue_name);
     let mut buf = Vec::new();
     {
         let mut zip = ZipWriter::new(Cursor::new(&mut buf));
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for (name, content) in files {
             zip.start_file(name, opts).map_err(|e| e.to_string())?;
-            zip.write_all(content.replace("__YQ_SERVER_URL__", safe_url).as_bytes())
+            let rendered = if name.to_ascii_lowercase().ends_with(".xml") {
+                content.replace("__YQ_SERVER_URL__", &safe_url_xml)
+            } else {
+                content.replace("__YQ_SERVER_URL__", &safe_url)
+            };
+            zip.write_all(rendered.as_bytes())
                 .map_err(|e| e.to_string())?;
         }
         let apply_cmd = [
             "@echo off",
             "chcp 65001 >nul",
             "echo ============================================================",
-            &format!("echo  YQ Arena 机房系统级策略部署（{school_name} · {venue_name}）"),
+            &format!("echo  YQ Arena 机房系统级策略部署（{safe_school} · {safe_venue}）"),
             &format!("echo  校内服务器地址：{safe_url}"),
             "echo ============================================================",
             &format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0apply-lab-policy.ps1\" -ServerUrl \"{safe_url}\" -LockTaskManager -DisableWinKeys -InstallWatchdogService"),
@@ -673,4 +736,37 @@ pub fn build_semester_syllabus_html(
         escape_html(policy_alignment),
         escape_html(generated_at),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_formula_injection_neutralization() {
+        assert_eq!(escape_csv_cell("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+        assert_eq!(escape_csv_cell("  =1+1"), "'  =1+1");
+        assert_eq!(escape_csv_cell("\n=1+1"), "\"'\n=1+1\"");
+        assert_eq!(escape_csv_cell("\r+1+1"), "\"'\r+1+1\"");
+        assert_eq!(escape_csv_cell("\t@SUM(A1:A2)"), "'\t@SUM(A1:A2)");
+        assert_eq!(escape_csv_cell("  -1+cmd"), "'  -1+cmd");
+        assert_eq!(escape_csv_cell("-42.5"), "-42.5");
+        assert_eq!(escape_csv_cell("-"), "-");
+        assert_eq!(escape_csv_cell("normal"), "normal");
+    }
+
+    #[test]
+    fn lab_policy_url_and_display_sanitization() {
+        assert_eq!(
+            validate_lab_server_url("http://192.168.10.5:8780/").unwrap(),
+            "http://192.168.10.5:8780"
+        );
+        assert!(validate_lab_server_url("http://192.168.10.5:8780\" & calc.exe").is_err());
+        assert!(validate_lab_server_url("http://192.168.10.5:8780?a=b").is_err());
+        assert!(validate_lab_server_url("javascript:alert(1)").is_err());
+        assert_eq!(
+            sanitize_shell_display_text("实验小学 & calc.exe | %PATH% $(whoami)\r\n"),
+            "实验小学  calc.exe  PATH whoami"
+        );
+    }
 }

@@ -42,6 +42,7 @@ import { DEMO_SCHOOL_OPTIONS } from '../db.js';
 import { getLanIpAddresses } from '../discovery.js';
 import {
   buildCertificatesPrintableHtml,
+  buildContentDisposition,
   buildDiagnosticZip,
   buildGradesCsv,
   buildGradesXlsx,
@@ -244,7 +245,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
               unit_id: u.unit_id,
               unit_title: u.title,
               run_count: u.run_count,
-              help_count: pf.total_helps,
+              help_count: u.help_count,
               best_outcome: u.best_outcome,
               best_duration_s: u.best_duration_s,
               auto_score_ref: u.auto_score_ref,
@@ -260,12 +261,12 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     if (q.format === 'csv') {
       const buf = buildGradesCsv(rows);
       reply.header('Content-Type', 'text/csv; charset=utf-8');
-      reply.header('Content-Disposition', `attachment; filename="grades_${q.class_id}.csv"`);
+      reply.header('Content-Disposition', buildContentDisposition(`grades_${q.class_id}.csv`));
       return reply.send(buf);
     }
     const buf = await buildGradesXlsx(cls.name, rows);
     reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    reply.header('Content-Disposition', `attachment; filename="grades_${q.class_id}.xlsx"`);
+    reply.header('Content-Disposition', buildContentDisposition(`grades_${q.class_id}.xlsx`));
     return reply.send(buf);
   });
 
@@ -433,7 +434,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     if (q.format === 'csv') {
       const buf = buildMeterStatementCsv(entries);
       reply.header('Content-Type', 'text/csv; charset=utf-8');
-      reply.header('Content-Disposition', `attachment; filename="metering_statement_${cfg.server_serial}.csv"`);
+      reply.header('Content-Disposition', buildContentDisposition(`metering_statement_${cfg.server_serial}.csv`));
       return reply.send(buf);
     }
     const html = buildMeterStatementPrintableHtml({
@@ -525,7 +526,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     const full = path.join(db.sampleDir, safe);
     if (!fs.existsSync(full)) return reply.code(404).send({ ok: false, message: '示例文件不存在' });
     reply.header('Content-Type', 'application/json; charset=utf-8');
-    reply.header('Content-Disposition', `attachment; filename="${safe}"`);
+    reply.header('Content-Disposition', buildContentDisposition(safe));
     return reply.send(fs.readFileSync(full));
   });
 

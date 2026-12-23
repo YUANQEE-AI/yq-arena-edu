@@ -92,6 +92,15 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
     expect(data.runtime_mode).toBe('demo');
     expect(data.setup_completed).toBe(true);
     expect(data.seat_capacity).toBe(45);
+    const evilRes = await fetch(`${demoBase}/api/v1/discovery`, {
+      headers: { Origin: 'https://evil.example.com' },
+    });
+    expect(evilRes.status).toBe(200);
+    expect(evilRes.headers.get('access-control-allow-origin')).toBeNull();
+    const evilData = (await evilRes.json()) as { active_session?: { class_code?: string } | null };
+    if (evilData.active_session) {
+      expect(evilData.active_session.class_code).toBeUndefined();
+    }
   });
 
   it('authenticates teacher and admin using Node-compatible scrypt hashes', async () => {
@@ -156,7 +165,7 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
     const joinData = (await joinRes.json()) as { ok: boolean; claim_token: string; task: { unit_id: string } };
     expect(joinData.ok).toBe(true);
 
-    const runRes = await fetch(`${demoBase}/api/v1/student/runs`, {
+    const badRunRes = await fetch(`${demoBase}/api/v1/student/runs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -173,7 +182,42 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
         collision_pos: null,
       }),
     });
+    expect(badRunRes.status).toBe(403);
+
+    const runRes = await fetch(`${demoBase}/api/v1/student/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: sessionId,
+        seat_no: 7,
+        claim_token: joinData.claim_token,
+        unit_id: joinData.task.unit_id,
+        program: [],
+        params: { speed: 0.5 },
+        seed: 1003,
+        duration_s: 32.5,
+        outcome: 'completed',
+        error_code: 'E200',
+        auto_score: 96,
+        collision_pos: null,
+      }),
+    });
     expect(runRes.status).toBe(200);
+
+    const badWorkRes = await fetch(`${demoBase}/api/v1/student/works`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: sessionId,
+        seat_no: 7,
+        claim_token: 'wrong-claim-token',
+        unit_id: joinData.task.unit_id,
+        program: [{ block: 'start_task' }],
+        params: { speed: 0.5 },
+        submit: true,
+      }),
+    });
+    expect(badWorkRes.status).toBe(403);
 
     const workRes = await fetch(`${demoBase}/api/v1/student/works`, {
       method: 'POST',
@@ -181,6 +225,7 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
       body: JSON.stringify({
         session_id: sessionId,
         seat_no: 7,
+        claim_token: joinData.claim_token,
         unit_id: joinData.task.unit_id,
         program: [{ block: 'start_task' }],
         params: { speed: 0.5 },
@@ -188,6 +233,26 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
       }),
     });
     expect(workRes.status).toBe(200);
+
+    // Unauthenticated resource unit omits teacher-only fields; authenticated teacher gets them
+    const anonUnit = (await fetch(`${demoBase}/api/v1/resources/units/BASE-XQ-01`).then((r) => r.json())) as Record<string, unknown>;
+    expect(anonUnit.ok).toBe(true);
+    expect(anonUnit.reference_program).toBeUndefined();
+    expect(anonUnit.teacher_guide_md).toBeUndefined();
+    expect(anonUnit.slide_outline).toBeUndefined();
+
+    const staffUnit = (await fetch(`${demoBase}/api/v1/resources/units/BASE-XQ-01`, {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    }).then((r) => r.json())) as Record<string, unknown>;
+    expect(staffUnit.ok).toBe(true);
+    expect(staffUnit.reference_program).toBeDefined();
+
+    // Command injection rejected on lab-policy-kit
+    const badKitRes = await fetch(
+      `${demoBase}/api/v1/admin/lab-policy-kit?server_url=${encodeURIComponent('http://127.0.0.1:8780" & calc.exe')}`,
+      { headers: { Authorization: `Bearer ${adminToken}` } },
+    );
+    expect(badKitRes.status).toBe(400);
 
     const planList = await fetch(`${demoBase}/api/v1/lesson-plans?class_id=cls_3_2`, {
       headers: { Authorization: `Bearer ${teacherToken}` },
@@ -254,6 +319,20 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
     });
     expect(bakRes.status).toBe(200);
     const bakData = (await bakRes.json()) as { backup: { filename: string } };
+    // P0-AUTH-3: Teacher cannot export master key or download backups, while read-only ops remain allowed
+    const teacherKeyRes = await fetch(`${demoBase}/api/v1/admin/master-key/export`, {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    });
+    expect(teacherKeyRes.status).toBe(403);
+    const teacherBakDl = await fetch(`${demoBase}/api/v1/admin/backups/${bakData.backup.filename}/download`, {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    });
+    expect(teacherBakDl.status).toBe(403);
+    const teacherSeatsRes = await fetch(`${demoBase}/api/v1/admin/seats`, {
+      headers: { Authorization: `Bearer ${teacherToken}` },
+    });
+    expect(teacherSeatsRes.status).toBe(200);
+
     const bakDl = await fetch(`${demoBase}/api/v1/admin/backups/${bakData.backup.filename}/download`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
@@ -387,6 +466,24 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
       expect(blockedJoin.status).toBe(403);
       const bjData = (await blockedJoin.json()) as { code: string };
       expect(bjData.code).toBe('E410');
+
+      const blockedResume = await fetch(`${demoBase}/api/v1/sessions/${sessionId}/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teacherToken}` },
+        body: JSON.stringify({ action: 'resume' }),
+      });
+      expect(blockedResume.status).toBe(403);
+      const brData = (await blockedResume.json()) as { code: string };
+      expect(brData.code).toBe('E410');
+
+      const blockedDispatch = await fetch(`${demoBase}/api/v1/sessions/${sessionId}/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teacherToken}` },
+        body: JSON.stringify({ action: 'dispatch_unit', unit_index: 0 }),
+      });
+      expect(blockedDispatch.status).toBe(403);
+      const bdData = (await blockedDispatch.json()) as { code: string };
+      expect(bdData.code).toBe('E410');
     } finally {
       hqServer.close();
     }

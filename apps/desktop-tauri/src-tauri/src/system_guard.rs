@@ -4,9 +4,71 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+struct GuardJobObject(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for GuardJobObject {}
+#[cfg(windows)]
+unsafe impl Sync for GuardJobObject {}
+
+#[cfg(windows)]
+impl GuardJobObject {
+    fn create_kill_on_close() -> Option<Self> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(Self(job))
+        }
+    }
+
+    fn assign(&self, child: &Child) {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        unsafe {
+            let proc_handle = child.as_raw_handle() as HANDLE;
+            let _ = AssignProcessToJobObject(self.0, proc_handle);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for GuardJobObject {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        unsafe {
+            if !self.0.is_null() {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +99,7 @@ pub struct SystemGuardStatus {
 
 #[derive(Default)]
 struct GuardInner {
+    generation: u64,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     keys_locked: bool,
@@ -51,6 +114,8 @@ struct GuardInner {
 
 pub struct SystemGuardController {
     exe_path: Option<PathBuf>,
+    #[cfg(windows)]
+    job: Option<GuardJobObject>,
     inner: Arc<Mutex<GuardInner>>,
     on_event: Arc<dyn Fn(Value) + Send + Sync>,
 }
@@ -109,6 +174,8 @@ impl SystemGuardController {
     pub fn new(resource_dir: Option<&PathBuf>, on_event: Arc<dyn Fn(Value) + Send + Sync>) -> Self {
         Self {
             exe_path: if cfg!(windows) { resolve_native_guard_path(resource_dir) } else { None },
+            #[cfg(windows)]
+            job: GuardJobObject::create_kill_on_close(),
             inner: Arc::new(Mutex::new(GuardInner { monitors: 1, ..Default::default() })),
             on_event,
         }
@@ -134,8 +201,14 @@ impl SystemGuardController {
         let Ok(mut child) = cmd.spawn() else {
             return false;
         };
+        #[cfg(windows)]
+        if let Some(ref job) = self.job {
+            job.assign(&child);
+        }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
+        g.generation = g.generation.wrapping_add(1);
+        let generation = g.generation;
         g.child = Some(child);
         g.stdin = stdin;
         drop(g);
@@ -150,24 +223,33 @@ impl SystemGuardController {
                         continue;
                     }
                     if let Ok(msg) = serde_json::from_str::<Value>(&line) {
-                        {
+                        let is_current = {
                             let mut st = inner.lock().unwrap();
-                            if let Some(v) = msg.get("keys_locked").and_then(|x| x.as_bool()) { st.keys_locked = v; }
-                            if let Some(v) = msg.get("input_locked").and_then(|x| x.as_bool()) { st.input_locked = v; }
-                            if let Some(v) = msg.get("black_screen").and_then(|x| x.as_bool()) { st.black_screen = v; }
-                            if let Some(v) = msg.get("kb_hook").and_then(|x| x.as_bool()) { st.kb_hook = v; }
-                            if let Some(v) = msg.get("mouse_hook").and_then(|x| x.as_bool()) { st.mouse_hook = v; }
-                            if let Some(v) = msg.get("elevated").and_then(|x| x.as_bool()) { st.elevated = v; }
-                            if let Some(v) = msg.get("monitors").and_then(|x| x.as_i64()) { st.monitors = v; }
+                            if st.generation != generation {
+                                false
+                            } else {
+                                if let Some(v) = msg.get("keys_locked").and_then(|x| x.as_bool()) { st.keys_locked = v; }
+                                if let Some(v) = msg.get("input_locked").and_then(|x| x.as_bool()) { st.input_locked = v; }
+                                if let Some(v) = msg.get("black_screen").and_then(|x| x.as_bool()) { st.black_screen = v; }
+                                if let Some(v) = msg.get("kb_hook").and_then(|x| x.as_bool()) { st.kb_hook = v; }
+                                if let Some(v) = msg.get("mouse_hook").and_then(|x| x.as_bool()) { st.mouse_hook = v; }
+                                if let Some(v) = msg.get("elevated").and_then(|x| x.as_bool()) { st.elevated = v; }
+                                if let Some(v) = msg.get("monitors").and_then(|x| x.as_i64()) { st.monitors = v; }
+                                true
+                            }
+                        };
+                        if is_current {
+                            cb(msg);
                         }
-                        cb(msg);
                     }
                 }
                 let mut st = inner.lock().unwrap();
-                st.kb_hook = false;
-                st.mouse_hook = false;
-                st.child = None;
-                st.stdin = None;
+                if st.generation == generation {
+                    st.kb_hook = false;
+                    st.mouse_hook = false;
+                    st.child = None;
+                    st.stdin = None;
+                }
             });
         }
         true
@@ -179,7 +261,7 @@ impl SystemGuardController {
         }
         let mut g = self.inner.lock().unwrap();
         let Some(ref mut stdin) = g.stdin else { return false };
-        let line = format!("{}\n", cmd);
+        let line = format!("{cmd}\n");
         stdin.write_all(line.as_bytes()).is_ok() && stdin.flush().is_ok()
     }
 
@@ -193,15 +275,13 @@ impl SystemGuardController {
             keys_locked || input_locked || black_screen || g.child.is_some()
         };
         if should_send {
-            let mut payload = json!({
+            let payload = json!({
                 "cmd": "set_state",
                 "lock_keys": keys_locked,
                 "input_locked": input_locked,
                 "black_screen": black_screen,
+                "message": message,
             });
-            if !message.is_empty() {
-                payload.as_object_mut().unwrap().insert("message".to_string(), json!(message));
-            }
             self.send_cmd(&payload);
         }
     }
@@ -238,18 +318,32 @@ impl SystemGuardController {
     pub fn stop(&self) {
         let (stdin_opt, child_opt) = {
             let mut g = self.inner.lock().unwrap();
+            g.generation = g.generation.wrapping_add(1);
+            g.keys_locked = false;
+            g.input_locked = false;
+            g.black_screen = false;
+            g.kb_hook = false;
+            g.mouse_hook = false;
             (g.stdin.take(), g.child.take())
         };
         if let Some(mut stdin) = stdin_opt {
             let _ = stdin.write_all(b"{\"cmd\":\"quit\"}\n");
             let _ = stdin.flush();
+            drop(stdin);
         }
         if let Some(mut child) = child_opt {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(600));
-                let _ = child.kill();
-                let _ = child.wait();
-            });
+            let deadline = Instant::now() + Duration::from_millis(450);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    _ => break,
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }

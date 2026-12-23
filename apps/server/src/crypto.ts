@@ -5,6 +5,7 @@ import {
   canonicalJson,
   compareSemver,
   LicensePayloadSchema,
+  normalizeLocale,
   SignedCoursePackSchema,
   SignedLicenseFileSchema,
   SignedUpdatePackSchema,
@@ -291,7 +292,7 @@ export function evaluateLicenseStatus(
     watermark_text: watermarkText,
     meter_enabled: Boolean(licenseType === 'metered' || license.meter_enabled),
     country_code: license.country_code || 'CN',
-    locale: license.locale || 'zh-CN',
+    locale: normalizeLocale(license.locale),
     service_expired: serviceExpired,
   };
 }
@@ -516,11 +517,16 @@ export interface AuthTokenPayload {
   username: string;
   role: 'teacher' | 'admin';
   displayName: string;
+  tv?: number;
   exp: number;
 }
 
 export function createAuthToken(payload: Omit<AuthTokenPayload, 'exp'>, secretHex: string, ttlSec = 43200): string {
-  const full: AuthTokenPayload = { ...payload, exp: Math.floor(Date.now() / 1000) + ttlSec };
+  const full: AuthTokenPayload = {
+    ...payload,
+    tv: payload.tv ?? 1,
+    exp: Math.floor(Date.now() / 1000) + ttlSec,
+  };
   const body = Buffer.from(JSON.stringify(full), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', Buffer.from(secretHex, 'hex')).update(body).digest('base64url');
   return `${body}.${sig}`;

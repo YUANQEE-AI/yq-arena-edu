@@ -218,11 +218,7 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
         state.broadcast_to_students(&old_sid, &ev, None);
         state.broadcast_to_agents(&ev, None);
         state.broadcast_to_showcase_and_teachers(&ev);
-        let mut t = state.trackers.lock().unwrap();
-        t.active_seat_claims.remove(&old_sid);
-        t.running_seats_by_session.remove(&old_sid);
-        t.focus_state_by_session.remove(&old_sid);
-        t.guard_state_by_session.remove(&old_sid);
+        state.clear_session_trackers(&old_sid);
     }
 
     state.db.log_audit(
@@ -302,6 +298,18 @@ async fn control_session(
             state.broadcast_to_students(&session_id, &json!({ "event": "pause_all", "session_id": session_id, "paused": true }), None);
         }
         "resume" => {
+            let cloud = state.cloud_control.get_state();
+            if cloud.locked {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "code": "E410",
+                        "message": cloud.lock_reason.unwrap_or_else(|| "总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实".to_string()),
+                    })),
+                )
+                    .into_response();
+            }
             state.db.with_conn(|c| { let _ = c.execute("UPDATE sessions SET paused = 0 WHERE session_id = ?1", params![&session_id]); });
             state.broadcast_to_students(&session_id, &json!({ "event": "pause_all", "session_id": session_id, "paused": false }), None);
         }
@@ -456,6 +464,18 @@ async fn control_session(
             if state.db.evaluate_current_license().expired {
                 return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
             }
+            let cloud = state.cloud_control.get_state();
+            if cloud.locked {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "code": "E410",
+                        "message": cloud.lock_reason.unwrap_or_else(|| "总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实".to_string()),
+                    })),
+                )
+                    .into_response();
+            }
             let Ok((_, _, units_json)) = state.db.with_conn(|c| read_session_plan(c, &session_id)) else {
                 return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂计划不存在" }))).into_response();
             };
@@ -491,11 +511,7 @@ async fn control_session(
             state.broadcast_to_agents(&ev, None);
             state.broadcast_to_showcase_and_teachers(&ev);
             state.db.log_audit(&user.username, "teacher", "end_session", &format!("下课收作品：{session_id}"));
-            let mut t = state.trackers.lock().unwrap();
-            t.active_seat_claims.remove(&session_id);
-            t.running_seats_by_session.remove(&session_id);
-            t.focus_state_by_session.remove(&session_id);
-            t.guard_state_by_session.remove(&session_id);
+            state.clear_session_trackers(&session_id);
         }
         "temp_seat" => {
             let sno = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);

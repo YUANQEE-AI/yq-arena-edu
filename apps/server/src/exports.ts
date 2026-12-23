@@ -151,16 +151,63 @@ export async function buildGradesXlsx(className: string, rows: GradeExportRow[])
   return Buffer.from(arr);
 }
 
-/** 通用安全 CSV 单元格转义（防逗号/引号/CR/LF 破坏及表格公式注入） */
+/** 通用安全 CSV 单元格转义（防逗号/引号/CR/LF 破坏及表格公式注入，含前导换行/空白绕过） */
 export function escapeCsvCell(v: unknown): string {
   let s = String(v ?? '');
-  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s) && s !== '-') {
+  const isSafeNegativeOrDash = s === '-' || /^-\d+(\.\d+)?$/.test(s);
+  if (!isSafeNegativeOrDash && (/^[\r\n\t]/.test(s) || /^\s*[=+\-@]/.test(s))) {
     s = `'${s}`;
   }
   if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
     return `"${s.replaceAll('"', '""')}"`;
   }
   return s;
+}
+
+/** 生成安全的 Content-Disposition 头（移除 CR/LF/引号/路径符/控制字符，提供 ASCII 回退与 RFC 5987 编码） */
+export function buildContentDisposition(rawFilename: string): string {
+  const cleaned =
+    String(rawFilename ?? '')
+      .replace(/[\u0000-\u001F\u007F"\\/\r\n;]/g, '')
+      .trim() || 'download';
+  let ascii = cleaned.replace(/[^A-Za-z0-9._-]/g, '_');
+  if (!ascii || ascii.startsWith('.')) ascii = `file_${ascii}`;
+  const rfc5987 = encodeURIComponent(cleaned).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987}`;
+}
+
+/** 严格校验机房策略包注入的服务器 URL（防 .cmd/.ps1/XML 管理员命令注入） */
+export function validateLabPolicyServerUrl(raw: string): { ok: true; url: string } | { ok: false; message: string } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || /[\u0000-\u001F\u007F\s]/.test(trimmed)) {
+    return { ok: false, message: '服务器地址无效，禁止包含空白或控制字符' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, message: '服务器地址不是合法的 http/https URL' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, message: '服务器地址仅支持 http:// 或 https:// 协议' };
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    return { ok: false, message: '服务器地址不允许包含凭据、查询参数或片段' };
+  }
+  const serialized = parsed.toString().replace(/\/+$/, '');
+  if (!/^[a-zA-Z0-9.:/_-]+$/.test(serialized)) {
+    return { ok: false, message: '服务器地址包含非法字符（仅允许字母、数字及 .:/_-）' };
+  }
+  return { ok: true, url: serialized };
+}
+
+function sanitizeShellLabel(v: string): string {
+  return String(v ?? '')
+    .replace(/[\u0000-\u001F\u007F&|<>^%"'!$`]/g, '')
+    .trim();
 }
 
 function escapeHtml(v: unknown): string {
@@ -693,18 +740,34 @@ export async function buildLabPolicyKitZip(params: {
   venueName: string;
   files: Record<string, string>;
 }): Promise<Buffer> {
+  const urlCheck = validateLabPolicyServerUrl(params.serverUrl);
+  if (!urlCheck.ok) {
+    throw new Error(urlCheck.message);
+  }
   const zip = new JSZip();
-  const safeUrl = params.serverUrl.trim() || 'http://127.0.0.1:8780';
+  const safeUrl = urlCheck.url;
+  const safeSchool = sanitizeShellLabel(params.schoolName) || 'YQ Arena School';
+  const safeVenue = sanitizeShellLabel(params.venueName) || 'Lab';
 
   for (const [name, content] of Object.entries(params.files)) {
-    zip.file(name, content.replaceAll('__YQ_SERVER_URL__', safeUrl));
+    const isXml = name.toLowerCase().endsWith('.xml');
+    const urlVal = isXml ? escapeHtml(safeUrl) : safeUrl;
+    const schoolVal = isXml ? escapeHtml(safeSchool) : safeSchool;
+    const venueVal = isXml ? escapeHtml(safeVenue) : safeVenue;
+    zip.file(
+      name,
+      content
+        .replaceAll('__YQ_SERVER_URL__', urlVal)
+        .replaceAll('__YQ_SCHOOL_NAME__', schoolVal)
+        .replaceAll('__YQ_VENUE_NAME__', venueVal),
+    );
   }
 
   const quickApplyCmd = [
     '@echo off',
     'chcp 65001 >nul',
     'echo ============================================================',
-    `echo  YQ Arena 机房系统级策略部署（${params.schoolName} · ${params.venueName}）`,
+    `echo  YQ Arena 机房系统级策略部署（${safeSchool} · ${safeVenue}）`,
     `echo  校内服务器地址：${safeUrl}`,
     'echo ============================================================',
     `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0apply-lab-policy.ps1" -ServerUrl "${safeUrl}" -LockTaskManager -DisableWinKeys -InstallWatchdogService`,

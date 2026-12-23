@@ -55,7 +55,7 @@ import {
   parseRosterXlsx,
   type GradeExportRow,
 } from '../exports.js';
-import { apiError, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
+import { apiError, getRequestClientIp, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
 
 export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerContext) {
   const {
@@ -79,7 +79,10 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
     buildDiscoveryPayload,
   } = ctx;
 
-  app.get('/api/v1/discovery', async () => buildDiscoveryPayload());
+  app.get('/api/v1/discovery', async (req) => {
+    const staff = ctx.tryAuthenticateStaff(req, ['teacher', 'admin']);
+    return buildDiscoveryPayload({ includeClassCode: Boolean(staff) });
+  });
 
   app.post('/api/v1/demo/school', async (req, reply) => {
     if (db.productionMode) {
@@ -139,9 +142,7 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
     };
     const cfg = db.getConfig();
     const clientIp = normalizeClientIp(
-      (!db.productionMode && body.ip_address ? body.ip_address : undefined) ||
-        (req.headers['x-forwarded-for'] as string | undefined) ||
-        req.ip,
+      (!db.productionMode && body.ip_address ? body.ip_address : undefined) || getRequestClientIp(req),
     );
 
     let seatRow: Record<string, unknown> | undefined;
@@ -249,7 +250,7 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
       return reply.code(400).send({ ok: false, message: `请选择有效座位号（1–${cap}）` });
     }
     const token = (body.device_token || '').trim() || `dev_${crypto.randomBytes(12).toString('hex')}`;
-    const clientIp = normalizeClientIp((req.headers['x-forwarded-for'] as string | undefined) || req.ip);
+    const clientIp = getRequestClientIp(req);
     const now = new Date().toISOString();
 
     // 若该浏览器标识曾绑过其它机位，先解绑旧机位

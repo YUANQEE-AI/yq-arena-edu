@@ -1,9 +1,10 @@
 use super::{AdminQ, START_TIME};
+use crate::db::backup::is_valid_backup_filename;
 use crate::exports::build_diagnostic_zip;
-use crate::state::{api_error, AppState};
+use crate::state::{api_error, content_disposition_attachment, AppState};
 use axum::body::Bytes;
 use axum::extract::{Multipart, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -39,7 +40,12 @@ pub(super) async fn create_backup(State(state): State<AppState>, headers: Header
         Ok(u) => u,
         Err(r) => return r,
     };
-    match state.db.create_encrypted_backup("manual") {
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || db.create_encrypted_backup("manual"))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match res {
         Ok(b) => {
             state.db.log_audit(&user.username, &user.role, "create_backup", &format!("手动创建加密备份 {}", b["filename"].as_str().unwrap_or("")));
             Json(json!({ "ok": true, "backup": b })).into_response()
@@ -54,27 +60,27 @@ pub(super) async fn download_backup(
     Path(filename): Path<String>,
     Query(q): Query<AdminQ>,
 ) -> Response {
-    let user = match state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+    let user = match state.require_role(&headers, q.token.as_deref(), &["admin"]) {
         Ok(u) => u,
         Err(r) => return r,
     };
-    let safe = std::path::Path::new(&filename).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    if !safe.ends_with(".yqbak") || safe.starts_with('.') {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "仅允许下载 .yqbak 加密备份文件" }))).into_response();
+    if !is_valid_backup_filename(&filename) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "仅允许下载有效的 .yqbak 加密备份文件" }))).into_response();
     }
-    let full = state.db.backup_dir().join(safe);
-    let Ok(bytes) = fs::read(&full) else {
+    let full = state.db.backup_dir().join(&filename);
+    let bytes_res = tokio::task::spawn_blocking(move || fs::read(&full)).await;
+    let Ok(Ok(bytes)) = bytes_res else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "备份文件不存在" }))).into_response();
     };
-    state.db.log_audit(&user.username, &user.role, "export_backup", &format!("导出加密备份至 U 盘：{safe}"));
+    state.db.log_audit(&user.username, &user.role, "export_backup", &format!("导出加密备份至 U 盘：{filename}"));
     let mut h = HeaderMap::new();
-    h.insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
-    h.insert(header::CONTENT_DISPOSITION, format!(r#"attachment; filename="{safe}""#).parse().unwrap());
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+    h.insert(header::CONTENT_DISPOSITION, content_disposition_attachment(&filename));
     (h, bytes).into_response()
 }
 
 pub(super) async fn export_master_key(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
-    let user = match state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+    let user = match state.require_role(&headers, q.token.as_deref(), &["admin"]) {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -89,13 +95,16 @@ pub(super) async fn export_master_key(State(state): State<AppState>, headers: He
     }))
     .unwrap_or_default();
     let mut h = HeaderMap::new();
-    h.insert(header::CONTENT_TYPE, "application/json; charset=utf-8".parse().unwrap());
-    h.insert(header::CONTENT_DISPOSITION, format!(r#"attachment; filename="yq_master_key_{}.json""#, cfg.server_serial).parse().unwrap());
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        content_disposition_attachment(&format!("yq_master_key_{}.json", cfg.server_serial)),
+    );
     (h, payload).into_response()
 }
 
 pub(super) async fn restore_backup(State(state): State<AppState>, headers: HeaderMap, req: Request) -> Response {
-    let user = match state.require_role(&headers, None, &["admin", "teacher"]) {
+    let user = match state.require_role(&headers, None, &["admin"]) {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -131,8 +140,14 @@ pub(super) async fn restore_backup(State(state): State<AppState>, headers: Heade
         let b: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
         key_hex = b.get("master_key_hex").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         if let Some(fname) = b.get("filename").and_then(|v| v.as_str()) {
-            let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("");
-            blob = fs::read(state.db.backup_dir().join(safe)).ok();
+            if !is_valid_backup_filename(fname) {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "无效的备份文件名" }))).into_response();
+            }
+            let full = state.db.backup_dir().join(fname);
+            blob = tokio::task::spawn_blocking(move || fs::read(full))
+                .await
+                .ok()
+                .and_then(|r| r.ok());
         } else if let Some(b64) = b.get("base64").and_then(|v| v.as_str()) {
             blob = B64.decode(b64).ok();
         }
@@ -140,14 +155,18 @@ pub(super) async fn restore_backup(State(state): State<AppState>, headers: Heade
     let Some(data) = blob else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请提供 .yqbak 加密备份文件" }))).into_response();
     };
-    if let Err(e) = state.db.restore_from_encrypted_backup(&data, key_hex.as_deref()) {
+    let db = state.db.clone();
+    let restore_res = tokio::task::spawn_blocking(move || {
+        db.restore_from_encrypted_backup(&data, key_hex.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    if let Err(e) = restore_res {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": format!("恢复失败：{e}") }))).into_response();
     }
-    {
-        let mut t = state.trackers.lock().unwrap();
-        t.active_seat_claims.clear();
-        t.running_seats_by_session.clear();
-    }
+    state.clear_all_trackers();
+    state.cloud_control.reload_from_db();
     state.db.log_audit(&user.username, &user.role, "restore_backup", "从加密备份成功恢复数据库");
     Json(json!({ "ok": true, "message": "数据库已成功恢复" })).into_response()
 }
@@ -157,67 +176,79 @@ pub(super) async fn export_diagnostics(State(state): State<AppState>, headers: H
         Ok(u) => u,
         Err(r) => return r,
     };
-    let cfg = state.db.get_config();
-    let lic = state.db.get_current_license();
-    let lic_sum = lic.as_ref().and_then(|l| l.get("payload")).map(|p| {
-        let packs: Vec<Value> = p["packs"]
-            .as_array()
-            .map(|a| a.iter().map(|x| x["pack_id"].clone()).collect())
-            .unwrap_or_default();
-        json!({
-            "license_id": p["license_id"],
-            "tier": p["tier"],
-            "student_seats": p["student_seats"],
-            "teacher_accounts": p["teacher_accounts"],
-            "packs": packs,
-            "service_end_date": p["service_end_date"],
-        })
-    }).unwrap_or(Value::Null);
-    let logs: Vec<Value> = state.db.with_conn(|c| {
-        c.prepare("SELECT id, actor, role, action, detail, created_at FROM audit_logs ORDER BY id DESC LIMIT 500")
-            .and_then(|mut s| {
-                s.query_map([], |r| {
-                    Ok(json!({
-                        "id": r.get::<_, i64>(0)?, "actor": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?,
-                        "action": r.get::<_, String>(3)?, "detail": r.get::<_, String>(4)?, "created_at": r.get::<_, String>(5)?,
-                    }))
-                })
-                .map(|rows| rows.flatten().collect())
+    let db = state.db.clone();
+    let serial_for_name = db.get_config().server_serial;
+    let build_res = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let cfg = db.get_config();
+        let lic = db.get_current_license();
+        let lic_sum = lic.as_ref().and_then(|l| l.get("payload")).map(|p| {
+            let packs: Vec<Value> = p["packs"]
+                .as_array()
+                .map(|a| a.iter().map(|x| x["pack_id"].clone()).collect())
+                .unwrap_or_default();
+            json!({
+                "license_id": p["license_id"],
+                "tier": p["tier"],
+                "student_seats": p["student_seats"],
+                "teacher_accounts": p["teacher_accounts"],
+                "packs": packs,
+                "service_end_date": p["service_end_date"],
             })
-            .unwrap_or_default()
-    });
-    let seats: Vec<Value> = state.db.with_conn(|c| {
-        c.prepare("SELECT seat_no, mac_address, client_version FROM seat_registry ORDER BY seat_no ASC")
-            .and_then(|mut s| {
-                s.query_map([], |r| {
-                    Ok(json!({
-                        "seat_no": r.get::<_, i64>(0)?, "mac_address": r.get::<_, Option<String>>(1)?, "client_version": r.get::<_, Option<String>>(2)?,
-                    }))
+        }).unwrap_or(Value::Null);
+        let logs: Vec<Value> = db.with_conn(|c| {
+            c.prepare("SELECT id, actor, role, action, detail, created_at FROM audit_logs ORDER BY id DESC LIMIT 500")
+                .and_then(|mut s| {
+                    s.query_map([], |r| {
+                        Ok(json!({
+                            "id": r.get::<_, i64>(0)?, "actor": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?,
+                            "action": r.get::<_, String>(3)?, "detail": r.get::<_, String>(4)?, "created_at": r.get::<_, String>(5)?,
+                        }))
+                    })
+                    .map(|rows| rows.flatten().collect())
                 })
-                .map(|rows| rows.flatten().collect())
-            })
-            .unwrap_or_default()
-    });
-    let uptime_s = START_TIME.get().map(|t| t.elapsed().as_secs()).unwrap_or(0);
-    let server_info = json!({
-        "server_serial": cfg.server_serial,
-        "server_version": cfg.server_version,
-        "runtime_version": cfg.runtime_version,
-        "client_version": cfg.client_version,
-        "curriculum_version_label": cfg.curriculum_version_label,
-        "venue_name": cfg.venue_name,
-        "runtime_engine": "rust-axum",
-        "platform": std::env::consts::OS,
-        "uptime_s": uptime_s,
-    });
-    let metrics = state.db.compute_anonymized_metrics();
-    let forbidden = state.db.get_all_student_sensitive_strings();
-    match build_diagnostic_zip(&server_info, &lic_sum, &metrics, &Value::Array(logs), &Value::Array(seats), &forbidden) {
+                .unwrap_or_default()
+        });
+        let seats: Vec<Value> = db.with_conn(|c| {
+            c.prepare("SELECT seat_no, mac_address, client_version FROM seat_registry ORDER BY seat_no ASC")
+                .and_then(|mut s| {
+                    s.query_map([], |r| {
+                        Ok(json!({
+                            "seat_no": r.get::<_, i64>(0)?, "mac_address": r.get::<_, Option<String>>(1)?, "client_version": r.get::<_, Option<String>>(2)?,
+                        }))
+                    })
+                    .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default()
+        });
+        let uptime_s = START_TIME.get().map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        let server_info = json!({
+            "server_serial": cfg.server_serial,
+            "server_version": cfg.server_version,
+            "runtime_version": cfg.runtime_version,
+            "client_version": cfg.client_version,
+            "curriculum_version_label": cfg.curriculum_version_label,
+            "venue_name": cfg.venue_name,
+            "runtime_engine": "rust-axum",
+            "platform": std::env::consts::OS,
+            "uptime_s": uptime_s,
+        });
+        let metrics = db.compute_anonymized_metrics();
+        let forbidden = db.get_all_student_sensitive_strings();
+        build_diagnostic_zip(&server_info, &lic_sum, &metrics, &Value::Array(logs), &Value::Array(seats), &forbidden)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+
+    match build_res {
         Ok(zip) => {
             state.db.log_audit(&user.username, &user.role, "export_diagnostics", "导出脱敏诊断包 (.zip)");
             let mut h = HeaderMap::new();
-            h.insert(header::CONTENT_TYPE, "application/zip".parse().unwrap());
-            h.insert(header::CONTENT_DISPOSITION, format!(r#"attachment; filename="yq_diagnostics_{}.zip""#, cfg.server_serial).parse().unwrap());
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+            h.insert(
+                header::CONTENT_DISPOSITION,
+                content_disposition_attachment(&format!("yq_diagnostics_{serial_for_name}.zip")),
+            );
             (h, zip).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e }))).into_response(),
@@ -225,7 +256,7 @@ pub(super) async fn export_diagnostics(State(state): State<AppState>, headers: H
 }
 
 pub(super) async fn toggle_remote_support(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let user = match state.require_role(&headers, None, &["admin", "teacher"]) {
+    let user = match state.require_role(&headers, None, &["admin"]) {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -325,8 +356,11 @@ pub(super) async fn get_metrics(State(state): State<AppState>, headers: HeaderMa
     if q.download.as_deref() == Some("1") {
         state.db.log_audit(&user.username, &user.role, "export_metrics", "导出脱敏运行与教学指标 JSON");
         let mut h = HeaderMap::new();
-        h.insert(header::CONTENT_TYPE, "application/json; charset=utf-8".parse().unwrap());
-        h.insert(header::CONTENT_DISPOSITION, r#"attachment; filename="yq_metrics_anonymized.json""#.parse().unwrap());
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+        h.insert(
+            header::CONTENT_DISPOSITION,
+            content_disposition_attachment("yq_metrics_anonymized.json"),
+        );
         return (h, serde_json::to_string_pretty(&data).unwrap_or_default()).into_response();
     }
     Json(json!({ "ok": true, "metrics": data })).into_response()
@@ -337,7 +371,7 @@ pub(super) async fn delete_student(
     headers: HeaderMap,
     Path(student_no): Path<String>,
 ) -> Response {
-    if let Err(r) = state.require_role(&headers, None, &["admin", "teacher"]) {
+    if let Err(r) = state.require_role(&headers, None, &["admin"]) {
         return r;
     }
     let (deleted, r_runs, r_works, r_evals, r_helps) = state.db.delete_student_completely(student_no.trim());

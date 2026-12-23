@@ -91,11 +91,13 @@ fn fallback_hardware_fingerprint(data_dir: &Path) -> String {
     format!("seed:{generated}")
 }
 
-pub fn get_machine_server_serial(data_dir: &Path) -> String {
-    if let Ok(ov) = std::env::var("YQ_SERVER_SERIAL") {
-        let trimmed = ov.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+pub fn get_machine_server_serial(data_dir: &Path, production_mode: bool) -> String {
+    if !production_mode {
+        if let Ok(ov) = std::env::var("YQ_SERVER_SERIAL") {
+            let trimmed = ov.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
         }
     }
 

@@ -14,7 +14,7 @@ export {
   UNIT_MAP,
   getUnitBundle,
 } from './units/expansion-units.js';
-export { getTrainedReplay, type TrainedReplayData } from './units/replay-cache.js';
+export { getReplayCacheSize, getTrainedReplay, type TrainedReplayData } from './units/replay-cache.js';
 export {
   SEMESTER_PLAN_TEMPLATES,
   getSemesterPlanTemplate,

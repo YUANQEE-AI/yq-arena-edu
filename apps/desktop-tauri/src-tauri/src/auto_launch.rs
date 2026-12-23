@@ -13,31 +13,66 @@ pub struct AutoLaunchState {
     pub command_line: Option<String>,
 }
 
+/// Quotes a Windows command-line argument according to Win32 `CommandLineToArgvW` rules,
+/// properly doubling backslashes preceding double quotes and trailing backslashes before
+/// the closing quote.
 fn quote_win_arg(arg: &str) -> String {
     if arg.is_empty() {
         return "\"\"".to_string();
     }
-    if arg.contains(char::is_whitespace) || arg.contains('"') {
-        format!("\"{}\"", arg.replace('"', "\\\""))
-    } else {
-        arg.to_string()
+    if !arg.chars().any(|c| c.is_whitespace() || c == '"') {
+        return arg.to_string();
     }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes: usize = 0;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
 }
 
 pub fn format_windows_auto_launch_command(
     exec_path: &str,
     cache_dir: &str,
     server_url: &str,
+    seat_no: Option<u32>,
 ) -> String {
-    let mut parts = vec![
-        format!("\"{}\"", exec_path.replace('"', "")),
-        AUTO_LAUNCH_FLAG.to_string(),
-    ];
+    let clean_exec = exec_path.replace('"', "");
+    let exec_quoted = if clean_exec.is_empty() {
+        "\"\"".to_string()
+    } else if clean_exec.ends_with('\\') || clean_exec.chars().any(|c| c.is_whitespace()) {
+        quote_win_arg(&clean_exec)
+    } else {
+        format!("\"{clean_exec}\"")
+    };
+    let mut parts = vec![exec_quoted, AUTO_LAUNCH_FLAG.to_string()];
     if !cache_dir.is_empty() {
         parts.push(quote_win_arg(&format!("--cache-dir={cache_dir}")));
     }
     if !server_url.is_empty() {
         parts.push(quote_win_arg(&format!("--server-url={server_url}")));
+    }
+    if let Some(sno) = seat_no.filter(|n| *n > 0) {
+        parts.push(format!("--seat-no={sno}"));
     }
     parts.join(" ")
 }
@@ -101,6 +136,7 @@ pub fn get_auto_launch_state(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn set_auto_launch_state(
     registry_name: &str,
     enabled: bool,
@@ -109,6 +145,7 @@ pub fn set_auto_launch_state(
     launched_at_login: bool,
     cache_dir: &str,
     server_url: &str,
+    seat_no: Option<u32>,
 ) -> AutoLaunchState {
     #[cfg(windows)]
     {
@@ -117,7 +154,7 @@ pub fn set_auto_launch_state(
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         if enabled {
             if let Ok((key, _)) = hkcu.create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
-                let cmd = format_windows_auto_launch_command(exec_path, cache_dir, server_url);
+                let cmd = format_windows_auto_launch_command(exec_path, cache_dir, server_url, seat_no);
                 let _ = key.set_value(registry_name, &cmd);
             }
             if let Ok(key) = hkcu.open_subkey_with_flags(
@@ -134,7 +171,7 @@ pub fn set_auto_launch_state(
         }
     }
     #[cfg(not(windows))]
-    let _ = (enabled, cache_dir, server_url);
+    let _ = (enabled, cache_dir, server_url, seat_no);
     get_auto_launch_state(registry_name, exec_path, is_packaged, launched_at_login)
 }
 
@@ -148,17 +185,19 @@ mod tests {
             format_windows_auto_launch_command(
                 r"C:\Program Files\YQ Arena\yq-arena-desktop.exe",
                 "",
-                ""
+                "",
+                None,
             ),
             r#""C:\Program Files\YQ Arena\yq-arena-desktop.exe" --autostart"#
         );
         assert_eq!(
             format_windows_auto_launch_command(
                 r"C:\Program Files\YQ Arena\yq-arena-desktop.exe",
-                r"D:\YQ Cache",
-                "http://192.168.1.100:8780"
+                r"D:\YQ Cache\",
+                "http://192.168.1.100:8780",
+                Some(12),
             ),
-            r#""C:\Program Files\YQ Arena\yq-arena-desktop.exe" --autostart "--cache-dir=D:\YQ Cache" --server-url=http://192.168.1.100:8780"#
+            r#""C:\Program Files\YQ Arena\yq-arena-desktop.exe" --autostart "--cache-dir=D:\YQ Cache\\" --server-url=http://192.168.1.100:8780 --seat-no=12"#
         );
     }
 }

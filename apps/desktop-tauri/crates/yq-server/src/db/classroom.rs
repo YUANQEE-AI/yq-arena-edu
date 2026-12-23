@@ -903,6 +903,9 @@ impl ArenaDb {
         let removed_snaps = tx
             .execute("DELETE FROM portfolio_snapshots WHERE student_no = ?1", params![student_no])
             .unwrap_or(0) as i64;
+        let removed_att = tx
+            .execute("DELETE FROM afterschool_attendance WHERE student_no = ?1", params![student_no])
+            .unwrap_or(0) as i64;
         let _ = tx.execute("DELETE FROM students WHERE student_no = ?1", params![student_no]);
         let any = touched
             || removed_runs > 0
@@ -910,7 +913,8 @@ impl ArenaDb {
             || removed_evals > 0
             || removed_helps > 0
             || removed_quizzes > 0
-            || removed_snaps > 0;
+            || removed_snaps > 0
+            || removed_att > 0;
         let _ = tx.commit();
         drop(conn);
         if any {

@@ -1,6 +1,6 @@
 import type { TrajectoryFrame } from '@yq-edu/shared';
 import { LightweightKinematicBackend } from '@yq-edu/sim-engine';
-import { getSceneDefinition } from '../scenes.js';
+import { getSceneDefinition, SCENE_DEFINITIONS } from '../scenes.js';
 import { getUnitBundle } from './expansion-units.js';
 
 export interface TrainedReplayData {
@@ -12,21 +12,40 @@ export interface TrainedReplayData {
   frames: TrajectoryFrame[];
 }
 
+const MAX_REPLAY_CACHE_ENTRIES = 128;
 const replayCache = new Map<string, TrainedReplayData>();
+
+export function getReplayCacheSize(): number {
+  return replayCache.size;
+}
 
 /**
  * RT-11 / ST-10：生成并缓存“标准示范参考结果”回放轨迹
  * 略高于默认教学速度（模拟优化参考策略，如 BASE-XQ-03 约 41 秒 vs 学生默认 48 秒）。
  */
 export function getTrainedReplay(unitId: string, overrideSceneId?: string | null): TrainedReplayData | null {
-  const key = `${unitId}::${overrideSceneId ?? ''}`;
-  const cached = replayCache.get(key);
-  if (cached) return cached;
-
   const bundle = getUnitBundle(unitId);
   if (!bundle || !bundle.task.replay.trajectory) return null;
 
-  const sceneId = overrideSceneId ?? bundle.task.scene.scene_id;
+  const hasOverride = typeof overrideSceneId === 'string' && overrideSceneId.length > 0;
+  if (hasOverride && !Object.prototype.hasOwnProperty.call(SCENE_DEFINITIONS, overrideSceneId)) {
+    return null;
+  }
+
+  const sceneId = hasOverride ? overrideSceneId : bundle.task.scene.scene_id;
+  if (!Object.prototype.hasOwnProperty.call(SCENE_DEFINITIONS, sceneId)) {
+    return null;
+  }
+
+  const key = `${unitId}::${sceneId}`;
+  const cached = replayCache.get(key);
+  if (cached) {
+    // 刷新 LRU 顺序
+    replayCache.delete(key);
+    replayCache.set(key, cached);
+    return cached;
+  }
+
   const scene = getSceneDefinition(sceneId);
   const backend = new LightweightKinematicBackend();
   backend.loadScene(scene, bundle.task.scene.anchors);
@@ -52,6 +71,11 @@ export function getTrainedReplay(unitId: string, overrideSceneId?: string | null
     photos: res.photosCount,
     frames: res.frames,
   };
+  while (replayCache.size >= MAX_REPLAY_CACHE_ENTRIES) {
+    const oldestKey = replayCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    replayCache.delete(oldestKey);
+  }
   replayCache.set(key, data);
   return data;
 }

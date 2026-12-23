@@ -201,11 +201,9 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       broadcastToStudents(old.session_id, { event: 'session_ended', session_id: old.session_id, ts: now });
       broadcastToAgents({ event: 'session_ended', session_id: old.session_id, ts: now });
       broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: old.session_id, ts: now });
-      activeSeatClaims.delete(old.session_id);
-      runningSeatsBySession.delete(old.session_id);
-      focusStateBySession.delete(old.session_id);
-      guardStateBySession.delete(old.session_id);
+      ctx.clearSessionRuntimeState(old.session_id);
     }
+    classCodeFailures.clear();
 
     db.logAudit(
       req.authUser!.username,
@@ -278,10 +276,19 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         db.db.prepare('UPDATE sessions SET paused = 1 WHERE session_id = ?').run(sessionId);
         broadcastToStudents(sessionId, { event: 'pause_all', session_id: sessionId, paused: true });
         break;
-      case 'resume':
+      case 'resume': {
+        const cloudPolicy = ctx.cloudControl.getState();
+        if (cloudPolicy.locked) {
+          return reply.code(403).send({
+            ok: false,
+            code: 'E410',
+            message: cloudPolicy.lock_reason || '总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实',
+          });
+        }
         db.db.prepare('UPDATE sessions SET paused = 0 WHERE session_id = ?').run(sessionId);
         broadcastToStudents(sessionId, { event: 'pause_all', session_id: sessionId, paused: false });
         break;
+      }
       case 'focus_lock':
         db.db.prepare('UPDATE sessions SET focus_locked = 1 WHERE session_id = ?').run(sessionId);
         broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: true });
@@ -509,6 +516,14 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         if (db.evaluateCurrentLicense().expired) {
           return apiError(reply, 403, 'E405', 'staff');
         }
+        const cloudPolicy = ctx.cloudControl.getState();
+        if (cloudPolicy.locked) {
+          return reply.code(403).send({
+            ok: false,
+            code: 'E410',
+            message: cloudPolicy.lock_reason || '总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实',
+          });
+        }
         const { planUnits } = buildUnitContextForSession(ses);
         const targetIdx = body.unit_index !== undefined ? Number(body.unit_index) : Math.min(Number(ses.active_unit_index) + 1, planUnits.length - 1);
         if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= planUnits.length) {
@@ -548,10 +563,8 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         broadcastToAgents({ event: 'session_ended', session_id: sessionId, ts: now });
         broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: sessionId, ts: now });
         db.logAudit(req.authUser!.username, 'teacher', 'end_session', `下课收作品：${sessionId}`);
-        activeSeatClaims.delete(sessionId);
-        runningSeatsBySession.delete(sessionId);
-        focusStateBySession.delete(sessionId);
-        guardStateBySession.delete(sessionId);
+        ctx.clearSessionRuntimeState(sessionId);
+        classCodeFailures.clear();
         break;
       }
       case 'temp_seat': {

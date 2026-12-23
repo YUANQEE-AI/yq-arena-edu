@@ -143,12 +143,14 @@ namespace YqSystemGuard
         private readonly int _parentPid;
         private readonly bool _dryRunPower;
 
+        private const string DEFAULT_BLACK_MESSAGE = "请抬头看老师 · 课堂肃静模式";
+
         private IntPtr _kbHook = IntPtr.Zero;
         private IntPtr _mouseHook = IntPtr.Zero;
         private bool _keysLocked = false;
         private bool _inputLocked = false;
         private bool _blackScreen = false;
-        private string _blackMessage = "请抬头看老师 · 课堂肃静模式";
+        private string _blackMessage = DEFAULT_BLACK_MESSAGE;
         private volatile bool _shuttingDown = false;
 
         public GuardApplicationContext(int parentPid, bool dryRunPower)
@@ -290,18 +292,29 @@ namespace YqSystemGuard
             }
         }
 
-        private void ApplyState(bool keysLocked, bool inputLocked, bool blackScreen, string message)
+        private void ApplyState(bool keysLocked, bool inputLocked, bool blackScreen, bool hasMessage, string message)
         {
             _keysLocked = keysLocked;
             _inputLocked = inputLocked;
             _blackScreen = blackScreen;
-            if (!string.IsNullOrEmpty(message))
+            if (hasMessage)
             {
-                _blackMessage = message;
+                _blackMessage = string.IsNullOrWhiteSpace(message) ? DEFAULT_BLACK_MESSAGE : message;
             }
             SyncHooks();
             SyncBlackoutWindows();
             EmitStatus("status");
+        }
+
+        private void ApplyStatePatch(bool? keysOpt, bool? inputOpt, bool? blackOpt, bool hasMessage, string message)
+        {
+            ApplyState(
+                keysOpt ?? _keysLocked,
+                inputOpt ?? _inputLocked,
+                blackOpt ?? _blackScreen,
+                hasMessage,
+                message
+            );
         }
 
         private void EmergencyUnlock()
@@ -322,7 +335,13 @@ namespace YqSystemGuard
                 bool isKeyDownMsg = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
                 bool isKeyUpMsg = (msg == WM_KEYUP || msg == WM_SYSKEYUP);
 
-                if (isKeyDownMsg || isKeyUpMsg)
+                // Always allow WM_KEYUP / WM_SYSKEYUP through so held keys never get stuck when locks engage
+                if (isKeyUpMsg)
+                {
+                    return CallNextHookEx(_kbHook, nCode, wParam, lParam);
+                }
+
+                if (isKeyDownMsg)
                 {
                     KBDLLHOOKSTRUCT info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
                     int vk = (int)info.vkCode;
@@ -331,7 +350,7 @@ namespace YqSystemGuard
                     bool shiftDown = IsKeyDown(VK_SHIFT);
 
                     // 始终优先检测教师现场应急解锁组合键 Ctrl + Shift + Alt + U
-                    if (isKeyDownMsg && vk == VK_U && ctrlDown && shiftDown && altDown)
+                    if (vk == VK_U && ctrlDown && shiftDown && altDown)
                     {
                         BeginInvokeSafe(EmergencyUnlock);
                         return new IntPtr(1);
@@ -449,15 +468,16 @@ namespace YqSystemGuard
 
             if (cmd == "set_state")
             {
-                bool keys = ReadJsonBool(raw, "lock_keys") ?? _keysLocked;
-                bool inp = ReadJsonBool(raw, "input_locked") ?? _inputLocked;
-                bool blk = ReadJsonBool(raw, "black_screen") ?? _blackScreen;
+                bool? keysOpt = ReadJsonBool(raw, "lock_keys");
+                bool? inpOpt = ReadJsonBool(raw, "input_locked");
+                bool? blkOpt = ReadJsonBool(raw, "black_screen");
+                bool hasMsg = raw.IndexOf("\"message\"", StringComparison.Ordinal) >= 0;
                 string msg = ReadJsonString(raw, "message");
-                BeginInvokeSafe(() => ApplyState(keys, inp, blk, msg));
+                BeginInvokeSafe(() => ApplyStatePatch(keysOpt, inpOpt, blkOpt, hasMsg, msg));
             }
             else if (cmd == "unlock_all")
             {
-                BeginInvokeSafe(() => ApplyState(false, false, false, null));
+                BeginInvokeSafe(() => ApplyState(false, false, false, true, ""));
             }
             else if (cmd == "power")
             {
@@ -562,9 +582,32 @@ namespace YqSystemGuard
 
     internal static class Program
     {
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        private static void EnablePerMonitorDpiV2()
+        {
+            try
+            {
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (IntPtr)(-4)
+                if (!SetProcessDpiAwarenessContext(new IntPtr(-4)))
+                {
+                    SetProcessDPIAware();
+                }
+            }
+            catch
+            {
+                try { SetProcessDPIAware(); } catch { }
+            }
+        }
+
         [STAThread]
         private static void Main(string[] args)
         {
+            EnablePerMonitorDpiV2();
             int parentPid = 0;
             bool dryRunPower = false;
             foreach (string a in args)

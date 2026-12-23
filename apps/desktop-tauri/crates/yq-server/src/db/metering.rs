@@ -23,6 +23,17 @@ impl From<(&'static str, String)> for MeterWriteError {
     }
 }
 
+fn monotonic_max_ts(prev: Option<&str>, candidate: &str) -> String {
+    if let Some(p) = prev {
+        if let (Ok(p_dt), Ok(c_dt)) = (DateTime::parse_from_rfc3339(p), DateTime::parse_from_rfc3339(candidate)) {
+            if c_dt.timestamp_millis() <= p_dt.timestamp_millis() {
+                return p.to_string();
+            }
+        }
+    }
+    candidate.to_string()
+}
+
 impl ArenaDb {
     fn write_meter_guard_file_locked(&self, conn: &Connection, cfg: &ServerConfigRow) {
         let v_count: i64 = conn
@@ -82,7 +93,7 @@ impl ArenaDb {
             }
         }
 
-        let (v_count, max_id, tamper_err): (i64, i64, Option<String>) = {
+        let (v_count, max_id, current_last_hash, tamper_err): (i64, i64, String, Option<String>) = {
             let conn = self.conn.lock().unwrap();
             let mut prev_hash = "GENESIS".to_string();
             let mut balance = 0i64;
@@ -138,7 +149,7 @@ impl ArenaDb {
             let vc: i64 = conn
                 .query_row("SELECT COUNT(*) FROM meter_vouchers", [], |r| r.get(0))
                 .unwrap_or(0);
-            (vc, max_ledger_id, err_msg)
+            (vc, max_ledger_id, prev_hash, err_msg)
         };
 
         if let Some(reason) = tamper_err {
@@ -153,6 +164,7 @@ impl ArenaDb {
             return Err(("E408", reason));
         }
 
+        let mut guard_high_ts: Option<String> = None;
         if let Ok(raw) = fs::read_to_string(&self.meter_guard_path) {
             if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
                 let state = &parsed["state"];
@@ -161,10 +173,54 @@ impl ArenaDb {
                 if sig == expected && state["server_serial"].as_str() == Some(&cfg.server_serial) {
                     let g_vc = state["voucher_count"].as_i64().unwrap_or(0);
                     let g_mid = state["max_ledger_id"].as_i64().unwrap_or(0);
+                    let g_hash = state["last_entry_hash"].as_str().unwrap_or("");
+                    if let Some(g_ts) = state["last_ts"].as_str() {
+                        guard_high_ts = Some(g_ts.to_string());
+                        if let Ok(g_dt) = DateTime::parse_from_rfc3339(g_ts) {
+                            if now_ms + 10 * 60 * 1000 < g_dt.timestamp_millis() {
+                                let reason = format!(
+                                    "检测到系统时钟回拨（当前 {} 早于守护文件高水位 {g_ts}）",
+                                    now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                                );
+                                {
+                                    let conn = self.conn.lock().unwrap();
+                                    let _ = conn.execute(
+                                        "UPDATE server_config SET meter_security_locked = 1, meter_security_reason = ?1 WHERE id = 1",
+                                        params![&reason],
+                                    );
+                                }
+                                self.log_audit("system", "admin", "meter_security_alert_E408", &reason);
+                                return Err(("E408", reason));
+                            }
+                        }
+                    }
+                    let mut rollback_reason: Option<String> = None;
                     if v_count < g_vc || max_id < g_mid {
-                        let reason = format!(
+                        rollback_reason = Some(format!(
                             "检测到计次账本或已核销点卡发生回滚（当前 {v_count}/{max_id} < 历史水位 {g_vc}/{g_mid}）"
-                        );
+                        ));
+                    } else if g_mid > 0 && !g_hash.is_empty() {
+                        let hash_ok = if max_id == g_mid {
+                            current_last_hash == g_hash
+                        } else {
+                            let conn = self.conn.lock().unwrap();
+                            conn.query_row(
+                                "SELECT entry_hash FROM meter_ledger WHERE id = ?1",
+                                params![g_mid],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .optional()
+                            .ok()
+                            .flatten()
+                            .is_some_and(|h| h == g_hash)
+                        };
+                        if !hash_ok {
+                            rollback_reason = Some(format!(
+                                "检测到计次账本在历史锚点 #{g_mid} 的哈希与守护水位不符，疑似数据库被替换或分叉"
+                            ));
+                        }
+                    }
+                    if let Some(reason) = rollback_reason {
                         {
                             let conn = self.conn.lock().unwrap();
                             let _ = conn.execute(
@@ -179,16 +235,11 @@ impl ArenaDb {
             }
         }
 
-        let next_mono = match &cfg.last_monotonic_ts {
-            Some(prev) => {
-                if DateTime::parse_from_rfc3339(prev).is_ok_and(|dt| now_ms <= dt.timestamp_millis()) {
-                    prev.clone()
-                } else {
-                    now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-                }
-            }
-            None => now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        };
+        let now_str = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut next_mono = monotonic_max_ts(cfg.last_monotonic_ts.as_deref(), &now_str);
+        if let Some(ref g_ts) = guard_high_ts {
+            next_mono = monotonic_max_ts(Some(&next_mono), g_ts);
+        }
         let mut cfg_updated = cfg.clone();
         cfg_updated.last_monotonic_ts = Some(next_mono.clone());
         let conn = self.conn.lock().unwrap();
@@ -251,16 +302,17 @@ impl ArenaDb {
                 seat_no, student_key, voucher_id, detail, prev_hash, entry_hash, created_at,
             ],
         )?;
+        let next_mono = monotonic_max_ts(cfg.last_monotonic_ts.as_deref(), created_at);
         conn.execute(
             "UPDATE server_config SET last_monotonic_ts = ?1 WHERE id = 1",
-            params![created_at],
+            params![&next_mono],
         )?;
         Ok(balance_after)
     }
 
     fn checkpoint_meter_write(&self, conn: &Connection, cfg: &ServerConfigRow, created_at: &str) {
         let mut updated = cfg.clone();
-        updated.last_monotonic_ts = Some(created_at.to_string());
+        updated.last_monotonic_ts = Some(monotonic_max_ts(cfg.last_monotonic_ts.as_deref(), created_at));
         self.write_meter_guard_file_locked(conn, &updated);
     }
 
@@ -371,15 +423,15 @@ impl ArenaDb {
         self.check_and_touch_monotonic_clock(Utc::now())?;
         let cfg = self.get_config();
         let conn = self.conn.lock().unwrap();
-        let net: i64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(delta_points), 0) FROM meter_ledger WHERE session_id = ?1 AND seat_no = ?2 AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')",
-                params![session_id, seat_no],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        let cur_bal: i64 = conn
+        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        let net: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(delta_points), 0) FROM meter_ledger WHERE session_id = ?1 AND seat_no = ?2 AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')",
+            params![session_id, seat_no],
+            |r| r.get(0),
+        )?;
+        let cur_bal: i64 = tx
             .query_row("SELECT balance_after FROM meter_ledger ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .optional()?
             .unwrap_or(0);
         if net < 0 {
             return Ok((false, cur_bal));
@@ -388,7 +440,6 @@ impl ArenaDb {
             return Err(MeterWriteError::Rejected("E406", "离线点数余额不足（0 点），请导入新点卡充值包".to_string()));
         }
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
         let next = self.append_meter_ledger_locked(
             &tx,
             &cfg,
@@ -409,32 +460,37 @@ impl ArenaDb {
     }
 
     pub fn refund_study_tour_grace_seat(&self, session_id: &str, class_id: &str, seat_no: i64) -> bool {
+        let now_dt = Utc::now();
+        if self.check_and_touch_monotonic_clock(now_dt).is_err() {
+            return false;
+        }
         let cfg = self.get_config();
         let conn = self.conn.lock().unwrap();
-        let started_at: Option<String> = conn
+        let Ok(tx) = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate) else {
+            return false;
+        };
+        let started_at: Option<String> = tx
             .query_row("SELECT started_at FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get(0))
             .optional()
             .ok()
             .flatten();
         let Some(sa) = started_at else { return false };
         let Ok(dt) = DateTime::parse_from_rfc3339(&sa) else { return false };
-        if Utc::now().timestamp_millis() - dt.timestamp_millis() > 10 * 60 * 1000 {
+        let elapsed_ms = now_dt.timestamp_millis() - dt.timestamp_millis();
+        if !(0..=600_000).contains(&elapsed_ms) {
             return false;
         }
-        let net: i64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(delta_points), 0) FROM meter_ledger WHERE session_id = ?1 AND seat_no = ?2 AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')",
-                params![session_id, seat_no],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
+        let Ok(net) = tx.query_row(
+            "SELECT COALESCE(SUM(delta_points), 0) FROM meter_ledger WHERE session_id = ?1 AND seat_no = ?2 AND entry_type IN ('study_tour_deduct', 'study_tour_grace_refund')",
+            params![session_id, seat_no],
+            |r| r.get::<_, i64>(0),
+        ) else {
+            return false;
+        };
         if net >= 0 {
             return false;
         }
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let Ok(tx) = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate) else {
-            return false;
-        };
+        let now = now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let result = self.append_meter_ledger_locked(
             &tx,
             &cfg,

@@ -91,9 +91,11 @@ function getFallbackHardwareFingerprint(dataDir: string): string {
   }
 }
 
-export function getMachineServerSerial(dataDir: string): string {
-  const override = process.env.YQ_SERVER_SERIAL?.trim();
-  if (override) return override;
+export function getMachineServerSerial(dataDir: string, productionMode = false): string {
+  if (!productionMode) {
+    const override = process.env.YQ_SERVER_SERIAL?.trim();
+    if (override) return override;
+  }
 
   let hwId: string | null = null;
   if (process.platform === 'win32') {

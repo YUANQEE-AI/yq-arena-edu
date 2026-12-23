@@ -89,7 +89,7 @@ impl ArenaDb {
                     last_monotonic_ts: r.get(18)?,
                     meter_security_locked: r.get::<_, i64>(19)? != 0,
                     meter_security_reason: r.get(20)?,
-                    default_locale: if loc == "en-US" { "en-US".to_string() } else { "zh-CN".to_string() },
+                    default_locale: crate::catalog::normalize_locale(&loc).to_string(),
                 })
             },
         )
@@ -166,25 +166,34 @@ impl ArenaDb {
         evaluate_license_status(lic.as_ref().and_then(|v| v.get("payload")), Utc::now())
     }
 
-    pub fn get_trusted_public_keys(&self) -> Vec<String> {
-        let mut keys = vec![self.public_key_pem.clone()];
-        let hq_pub: Option<String> = self
-            .conn
+    /// Only the compiled-in (in production) vendor root public key.
+    /// MUST be used for offline vouchers, course packs, update packs, and setup-wizard licenses.
+    pub fn get_vendor_root_public_keys(&self) -> Vec<String> {
+        vec![self.public_key_pem.clone()]
+    }
+
+    pub fn get_hq_public_key_pem(&self) -> Option<String> {
+        self.conn
             .lock()
             .unwrap()
             .query_row(
                 "SELECT hq_public_key_pem FROM server_config WHERE id = 1",
                 [],
-                |r| r.get(0),
+                |r| r.get::<_, Option<String>>(0),
             )
             .optional()
             .ok()
             .flatten()
-            .flatten();
-        if let Some(k) = hq_pub {
-            let trimmed = k.trim();
-            if trimmed.contains("BEGIN PUBLIC KEY") && !keys.iter().any(|x| x == trimmed) {
-                keys.push(trimmed.to_string());
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.contains("BEGIN PUBLIC KEY"))
+    }
+
+    pub fn get_trusted_public_keys(&self) -> Vec<String> {
+        let mut keys = vec![self.public_key_pem.clone()];
+        if let Some(trimmed) = self.get_hq_public_key_pem() {
+            if !keys.iter().any(|x| x == &trimmed) {
+                keys.push(trimmed);
             }
         }
         keys
@@ -210,15 +219,27 @@ impl ArenaDb {
 
         let db_url_clean = db_url.map(|s| s.trim().to_string());
         let env_url = std::env::var("YQ_HQ_API_URL").unwrap_or_default().trim().to_string();
-        let effective = match &db_url_clean {
-            Some(u) => u.trim_end_matches('/').to_string(),
-            None => env_url.trim_end_matches('/').to_string(),
+        let default_url = self
+            .default_hq_api_url
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let (effective, source) = match &db_url_clean {
+            Some(u) => (
+                u.trim_end_matches('/').to_string(),
+                if u.is_empty() { "none" } else { "db" }.to_string(),
+            ),
+            None if !env_url.is_empty() => (
+                env_url.trim_end_matches('/').to_string(),
+                "env".to_string(),
+            ),
+            None if !default_url.is_empty() => (
+                default_url.trim_end_matches('/').to_string(),
+                "default".to_string(),
+            ),
+            None => (String::new(), "none".to_string()),
         };
-        let source = match &db_url_clean {
-            Some(u) => if u.is_empty() { "none" } else { "db" },
-            None => if env_url.is_empty() { "none" } else { "env" },
-        }
-        .to_string();
 
         let mut secret_plain = secret_enc
             .as_deref()
@@ -373,6 +394,12 @@ impl ArenaDb {
             .pointer("/payload/venue_name")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let locale_opt = license
+            .pointer("/payload/locale")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::catalog::normalize_locale);
         let conn = self.conn.lock().unwrap();
         let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
         if let Some(expected) = expected_signature {
@@ -396,6 +423,12 @@ impl ArenaDb {
             tx.execute(
                 "UPDATE server_config SET school_name = ?1, venue_name = ?2 WHERE id = 1",
                 params![school, venue],
+            )?;
+        }
+        if let Some(loc) = locale_opt {
+            tx.execute(
+                "UPDATE server_config SET default_locale = ?1 WHERE id = 1",
+                params![loc],
             )?;
         }
         tx.commit()?;
@@ -484,9 +517,14 @@ impl ArenaDb {
                         continue; // Never overwrite local admin account
                     }
                     if cur_name != display_name || cur_hash != pw_hash || cur_active != active {
+                        let bump_tv = if cur_hash != pw_hash || (cur_active != 0 && active == 0) {
+                            1i64
+                        } else {
+                            0i64
+                        };
                         let _ = conn.execute(
-                            "UPDATE users SET display_name = ?1, password_hash = ?2, active = ?3, failed_attempts = 0, locked_until = NULL, updated_at = ?4 WHERE username = ?5 AND role = 'teacher'",
-                            params![display_name, pw_hash, active, &now, username],
+                            "UPDATE users SET display_name = ?1, password_hash = ?2, active = ?3, failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 1) + ?4, updated_at = ?5 WHERE username = ?6 AND role = 'teacher'",
+                            params![display_name, pw_hash, active, bump_tv, &now, username],
                         );
                         changed += 1;
                     }
@@ -513,7 +551,7 @@ impl ArenaDb {
         for uid in synced_active {
             if !seen_uids.contains(&uid) {
                 let _ = conn.execute(
-                    "UPDATE users SET active = 0, updated_at = ?1 WHERE uid = ?2",
+                    "UPDATE users SET active = 0, token_version = COALESCE(token_version, 1) + 1, updated_at = ?1 WHERE uid = ?2",
                     params![&now, &uid],
                 );
                 changed += 1;
@@ -641,5 +679,38 @@ mod tests {
         assert!(expanded.contains("PACK-BOT-FENGHUOLUN-1.0"));
         assert!(expanded.contains("PACK-BOT-MICRODUCK-1.0"));
         assert!(expanded.contains("PACK-CAMPUS-CUSTOM-1.0"));
+    }
+
+    #[test]
+    fn applies_and_preserves_all_four_locales() {
+        let tmp = std::env::temp_dir().join(format!("yq-locale-db-{}", rand::random::<u64>()));
+        let db = crate::db::ArenaDb::open(crate::db::ArenaDbOptions {
+            data_dir: tmp.clone(),
+            backup_dir: None,
+            fresh_install: false,
+            production_mode: false,
+            vendor_public_key_pem: None,
+            server_serial: None,
+            default_hq_api_url: None,
+        })
+        .unwrap();
+
+        for loc in ["zh-TW", "pt-PT", "en-US", "zh-CN"] {
+            let lic = serde_json::json!({
+                "format": "yq-license-v2",
+                "payload": {
+                    "license_id": format!("LIC-{loc}"),
+                    "school_name": "Locale Test School",
+                    "venue_name": "Lab 1",
+                    "locale": loc
+                },
+                "signature": format!("SIG-{loc}")
+            });
+            assert!(db.apply_verified_license(&lic, None).unwrap());
+            assert_eq!(db.get_config().default_locale, loc);
+        }
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

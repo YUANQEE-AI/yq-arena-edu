@@ -38,6 +38,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         active INTEGER NOT NULL DEFAULT 1,
         failed_attempts INTEGER NOT NULL DEFAULT 0,
         locked_until TEXT,
+        token_version INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -312,6 +313,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         Ok(())
     };
 
+    add_col("users", "token_version", "token_version INTEGER NOT NULL DEFAULT 1")?;
     add_col("help_records", "unit_id", "unit_id TEXT")?;
     add_col("sessions", "focus_locked", "focus_locked INTEGER NOT NULL DEFAULT 0")?;
     add_col("sessions", "locked_seats_json", "locked_seats_json TEXT NOT NULL DEFAULT '[]'")?;

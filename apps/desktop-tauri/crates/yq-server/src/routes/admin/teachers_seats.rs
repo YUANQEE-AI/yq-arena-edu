@@ -2,10 +2,10 @@ use super::AdminQ;
 use crate::catalog::catalog;
 use crate::crypto::hash_password;
 use crate::discovery::get_lan_ip_addresses;
-use crate::exports::{build_lab_policy_kit_zip, escape_csv_cell};
-use crate::state::{api_error, AppState};
+use crate::exports::{build_lab_policy_kit_zip, escape_csv_cell, validate_lab_server_url};
+use crate::state::{api_error, content_disposition_attachment, AppState};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
@@ -14,6 +14,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
+use std::sync::OnceLock;
 
 pub(super) async fn list_teachers(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
     if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin"]) {
@@ -69,12 +70,23 @@ pub(super) async fn create_teacher(State(state): State<AppState>, headers: Heade
     if dup {
         return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "该登录账号已存在" }))).into_response();
     }
+    let pw_owned = pw.to_string();
+    let pw_hash = match tokio::task::spawn_blocking(move || hash_password(&pw_owned)).await {
+        Ok(h) => h,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "密码哈希计算失败" })),
+            )
+                .into_response();
+        }
+    };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let uid = format!("usr_t_{}", Utc::now().timestamp_millis());
     state.db.with_conn(|c| {
         let _ = c.execute(
             "INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?1, ?2, ?3, 'teacher', ?4, 1, ?5, ?5)",
-            params![&uid, uname, dname, hash_password(pw), &now],
+            params![&uid, uname, dname, &pw_hash, &now],
         );
     });
     state.db.log_audit(&user.username, "admin", "create_teacher", &format!("创建教师账号：{uname}"));
@@ -112,18 +124,33 @@ pub(super) async fn update_teacher(
     }
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     if let Some(active) = body.get("active").and_then(|v| v.as_bool()) {
+        let bump_tv = if !active { 1i64 } else { 0i64 };
         state.db.with_conn(|c| {
-            let _ = c.execute("UPDATE users SET active = ?1, updated_at = ?2 WHERE uid = ?3 AND role = 'teacher'", params![if active { 1 } else { 0 }, &now, &uid]);
+            let _ = c.execute(
+                "UPDATE users SET active = ?1, token_version = COALESCE(token_version, 1) + ?2, updated_at = ?3 WHERE uid = ?4 AND role = 'teacher'",
+                params![if active { 1 } else { 0 }, bump_tv, &now, &uid],
+            );
         });
     }
     if let Some(pw) = body.get("reset_password").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         if pw.len() < 6 {
             return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "密码至少 6 位" }))).into_response();
         }
+        let pw_owned = pw.to_string();
+        let pw_hash = match tokio::task::spawn_blocking(move || hash_password(&pw_owned)).await {
+            Ok(h) => h,
+            Err(_) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "message": "密码哈希计算失败" })),
+                )
+                    .into_response();
+            }
+        };
         state.db.with_conn(|c| {
             let _ = c.execute(
-                "UPDATE users SET password_hash = ?1, failed_attempts = 0, locked_until = NULL, updated_at = ?2 WHERE uid = ?3 AND role = 'teacher'",
-                params![hash_password(pw), &now, &uid],
+                "UPDATE users SET password_hash = ?1, failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 1) + 1, updated_at = ?2 WHERE uid = ?3 AND role = 'teacher'",
+                params![&pw_hash, &now, &uid],
             );
         });
     }
@@ -185,7 +212,7 @@ pub(super) async fn download_lab_policy_kit(State(state): State<AppState>, heade
     };
     let cfg = state.db.get_config();
     let lan_ips = get_lan_ip_addresses();
-    let default_url = q
+    let raw_default_url = q
         .server_url
         .as_deref()
         .map(|s| s.trim())
@@ -193,6 +220,17 @@ pub(super) async fn download_lab_policy_kit(State(state): State<AppState>, heade
         .map(|s| s.to_string())
         .or_else(|| if !cfg.network_address.contains("127.0.0.1") && !cfg.network_address.is_empty() { Some(cfg.network_address.clone()) } else { None })
         .unwrap_or_else(|| format!("http://{}:8780", lan_ips.first().map(|s| s.as_str()).unwrap_or("127.0.0.1")));
+
+    let default_url = match validate_lab_server_url(&raw_default_url) {
+        Ok(valid) => valid,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "message": msg })),
+            )
+                .into_response();
+        }
+    };
 
     let mut files = HashMap::new();
     let expected: [(&str, &str); 5] = [
@@ -202,29 +240,44 @@ pub(super) async fn download_lab_policy_kit(State(state): State<AppState>, heade
         ("kiosk-shell-launcher.xml", include_str!("../../../../../../../deploy/windows/kiosk-shell-launcher.xml")),
         ("README.md", include_str!("../../../../../../../deploy/windows/README.md")),
     ];
-    for dir in ["deploy/windows", "../../deploy/windows", "../../../deploy/windows"] {
-        let p = std::path::Path::new(dir);
-        if p.exists() {
-            for (fname, _) in expected {
-                if let Ok(content) = fs::read_to_string(p.join(fname)) {
-                    files.insert(fname.to_string(), content);
+    // P0-CMD-4: In production mode, always prefer compiled-in scripts over relative CWD files
+    if !state.db.production_mode {
+        for dir in ["deploy/windows", "../../deploy/windows", "../../../deploy/windows"] {
+            let p = std::path::Path::new(dir);
+            if p.exists() {
+                for (fname, _) in expected {
+                    if let Ok(content) = fs::read_to_string(p.join(fname)) {
+                        files.insert(fname.to_string(), content);
+                    }
                 }
+                break;
             }
-            break;
         }
     }
     for (fname, embedded) in expected {
         files.entry(fname.to_string()).or_insert_with(|| embedded.to_string());
     }
-    match build_lab_policy_kit_zip(&default_url, &cfg.school_name, &cfg.venue_name, &files) {
+    let url_for_zip = default_url.clone();
+    let school_for_zip = cfg.school_name.clone();
+    let venue_for_zip = cfg.venue_name.clone();
+    let zip_res = tokio::task::spawn_blocking(move || {
+        build_lab_policy_kit_zip(&url_for_zip, &school_for_zip, &venue_for_zip, &files)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    match zip_res {
         Ok(buf) => {
             state.db.log_audit(&user.username, &user.role, "download_lab_policy_kit", &format!("下载 Windows 机房系统级策略部署包（服务器地址 {default_url}）"));
             let mut h = HeaderMap::new();
-            h.insert(header::CONTENT_TYPE, "application/zip".parse().unwrap());
-            h.insert(header::CONTENT_DISPOSITION, r#"attachment; filename="YQ-Arena-OS-Windows-Lab-Policy-Kit.zip""#.parse().unwrap());
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+            h.insert(
+                header::CONTENT_DISPOSITION,
+                content_disposition_attachment("YQ-Arena-OS-Windows-Lab-Policy-Kit.zip"),
+            );
             (h, buf).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": e }))).into_response(),
     }
 }
 
@@ -249,7 +302,8 @@ pub(super) async fn batch_ip_seats(State(state): State<AppState>, headers: Heade
     let prefix = body.get("ip_prefix").and_then(|v| v.as_str()).unwrap_or("192.168.10.").trim();
     let start_host = body.get("start_host").and_then(|v| v.as_i64()).unwrap_or(101);
     let count = body.get("count").and_then(|v| v.as_i64()).unwrap_or_else(|| state.db.get_seat_capacity());
-    let re = Regex::new(r"^(\d{1,3}\.){3}$").unwrap();
+    static IP_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
+    let re = IP_PREFIX_RE.get_or_init(|| Regex::new(r"^(\d{1,3}\.){3}$").unwrap());
     if !re.is_match(prefix) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "网段前缀格式应如 192.168.10." }))).into_response();
     }
@@ -347,8 +401,11 @@ pub(super) async fn export_seats_csv(State(state): State<AppState>, headers: Hea
         out
     });
     let mut h = HeaderMap::new();
-    h.insert(header::CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
-    h.insert(header::CONTENT_DISPOSITION, r#"attachment; filename="seat_registry.csv""#.parse().unwrap());
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+    h.insert(
+        header::CONTENT_DISPOSITION,
+        content_disposition_attachment("seat_registry.csv"),
+    );
     (h, format!("\u{FEFF}{}", lines.join("\r\n")).into_bytes()).into_response()
 }
 

@@ -3,8 +3,9 @@ use regex::Regex;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use yq_server::cloud_control::DEFAULT_OFFICIAL_HQ_API_URL;
 use yq_server::{start_server, EmbeddedAssetFn, RunningServer, ServerOptions};
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,8 +39,9 @@ struct InnerState {
 }
 
 pub fn extract_first_run_otp(data_dir: &Path) -> Option<String> {
+    static OTP_RE: OnceLock<Regex> = OnceLock::new();
     let text = fs::read_to_string(data_dir.join("FIRST_RUN_SETUP_PASSWORD.txt")).ok()?;
-    let re = Regex::new(r"(?i)一次性初始密码[：:]\s*([A-Z0-9-]+)").ok()?;
+    let re = OTP_RE.get_or_init(|| Regex::new(r"(?i)一次性初始密码[：:]\s*([A-Z0-9-]+)").unwrap());
     re.captures(&text)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().trim().to_string())
@@ -89,16 +91,19 @@ impl EmbeddedServerManager {
 
         let demo_mode = demo_flag || std::env::var("YQ_MODE").as_deref() == Ok("demo");
 
-        let static_client_dir = [
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("client-dist"))),
-            Some(PathBuf::from("apps/client/dist")),
-            Some(PathBuf::from("../../client/dist")),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|p| p.join("index.html").exists());
+        // Packaged release builds must never pick up untrusted relative CWD client-dist folders;
+        // only allow exe-adjacent client-dist in release (with Tauri embedded assets as primary).
+        let mut static_candidates = vec![std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("client-dist")))];
+        if cfg!(debug_assertions) {
+            static_candidates.push(Some(PathBuf::from("apps/client/dist")));
+            static_candidates.push(Some(PathBuf::from("../../client/dist")));
+        }
+        let static_client_dir = static_candidates
+            .into_iter()
+            .flatten()
+            .find(|p| p.join("index.html").exists());
 
         Self {
             is_host,
@@ -142,11 +147,6 @@ impl EmbeddedServerManager {
             return self.get_status().await;
         }
 
-        // Default official HQ API URL (overridable in UI via SQLite server_config)
-        if std::env::var("YQ_HQ_API_URL").unwrap_or_default().trim().is_empty() {
-            std::env::set_var("YQ_HQ_API_URL", "https://edu.arena.yuanqee.cn/master/api/v1");
-        }
-
         let _ = fs::create_dir_all(&self.data_dir);
         let res = start_server(ServerOptions {
             host: "0.0.0.0".to_string(),
@@ -160,6 +160,7 @@ impl EmbeddedServerManager {
             production_mode: !self.demo_mode,
             vendor_public_key_pem: None,
             server_serial: None,
+            default_hq_api_url: Some(DEFAULT_OFFICIAL_HQ_API_URL.to_string()),
             static_client_dir: self.static_client_dir.clone(),
             embedded_asset_resolver: self.embedded_asset_resolver.clone(),
         })

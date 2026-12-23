@@ -3,10 +3,10 @@ use crate::catalog::{
     max_open_params_for_level,
 };
 use crate::exports::{build_roster_template_xlsx, parse_roster_xlsx};
-use crate::state::{api_error, AppState};
+use crate::state::{api_error, content_disposition_attachment, AppState};
 use axum::body::Bytes;
 use axum::extract::{Multipart, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
@@ -214,12 +214,8 @@ async fn purge_batch(
             .and_then(|mut s| s.query_map(params![&class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
             .unwrap_or_default()
     });
-    {
-        let mut t = state.trackers.lock().unwrap();
-        for sid in &sids {
-            t.active_seat_claims.remove(sid);
-            t.running_seats_by_session.remove(sid);
-        }
+    for sid in &sids {
+        state.clear_session_trackers(sid);
     }
     state.db.with_conn(|c| {
         let _ = c.execute("DELETE FROM classes WHERE class_id = ?1", params![&class_id]);
@@ -383,11 +379,21 @@ async fn roster_template(
         c.query_row("SELECT name FROM classes WHERE class_id = ?1", params![&class_id], |r| r.get(0))
             .unwrap_or_else(|_| "示例班级".to_string())
     });
-    match build_roster_template_xlsx(&cname) {
+    let build_res = tokio::task::spawn_blocking(move || build_roster_template_xlsx(&cname))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match build_res {
         Ok(buf) => {
             let mut h = HeaderMap::new();
-            h.insert(header::CONTENT_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".parse().unwrap());
-            h.insert(header::CONTENT_DISPOSITION, r#"attachment; filename="roster_template.xlsx""#.parse().unwrap());
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            );
+            h.insert(
+                header::CONTENT_DISPOSITION,
+                content_disposition_attachment("roster_template.xlsx"),
+            );
             (h, buf).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e }))).into_response(),
@@ -480,7 +486,11 @@ async fn import_roster(
     let Some(buf) = file_bytes else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请上传 Excel (.xlsx) 花名册文件" }))).into_response();
     };
-    let Ok((valid, errors)) = parse_roster_xlsx(&buf, &existing) else {
+    let parsed = tokio::task::spawn_blocking(move || parse_roster_xlsx(&buf, &existing))
+        .await
+        .ok()
+        .and_then(|r| r.ok());
+    let Some((valid, errors)) = parsed else {
         return api_error(StatusCode::BAD_REQUEST, "E110", "staff", &[("n", "1".to_string())], None);
     };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -633,6 +643,7 @@ async fn save_plan(State(state): State<AppState>, headers: HeaderMap, Json(body)
     if units.len() > 2 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "一节课最多编排 2 个单元" }))).into_response();
     }
+    let eval_lic = state.db.evaluate_current_license();
     let auth_packs = state.db.get_authorized_pack_ids();
     for u in units {
         let uid = u.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -640,7 +651,7 @@ async fn save_plan(State(state): State<AppState>, headers: HeaderMap, Json(body)
             return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": format!("单元 {uid} 不存在") }))).into_response();
         };
         let pid = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
-        if !auth_packs.contains(pid) {
+        if eval_lic.license_type != "demo" && !auth_packs.contains(pid) {
             return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
         }
         let level = u.get("level").and_then(|v| v.as_i64()).unwrap_or(1);
@@ -748,6 +759,31 @@ async fn copy_plan(
     };
     if target_class_id.is_empty() {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂计划或目标班级不存在" }))).into_response();
+    }
+    let target_cls: Option<i64> = state.db.with_conn(|c| {
+        c.query_row("SELECT archived FROM classes WHERE class_id = ?1", params![target_class_id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    });
+    match target_cls {
+        None => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂计划或目标班级不存在" }))).into_response(),
+        Some(1) => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "目标班级已归档，无法复制计划" }))).into_response(),
+        _ => {}
+    }
+    let eval_lic = state.db.evaluate_current_license();
+    if eval_lic.license_type != "demo" {
+        let auth_packs = state.db.get_authorized_pack_ids();
+        let plan_units: Vec<Value> = serde_json::from_str(&units_json).unwrap_or_default();
+        for u in &plan_units {
+            let uid = u.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(bundle) = get_unit_bundle(uid) {
+                let pid = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
+                if !auth_packs.contains(pid) {
+                    return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
+                }
+            }
+        }
     }
     let mut rnd = [0u8; 2];
     rand::thread_rng().fill_bytes(&mut rnd);

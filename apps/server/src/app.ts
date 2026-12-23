@@ -28,6 +28,56 @@ export interface CreateServerOptions {
   logger?: boolean;
 }
 
+function isRfc1918Ipv4(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+export function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  const normalized = origin.trim().replace(/\/+$/, '');
+  const extraRaw = process.env.YQ_CORS_ORIGINS ?? '';
+  if (extraRaw.trim()) {
+    const allowlist = extraRaw
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
+      .filter(Boolean);
+    if (allowlist.includes(normalized.toLowerCase())) return true;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  if (parsed.protocol === 'tauri:' && host === 'localhost') {
+    return true;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === 'tauri.localhost' ||
+    host.endsWith('.tauri.localhost')
+  ) {
+    return true;
+  }
+  return isRfc1918Ipv4(host);
+}
+
 export interface ServerBundle {
   app: FastifyInstance;
   db: ArenaDatabase;
@@ -43,7 +93,12 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   });
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024 });
 
-  await app.register(cors, { origin: true, credentials: true });
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      cb(null, isAllowedCorsOrigin(origin));
+    },
+    credentials: true,
+  });
   await app.register(multipart, { limits: { fileSize: 30 * 1024 * 1024 } });
   await app.register(websocket);
 

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import {
   APP_VERSION,
   formatErrorMessage,
@@ -42,6 +43,7 @@ import { DEMO_SCHOOL_OPTIONS } from '../db.js';
 import { getLanIpAddresses } from '../discovery.js';
 import {
   buildCertificatesPrintableHtml,
+  buildContentDisposition,
   buildDiagnosticZip,
   buildGradesCsv,
   buildGradesXlsx,
@@ -53,10 +55,26 @@ import {
   buildSemesterSyllabusHtml,
   escapeCsvCell,
   parseRosterXlsx,
+  validateLabPolicyServerUrl,
   type GradeExportRow,
 } from '../exports.js';
+import { isSafeBackupFilename } from '../db/backup.js';
 import { apiError, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
-import { DEFAULT_OFFICIAL_HQ_API_URL } from '../cloud-control.js';
+import { DEFAULT_OFFICIAL_HQ_API_URL, validateHqApiUrl } from '../cloud-control.js';
+
+const TelemetryPayloadSchema = z
+  .object({
+    seat_no: z.number().int().min(1).max(MAX_STUDENT_SEATS).nullable().optional(),
+    event_type: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .regex(/^[a-zA-Z0-9._:-]+$/),
+    value_num: z.number().finite().nullable().optional(),
+    detail: z.string().max(512).nullable().optional(),
+  })
+  .strict();
 
 export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   const {
@@ -158,11 +176,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       if (body.hq_api_url === null || String(body.hq_api_url).trim() === '') {
         normalizedUrl = '';
       } else {
-        const raw = String(body.hq_api_url).trim().replace(/\/+$/, '');
-        if (!/^https?:\/\/[^\s/]+/i.test(raw)) {
-          return reply.code(400).send({ ok: false, message: '官网总部总控地址格式不正确，请以 http:// 或 https:// 开头' });
+        const checked = validateHqApiUrl(String(body.hq_api_url), db.productionMode);
+        if (!checked.ok) {
+          return reply.code(400).send({ ok: false, message: checked.message });
         }
-        normalizedUrl = raw;
+        normalizedUrl = checked.url;
       }
     }
     db.updateCloudConfig({
@@ -306,7 +324,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     const dup = db.db.prepare('SELECT uid FROM users WHERE username = ?').get(body.username.trim());
     if (dup) return reply.code(409).send({ ok: false, message: '该登录账号已存在' });
     const now = new Date().toISOString();
-    const uid = `usr_t_${Date.now()}`;
+    const uid = `usr_t_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     db.db
       .prepare("INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?, ?, ?, 'teacher', ?, 1, ?, ?)")
       .run(uid, body.username.trim(), body.display_name.trim(), hashPassword(body.password), now, now);
@@ -327,12 +345,16 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     const targetTeacher = db.db.prepare("SELECT uid FROM users WHERE uid = ? AND role = 'teacher'").get(uid);
     if (!targetTeacher) return reply.code(404).send({ ok: false, message: '教师账号不存在' });
     if (typeof body.active === 'boolean') {
-      db.db.prepare("UPDATE users SET active = ?, updated_at = ? WHERE uid = ? AND role = 'teacher'").run(body.active ? 1 : 0, now, uid);
+      db.db
+        .prepare("UPDATE users SET active = ?, token_version = token_version + ?, updated_at = ? WHERE uid = ? AND role = 'teacher'")
+        .run(body.active ? 1 : 0, body.active ? 0 : 1, now, uid);
     }
     if (body.reset_password) {
       if (body.reset_password.length < 6) return reply.code(400).send({ ok: false, message: '密码至少 6 位' });
       db.db
-        .prepare("UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE uid = ? AND role = 'teacher'")
+        .prepare(
+          "UPDATE users SET password_hash = ?, token_version = token_version + 1, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE uid = ? AND role = 'teacher'",
+        )
         .run(hashPassword(body.reset_password), now, uid);
     }
     db.logAudit(req.authUser!.username, 'admin', 'update_teacher', `更新教师账号 ${uid}`);
@@ -372,10 +394,15 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     const cfg = db.getConfig();
     const q = req.query as { server_url?: string };
     const lanIps = getLanIpAddresses();
-    const defaultUrl =
+    const rawUrl =
       (q.server_url || '').trim() ||
       (cfg.network_address && !cfg.network_address.includes('127.0.0.1') ? cfg.network_address : '') ||
       (lanIps[0] ? `http://${lanIps[0]}:8780` : cfg.network_address || 'http://127.0.0.1:8780');
+    const urlCheck = validateLabPolicyServerUrl(rawUrl);
+    if (!urlCheck.ok) {
+      return reply.code(400).send({ ok: false, message: urlCheck.message });
+    }
+    const defaultUrl = urlCheck.url;
 
     const candidateDirs = [
       path.resolve(process.cwd(), 'deploy/windows'),
@@ -542,23 +569,22 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return { ok: true, backup: b };
   });
 
-  app.get('/api/v1/admin/backups/:filename/download', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+  app.get('/api/v1/admin/backups/:filename/download', { preHandler: requireRole(['admin']) }, async (req, reply) => {
     const { filename } = req.params as { filename: string };
-    const safe = path.basename(filename);
-    if (!safe.endsWith('.yqbak') || safe.startsWith('.')) {
-      return reply.code(400).send({ ok: false, message: '仅允许下载 .yqbak 加密备份文件' });
+    if (!isSafeBackupFilename(filename)) {
+      return reply.code(400).send({ ok: false, message: '仅允许下载合法的 .yqbak 加密备份文件' });
     }
-    const full = path.join(db.backupDir, safe);
+    const full = path.join(db.backupDir, filename);
     if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
       return reply.code(404).send({ ok: false, message: '备份文件不存在' });
     }
-    db.logAudit(req.authUser!.username, req.authUser!.role, 'export_backup', `导出加密备份至 U 盘：${safe}`);
+    db.logAudit(req.authUser!.username, req.authUser!.role, 'export_backup', `导出加密备份至 U 盘：${filename}`);
     reply.header('Content-Type', 'application/octet-stream');
-    reply.header('Content-Disposition', `attachment; filename="${safe}"`);
+    reply.header('Content-Disposition', buildContentDisposition(filename));
     return reply.send(fs.readFileSync(full));
   });
 
-  app.get('/api/v1/admin/master-key/export', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+  app.get('/api/v1/admin/master-key/export', { preHandler: requireRole(['admin']) }, async (req, reply) => {
     const cfg = db.getConfig();
     db.logAudit(req.authUser!.username, req.authUser!.role, 'export_master_key', '导出数据库加密主密钥备份');
     const payload = JSON.stringify(
@@ -573,11 +599,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       2,
     );
     reply.header('Content-Type', 'application/json; charset=utf-8');
-    reply.header('Content-Disposition', `attachment; filename="yq_master_key_${cfg.server_serial}.json"`);
+    reply.header('Content-Disposition', buildContentDisposition(`yq_master_key_${cfg.server_serial}.json`));
     return reply.send(Buffer.from(payload, 'utf8'));
   });
 
-  app.post('/api/v1/admin/backups/restore', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+  app.post('/api/v1/admin/backups/restore', { preHandler: requireRole(['admin']) }, async (req, reply) => {
     try {
       let blob: Buffer | null = null;
       let keyHex: string | undefined;
@@ -591,15 +617,21 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
         const b = (req.body ?? {}) as { filename?: string; base64?: string; master_key_hex?: string };
         keyHex = b.master_key_hex;
         if (b.filename) {
-          blob = fs.readFileSync(path.join(db.backupDir, path.basename(b.filename)));
+          if (!isSafeBackupFilename(b.filename)) {
+            return reply.code(400).send({ ok: false, message: '备份文件名不合法' });
+          }
+          const full = path.join(db.backupDir, b.filename);
+          if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+            return reply.code(404).send({ ok: false, message: '备份文件不存在' });
+          }
+          blob = fs.readFileSync(full);
         } else if (b.base64) {
           blob = Buffer.from(b.base64, 'base64');
         }
       }
       if (!blob) return reply.code(400).send({ ok: false, message: '请提供 .yqbak 加密备份文件' });
       db.restoreFromEncryptedBackup(blob, keyHex);
-      activeSeatClaims.clear();
-      runningSeatsBySession.clear();
+      ctx.clearAllRuntimeState();
       db.logAudit(req.authUser!.username, req.authUser!.role, 'restore_backup', '从加密备份成功恢复数据库');
       return { ok: true, message: '数据库已成功恢复' };
     } catch (err) {
@@ -650,14 +682,14 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     });
     db.logAudit(req.authUser!.username, req.authUser!.role, 'export_diagnostics', '导出脱敏诊断包 (.zip)');
     reply.header('Content-Type', 'application/zip');
-    reply.header('Content-Disposition', `attachment; filename="yq_diagnostics_${cfg.server_serial}.zip"`);
+    reply.header('Content-Disposition', buildContentDisposition(`yq_diagnostics_${cfg.server_serial}.zip`));
     return reply.send(zipBuf);
   });
 
   // ============================================================================
-  // IF-24 远程支持开关（临时开启，留记录 SV-13）
+  // IF-24 远程支持开关（临时开启，留记录 SV-13，严格仅管理员可操作）
   // ============================================================================
-  app.post('/api/v1/admin/remote-support', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+  app.post('/api/v1/admin/remote-support', { preHandler: requireRole(['admin']) }, async (req, reply) => {
     const body = (req.body ?? {}) as { enabled: boolean; duration_hours?: number; purpose?: string };
     const now = new Date().toISOString();
     if (body.enabled) {
@@ -703,11 +735,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   });
 
   // ============================================================================
-  // IF-30 按学生彻底删除数据（SV-18：转出或毕业删除）
+  // IF-30 按学生彻底删除数据（SV-18：转出或毕业删除，严格仅管理员可操作）
   // ============================================================================
-  app.delete('/api/v1/admin/students/:studentNo', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+  app.delete('/api/v1/admin/students/:studentNo', { preHandler: requireRole(['admin']) }, async (req, reply) => {
     const { studentNo } = req.params as { studentNo: string };
-    const result = db.deleteStudentCompletely(studentNo.trim());
+    const result = db.deleteStudentCompletely(studentNo.trim(), req.authUser!.username, req.authUser!.role);
     if (!result.deleted) {
       return reply.code(404).send({ ok: false, message: '未找到该学号对应的学生记录' });
     }
@@ -736,14 +768,16 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return { ok: true, students: list };
   });
 
-  // 遥测上报（崩溃/加载/帧率）
-  app.post('/api/v1/telemetry', async (req) => {
-    const body = (req.body ?? {}) as { seat_no?: number; event_type?: string; value_num?: number; detail?: string };
-    if (body.event_type) {
-      db.db
-        .prepare('INSERT INTO telemetry_events (seat_no, event_type, value_num, detail, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(body.seat_no ?? null, body.event_type, body.value_num ?? null, body.detail ?? null, new Date().toISOString());
+  // 遥测上报（崩溃/加载/帧率，严格限制负载大小与字段白名单）
+  app.post('/api/v1/telemetry', { bodyLimit: 4096 }, async (req, reply) => {
+    const parsed = TelemetryPayloadSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ ok: false, message: '遥测数据格式无效或超出长度限制' });
     }
+    const { seat_no, event_type, value_num, detail } = parsed.data;
+    db.db
+      .prepare('INSERT INTO telemetry_events (seat_no, event_type, value_num, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(seat_no ?? null, event_type, value_num ?? null, detail ?? null, new Date().toISOString());
     return { ok: true };
   });
 

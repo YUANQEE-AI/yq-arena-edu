@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   formatErrorMessage,
@@ -44,6 +45,18 @@ export function normalizeClientIp(raw: string | undefined | null): string {
   return first;
 }
 
+export function getRequestClientIp(req: FastifyRequest): string {
+  const xff = process.env.YQ_TRUST_PROXY === '1' ? (req.headers['x-forwarded-for'] as string | undefined) : undefined;
+  return normalizeClientIp(xff || req.ip);
+}
+
+export function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function apiError(
   reply: FastifyReply,
   status: number,
@@ -73,8 +86,103 @@ export function createServerContext(db: ArenaDatabase) {
   const focusStateBySession = new Map<string, Map<number, { focused: boolean; awayCount: number }>>();
   /** 学生端底层系统护航状态追踪（sessionId -> seatNo -> { osGuardActive, clientPlatform }） */
   const guardStateBySession = new Map<string, Map<number, { osGuardActive: boolean; clientPlatform: 'desktop' | 'web' | null }>>();
-  /** 班级码防暴力破解锁定（ST-02 / E106：连续输错 5 次锁定 1 分钟） */
-  const classCodeFailures = new Map<string, { count: number; lockedUntil: number }>();
+  /** 班级码防暴力破解锁定（ST-02 / E106：按客户端 IP 连续输错 5 次锁定 1 分钟，有界自动清理） */
+  const MAX_CLASS_CODE_FAILURE_ENTRIES = 2048;
+  const CLASS_CODE_FAILURE_STALE_MS = 15 * 60 * 1000;
+  const classCodeFailures = new Map<string, { count: number; lockedUntil: number; lastFailAt: number }>();
+
+  const pruneClassCodeFailures = (nowMs = Date.now()) => {
+    for (const [k, entry] of classCodeFailures.entries()) {
+      const lockExpired = entry.lockedUntil > 0 && entry.lockedUntil <= nowMs;
+      const staleUnlocked = entry.lockedUntil === 0 && nowMs - entry.lastFailAt > CLASS_CODE_FAILURE_STALE_MS;
+      if (lockExpired || staleUnlocked) {
+        classCodeFailures.delete(k);
+      }
+    }
+    while (classCodeFailures.size > MAX_CLASS_CODE_FAILURE_ENTRIES) {
+      const oldestKey = classCodeFailures.keys().next().value;
+      if (oldestKey === undefined) break;
+      classCodeFailures.delete(oldestKey);
+    }
+  };
+
+  const setSeatClaim = (sessionId: string, seatNo: number, claimToken: string, clientVersion: string | null) => {
+    let claims = activeSeatClaims.get(sessionId);
+    if (!claims) {
+      claims = new Map();
+      activeSeatClaims.set(sessionId, claims);
+    }
+    const nowMs = Date.now();
+    claims.set(seatNo, { claimToken, clientVersion, claimedAt: nowMs });
+    db.db
+      .prepare(
+        `INSERT INTO seat_claims (session_id, seat_no, claim_token, client_version, claimed_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(session_id, seat_no) DO UPDATE SET
+           claim_token = excluded.claim_token,
+           client_version = excluded.client_version,
+           claimed_at = excluded.claimed_at`,
+      )
+      .run(sessionId, seatNo, claimToken, clientVersion, new Date(nowMs).toISOString());
+  };
+
+  const deleteSeatClaim = (sessionId: string, seatNo: number) => {
+    activeSeatClaims.get(sessionId)?.delete(seatNo);
+    db.db.prepare('DELETE FROM seat_claims WHERE session_id = ? AND seat_no = ?').run(sessionId, seatNo);
+  };
+
+  const getActiveSeatClaim = (
+    sessionId: string,
+    seatNo: number,
+  ): { claimToken: string; clientVersion: string | null; claimedAt: number } | undefined => {
+    const inMem = activeSeatClaims.get(sessionId)?.get(seatNo);
+    if (inMem) return inMem;
+    const row = db.db
+      .prepare('SELECT claim_token, client_version, claimed_at FROM seat_claims WHERE session_id = ? AND seat_no = ?')
+      .get(sessionId, seatNo) as { claim_token: string; client_version: string | null; claimed_at: string } | undefined;
+    if (!row || !row.claim_token) return undefined;
+    let claims = activeSeatClaims.get(sessionId);
+    if (!claims) {
+      claims = new Map();
+      activeSeatClaims.set(sessionId, claims);
+    }
+    const hydrated = {
+      claimToken: String(row.claim_token),
+      clientVersion: row.client_version ? String(row.client_version) : null,
+      claimedAt: Date.parse(row.claimed_at) || Date.now(),
+    };
+    claims.set(seatNo, hydrated);
+    return hydrated;
+  };
+
+  const verifySeatClaimToken = (sessionId: string, seatNo: number, providedToken: unknown): boolean => {
+    const existing = getActiveSeatClaim(sessionId, seatNo);
+    if (!existing || !existing.claimToken) return true;
+    if (typeof providedToken !== 'string') return false;
+    const candidate = providedToken.trim();
+    if (!candidate) return false;
+    return timingSafeStringEqual(existing.claimToken, candidate);
+  };
+
+  const clearSessionRuntimeState = (sessionId: string) => {
+    activeSeatClaims.delete(sessionId);
+    runningSeatsBySession.delete(sessionId);
+    focusStateBySession.delete(sessionId);
+    guardStateBySession.delete(sessionId);
+    try {
+      db.db.prepare('DELETE FROM seat_claims WHERE session_id = ?').run(sessionId);
+    } catch {
+      // ignore if session already cascade-deleted
+    }
+  };
+
+  const clearAllRuntimeState = () => {
+    activeSeatClaims.clear();
+    runningSeatsBySession.clear();
+    focusStateBySession.clear();
+    guardStateBySession.clear();
+    classCodeFailures.clear();
+  };
 
   const getOnlineAgentSeats = (): Set<number> => {
     const out = new Set<number>();
@@ -86,7 +194,23 @@ export function createServerContext(db: ArenaDatabase) {
 
   const getOnlineSeatsMap = (sessionId: string): Map<number, { clientVersion: string | null }> => {
     const out = new Map<number, { clientVersion: string | null }>();
-    const claims = activeSeatClaims.get(sessionId);
+    let claims = activeSeatClaims.get(sessionId);
+    if (!claims) {
+      const dbClaims = db.db
+        .prepare('SELECT seat_no, claim_token, client_version, claimed_at FROM seat_claims WHERE session_id = ?')
+        .all(sessionId) as Array<{ seat_no: number; claim_token: string; client_version: string | null; claimed_at: string }>;
+      if (dbClaims.length > 0) {
+        claims = new Map();
+        for (const r of dbClaims) {
+          claims.set(Number(r.seat_no), {
+            claimToken: String(r.claim_token),
+            clientVersion: r.client_version ? String(r.client_version) : null,
+            claimedAt: Date.parse(r.claimed_at) || Date.now(),
+          });
+        }
+        activeSeatClaims.set(sessionId, claims);
+      }
+    }
     if (claims) {
       for (const [sno, info] of claims.entries()) {
         out.set(sno, { clientVersion: info.clientVersion });
@@ -213,6 +337,24 @@ export function createServerContext(db: ArenaDatabase) {
     }
   };
 
+  const tryAuthenticateStaff = (
+    request: FastifyRequest,
+    allowedRoles: Array<'teacher' | 'admin'> = ['teacher', 'admin'],
+  ): AuthTokenPayload | null => {
+    const header = request.headers.authorization;
+    const queryToken = (request.query as Record<string, string | undefined>)?.token;
+    const rawToken = header?.startsWith('Bearer ') ? header.slice(7) : queryToken;
+    if (!rawToken) return null;
+    const user = verifyAuthToken(rawToken, db.getConfig().token_secret_hex);
+    if (!user || !allowedRoles.includes(user.role)) return null;
+    const dbUser = db.db
+      .prepare('SELECT active, token_version FROM users WHERE uid = ? AND role = ?')
+      .get(user.uid, user.role) as { active: number; token_version: number } | undefined;
+    if (!dbUser || !dbUser.active) return null;
+    if (typeof user.tv !== 'number' || user.tv !== Number(dbUser.token_version)) return null;
+    return user;
+  };
+
   const requireRole = (roles: Array<'teacher' | 'admin'>) => {
     return async (request: FastifyRequest, reply: FastifyReply) => {
       const header = request.headers.authorization;
@@ -222,15 +364,21 @@ export function createServerContext(db: ArenaDatabase) {
         return reply.code(401).send({ ok: false, code: 'E107', message: '请先登录' });
       }
       const user = verifyAuthToken(rawToken, db.getConfig().token_secret_hex);
-      if (!user || !roles.includes(user.role)) {
+      if (!user) {
+        return reply.code(401).send({ ok: false, code: 'E107', message: '登录凭据无效或已过期，请重新登录' });
+      }
+      if (!roles.includes(user.role)) {
         return reply.code(403).send({ ok: false, code: 'E107', message: '无权执行此操作' });
       }
-      // 实时校验账号仍处于启用状态（停用教师账号后立即失效，不等 12 小时过期）
+      // 实时校验账号仍处于启用状态且 token_version 未吊销（改密/重置/停用立即失效）
       const dbUser = db.db
-        .prepare('SELECT active FROM users WHERE uid = ? AND role = ?')
-        .get(user.uid, user.role) as { active: number } | undefined;
+        .prepare('SELECT active, token_version FROM users WHERE uid = ? AND role = ?')
+        .get(user.uid, user.role) as { active: number; token_version: number } | undefined;
       if (!dbUser || !dbUser.active) {
         return reply.code(403).send({ ok: false, code: 'E107', message: '账号已停用或不存在，请重新登录' });
+      }
+      if (typeof user.tv !== 'number' || user.tv !== Number(dbUser.token_version)) {
+        return reply.code(401).send({ ok: false, code: 'E107', message: '登录会话已失效，请重新登录' });
       }
       request.authUser = user;
     };
@@ -334,7 +482,7 @@ export function createServerContext(db: ArenaDatabase) {
     },
   });
 
-  const buildDiscoveryPayload = () => {
+  const buildDiscoveryPayload = (opts?: { includeClassCode?: boolean }) => {
     const cfg = db.getConfig();
     const lic = db.getCurrentLicense();
     const evalLic = db.evaluateCurrentLicense();
@@ -343,6 +491,18 @@ export function createServerContext(db: ArenaDatabase) {
       .get() as Record<string, unknown> | undefined;
     const occupiedSeats = activeSes ? Array.from(getOnlineSeatsMap(String(activeSes.session_id)).keys()).sort((a, b) => a - b) : [];
     const meterState = evalLic.meter_enabled ? db.getMeterState() : null;
+    const sanitizedActiveSession = activeSes
+      ? {
+          session_id: activeSes.session_id,
+          class_id: activeSes.class_id,
+          has_class_code: Boolean(activeSes.class_code),
+          ...(opts?.includeClassCode ? { class_code: activeSes.class_code } : {}),
+          active_unit_index: activeSes.active_unit_index,
+          paused: activeSes.paused,
+          started_at: activeSes.started_at,
+          billing_mode: activeSes.billing_mode,
+        }
+      : null;
     return {
       ok: true,
       service: 'yq-arena-os-edu',
@@ -375,7 +535,7 @@ export function createServerContext(db: ArenaDatabase) {
       country_code: evalLic.country_code,
       locale: evalLic.locale,
       occupied_seats: occupiedSeats,
-      active_session: activeSes ?? null,
+      active_session: sanitizedActiveSession,
       cloud_policy: cloudControl.getState(),
     };
   };
@@ -389,6 +549,13 @@ export function createServerContext(db: ArenaDatabase) {
     focusStateBySession,
     guardStateBySession,
     classCodeFailures,
+    pruneClassCodeFailures,
+    setSeatClaim,
+    deleteSeatClaim,
+    getActiveSeatClaim,
+    verifySeatClaimToken,
+    clearSessionRuntimeState,
+    clearAllRuntimeState,
     getOnlineAgentSeats,
     getOnlineSeatsMap,
     safeWsSend,
@@ -396,6 +563,7 @@ export function createServerContext(db: ArenaDatabase) {
     broadcastToAgents,
     broadcastDashboard,
     broadcastToShowcaseAndTeachers,
+    tryAuthenticateStaff,
     requireRole,
     getEffectiveSeatStudents,
     buildUnitContextForSession,

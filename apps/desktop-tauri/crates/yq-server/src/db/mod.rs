@@ -57,6 +57,7 @@ pub struct ArenaDbOptions {
     pub production_mode: bool,
     pub vendor_public_key_pem: Option<String>,
     pub server_serial: Option<String>,
+    pub default_hq_api_url: Option<String>,
 }
 
 pub struct ArenaDb {
@@ -70,6 +71,7 @@ pub struct ArenaDb {
     pub meter_guard_path: PathBuf,
     pub production_mode: bool,
     pub public_key_pem: String,
+    pub default_hq_api_url: Option<String>,
 }
 
 impl ArenaDb {
@@ -86,9 +88,10 @@ impl ArenaDb {
         fs::create_dir_all(&backup_dir).map_err(|e| format!("create backup_dir failed: {e}"))?;
 
         let embedded = &catalog().embedded_vendor_public_key_pem;
+        // P0-RUST-1: Production builds MUST strictly pin the compiled-in embedded vendor root
+        // public key and NEVER load overrides from YQ_VENDOR_PUBLIC_KEY_PATH or writable data_dir.
         let public_key_pem = if opts.production_mode {
-            opts.vendor_public_key_pem
-                .unwrap_or_else(|| load_public_key_or_embedded(&public_key_path, embedded))
+            embedded.clone()
         } else {
             let _ = fs::create_dir_all(&sample_dir);
             opts.vendor_public_key_pem
@@ -121,6 +124,7 @@ impl ArenaDb {
             meter_guard_path,
             production_mode: opts.production_mode,
             public_key_pem,
+            default_hq_api_url: opts.default_hq_api_url,
         };
 
         let cfg_count: i64 = {
@@ -131,8 +135,7 @@ impl ArenaDb {
 
         if is_new || cfg_count == 0 {
             let serial = if db.production_mode {
-                opts.server_serial
-                    .unwrap_or_else(|| get_machine_server_serial(&db.data_dir))
+                get_machine_server_serial(&db.data_dir, true)
             } else {
                 opts.server_serial
                     .unwrap_or_else(|| DEFAULT_SERVER_SERIAL.to_string())
@@ -163,5 +166,42 @@ impl ArenaDb {
 
     pub fn backup_dir(&self) -> &Path {
         &self.backup_dir
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::pkcs8::EncodePublicKey;
+    use ed25519_dalek::SigningKey;
+
+    #[test]
+    fn production_mode_pins_embedded_vendor_root_key_ignoring_disk_and_options() {
+        let tmp = std::env::temp_dir().join(format!("yq-prod-key-pin-{}", rand::random::<u64>()));
+        fs::create_dir_all(&tmp).unwrap();
+        let rogue_sk = SigningKey::from_bytes(&[77u8; 32]);
+        let rogue_pem = rogue_sk
+            .verifying_key()
+            .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+            .unwrap();
+        fs::write(tmp.join("yq_vendor_public.pem"), &rogue_pem).unwrap();
+
+        let db = ArenaDb::open(ArenaDbOptions {
+            data_dir: tmp.clone(),
+            backup_dir: None,
+            fresh_install: true,
+            production_mode: true,
+            vendor_public_key_pem: Some(rogue_pem.clone()),
+            server_serial: Some("SPOOF-SERIAL".to_string()),
+            default_hq_api_url: None,
+        })
+        .unwrap();
+
+        assert_eq!(db.public_key_pem, catalog().embedded_vendor_public_key_pem);
+        assert_ne!(db.public_key_pem, rogue_pem);
+        assert_ne!(db.get_config().server_serial, "SPOOF-SERIAL");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

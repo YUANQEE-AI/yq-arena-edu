@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::net::UdpSocket;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -72,7 +72,23 @@ struct LockFlags {
     black_screen_message: String,
     input_locked_active: bool,
     is_quitting: bool,
-    watchdog_spawned: bool,
+    watchdog_child: Option<Child>,
+}
+
+impl LockFlags {
+    fn any_lock_active(&self) -> bool {
+        self.classroom_locked || self.black_screen_active || self.input_locked_active
+    }
+
+    fn is_watchdog_running(&mut self) -> bool {
+        if let Some(ref mut ch) = self.watchdog_child {
+            if matches!(ch.try_wait(), Ok(None)) {
+                return true;
+            }
+            self.watchdog_child = None;
+        }
+        false
+    }
 }
 
 struct DesktopState {
@@ -100,7 +116,7 @@ impl DesktopState {
             return;
         }
         let mut lf = self.locks.lock().unwrap();
-        if lf.watchdog_spawned || !(lf.classroom_locked || lf.black_screen_active || lf.input_locked_active) {
+        if lf.is_watchdog_running() || !lf.any_lock_active() {
             return;
         }
         let lock_file = self.lock_file_path();
@@ -119,8 +135,8 @@ impl DesktopState {
             cmd.arg(format!("--client-arg=--cache-dir={}", self.custom_cache_dir));
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        if cmd.spawn().is_ok() {
-            lf.watchdog_spawned = true;
+        if let Ok(child) = cmd.spawn() {
+            lf.watchdog_child = Some(child);
         }
     }
 
@@ -154,8 +170,9 @@ impl DesktopState {
     }
 
     fn guard_status(&self) -> SystemGuardStatus {
-        let lf = self.locks.lock().unwrap();
-        self.system_guard.get_status(lf.classroom_locked, lf.watchdog_spawned)
+        let mut lf = self.locks.lock().unwrap();
+        let watchdog_active = lf.is_watchdog_running();
+        self.system_guard.get_status(lf.classroom_locked, watchdog_active)
     }
 }
 
@@ -296,11 +313,15 @@ fn yq_set_auto_launch(state: State<'_, Arc<DesktopState>>, enabled: bool) -> Aut
         state.launched_at_login,
         &state.custom_cache_dir,
         &state.configured_server_url,
+        state.configured_seat_no,
     )
 }
 
 #[tauri::command]
 async fn yq_get_host_status(state: State<'_, Arc<DesktopState>>) -> Result<HostStatus, String> {
+    if state.edition == DesktopEdition::Student {
+        return Err("学生端不允许访问内置服务端状态".to_string());
+    }
     Ok(state.embedded_server.get_status().await)
 }
 
@@ -309,11 +330,14 @@ fn yq_set_classroom_lock(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
     locked: bool,
-) -> Value {
+) -> Result<Value, String> {
+    if state.edition == DesktopEdition::Teacher {
+        return Err("教师端不允许执行学生机锁堂指令".to_string());
+    }
     state.locks.lock().unwrap().classroom_locked = locked;
     state.sync_all_layers(&app);
     let _ = app.emit("yq:classroom-lock-changed", locked);
-    json!({ "locked": locked, "guard": state.guard_status() })
+    Ok(json!({ "locked": locked, "guard": state.guard_status() }))
 }
 
 #[tauri::command]
@@ -322,14 +346,17 @@ fn yq_set_black_screen(
     state: State<'_, Arc<DesktopState>>,
     enabled: bool,
     message: Option<String>,
-) -> Value {
+) -> Result<Value, String> {
+    if state.edition == DesktopEdition::Teacher {
+        return Err("教师端不允许执行学生机肃静黑屏指令".to_string());
+    }
     {
         let mut lf = state.locks.lock().unwrap();
         lf.black_screen_active = enabled;
         lf.black_screen_message = message.unwrap_or_default();
     }
     state.sync_all_layers(&app);
-    json!({ "enabled": enabled, "guard": state.guard_status() })
+    Ok(json!({ "enabled": enabled, "guard": state.guard_status() }))
 }
 
 #[tauri::command]
@@ -337,10 +364,13 @@ fn yq_set_input_lock(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
     locked: bool,
-) -> Value {
+) -> Result<Value, String> {
+    if state.edition == DesktopEdition::Teacher {
+        return Err("教师端不允许执行学生机键鼠锁定指令".to_string());
+    }
     state.locks.lock().unwrap().input_locked_active = locked;
     state.sync_all_layers(&app);
-    json!({ "locked": locked, "guard": state.guard_status() })
+    Ok(json!({ "locked": locked, "guard": state.guard_status() }))
 }
 
 #[tauri::command]
@@ -348,8 +378,11 @@ fn yq_execute_power_action(
     state: State<'_, Arc<DesktopState>>,
     mode: String,
     delay_s: Option<i64>,
-) -> Value {
-    state.system_guard.execute_power(&mode, delay_s.unwrap_or(10))
+) -> Result<Value, String> {
+    if state.edition == DesktopEdition::Teacher {
+        return Err("教师端不允许执行本机电源控制指令".to_string());
+    }
+    Ok(state.system_guard.execute_power(&mode, delay_s.unwrap_or(10)))
 }
 
 #[tauri::command]
@@ -365,14 +398,14 @@ fn yq_recall_window(app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Valu
     let _ = win.unminimize();
     let _ = win.show();
     let _ = win.set_focus();
-    let locked = state.locks.lock().unwrap().classroom_locked;
-    if !locked {
+    let any_locked = state.locks.lock().unwrap().any_lock_active();
+    if !any_locked {
         let _ = win.set_always_on_top(true);
         let win_clone = win.clone();
         let st_clone = state.inner().clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(600));
-            if !st_clone.locks.lock().unwrap().classroom_locked {
+            if !st_clone.locks.lock().unwrap().any_lock_active() {
                 let _ = win_clone.set_always_on_top(false);
             }
         });
@@ -451,7 +484,17 @@ fn is_safe_reveal_path(
     if candidate.components().any(|c| matches!(c, Component::ParentDir)) {
         return false;
     }
-    allowed.contains(candidate) || download_dir.is_some_and(|dl| candidate.starts_with(dl))
+    let Ok(canon_candidate) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    let canon_dl = download_dir.and_then(|dl| std::fs::canonicalize(dl).ok());
+    if canon_dl.as_ref().is_some_and(|dl| canon_candidate.starts_with(dl)) {
+        return true;
+    }
+    allowed
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .any(|p| p == canon_candidate)
 }
 
 #[tauri::command]
@@ -468,19 +511,22 @@ fn yq_reveal_in_folder(
     let dl_dir = app.path().download_dir().ok();
     let target = {
         let allowed = state.recent_downloads.lock().unwrap();
-        if !is_safe_reveal_path(&candidate, dl_dir.as_deref(), &allowed) {
-            return json!({ "ok": false, "message": "不允许访问该路径" });
-        }
-        if candidate.exists() {
-            candidate
+        if candidate.exists() && is_safe_reveal_path(&candidate, dl_dir.as_deref(), &allowed) {
+            match std::fs::canonicalize(&candidate) {
+                Ok(c) => c,
+                Err(_) => return json!({ "ok": false, "message": "不允许访问该路径" }),
+            }
         } else if let Some(parent) = candidate.parent() {
             if parent.exists() && is_safe_reveal_path(parent, dl_dir.as_deref(), &allowed) {
-                parent.to_path_buf()
+                match std::fs::canonicalize(parent) {
+                    Ok(c) => c,
+                    Err(_) => return json!({ "ok": false, "message": "文件不存在或已被移动" }),
+                }
             } else {
-                return json!({ "ok": false, "message": "文件不存在或已被移动" });
+                return json!({ "ok": false, "message": "不允许访问该路径" });
             }
         } else {
-            return json!({ "ok": false, "message": "文件不存在或已被移动" });
+            return json!({ "ok": false, "message": "不允许访问该路径" });
         }
     };
 
@@ -527,7 +573,12 @@ enum NewWindowAction {
     Deny,
 }
 
-fn classify_new_window_url(url: &Url, local_port: u16, allow_external_browser: bool) -> NewWindowAction {
+fn classify_new_window_url(
+    url: &Url,
+    local_port: u16,
+    configured_server_url: Option<&Url>,
+    allow_external_browser: bool,
+) -> NewWindowAction {
     let raw = url.as_str();
     if raw.chars().any(|c| c.is_control()) {
         return NewWindowAction::Deny;
@@ -548,6 +599,16 @@ fn classify_new_window_url(url: &Url, local_port: u16, allow_external_browser: b
     let port = url.port_or_known_default();
     if (host == "127.0.0.1" || host == "localhost") && port == Some(local_port) {
         return NewWindowAction::InAppPopup;
+    }
+    if let Some(cfg_url) = configured_server_url {
+        let cfg_host = cfg_url.host_str().unwrap_or("").to_ascii_lowercase();
+        if !cfg_host.is_empty()
+            && url.scheme() == cfg_url.scheme()
+            && host == cfg_host
+            && port == cfg_url.port_or_known_default()
+        {
+            return NewWindowAction::InAppPopup;
+        }
     }
     if allow_external_browser {
         NewWindowAction::ExternalBrowser
@@ -698,6 +759,9 @@ pub fn run(args: Vec<String>) {
                     locks: Mutex::new(LockFlags::default()),
                     recent_downloads: Mutex::new(HashSet::new()),
                 });
+                // Reset any stale classroom-watchdog-state.json left by a prior crash on startup
+                watchdog::write_watchdog_lock_file(&desktop_state.lock_file_path(), false, false);
+
                 *st_holder.lock().unwrap() = Some(desktop_state.clone());
                 app.manage(desktop_state.clone());
 
@@ -717,10 +781,19 @@ pub fn run(args: Vec<String>) {
                 let init_js = format!("window.__YQ_TAURI_BOOT__ = {boot_json};");
 
                 let url = if !configured_client_url.is_empty() {
-                    WebviewUrl::External(configured_client_url.parse().expect("valid client URL"))
+                    match configured_client_url.parse::<Url>() {
+                        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
+                            WebviewUrl::External(parsed)
+                        }
+                        _ => WebviewUrl::App("index.html".into()),
+                    }
                 } else {
                     WebviewUrl::App("index.html".into())
                 };
+
+                let parsed_configured_server = (!configured_server_url.is_empty())
+                    .then(|| configured_server_url.parse::<Url>().ok())
+                    .flatten();
 
                 let dl_handle = handle.clone();
                 let dl_state = desktop_state.clone();
@@ -737,12 +810,14 @@ pub fn run(args: Vec<String>) {
                     .background_color(tauri::window::Color(243, 246, 250, 255))
                     .initialization_script(&init_js)
                     .on_new_window(move |target_url, features| {
-                        let locked = {
-                            let lf = popup_state.locks.lock().unwrap();
-                            lf.classroom_locked || lf.black_screen_active || lf.input_locked_active
-                        };
+                        let locked = popup_state.locks.lock().unwrap().any_lock_active();
                         let allow_external = popup_state.edition == DesktopEdition::Teacher && !locked;
-                        match classify_new_window_url(&target_url, port, allow_external) {
+                        match classify_new_window_url(
+                            &target_url,
+                            port,
+                            parsed_configured_server.as_ref(),
+                            allow_external,
+                        ) {
                             NewWindowAction::InAppPopup => {
                                 let seq = popup_seq.fetch_add(1, Ordering::Relaxed);
                                 let label = format!("yq-popup-{seq}");
@@ -764,7 +839,7 @@ pub fn run(args: Vec<String>) {
                                 });
                                 match builder.build() {
                                     Ok(window) => NewWindowResponse::Create { window },
-                                    Err(_) => NewWindowResponse::Allow,
+                                    Err(_) => NewWindowResponse::Deny,
                                 }
                             }
                             NewWindowAction::ExternalBrowser => {
@@ -923,48 +998,57 @@ mod tests {
 
     #[test]
     fn new_window_classification_handles_showcase_print_and_external_links() {
+        let lan_srv = Url::parse("http://192.168.10.20:8780").unwrap();
         assert_eq!(
-            classify_new_window_url(&Url::parse("about:blank").unwrap(), 8780, false),
+            classify_new_window_url(&Url::parse("about:blank").unwrap(), 8780, Some(&lan_srv), false),
             NewWindowAction::InAppPopup
         );
         assert_eq!(
-            classify_new_window_url(&Url::parse("http://127.0.0.1:8780/showcase#/showcase?st=tok").unwrap(), 8780, false),
+            classify_new_window_url(&Url::parse("http://127.0.0.1:8780/showcase#/showcase?st=tok").unwrap(), 8780, None, false),
             NewWindowAction::InAppPopup
         );
         assert_eq!(
-            classify_new_window_url(&Url::parse("http://tauri.localhost/showcase").unwrap(), 8780, false),
+            classify_new_window_url(&Url::parse("http://192.168.10.20:8780/api/v1/exports/portfolio/01").unwrap(), 8780, Some(&lan_srv), false),
             NewWindowAction::InAppPopup
         );
         assert_eq!(
-            classify_new_window_url(&Url::parse("https://edu.arena.yuanqee.cn/master/").unwrap(), 8780, true),
+            classify_new_window_url(&Url::parse("http://tauri.localhost/showcase").unwrap(), 8780, None, false),
+            NewWindowAction::InAppPopup
+        );
+        assert_eq!(
+            classify_new_window_url(&Url::parse("https://edu.arena.yuanqee.cn/master/").unwrap(), 8780, Some(&lan_srv), true),
             NewWindowAction::ExternalBrowser
         );
         assert_eq!(
-            classify_new_window_url(&Url::parse("https://edu.arena.yuanqee.cn/master/").unwrap(), 8780, false),
+            classify_new_window_url(&Url::parse("https://edu.arena.yuanqee.cn/master/").unwrap(), 8780, Some(&lan_srv), false),
             NewWindowAction::Deny
         );
         assert_eq!(
-            classify_new_window_url(&Url::parse("file:///C:/Windows/System32/cmd.exe").unwrap(), 8780, true),
+            classify_new_window_url(&Url::parse("file:///C:/Windows/System32/cmd.exe").unwrap(), 8780, None, true),
             NewWindowAction::Deny
         );
     }
 
     #[test]
     fn reveal_path_validation() {
-        let dl_dir = std::env::temp_dir().join("yq-reveal-dl");
-        let allowed_file = std::env::temp_dir().join("yq-reveal-other").join("kit.zip");
+        let base = std::env::temp_dir().join(format!("yq-reveal-test-{}", std::process::id()));
+        let dl_dir = base.join("dl");
+        let other_dir = base.join("other");
+        let _ = std::fs::create_dir_all(&dl_dir);
+        let _ = std::fs::create_dir_all(&other_dir);
+        let dl_file = dl_dir.join("YQ-Arena-OS-Windows-Lab-Policy-Kit.zip");
+        let allowed_file = other_dir.join("kit.zip");
+        std::fs::write(&dl_file, b"ok").unwrap();
+        std::fs::write(&allowed_file, b"ok").unwrap();
+
         let mut allowed = HashSet::new();
         allowed.insert(allowed_file.clone());
 
         assert!(is_safe_reveal_path(&allowed_file, Some(&dl_dir), &allowed));
-        assert!(is_safe_reveal_path(
-            &dl_dir.join("YQ-Arena-OS-Windows-Lab-Policy-Kit.zip"),
-            Some(&dl_dir),
-            &allowed
-        ));
+        assert!(is_safe_reveal_path(&dl_file, Some(&dl_dir), &allowed));
         assert!(!is_safe_reveal_path(Path::new("relative/kit.zip"), Some(&dl_dir), &allowed));
         assert!(!is_safe_reveal_path(
-            &dl_dir.join("..").join("escape.zip"),
+            &dl_dir.join("..").join("other").join("kit.zip"),
             Some(&dl_dir),
             &allowed
         ));
@@ -984,5 +1068,7 @@ mod tests {
             Path::new("/etc/passwd")
         };
         assert!(!is_safe_reveal_path(sys_path, Some(&dl_dir), &allowed));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

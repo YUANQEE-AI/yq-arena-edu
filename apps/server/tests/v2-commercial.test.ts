@@ -108,8 +108,10 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
       ),
     );
     const joinElapsedMs = Date.now() - joinStart;
+    const claimTokens: string[] = [];
     for (let i = 0; i < 45; i++) {
       expect(joinResults[i].statusCode, `seat ${i + 1}`).toBe(200);
+      claimTokens.push(joinResults[i].json().claim_token as string);
     }
     expect(joinElapsedMs).toBeLessThan(5000);
 
@@ -134,6 +136,7 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
           payload: {
             session_id: sessionId,
             seat_no: seatNo,
+            claim_token: claimTokens[idx],
             unit_id: 'BASE-XQ-03',
             program: done ? xq03.referenceProgram : xq03.initialProgram,
             params: { speed: 0.5, safety_distance: 0.5 },
@@ -757,6 +760,7 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
       payload: {
         session_id: sessionId,
         seat_no: 7,
+        claim_token: claimToken,
         unit_id: unitId,
         program: j1.initial_program,
         params: { speed: 0.5, safety_distance: 0.5 },
@@ -773,7 +777,7 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     const quizRes = await srv.app.inject({
       method: 'POST',
       url: '/api/v1/student/quiz',
-      payload: { session_id: sessionId, seat_no: 7, unit_id: unitId, answers: perfectAnswers },
+      payload: { session_id: sessionId, seat_no: 7, claim_token: claimToken, unit_id: unitId, answers: perfectAnswers },
     });
     expect(quizRes.statusCode).toBe(200);
     expect(quizRes.json().quiz_state.passed).toBe(true);
@@ -794,7 +798,7 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     const helpRes = await srv.app.inject({
       method: 'POST',
       url: '/api/v1/student/help',
-      payload: { session_id: sessionId, seat_no: 7, active: true, unit_id: unitId },
+      payload: { session_id: sessionId, seat_no: 7, claim_token: claimToken, active: true, unit_id: unitId },
     });
     expect(helpRes.statusCode).toBe(200);
 

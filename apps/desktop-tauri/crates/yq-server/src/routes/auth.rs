@@ -1,4 +1,6 @@
-use crate::crypto::{create_auth_token, hash_password, verify_auth_token, verify_password, verify_signed_license_file};
+use crate::crypto::{
+    create_auth_token, hash_password, verify_password, verify_signed_license_file,
+};
 use crate::state::{api_error, AppState};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -16,15 +18,27 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/admin/setup-wizard", post(setup_wizard))
 }
 
-type LoginUserRow = (String, String, String, String, String, i64, i64, Option<String>);
-type AdminSetupRow = (String, String, String, String, i64, i64, Option<String>);
+type LoginUserRow = (String, String, String, String, String, i64, i64, Option<String>, i64);
+type AdminSetupRow = (String, String, String, String, i64, i64, Option<String>, i64);
 
 fn fetch_login_user(state: &AppState, username: &str) -> Option<LoginUserRow> {
     state.db.with_conn(|c| {
         c.query_row(
-            "SELECT uid, username, display_name, role, password_hash, active, failed_attempts, locked_until FROM users WHERE username = ?1",
+            "SELECT uid, username, display_name, role, password_hash, active, failed_attempts, locked_until, COALESCE(token_version, 1) FROM users WHERE username = ?1",
             params![username],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
         )
         .optional()
         .ok()
@@ -42,17 +56,38 @@ fn remaining_lock_seconds(locked_until: Option<&str>, now_ms: i64) -> Option<i64
     }
 }
 
-fn can_authenticate_locally(
+async fn verify_password_async(password: String, stored_hash: String) -> bool {
+    tokio::task::spawn_blocking(move || verify_password(&password, &stored_hash))
+        .await
+        .unwrap_or(false)
+}
+
+async fn hash_password_async(password: String) -> Result<String, Response> {
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "密码哈希计算失败" })),
+            )
+                .into_response()
+        })
+}
+
+async fn can_authenticate_locally(
     user: &LoginUserRow,
     password: &str,
     want_role: Option<&str>,
     now_ms: i64,
 ) -> bool {
-    let (_, _, _, role, pw_hash, active, _, locked_until) = user;
-    *active != 0
-        && want_role.is_none_or(|wr| wr == role)
-        && remaining_lock_seconds(locked_until.as_deref(), now_ms).is_none()
-        && verify_password(password, pw_hash)
+    let (_, _, _, role, pw_hash, active, _, locked_until, _) = user;
+    if *active == 0
+        || want_role.is_some_and(|wr| wr != role)
+        || remaining_lock_seconds(locked_until.as_deref(), now_ms).is_some()
+    {
+        return false;
+    }
+    verify_password_async(password.to_string(), pw_hash.clone()).await
 }
 
 fn issue_login_success(
@@ -61,6 +96,7 @@ fn issue_login_success(
     uname: &str,
     role: &str,
     display_name: &str,
+    token_version: i64,
 ) -> Response {
     state.db.with_conn(|c| {
         let _ = c.execute(
@@ -69,8 +105,18 @@ fn issue_login_success(
         );
     });
     let cfg = state.db.get_config();
-    let token = create_auth_token(uid, uname, role, display_name, &cfg.token_secret_hex, 43_200);
-    state.db.log_audit(uname, role, "login_success", &format!("{display_name} 登录成功"));
+    let token = create_auth_token(
+        uid,
+        uname,
+        role,
+        display_name,
+        token_version,
+        &cfg.token_secret_hex,
+        43_200,
+    );
+    state
+        .db
+        .log_audit(uname, role, "login_success", &format!("{display_name} 登录成功"));
     Json(json!({
         "ok": true,
         "token": token,
@@ -94,8 +140,8 @@ async fn login(State(state): State<AppState>, Json(body): Json<Value>) -> Respon
     let mut user = fetch_login_user(&state, username);
     let now_ms = Utc::now().timestamp_millis();
     if let Some(ref u) = user {
-        if can_authenticate_locally(u, password, want_role, now_ms) {
-            return issue_login_success(&state, &u.0, &u.1, &u.3, &u.2);
+        if can_authenticate_locally(u, password, want_role, now_ms).await {
+            return issue_login_success(&state, &u.0, &u.1, &u.3, &u.2, u.8);
         }
     }
 
@@ -108,13 +154,13 @@ async fn login(State(state): State<AppState>, Json(body): Json<Value>) -> Respon
         user = fetch_login_user(&state, username);
         let now_ms2 = Utc::now().timestamp_millis();
         if let Some(ref u) = user {
-            if can_authenticate_locally(u, password, want_role, now_ms2) {
-                return issue_login_success(&state, &u.0, &u.1, &u.3, &u.2);
+            if can_authenticate_locally(u, password, want_role, now_ms2).await {
+                return issue_login_success(&state, &u.0, &u.1, &u.3, &u.2, u.8);
             }
         }
     }
 
-    let Some((uid, _uname, _display_name, role, _pw_hash, active, failed_attempts, locked_until)) = user else {
+    let Some((uid, _uname, _display_name, role, _pw_hash, active, failed_attempts, locked_until, _tv)) = user else {
         return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
     };
     if active == 0 || want_role.is_some_and(|wr| wr != role) {
@@ -178,18 +224,41 @@ async fn change_password(
             .ok()
             .flatten()
     });
-    if !stored.is_some_and(|h| verify_password(old_pw, &h)) {
+    let Some(stored_hash) = stored else {
+        return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
+    };
+    if !verify_password_async(old_pw.to_string(), stored_hash).await {
         return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
     }
+    let new_hash = match hash_password_async(new_pw.to_string()).await {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    state.db.with_conn(|c| {
+    let next_tv: i64 = state.db.with_conn(|c| {
         let _ = c.execute(
-            "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE uid = ?3",
-            params![hash_password(new_pw), &now, &user.uid],
+            "UPDATE users SET password_hash = ?1, token_version = COALESCE(token_version, 1) + 1, updated_at = ?2 WHERE uid = ?3",
+            params![&new_hash, &now, &user.uid],
         );
+        c.query_row(
+            "SELECT COALESCE(token_version, 1) FROM users WHERE uid = ?1",
+            params![&user.uid],
+            |r| r.get(0),
+        )
+        .unwrap_or(user.tv + 1)
     });
-    state.db.log_audit(&user.username, &user.role, "change_password", "修改本人登录密码");
-    Json(json!({ "ok": true })).into_response()
+    let cfg = state.db.get_config();
+    let fresh_token = create_auth_token(
+        &user.uid,
+        &user.username,
+        &user.role,
+        &user.display_name,
+        next_tv,
+        &cfg.token_secret_hex,
+        43_200,
+    );
+    state.db.log_audit(&user.username, &user.role, "change_password", "修改本人登录密码（旧令牌已吊销）");
+    Json(json!({ "ok": true, "token": fresh_token })).into_response()
 }
 
 async fn setup_wizard(
@@ -198,58 +267,57 @@ async fn setup_wizard(
     Json(body): Json<Value>,
 ) -> Response {
     let cfg = state.db.get_config();
+    // Once initial setup is completed, require a valid admin Bearer token
+    if cfg.setup_completed {
+        if let Err(r) = state.require_role(&headers, None, &["admin"]) {
+            return r;
+        }
+    }
+
     let admin_row: Option<AdminSetupRow> = state.db.with_conn(|c| {
         c.query_row(
-            "SELECT uid, username, display_name, password_hash, active, failed_attempts, locked_until FROM users WHERE role = 'admin' LIMIT 1",
+            "SELECT uid, username, display_name, password_hash, active, failed_attempts, locked_until, COALESCE(token_version, 1) FROM users WHERE role = 'admin' LIMIT 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
         )
         .optional()
         .ok()
         .flatten()
     });
-    let Some((uid, uname, display_name, pw_hash, active, failed_attempts, locked_until)) = admin_row else {
+    let Some((uid, uname, display_name, pw_hash, active, failed_attempts, locked_until, mut token_version)) = admin_row else {
         return api_error(StatusCode::FORBIDDEN, "E107", "staff", &[], None);
     };
     if active == 0 {
         return api_error(StatusCode::FORBIDDEN, "E107", "staff", &[], None);
     }
 
-    if cfg.setup_completed {
-        let raw_tok = headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|h| h.strip_prefix("Bearer "))
-            .unwrap_or("");
-        let caller = if raw_tok.is_empty() {
-            None
-        } else {
-            verify_auth_token(raw_tok, &cfg.token_secret_hex)
-        };
-        if !caller.is_some_and(|c| c.role == "admin") {
-            if let Some(ref lu) = locked_until {
-                if let Ok(dt) = DateTime::parse_from_rfc3339(lu) {
-                    let now_ms = Utc::now().timestamp_millis();
-                    if dt.timestamp_millis() > now_ms {
-                        let retry_after = ((dt.timestamp_millis() - now_ms) as f64 / 1000.0).ceil() as i64;
-                        return (
-                            StatusCode::LOCKED,
-                            Json(json!({
-                                "ok": false,
-                                "code": "E107",
-                                "message": format!("账号已临时锁定，请 {retry_after} 秒后重试"),
-                                "retry_after_s": retry_after,
-                            })),
-                        )
-                            .into_response();
-                    }
-                }
-            }
-        }
+    // Unconditionally enforce lockout (both pre-setup and post-setup) to stop OTP/password brute-force
+    if let Some(retry_after) = remaining_lock_seconds(locked_until.as_deref(), Utc::now().timestamp_millis()) {
+        return (
+            StatusCode::LOCKED,
+            Json(json!({
+                "ok": false,
+                "code": "E107",
+                "message": format!("账号已临时锁定，请 {retry_after} 秒后重试"),
+                "retry_after_s": retry_after,
+            })),
+        )
+            .into_response();
     }
 
     let initial_pw = body.get("initial_password").and_then(|v| v.as_str()).unwrap_or("");
-    if initial_pw.is_empty() || !verify_password(initial_pw, &pw_hash) {
+    if initial_pw.is_empty() || !verify_password_async(initial_pw.to_string(), pw_hash).await {
         let fails = failed_attempts + 1;
         let lock_at = if fails >= 5 {
             Some((Utc::now() + Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
@@ -262,11 +330,20 @@ async fn setup_wizard(
                 params![if fails >= 5 { 0 } else { fails }, lock_at.as_deref(), &uid],
             );
         });
-        return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
+        return api_error(
+            if lock_at.is_some() { StatusCode::LOCKED } else { StatusCode::UNAUTHORIZED },
+            "E107",
+            "staff",
+            &[],
+            None,
+        );
     }
 
     state.db.with_conn(|c| {
-        let _ = c.execute("UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?1", params![&uid]);
+        let _ = c.execute(
+            "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?1",
+            params![&uid],
+        );
     });
 
     let school_name = body.get("school_name").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -275,7 +352,11 @@ async fn setup_wizard(
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请填写学校名称与教学场地" }))).into_response();
     }
 
-    let new_pass = body.get("new_admin_password").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+    let new_pass = body
+        .get("new_admin_password")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
     if state.db.production_mode && !cfg.setup_completed {
         if new_pass.is_none_or(|p| p.len() < 8) {
             return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "正式版首次初始化请设置至少 8 位管理员新密码" }))).into_response();
@@ -288,9 +369,13 @@ async fn setup_wizard(
     }
 
     if let Some(lic_json) = body.get("license_json").filter(|v| !v.is_null()) {
-        let expected_region = std::env::var("YQ_REGION_CODE").unwrap_or_else(|_| "CN".to_string()).trim().to_uppercase();
-        let keys = state.db.get_trusted_public_keys();
-        match verify_signed_license_file(lic_json, &cfg.server_serial, &keys, Some(&expected_region)) {
+        let expected_region = std::env::var("YQ_REGION_CODE")
+            .unwrap_or_else(|_| "CN".to_string())
+            .trim()
+            .to_uppercase();
+        // P0-LIC-2: setup-wizard licenses MUST be verified ONLY against the compiled-in vendor root key
+        let root_keys = state.db.get_vendor_root_public_keys();
+        match verify_signed_license_file(lic_json, &cfg.server_serial, &root_keys, Some(&expected_region)) {
             Err((code, reason)) => {
                 return api_error(StatusCode::BAD_REQUEST, code, "staff", &[], Some(json!({ "detail": reason })));
             }
@@ -302,6 +387,14 @@ async fn setup_wizard(
         }
     }
 
+    let hashed_new_pass = match new_pass {
+        Some(p) => match hash_password_async(p.to_string()).await {
+            Ok(h) => Some(h),
+            Err(r) => return r,
+        },
+        None => None,
+    };
+
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let net_addr = body
         .get("network_address")
@@ -309,11 +402,18 @@ async fn setup_wizard(
         .unwrap_or(&cfg.network_address)
         .trim();
     state.db.with_conn(|c| {
-        if let Some(p) = new_pass {
+        if let Some(ref hashed) = hashed_new_pass {
             let _ = c.execute(
-                "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE uid = ?3",
-                params![hash_password(p), &now, &uid],
+                "UPDATE users SET password_hash = ?1, token_version = COALESCE(token_version, 1) + 1, updated_at = ?2 WHERE uid = ?3",
+                params![hashed, &now, &uid],
             );
+            token_version = c
+                .query_row(
+                    "SELECT COALESCE(token_version, 1) FROM users WHERE uid = ?1",
+                    params![&uid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(token_version + 1);
         }
         let _ = c.execute(
             "UPDATE server_config SET school_name = ?1, venue_name = ?2, network_address = ?3, setup_completed = 1, initial_admin_otp = NULL WHERE id = 1",
@@ -321,8 +421,21 @@ async fn setup_wizard(
         );
     });
     state.db.clear_first_run_password_file();
-    state.db.log_audit("admin", "admin", "setup_wizard", &format!("完成首次设置向导：{school_name} · {venue_name}"));
-    let token = create_auth_token(&uid, &uname, "admin", &display_name, &cfg.token_secret_hex, 43_200);
+    state.db.log_audit(
+        "admin",
+        "admin",
+        "setup_wizard",
+        &format!("完成首次设置向导：{school_name} · {venue_name}"),
+    );
+    let token = create_auth_token(
+        &uid,
+        &uname,
+        "admin",
+        &display_name,
+        token_version,
+        &cfg.token_secret_hex,
+        43_200,
+    );
     let fp: String = cfg.master_key_hex.chars().take(12).collect();
     Json(json!({
         "ok": true,
@@ -437,6 +550,7 @@ mod tests {
             production_mode: false,
             vendor_public_key_pem: Some(pub_pem.clone()),
             server_serial: Some(serial.to_string()),
+            default_hq_api_url: None,
             static_client_dir: None,
             embedded_asset_resolver: None,
         })
@@ -533,6 +647,7 @@ mod tests {
             production_mode: false,
             vendor_public_key_pem: Some(pub_pem.clone()),
             server_serial: Some(serial.to_string()),
+            default_hq_api_url: None,
             static_client_dir: None,
             embedded_asset_resolver: None,
         })

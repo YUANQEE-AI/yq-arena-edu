@@ -35,6 +35,7 @@ import type { DatabaseSync } from 'node:sqlite';
         role TEXT NOT NULL CHECK (role IN ('teacher', 'admin')),
         password_hash TEXT NOT NULL,
         active INTEGER NOT NULL DEFAULT 1,
+        token_version INTEGER NOT NULL DEFAULT 1,
         failed_attempts INTEGER NOT NULL DEFAULT 0,
         locked_until TEXT,
         created_at TEXT NOT NULL,
@@ -296,6 +297,15 @@ import type { DatabaseSync } from 'node:sqlite';
         updated_at TEXT NOT NULL,
         UNIQUE(session_id, seat_no, unit_id)
       );
+
+      CREATE TABLE IF NOT EXISTS seat_claims (
+        session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+        seat_no INTEGER NOT NULL,
+        claim_token TEXT NOT NULL,
+        client_version TEXT,
+        claimed_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, seat_no)
+      );
     `);
 
     const addColIfMissing = (table: string, col: string, ddl: string) => {
@@ -304,6 +314,7 @@ import type { DatabaseSync } from 'node:sqlite';
         db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl};`);
       }
     };
+    addColIfMissing('users', 'token_version', 'token_version INTEGER NOT NULL DEFAULT 1');
     addColIfMissing('help_records', 'unit_id', 'unit_id TEXT');
     addColIfMissing('sessions', 'focus_locked', 'focus_locked INTEGER NOT NULL DEFAULT 0');
     addColIfMissing('sessions', 'locked_seats_json', "locked_seats_json TEXT NOT NULL DEFAULT '[]'");

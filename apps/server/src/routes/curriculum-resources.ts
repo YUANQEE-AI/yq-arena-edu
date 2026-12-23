@@ -42,6 +42,7 @@ import { DEMO_SCHOOL_OPTIONS } from '../db.js';
 import { getLanIpAddresses } from '../discovery.js';
 import {
   buildCertificatesPrintableHtml,
+  buildContentDisposition,
   buildDiagnosticZip,
   buildGradesCsv,
   buildGradesXlsx,
@@ -96,17 +97,41 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
 
   app.get('/api/v1/resources/units/:unitId', async (req, reply) => {
     const { unitId } = req.params as { unitId: string };
-    const overrideScene = (req.query as { scene_id?: string }).scene_id;
+    const rawOverride = (req.query as { scene_id?: string }).scene_id;
+    const overrideScene = typeof rawOverride === 'string' && rawOverride.trim() ? rawOverride.trim() : undefined;
     const bundle = getUnitBundle(unitId);
     if (!bundle) return reply.code(404).send({ ok: false, message: '单元不存在' });
+
+    if (overrideScene && !Object.prototype.hasOwnProperty.call(SCENE_DEFINITIONS, overrideScene)) {
+      return reply.code(404).send({ ok: false, message: '目标场景不存在' });
+    }
+
+    const evalLic = db.evaluateCurrentLicense();
+    if (evalLic.license_type !== 'demo') {
+      const authPacks = db.getAuthorizedPackIds();
+      if (!authPacks.has(bundle.task.pack_id)) {
+        return apiError(reply, 403, 'E403', 'staff', undefined, { detail: '该课程包未开通授权' });
+      }
+      if (overrideScene && !authPacks.has(SCENE_DEFINITIONS[overrideScene].packId)) {
+        return apiError(reply, 403, 'E403', 'staff', undefined, { detail: '目标场景所属课程包未开通授权' });
+      }
+    }
+
     const sceneId = overrideScene || bundle.task.scene.scene_id;
-    return {
+    const staff = ctx.tryAuthenticateStaff(req, ['teacher', 'admin']);
+    const basePayload = {
       ok: true,
       task: { ...bundle.task, scene: { ...bundle.task.scene, scene_id: sceneId } },
       scene: getSceneDefinition(sceneId),
       initial_program: bundle.initialProgram,
-      reference_program: bundle.referenceProgram,
       trained_replay: getTrainedReplay(unitId, overrideScene),
+    };
+    if (!staff) {
+      return basePayload;
+    }
+    return {
+      ...basePayload,
+      reference_program: bundle.referenceProgram,
       teacher_guide_md: bundle.teacherGuideMd,
       slide_outline: bundle.slideOutline,
     };
@@ -258,6 +283,17 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
     const tpl = getSemesterPlanTemplate(body.template_id);
     if (!tpl) return reply.code(404).send({ ok: false, message: '学期课标套餐不存在' });
 
+    const evalLic = db.evaluateCurrentLicense();
+    if (evalLic.license_type !== 'demo') {
+      const authPacks = db.getAuthorizedPackIds();
+      for (const lesson of tpl.lessons) {
+        const bundle = getUnitBundle(lesson.unit_id);
+        if (bundle && !authPacks.has(bundle.task.pack_id)) {
+          return apiError(reply, 403, 'E402', 'staff');
+        }
+      }
+    }
+
     const now = new Date().toISOString();
     const createdIds: string[] = [];
     const ins = db.db.prepare(
@@ -326,7 +362,7 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
     });
     if (q.format === 'doc') {
       reply.header('Content-Type', 'application/msword; charset=utf-8');
-      reply.header('Content-Disposition', `attachment; filename="syllabus_${tpl.template_id}.doc"`);
+      reply.header('Content-Disposition', buildContentDisposition(`syllabus_${tpl.template_id}.doc`));
       return reply.send('\uFEFF' + html);
     }
     reply.header('Content-Type', 'text/html; charset=utf-8');
