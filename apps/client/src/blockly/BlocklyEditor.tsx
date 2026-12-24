@@ -308,9 +308,11 @@ function programToWorkspace(
             const field = blk.getField(`P_${p.name}`);
             if (!field) continue;
             const val =
-              p.kind === 'number' && typeof globalParams[p.name] === 'number'
-                ? globalParams[p.name]
-                : node.params?.[p.name] ?? p.defaultValue;
+              node.params?.[p.name] !== undefined
+                ? node.params[p.name]
+                : p.kind === 'number' && typeof globalParams[p.name] === 'number'
+                  ? globalParams[p.name]
+                  : p.defaultValue;
             try {
               field.setValue(val);
             } catch {
@@ -394,8 +396,11 @@ export const BlocklyEditor = React.memo(
     const hostRef = useRef<HTMLDivElement | null>(null);
     const wsRef = useRef<Blockly.WorkspaceSvg | null>(null);
     const suppressChangeRef = useRef(false);
+    const readOnlyRef = useRef(readOnly);
+    readOnlyRef.current = readOnly;
     const savedBlocklyStateRef = useRef<Record<string, unknown> | null>(null);
     const prevUnitKeyRef = useRef<string | null>(null);
+    const prevGlobalParamsJsonRef = useRef<string>(JSON.stringify(globalParams));
     const latestProgramRef = useRef(program);
     latestProgramRef.current = program;
     const [selectedCat, setSelectedCat] = useState<BlockCategory | null>(null);
@@ -441,8 +446,8 @@ export const BlocklyEditor = React.memo(
       const host = hostRef.current;
       if (!host) return;
 
-      const unitKey = `${unitId}|${allowedKey}|${anchorsKey}|${readOnly}`;
-      const isLocaleOnlyChange = prevUnitKeyRef.current === unitKey && savedBlocklyStateRef.current !== null;
+      const unitKey = `${unitId}|${allowedKey}|${anchorsKey}`;
+      const isStatePreservingRebuild = prevUnitKeyRef.current === unitKey && savedBlocklyStateRef.current !== null;
       if (prevUnitKeyRef.current !== unitKey) {
         savedBlocklyStateRef.current = null;
       }
@@ -505,7 +510,7 @@ export const BlocklyEditor = React.memo(
 
       suppressChangeRef.current = true;
       let restoredFromState = false;
-      if (isLocaleOnlyChange && savedBlocklyStateRef.current) {
+      if (isStatePreservingRebuild && savedBlocklyStateRef.current) {
         Blockly.Events.disable();
         try {
           Blockly.serialization.workspaces.load(savedBlocklyStateRef.current, ws);
@@ -590,17 +595,20 @@ export const BlocklyEditor = React.memo(
       return () => cancelAnimationFrame(id);
     }, [drawerOpen]);
 
-    // 快捷键支持（高年级/教师 Ctrl/Cmd+Z 撤销、Shift+Z 重做；低龄仍可纯点击）
+    // 快捷键支持（高年级/教师 Ctrl/Cmd+Z 撤销、Shift+Z / Ctrl+Y 重做；锁屏或只读时立即阻断）
     useEffect(() => {
       if (readOnly) return;
       const onKey = (e: KeyboardEvent) => {
+        if (readOnlyRef.current) return;
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        const lower = e.key.toLowerCase();
+        if ((e.metaKey || e.ctrlKey) && (lower === 'z' || lower === 'y')) {
           const ws = wsRef.current;
           if (!ws) return;
           e.preventDefault();
-          ws.undo(e.shiftKey);
+          const isRedo = lower === 'y' || e.shiftKey;
+          ws.undo(isRedo);
           onChangeRef.current(workspaceToProgram(ws, unitId, new Set(allowedBlocks)));
           onUndoRef.current?.(ws.getUndoStack().length > 0, ws.getRedoStack().length > 0);
         }
@@ -609,8 +617,11 @@ export const BlocklyEditor = React.memo(
       return () => window.removeEventListener('keydown', onKey);
     }, [readOnly, unitId, allowedKey]);
 
-    // 全局参数滑块同步所有同类积木（ST-05）
+    // 全局参数滑块同步所有同类积木（ST-05；仅在用户实际拖动滑块改变 globalParams 时同步，避免切换只读或初始化覆盖单块参数）
+    const globalParamsJson = JSON.stringify(globalParams);
     useEffect(() => {
+      if (prevGlobalParamsJsonRef.current === globalParamsJson) return;
+      prevGlobalParamsJsonRef.current = globalParamsJson;
       const ws = wsRef.current;
       if (!ws) return;
       Blockly.Events.disable();
@@ -626,7 +637,7 @@ export const BlocklyEditor = React.memo(
       } finally {
         Blockly.Events.enable();
       }
-    }, [JSON.stringify(globalParams)]);
+    }, [globalParamsJson]);
 
     // 运行中高亮当前执行积木（ST-06）
     useEffect(() => {

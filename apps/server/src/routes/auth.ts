@@ -186,11 +186,26 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
     if (!verifyPassword(body.old_password, String(u.password_hash))) {
       return apiError(reply, 401, 'E107', 'staff');
     }
+    const nextTv = Number(u.token_version ?? 1) + 1;
     db.db
-      .prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1, updated_at = ? WHERE uid = ?')
-      .run(hashPassword(body.new_password), new Date().toISOString(), req.authUser!.uid);
+      .prepare('UPDATE users SET password_hash = ?, token_version = ?, updated_at = ? WHERE uid = ?')
+      .run(hashPassword(body.new_password), nextTv, new Date().toISOString(), req.authUser!.uid);
+    // P1-13：立即断开该账号存量旧 WebSocket 连接
+    ctx.closeSocketsForUser(req.authUser!.uid, 'Password changed');
+    const cfg = db.getConfig();
+    // P1-3：对齐 Rust 返回最新 token_version 签发的令牌，避免改密后当前会话立刻 401
+    const token = createAuthToken(
+      {
+        uid: String(u.uid),
+        username: String(u.username),
+        role: String(u.role) as 'teacher' | 'admin',
+        displayName: String(u.display_name),
+        tv: nextTv,
+      },
+      cfg.token_secret_hex,
+    );
     db.logAudit(req.authUser!.username, req.authUser!.role, 'change_password', '修改本人登录密码');
-    return { ok: true };
+    return { ok: true, token };
   });
 
   // IF-20 首次设置向导（SV-02）
@@ -291,6 +306,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       db.db
         .prepare('UPDATE users SET password_hash = ?, token_version = ?, updated_at = ? WHERE uid = ?')
         .run(hashPassword(newPass), tokenVersion, now, String(adminRow.uid));
+      ctx.closeSocketsForUser(String(adminRow.uid), 'Password changed');
     }
     db.db
       .prepare(

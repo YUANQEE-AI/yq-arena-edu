@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
 import cn.yuanqee.arena.hq.exception.BusinessException;
@@ -8,6 +9,7 @@ import cn.yuanqee.arena.hq.repository.EncryptedDataFileRepository;
 import net.javacrumbs.shedlock.core.LockConfiguration;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.core.SimpleLock;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -38,6 +40,7 @@ public class VaultMaintenanceService {
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate txTemplate;
     private final LockProvider lockProvider;
+    private final boolean openapiPublic;
 
     public VaultMaintenanceService(
             EncryptedDataFileRepository fileRepo,
@@ -47,7 +50,8 @@ public class VaultMaintenanceService {
             AuditChainService auditChainService,
             JdbcTemplate jdbcTemplate,
             PlatformTransactionManager txManager,
-            LockProvider lockProvider
+            LockProvider lockProvider,
+            @Value("${yq.hq.security.openapi-public:false}") boolean openapiPublic
     ) {
         this.fileRepo = fileRepo;
         this.encryptionEngine = encryptionEngine;
@@ -57,6 +61,7 @@ public class VaultMaintenanceService {
         this.jdbcTemplate = jdbcTemplate;
         this.txTemplate = new TransactionTemplate(txManager);
         this.lockProvider = lockProvider;
+        this.openapiPublic = openapiPublic;
     }
 
     public record VaultDownload(String fileName, String mimeType, byte[] bytes) {}
@@ -66,7 +71,7 @@ public class VaultMaintenanceService {
     public Map<String, Object> buildVaultStatus() {
         String dbEngine = "PostgreSQL 16 (Docker)";
         boolean pgcryptoEnabled = false;
-        String flywayVersion = "V8";
+        String flywayVersion = "V9";
         try {
             String ver = jdbcTemplate.queryForObject("SELECT version()", String.class);
             if (ver != null) {
@@ -109,6 +114,7 @@ public class VaultMaintenanceService {
         m.put("license_files", fileRepo.countByFileCategory("license_bundle"));
         m.put("voucher_files", fileRepo.countByFileCategory("voucher_bundle"));
         m.put("vault_storage", fileVault.getStorageTelemetry());
+        m.put("openapi_public", openapiPublic);
         m.put("files", files);
         m.put("redis", redisMiddleware.getTelemetry());
         return m;
@@ -322,13 +328,15 @@ public class VaultMaintenanceService {
     }
 
     public VaultDownload loadDownloadableVaultFile(String fileId) {
-        EncryptedDataFile meta = fileVault.findMeta(fileId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "加密文件不存在"));
-        if ("signing_key".equals(meta.getFileCategory())) {
-            throw new BusinessException(ErrorCode.FORBIDDEN, "签名密钥仅限内存验签，严格禁止导出下载");
-        }
-        byte[] plain = fileVault.loadDecryptedBytes(fileId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "加密文件内容丢失"));
-        return new VaultDownload(meta.getFileName(), meta.getMimeType(), plain);
+        return DataSourceRoutingContext.executeOnPrimary(() -> {
+            EncryptedDataFile meta = fileVault.findMeta(fileId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "加密文件不存在"));
+            if ("signing_key".equals(meta.getFileCategory())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "签名密钥仅限内存验签，严格禁止导出下载");
+            }
+            byte[] plain = fileVault.loadDecryptedBytes(fileId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "加密文件内容丢失"));
+            return new VaultDownload(meta.getFileName(), meta.getMimeType(), plain);
+        });
     }
 }

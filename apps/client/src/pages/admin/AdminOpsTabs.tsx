@@ -58,7 +58,6 @@ export interface AdminOpsTabsProps {
   setAuthed: (v: boolean) => void;
   setStatus: (v: LicenseStatusResp | null) => void;
   setLoginErr: (v: string | null) => void;
-  triggerDownload: (url: string, filename?: string) => void;
   flash: (text: string, tone?: 'ok' | 'err' | 'warn') => void;
 }
 
@@ -231,7 +230,7 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                             await refreshAll();
                             flash('已从加密备份成功恢复数据库！');
                           } catch (reErr) {
-                            if (reErr instanceof ApiError && (reErr.status === 401 || reErr.status === 403)) {
+                            if (reErr instanceof ApiError && (reErr.status === 401 || (reErr.status === 403 && reErr.code === 'E107'))) {
                               setAuthToken('admin', null);
                               setAuthed(false);
                               setStatus(null);
@@ -307,7 +306,7 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                                     await refreshAll();
                                     flash(`已成功恢复至备份 ${b.filename}`);
                                   } catch (reErr) {
-                                    if (reErr instanceof ApiError && (reErr.status === 401 || reErr.status === 403)) {
+                                    if (reErr instanceof ApiError && (reErr.status === 401 || (reErr.status === 403 && reErr.code === 'E107'))) {
                                       setAuthToken('admin', null);
                                       setAuthed(false);
                                       setStatus(null);
@@ -387,7 +386,7 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                                 },
                                 onConfirm: async () => {
                                   const r = await apiRequest<{ removedRuns: number; removedWorks: number; removedEvals: number }>(
-                                    `/api/v1/admin/students/${st.student_no}`,
+                                    `/api/v1/admin/students/${encodeURIComponent(st.student_no)}`,
                                     { method: 'DELETE', role: 'admin' },
                                   );
                                   await refreshAll();

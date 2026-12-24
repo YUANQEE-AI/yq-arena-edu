@@ -132,6 +132,11 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
         return api_error(StatusCode::FORBIDDEN, "E109", "staff", &[], None);
     }
     let eval_lic = state.db.evaluate_current_license();
+    if matches!(eval_lic.license_type.as_str(), "subscription" | "demo") || eval_lic.meter_enabled {
+        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+            return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
+        }
+    }
     if eval_lic.expired {
         return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
     }
@@ -174,13 +179,8 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
     } else {
         body_bm.map(|s| s.to_string()).or(cls_bm)
     };
-    if eval_lic.meter_enabled {
-        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
-            return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
-        }
-        if state.db.get_meter_state()["balance"].as_i64().unwrap_or(0) <= 0 {
-            return api_error(StatusCode::FORBIDDEN, "E406", "staff", &[], None);
-        }
+    if eval_lic.meter_enabled && state.db.get_meter_state()["balance"].as_i64().unwrap_or(0) <= 0 {
+        return api_error(StatusCode::FORBIDDEN, "E406", "staff", &[], None);
     }
 
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -221,21 +221,31 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
         state.clear_session_trackers(&old_sid);
     }
 
+    // Clear stale class_code rate-limit counters when a new session starts
+    state.trackers.lock().unwrap().class_code_failures.clear();
+
     state.db.log_audit(
         &user.username,
         "teacher",
         "start_session",
         &format!("开课：{cls_name} · {plan_title}（班级码 {class_code}{}）", effective_billing.as_deref().map(|b| format!(" · 计次口径 {b}")).unwrap_or_default()),
     );
-    let start_payload = json!({
+    // P0-7: Omit class_code from unauthenticated student WS broadcast; keep for authenticated teachers/showcase
+    let student_start_payload = json!({
+        "event": "session_started",
+        "session_id": session_id,
+        "unit_id": first_uid,
+        "unit_index": 0,
+    });
+    let staff_start_payload = json!({
         "event": "session_started",
         "session_id": session_id,
         "unit_id": first_uid,
         "unit_index": 0,
         "class_code": class_code,
     });
-    state.broadcast_to_students(&session_id, &start_payload, None);
-    state.broadcast_to_showcase_and_teachers(&start_payload);
+    state.broadcast_to_students(&session_id, &student_start_payload, None);
+    state.broadcast_to_showcase_and_teachers(&staff_start_payload);
     state.broadcast_dashboard(&session_id);
     Json(json!({ "ok": true, "session_id": session_id, "class_code": class_code, "billing_mode": effective_billing })).into_response()
 }
@@ -438,30 +448,44 @@ async fn control_session(
             if let Some((_, _, _, _, bundle, task, _)) = state.build_unit_context_for_session(&session_id, active_unit_index) {
                 let uid = task["unit_id"].as_str().unwrap_or("");
                 let init_prog = serde_json::to_string(&bundle["initialProgram"]).unwrap_or_else(|_| "[]".to_string());
-                state.db.with_conn(|c| {
-                    let works: Vec<(String, i64, String, String, String)> = c
-                        .prepare("SELECT work_id, seat_no, student_nos_json, program_json, params_json FROM works WHERE session_id = ?1 AND unit_id = ?2")
-                        .and_then(|mut s| s.query_map(params![&session_id, uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|x| x.flatten().collect()))
-                        .unwrap_or_default();
+                let clear_res: rusqlite::Result<()> = state.db.with_conn(|c| {
+                    let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+                    let works: Vec<(String, i64, String, String, String)> = {
+                        let mut stmt = tx.prepare("SELECT work_id, seat_no, student_nos_json, program_json, params_json FROM works WHERE session_id = ?1 AND unit_id = ?2")?;
+                        let rows = stmt.query_map(params![&session_id, uid], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                        })?;
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?
+                    };
                     for (wid, sno, nos_j, prog_j, params_j) in works {
-                        let mut rnd = [0u8; 2];
+                        let mut rnd = [0u8; 3];
                         rand::thread_rng().fill_bytes(&mut rnd);
                         let sid = format!("snp_{}_{sno}_{}", Utc::now().timestamp_millis(), hex::encode(rnd));
-                        let _ = c.execute(
+                        tx.execute(
                             "INSERT INTO work_snapshots (snapshot_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, reason, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '全班清空前自动快照', ?8)",
                             params![&sid, &session_id, sno, &nos_j, uid, &prog_j, &params_j, &now],
-                        );
-                        let _ = c.execute(
+                        )?;
+                        tx.execute(
                             "UPDATE works SET program_json = ?1, saved_at = ?2, status = 'editing' WHERE work_id = ?3",
                             params![&init_prog, &now, &wid],
-                        );
+                        )?;
                     }
+                    tx.commit()
                 });
+                if clear_res.is_err() {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "全班清空未保存，请稍后重试" }))).into_response();
+                }
             }
             state.broadcast_to_students(&session_id, &json!({ "event": "clear_all", "session_id": session_id, "ts": now }), None);
         }
         "dispatch_unit" => {
-            if state.db.evaluate_current_license().expired {
+            let eval_lic = state.db.evaluate_current_license();
+            if matches!(eval_lic.license_type.as_str(), "subscription" | "demo") || eval_lic.meter_enabled {
+                if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+                    return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
+                }
+            }
+            if eval_lic.expired {
                 return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
             }
             let cloud = state.cloud_control.get_state();
@@ -514,11 +538,14 @@ async fn control_session(
             state.clear_session_trackers(&session_id);
         }
         "temp_seat" => {
-            let sno = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
+            let sno = match validate_seat_no(&state, body.get("seat_no").and_then(|v| v.as_i64())) {
+                Ok(n) => n,
+                Err(r) => return r,
+            };
             let Some(nos) = body.get("student_nos").and_then(|v| v.as_array()) else {
                 return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "每座最多安排 2 名学生" }))).into_response();
             };
-            if sno <= 0 || nos.len() > 2 {
+            if nos.len() > 2 {
                 return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "每座最多安排 2 名学生" }))).into_response();
             }
             let mut ts: HashMap<String, Value> = serde_json::from_str(&temp_j).unwrap_or_default();
@@ -628,7 +655,8 @@ async fn get_replay(
     Path(session_id): Path<String>,
     Query(q): Query<ReplayQuery>,
 ) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
+    // SV-11: Student works, programs, and run replays are strictly restricted to teacher role
+    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
         return r;
     }
     let ses: Option<i64> = state.db.with_conn(|c| {
@@ -698,9 +726,11 @@ async fn get_replay(
 }
 
 async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
-        return r;
-    }
+    let user = match state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let redact_student_pii = user.role != "teacher";
     let cfg = state.db.get_config();
     let eval_lic = state.db.evaluate_current_license();
     let cap = state.db.get_seat_capacity();
@@ -783,8 +813,9 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(
             }
         }
     }
+    let completed_count = completed_seats.len();
     let denom = active_count.max(1) as f64;
-    let completion_rate = ((completed_seats.len() as f64 / denom) * 100.0).round() as i64;
+    let completion_rate = ((completed_count as f64 / denom) * 100.0).round() as i64;
 
     let seat_names: HashMap<i64, Value> = seats
         .iter()
@@ -798,22 +829,58 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(
                     let sno: i64 = r.get(1)?;
                     let pj: String = r.get(5)?;
                     let prj: String = r.get(6)?;
-                    Ok(json!({
-                        "run_id": r.get::<_, String>(0)?,
-                        "seat_no": sno,
-                        "display_names": seat_names.get(&sno).cloned().unwrap_or_else(|| json!([format!("{sno:02} 号座")])),
-                        "duration_s": r.get::<_, f64>(2)?,
-                        "auto_score": r.get::<_, f64>(3)?,
-                        "started_at": r.get::<_, String>(4)?,
-                        "program": serde_json::from_str::<Value>(&pj).unwrap_or(json!([])),
-                        "params": serde_json::from_str::<Value>(&prj).unwrap_or(json!({})),
-                        "seed": r.get::<_, i64>(7)?,
-                    }))
+                    if redact_student_pii {
+                        Ok(json!({
+                            "run_id": r.get::<_, String>(0)?,
+                            "seat_no": sno,
+                            "display_names": [format!("{sno:02} 号座")],
+                            "duration_s": r.get::<_, f64>(2)?,
+                            "auto_score": r.get::<_, f64>(3)?,
+                            "started_at": r.get::<_, String>(4)?,
+                            "seed": r.get::<_, i64>(7)?,
+                        }))
+                    } else {
+                        Ok(json!({
+                            "run_id": r.get::<_, String>(0)?,
+                            "seat_no": sno,
+                            "display_names": seat_names.get(&sno).cloned().unwrap_or_else(|| json!([format!("{sno:02} 号座")])),
+                            "duration_s": r.get::<_, f64>(2)?,
+                            "auto_score": r.get::<_, f64>(3)?,
+                            "started_at": r.get::<_, String>(4)?,
+                            "program": serde_json::from_str::<Value>(&pj).unwrap_or(json!([])),
+                            "params": serde_json::from_str::<Value>(&prj).unwrap_or(json!({})),
+                            "seed": r.get::<_, i64>(7)?,
+                        }))
+                    }
                 })
                 .map(|rows| rows.flatten().collect())
             })
             .unwrap_or_default()
     });
+
+    let sanitized_seats: Vec<Value> = if redact_student_pii {
+        seats
+            .into_iter()
+            .map(|mut s| {
+                if let Some(m) = s.as_object_mut() {
+                    let sno = m.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let had_names = m
+                        .get("display_names")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|a| !a.is_empty());
+                    m.insert(
+                        "display_names".to_string(),
+                        if had_names { json!([format!("{sno:02} 号座")]) } else { json!([]) },
+                    );
+                    m.insert("student_nos".to_string(), json!([]));
+                    m.insert("absent_nos".to_string(), json!([]));
+                }
+                s
+            })
+            .collect()
+    } else {
+        seats
+    };
 
     Json(json!({
         "ok": true,
@@ -837,12 +904,12 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(
         },
         "task": task,
         "scene": scene,
-        "seats": seats,
+        "seats": sanitized_seats,
         "kpis": {
             "online_count": online_count,
             "active_count": active_count,
             "seat_capacity": cap,
-            "completed_count": completed_seats.len(),
+            "completed_count": completed_count,
             "completion_rate_pct": completion_rate,
             "avg_duration_s": avg_dur,
             "fastest_duration_s": fastest_dur,

@@ -186,14 +186,30 @@ public class CryptoService {
     }
 
     public String issueToken(String uid, String username, String displayName, String role) {
-        return issueTypedToken(uid, username, displayName, role, "access", 2 * 3600L);
+        return issueToken(uid, username, displayName, role, 0L);
+    }
+
+    public String issueToken(String uid, String username, String displayName, String role, long tokenVersion) {
+        return issueTypedToken(uid, username, displayName, role, tokenVersion, "access", 2 * 3600L);
     }
 
     public String issueRefreshToken(String uid, String username, String displayName, String role) {
-        return issueTypedToken(uid, username, displayName, role, "refresh", 7 * 24 * 3600L);
+        return issueRefreshToken(uid, username, displayName, role, 0L);
     }
 
-    private String issueTypedToken(String uid, String username, String displayName, String role, String type, long ttlSeconds) {
+    public String issueRefreshToken(String uid, String username, String displayName, String role, long tokenVersion) {
+        return issueTypedToken(uid, username, displayName, role, tokenVersion, "refresh", 7 * 24 * 3600L);
+    }
+
+    private String issueTypedToken(
+            String uid,
+            String username,
+            String displayName,
+            String role,
+            long tokenVersion,
+            String type,
+            long ttlSeconds
+    ) {
         try {
             Instant now = Instant.now();
             long exp = now.plusSeconds(ttlSeconds).getEpochSecond();
@@ -202,6 +218,7 @@ public class CryptoService {
             claims.put("username", username);
             claims.put("display_name", displayName);
             claims.put("role", role);
+            claims.put("tv", tokenVersion);
             claims.put("type", type);
             claims.put("jti", UUID.randomUUID().toString().replace("-", "").substring(0, 16));
             claims.put("iat", now.getEpochSecond());
@@ -248,12 +265,16 @@ public class CryptoService {
             } else if (node.has("iat")) {
                 issuedAt = Instant.ofEpochSecond(node.path("iat").asLong(0));
             }
+            Long tokenVersion = (node.has("tv") && !node.get("tv").isNull())
+                    ? node.path("tv").asLong()
+                    : null;
             return Optional.of(new TokenClaims(
                     node.path("uid").asText(),
                     node.path("username").asText(),
                     node.path("display_name").asText(),
                     node.path("role").asText(),
-                    issuedAt
+                    issuedAt,
+                    tokenVersion
             ));
         } catch (Exception e) {
             return Optional.empty();
@@ -351,9 +372,20 @@ public class CryptoService {
         return KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(der));
     }
 
-    public record TokenClaims(String uid, String username, String displayName, String role, Instant issuedAt) {
+    public record TokenClaims(
+            String uid,
+            String username,
+            String displayName,
+            String role,
+            Instant issuedAt,
+            Long tokenVersion
+    ) {
         public TokenClaims(String uid, String username, String displayName, String role) {
-            this(uid, username, displayName, role, null);
+            this(uid, username, displayName, role, null, null);
+        }
+
+        public TokenClaims(String uid, String username, String displayName, String role, Instant issuedAt) {
+            this(uid, username, displayName, role, issuedAt, null);
         }
     }
 }

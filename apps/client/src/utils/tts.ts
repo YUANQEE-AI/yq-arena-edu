@@ -543,20 +543,23 @@ async function speakViaSystemVoice(
   if (token !== playToken) return;
 
   try {
-    const utter = new SpeechSynthesisUtterance(text);
     const targetLang = getLocaleMeta(locale).speechLang;
-    utter.lang = targetLang;
+    const preferredVoice = preferredUri
+      ? ranked.find((r) => r.voice.voiceURI === preferredUri && r.voice.localService === true)?.voice
+      : undefined;
+    const chosen = preferredVoice ?? ranked.find((r) => r.voice.localService === true)?.voice;
+
+    // NF-06 strict offline compliance: never leave utter.voice unset (which silently falls back to cloud TTS)
+    if (!chosen || chosen.localService !== true) {
+      onDone();
+      return;
+    }
+
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.voice = chosen;
+    utter.lang = chosen.lang || targetLang;
     utter.rate = Math.min(1.25, Math.max(0.75, rate * 0.94));
     utter.pitch = 1.0;
-
-    const chosen =
-      (preferredUri ? ranked.find((r) => r.voice.voiceURI === preferredUri)?.voice : undefined) ??
-      ranked[0]?.voice;
-
-    if (chosen) {
-      utter.voice = chosen;
-      utter.lang = chosen.lang || targetLang;
-    }
 
     let ended = false;
     const finish = () => {

@@ -61,7 +61,32 @@ function readMacHardwareUuid(): string | null {
   }
 }
 
-function getFallbackHardwareFingerprint(dataDir: string): string {
+function readOrCreatePersistedSeed(dataDir: string): string | null {
+  const seedFile = path.join(dataDir, '.machine_seed');
+  try {
+    if (fs.existsSync(seedFile)) {
+      const existing = fs.readFileSync(seedFile, 'utf8').trim();
+      if (existing.length >= 16) return `seed:${existing}`;
+    }
+    fs.mkdirSync(dataDir, { recursive: true });
+    const generated = crypto.randomBytes(16).toString('hex');
+    fs.writeFileSync(seedFile, generated, { encoding: 'utf8', mode: 0o600 });
+    return `seed:${generated}`;
+  } catch {
+    return null;
+  }
+}
+
+export function getFallbackHardwareFingerprint(
+  dataDir: string,
+  inDocker: boolean = fs.existsSync('/.dockerenv'),
+): string {
+  // P2-5：Docker 容器无 /etc/machine-id 时，优先使用挂载持久化卷中的 .machine_seed，避免重建容器后 eth0 MAC/主机名变化导致序列号漂移
+  if (inDocker) {
+    const persistedSeed = readOrCreatePersistedSeed(dataDir);
+    if (persistedSeed) return persistedSeed;
+  }
+
   const ifaces = os.networkInterfaces();
   const macs: string[] = [];
   for (const list of Object.values(ifaces)) {
@@ -76,19 +101,9 @@ function getFallbackHardwareFingerprint(dataDir: string): string {
     return `mac:${macs[0]}:${os.hostname()}`;
   }
   // 极端无硬件标识环境下，在数据目录持久化生成一次随机种子，避免重启变号
-  const seedFile = path.join(dataDir, '.machine_seed');
-  try {
-    if (fs.existsSync(seedFile)) {
-      const existing = fs.readFileSync(seedFile, 'utf8').trim();
-      if (existing.length >= 16) return `seed:${existing}`;
-    }
-    fs.mkdirSync(dataDir, { recursive: true });
-    const generated = crypto.randomBytes(16).toString('hex');
-    fs.writeFileSync(seedFile, generated, 'utf8');
-    return `seed:${generated}`;
-  } catch {
-    return `host:${os.hostname()}:${os.platform()}:${os.arch()}`;
-  }
+  const persistedSeed = readOrCreatePersistedSeed(dataDir);
+  if (persistedSeed) return persistedSeed;
+  return `host:${os.hostname()}:${os.platform()}:${os.arch()}`;
 }
 
 export function getMachineServerSerial(dataDir: string, productionMode = false): string {

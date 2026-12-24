@@ -7,10 +7,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use rand::RngCore;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+use subtle::ConstantTimeEq;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -78,21 +79,11 @@ async fn switch_demo_school(
 #[derive(Deserialize)]
 struct VersionQuery {
     version: Option<String>,
-    seat_no: Option<i64>,
 }
 
 async fn client_version(State(state): State<AppState>, Query(q): Query<VersionQuery>) -> Json<Value> {
     let cfg = state.db.get_config();
     let client_ver = q.version.unwrap_or_else(|| catalog().app_version.clone());
-    if let Some(sno) = q.seat_no {
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        state.db.with_conn(|c| {
-            let _ = c.execute(
-                "UPDATE seat_registry SET client_version = ?1, last_seen_at = ?2 WHERE seat_no = ?3",
-                params![&client_ver, &now, sno],
-            );
-        });
-    }
     let compatible = client_ver == cfg.client_version;
     Json(json!({
         "ok": true,
@@ -119,20 +110,22 @@ async fn seats_identify(
     } else {
         None
     };
+    let peer_ip = extract_client_ip(&headers, addr.as_ref());
     let client_ip = match body_ip {
         Some(ip) => normalize_client_ip(Some(ip)),
-        None => extract_client_ip(&headers, addr.as_ref()),
+        None => peer_ip.clone(),
     };
+    let verified_peer_ip = body_ip.is_none();
 
-    let mut seat_row: Option<(i64, Option<String>, Option<String>, bool)> = None;
+    let mut seat_row: Option<(i64, bool)> = None;
     let mut matched_by: Option<&'static str> = None;
 
     if !client_ip.is_empty() && client_ip != "127.0.0.1" {
         seat_row = state.db.with_conn(|c| {
             c.query_row(
-                "SELECT seat_no, mac_address, ip_address, cache_synced FROM seat_registry WHERE ip_address = ?1",
+                "SELECT seat_no, cache_synced FROM seat_registry WHERE ip_address = ?1",
                 params![&client_ip],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
             )
             .optional()
             .ok()
@@ -143,29 +136,46 @@ async fn seats_identify(
         }
     }
     if seat_row.is_none() {
-        if let Some(tok) = body.get("device_token").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            seat_row = state.db.with_conn(|c| {
-                c.query_row(
-                    "SELECT seat_no, mac_address, ip_address, cache_synced FROM seat_registry WHERE device_token = ?1",
-                    params![tok],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
-                )
-                .optional()
-                .ok()
-                .flatten()
+        if let Some(tok) = body
+            .get("device_token")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            let candidates: Vec<(i64, String, bool)> = state.db.with_conn(|c| {
+                c.prepare("SELECT seat_no, device_token, cache_synced FROM seat_registry WHERE device_token IS NOT NULL AND device_token != ''")
+                    .and_then(|mut s| {
+                        s.query_map([], |r| {
+                            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0))
+                        })
+                        .map(|rows| rows.flatten().collect())
+                    })
+                    .unwrap_or_default()
             });
-            if seat_row.is_some() {
-                matched_by = Some("browser");
+            for (sno, stored_tok, cache_synced) in candidates {
+                let stored_trim = stored_tok.trim();
+                if tok.len() == stored_trim.len()
+                    && bool::from(tok.as_bytes().ct_eq(stored_trim.as_bytes()))
+                {
+                    seat_row = Some((sno, cache_synced));
+                    matched_by = Some("browser");
+                    break;
+                }
             }
         }
     }
     if seat_row.is_none() {
-        if let Some(mac) = body.get("mac_address").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(mac) = body
+            .get("mac_address")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
             seat_row = state.db.with_conn(|c| {
                 c.query_row(
-                    "SELECT seat_no, mac_address, ip_address, cache_synced FROM seat_registry WHERE UPPER(mac_address) = UPPER(?1)",
+                    "SELECT seat_no, cache_synced FROM seat_registry WHERE UPPER(mac_address) = UPPER(?1)",
                     params![mac],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
+                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
                 )
                 .optional()
                 .ok()
@@ -173,23 +183,6 @@ async fn seats_identify(
             });
             if seat_row.is_some() {
                 matched_by = Some("mac");
-            }
-        }
-    }
-    if seat_row.is_none() {
-        if let Some(sno) = body.get("seat_no").and_then(|v| v.as_i64()) {
-            seat_row = state.db.with_conn(|c| {
-                c.query_row(
-                    "SELECT seat_no, mac_address, ip_address, cache_synced FROM seat_registry WHERE seat_no = ?1",
-                    params![sno],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
-                )
-                .optional()
-                .ok()
-                .flatten()
-            });
-            if seat_row.is_some() {
-                matched_by = Some("seat");
             }
         }
     }
@@ -212,7 +205,7 @@ async fn seats_identify(
         vec![]
     };
 
-    let Some((sno, mac, ip, cache_synced)) = seat_row else {
+    let Some((sno, cache_synced)) = seat_row else {
         return Json(json!({
             "ok": true,
             "registered": false,
@@ -226,14 +219,23 @@ async fn seats_identify(
         }));
     };
 
-    if let Some(cv) = body.get("client_version").and_then(|v| v.as_str()) {
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        state.db.with_conn(|c| {
-            let _ = c.execute(
-                "UPDATE seat_registry SET client_version = ?1, last_seen_at = ?2 WHERE seat_no = ?3",
-                params![cv, &now, sno],
-            );
-        });
+    // Only update seat_registry.client_version when matched by verified peer IP or server-issued device_token
+    let can_update_version = (matched_by == Some("ip") && verified_peer_ip) || matched_by == Some("browser");
+    if can_update_version {
+        if let Some(cv) = body
+            .get("client_version")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 32)
+        {
+            let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            state.db.with_conn(|c| {
+                let _ = c.execute(
+                    "UPDATE seat_registry SET client_version = ?1, last_seen_at = ?2 WHERE seat_no = ?3",
+                    params![cv, &now, sno],
+                );
+            });
+        }
     }
 
     let preview = if let Some((sid, cid, uidx)) = active_ses {
@@ -262,8 +264,6 @@ async fn seats_identify(
         "ok": true,
         "registered": true,
         "seat_no": sno,
-        "mac_address": mac,
-        "ip_address": ip,
         "matched_by": matched_by,
         "client_ip": client_ip,
         "lab_seat_claim_mode": cfg.lab_seat_claim_mode,
@@ -298,14 +298,10 @@ async fn seats_claim(
         )
             .into_response();
     }
-    let mut rnd = [0u8; 12];
+    // Always generate a high-entropy server-side random device_token (never trust client-chosen tokens)
+    let mut rnd = [0u8; 24];
     rand::thread_rng().fill_bytes(&mut rnd);
-    let token = body
-        .get("device_token")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("dev_{}", hex::encode(rnd)));
+    let token = format!("dev_{}", hex::encode(rnd));
 
     let client_ip = extract_client_ip(&headers, addr.as_ref());
     let ip_opt = if !client_ip.is_empty() && client_ip != "127.0.0.1" {
@@ -315,9 +311,10 @@ async fn seats_claim(
     };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
-    state.db.with_conn(|c| {
-        let _ = c.execute("UPDATE seat_registry SET device_token = NULL WHERE device_token = ?1", params![&token]);
-        let _ = c.execute(
+    let save_res: rusqlite::Result<()> = state.db.with_conn(|c| {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+        tx.execute("UPDATE seat_registry SET device_token = NULL WHERE device_token = ?1", params![&token])?;
+        tx.execute(
             r#"INSERT INTO seat_registry (seat_no, ip_address, device_token, binding_source, label, last_seen_at, client_version, cache_synced)
                VALUES (?1, ?2, ?3, 'browser', ?4, ?5, ?6, 1)
                ON CONFLICT(seat_no) DO UPDATE SET
@@ -325,8 +322,16 @@ async fn seats_claim(
                  binding_source = 'browser',
                  last_seen_at = excluded.last_seen_at"#,
             params![seat_no, ip_opt, &token, format!("{seat_no:02} 号机位"), &now, &cfg.client_version],
-        );
+        )?;
+        tx.commit()
     });
+    if save_res.is_err() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": "机位认座保存失败，请稍后重试" })),
+        )
+            .into_response();
+    }
     state.db.log_audit(
         &format!("seat-{seat_no}"),
         "student",

@@ -151,6 +151,7 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
     club430StudentInput,
     fetchPlansRaw,
     handleTeacherAuthErr,
+    handleTeacherPasswordChanged,
     licStatus,
     loadActiveSession,
     loadClasses,
@@ -798,16 +799,31 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                     type="button"
                     onClick={async () => {
                       try {
-                        await apiRequest('/api/v1/auth/change-password', {
+                        const res = await apiRequest<{ ok: boolean; token?: string }>('/api/v1/auth/change-password', {
                           method: 'POST',
                           role: 'teacher',
                           body: { old_password: oldPwd, new_password: newPwd },
                         });
                         setOldPwd('');
                         setNewPwd('');
-                        notify(tx('密码修改成功', 'Palavra-passe alterada com sucesso', 'Password changed successfully', '密碼修改成功'));
+                        if (res.token) {
+                          setAuthToken('teacher', res.token);
+                          handleTeacherPasswordChanged(res.token);
+                          notify(
+                            tx(
+                              '密码修改成功，当前会话已自动更新',
+                              'Palavra-passe alterada e sessão atualizada automaticamente',
+                              'Password changed and current session refreshed',
+                              '密碼修改成功，目前工作階段已自動更新',
+                            ),
+                          );
+                        } else {
+                          handleTeacherPasswordChanged();
+                        }
                       } catch (err) {
-                        notify(err instanceof Error ? err.message : tx('修改失败', 'Falha ao alterar palavra-passe', 'Failed to update password', '修改失敗'), 'warn');
+                        if (!handleTeacherAuthErr(err)) {
+                          notify(err instanceof Error ? err.message : tx('修改失败', 'Falha ao alterar palavra-passe', 'Failed to update password', '修改失敗'), 'warn');
+                        }
                       }
                     }}
                     className="rounded-xl bg-[#EA5B18] px-5 py-2 text-sm font-bold text-white cursor-pointer"

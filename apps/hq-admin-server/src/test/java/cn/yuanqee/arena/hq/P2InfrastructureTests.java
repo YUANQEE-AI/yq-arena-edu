@@ -5,6 +5,8 @@ import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.config.DataSourceTopologyHolder;
 import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
 import cn.yuanqee.arena.hq.service.EncryptedFileVaultService;
+import cn.yuanqee.arena.hq.service.LicenseApplicationService;
+import cn.yuanqee.arena.hq.service.VaultMaintenanceService;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
@@ -164,6 +166,12 @@ class P2InfrastructureTests {
     @Autowired
     private AnalyticsReportService analyticsReportService;
 
+    @Autowired
+    private VaultMaintenanceService vaultMaintenanceService;
+
+    @Autowired
+    private LicenseApplicationService licenseApplicationService;
+
     @Test
     void s3VaultOffloadMigrationReEncryptFallbackAndReadWriteRoutingWorkCleanly() {
         // 1. Read/Write DataSource routing routes @Transactional(readOnly=true) to REPLICA and respects force-primary
@@ -255,12 +263,45 @@ class P2InfrastructureTests {
         );
         assertThat(keyRowAfter.get("storage_backend")).isEqualTo("postgres");
 
-        // 6. Online key re-encryption seamlessly re-encrypts BOTH postgres and S3 files
+        // 6. Online key re-encryption uses versioned S3 object keys, deletes old S3 keys post-commit, and preserves rollback safety
+        String oldS3KeyBeforeRotate = jdbcTemplate.queryForObject(
+                "SELECT storage_object_key FROM hq_encrypted_files WHERE file_id = ?",
+                String.class, "FILE-P2-S3-LIC-1"
+        );
         int reEncrypted = fileVault.reEncryptAllVaultFiles();
         assertThat(reEncrypted).isGreaterThanOrEqualTo(3);
+        String newS3KeyAfterRotate = jdbcTemplate.queryForObject(
+                "SELECT storage_object_key FROM hq_encrypted_files WHERE file_id = ?",
+                String.class, "FILE-P2-S3-LIC-1"
+        );
+        assertThat(newS3KeyAfterRotate).isNotEqualTo(oldS3KeyBeforeRotate).contains(".v1");
+        assertThat(MOCK_OBJECTS).doesNotContainKey(BUCKET + "/" + oldS3KeyBeforeRotate);
+        assertThat(MOCK_OBJECTS).containsKey(BUCKET + "/" + newS3KeyAfterRotate);
         assertThat(fileVault.loadDecryptedBytes("FILE-P2-S3-LIC-1")).contains(licPlain);
         assertThat(fileVault.loadDecryptedBytes("FILE-P2-VOUCHER-FB"))
                 .contains("{\"voucher\":\"p2-fallback-voucher\"}".getBytes(StandardCharsets.UTF_8));
         assertThat(fileVault.loadDecryptedBytes("FILE-P2-KEY-CHECK")).contains(keyPlain);
+
+        // 6b. P2-7 rollback safety: if S3 PUT fails mid-rotation, existing S3 object key remains completely intact and decryptable
+        SIMULATE_PUT_ERROR.set(true);
+        try {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> fileVault.reEncryptAllVaultFiles())
+                    .isInstanceOf(RuntimeException.class);
+        } finally {
+            SIMULATE_PUT_ERROR.set(false);
+        }
+        assertThat(MOCK_OBJECTS).containsKey(BUCKET + "/" + newS3KeyAfterRotate);
+        assertThat(fileVault.loadDecryptedBytes("FILE-P2-S3-LIC-1")).contains(licPlain);
+
+        // 7. P2-10: loadDownloadableVaultFile and queryStatusBySerial route strictly to PRIMARY
+        long primaryBeforeVault = topologyHolder.getRoutedPrimaryTotal();
+        VaultMaintenanceService.VaultDownload dl = vaultMaintenanceService.loadDownloadableVaultFile("FILE-P2-S3-LIC-1");
+        assertThat(dl.bytes()).isEqualTo(licPlain);
+        assertThat(topologyHolder.getRoutedPrimaryTotal()).isGreaterThan(primaryBeforeVault);
+
+        long primaryBeforeStatus = topologyHolder.getRoutedPrimaryTotal();
+        Map<String, Object> statusResp = licenseApplicationService.queryStatusBySerial("YQSRV-NONEXIST-01");
+        assertThat(statusResp.get("status")).isEqualTo("none");
+        assertThat(topologyHolder.getRoutedPrimaryTotal()).isGreaterThan(primaryBeforeStatus);
     }
 }

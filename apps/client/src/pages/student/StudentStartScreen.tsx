@@ -131,6 +131,7 @@ export interface StudentStartScreenProps {
   identify: SeatIdentifyResp | null;
   seatCapacity: number;
   claimingSeat: boolean;
+  swipeResetKey?: number;
   refreshIdentify: (mac: string, manualOverride?: boolean) => Promise<void>;
   handleBrowserSeatClaim: (seatNo: number) => Promise<void>;
   joinSeat: (opts: { seatNo: number; classCode?: string; forceReclaim?: boolean }) => Promise<void>;
@@ -155,6 +156,7 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
   identify,
   seatCapacity,
   claimingSeat,
+  swipeResetKey,
   refreshIdentify,
   handleBrowserSeatClaim,
   joinSeat,
@@ -227,6 +229,7 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                 planTitle={tDyn(activeSes.plan_title)}
                 unitTitle={tUnit(activeSes.unit_id, activeSes.unit_title)}
                 studentNames={activeSes.display_names}
+                resetKey={swipeResetKey}
                 onVerified={() => {
                   if (identify?.seat_no) {
                     void joinSeat({ seatNo: identify.seat_no });

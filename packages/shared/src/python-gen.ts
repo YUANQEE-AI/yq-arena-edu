@@ -9,6 +9,17 @@ interface EmitState {
   declaredVars: Set<string>;
 }
 
+function cloneEmitState(state: EmitState): EmitState {
+  return {
+    guardDist: state.guardDist,
+    hasColorVar: state.hasColorVar,
+    hasSignVar: state.hasSignVar,
+    hasMeterVar: state.hasMeterVar,
+    hasObjectVar: state.hasObjectVar,
+    declaredVars: new Set(state.declaredVars),
+  };
+}
+
 const VALID_PY_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function pyStr(s: string): string {
@@ -172,8 +183,9 @@ function emitBlockLines(
       if (body.length === 0) {
         push(`${indent}    pass`);
       } else {
+        const branchState = cloneEmitState(state);
         for (const child of body) {
-          lines.push(...emitBlockLines(child, `${indent}    `, globalParams, state, depth + 1));
+          lines.push(...emitBlockLines(child, `${indent}    `, globalParams, branchState, depth + 1));
         }
       }
       break;
@@ -187,21 +199,31 @@ function emitBlockLines(
       const cond = conditionToPython(condName, num('safety_distance', state.guardDist), state);
       push(`${indent}if ${cond}:`);
       const body = node.children ?? [];
+      const thenState = cloneEmitState(state);
       if (body.length === 0) {
         push(`${indent}    pass`);
       } else {
         for (const child of body) {
-          lines.push(...emitBlockLines(child, `${indent}    `, globalParams, state, depth + 1));
+          lines.push(...emitBlockLines(child, `${indent}    `, globalParams, thenState, depth + 1));
         }
       }
       push(`${indent}else:`);
       const elseBody = node.elseChildren ?? [];
+      const elseState = cloneEmitState(state);
       if (elseBody.length === 0) {
         push(`${indent}    pass`);
       } else {
         for (const child of elseBody) {
-          lines.push(...emitBlockLines(child, `${indent}    `, globalParams, state, depth + 1));
+          lines.push(...emitBlockLines(child, `${indent}    `, globalParams, elseState, depth + 1));
         }
+      }
+      // Only propagate bindings guaranteed to exist across both branches
+      state.hasColorVar = state.hasColorVar || (thenState.hasColorVar && elseState.hasColorVar);
+      state.hasSignVar = state.hasSignVar || (thenState.hasSignVar && elseState.hasSignVar);
+      state.hasMeterVar = state.hasMeterVar || (thenState.hasMeterVar && elseState.hasMeterVar);
+      state.hasObjectVar = state.hasObjectVar || (thenState.hasObjectVar && elseState.hasObjectVar);
+      for (const v of thenState.declaredVars) {
+        if (elseState.declaredVars.has(v)) state.declaredVars.add(v);
       }
       break;
     }

@@ -26,6 +26,6 @@ ENV JAVA_OPTS="-XX:+UseZGC -XX:+ZGenerational -XX:MaxRAMPercentage=60.0 -Dfile.e
     YQ_LOG_DIR=/opt/yq-hq-admin/logs
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:${YQ_HQ_PORT}${YQ_HQ_CONTEXT_PATH}/actuator/health/readiness | grep -q '"status":"UP"' || exit 1
+  CMD CTX="${YQ_HQ_CONTEXT_PATH%/}"; wget -qO- "http://127.0.0.1:${YQ_HQ_PORT}${CTX}/actuator/health/readiness" | grep -q '"status":"UP"' || exit 1
 
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

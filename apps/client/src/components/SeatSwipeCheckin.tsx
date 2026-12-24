@@ -28,6 +28,7 @@ export interface SeatSwipeCheckinProps {
   planTitle: string;
   unitTitle: string;
   studentNames: string[];
+  resetKey?: number;
   onVerified: () => void;
 }
 
@@ -36,6 +37,7 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
   planTitle,
   unitTitle,
   studentNames,
+  resetKey,
   onVerified,
 }) => {
   const { t, messages } = useI18n();
@@ -103,7 +105,7 @@ export const SeatSwipeCheckin: React.FC<SeatSwipeCheckinProps> = ({
     setIsBehind(false);
     setIsHeld(false);
     setIsGrabbing(false);
-  }, [seatNo, planTitle, unitTitle]);
+  }, [seatNo, planTitle, unitTitle, resetKey]);
 
   useEffect(() => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;

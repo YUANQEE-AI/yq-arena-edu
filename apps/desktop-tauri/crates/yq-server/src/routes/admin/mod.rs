@@ -4,7 +4,7 @@ mod teachers_seats;
 
 use crate::state::AppState;
 use axum::body::Bytes;
-use axum::extract::{Multipart, Request};
+use axum::extract::{DefaultBodyLimit, Multipart, Request};
 use axum::http::{header, HeaderMap};
 use axum::routing::{delete, get, patch, post};
 use axum::Router;
@@ -43,7 +43,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/admin/metrics", get(ops::get_metrics))
         .route("/api/v1/admin/students/:student_no", delete(ops::delete_student))
         .route("/api/v1/admin/students/search", get(ops::search_students))
-        .route("/api/v1/telemetry", post(ops::post_telemetry))
+        .route(
+            "/api/v1/telemetry",
+            post(ops::post_telemetry).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/api/v1/training/jobs", post(ops::training_jobs_stub))
 }
 

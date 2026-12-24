@@ -1,6 +1,8 @@
 package cn.yuanqee.arena.hq.service;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
+import cn.yuanqee.arena.hq.exception.BusinessException;
+import cn.yuanqee.arena.hq.exception.ErrorCode;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -16,6 +18,7 @@ import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -28,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Enterprise Redis 7 middleware service (100% non-blocking ZSET/keyed ops, zero KEYS *):
@@ -73,6 +77,16 @@ public class RedisMiddlewareService {
     private static final Duration MFA_PENDING_TTL = Duration.ofMinutes(10);
     private static final int HEARTBEAT_MAX_PER_MINUTE = 120;
     private static final long FALLBACK_CACHE_MAX_SIZE = 20_000L;
+    private static final long HEALTH_PING_CACHE_TTL_MS = 5_000L;
+
+    private static final DefaultRedisScript<Long> CONSUME_TOTP_MONOTONIC_SCRIPT = new DefaultRedisScript<>(
+            "local cur = redis.call('GET', KEYS[1]) "
+                    + "local nextStep = tonumber(ARGV[1]) "
+                    + "if cur and tonumber(cur) >= nextStep then return 0 end "
+                    + "redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2])) "
+                    + "return 1",
+            Long.class
+    );
 
     private final StringRedisTemplate redis;
     private final DbEncryptionEngine encryptionEngine;
@@ -128,6 +142,9 @@ public class RedisMiddlewareService {
     private final AtomicLong pubSubReceived = new AtomicLong();
     private final AtomicLong idempotencyBlocked = new AtomicLong();
     private final AtomicLong sessionFailClosedTotal = new AtomicLong();
+    private final ReentrantLock healthPingLock = new ReentrantLock();
+    private volatile long lastHealthPingAtMs = 0L;
+    private volatile boolean lastHealthPingResult = false;
 
     public RedisMiddlewareService(
             ObjectProvider<StringRedisTemplate> redisProvider,
@@ -189,13 +206,13 @@ public class RedisMiddlewareService {
         } catch (CallNotPermittedException open) {
             log.error("Redis circuit breaker OPEN on registerSessionPair");
             if (redisAuthFailClosed) {
-                throw new IllegalStateException("会话存储服务暂不可用，请稍后重试", open);
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "会话存储服务暂不可用，请稍后重试");
             }
             storeSessionLocal(accessHash, refreshHash, uid, sessionPayload);
         } catch (Exception e) {
             log.error("Redis registerSessionPair failed: {}", e.getMessage());
             if (redisAuthFailClosed) {
-                throw new IllegalStateException("会话存储服务暂不可用，请稍后重试", e);
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "会话存储服务暂不可用，请稍后重试");
             }
             storeSessionLocal(accessHash, refreshHash, uid, sessionPayload);
         }
@@ -267,10 +284,16 @@ public class RedisMiddlewareService {
             return Optional.of(data);
         } catch (CallNotPermittedException open) {
             log.error("Redis circuit breaker OPEN on consumeRefreshToken");
-            return Optional.empty();
+            if (!redisAuthFailClosed) {
+                return Optional.ofNullable(fallbackRefreshSessions.asMap().remove(refreshHash));
+            }
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "会话存储服务暂不可用，请稍后重试");
         } catch (Exception e) {
             log.warn("Redis consumeRefreshToken warning: {}", e.getMessage());
-            return Optional.empty();
+            if (!redisAuthFailClosed) {
+                return Optional.ofNullable(fallbackRefreshSessions.asMap().remove(refreshHash));
+            }
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "会话存储服务暂不可用，请稍后重试");
         }
     }
 
@@ -290,6 +313,9 @@ public class RedisMiddlewareService {
                     });
                 } catch (Exception e) {
                     log.warn("Redis revokeSession access warning: {}", e.getMessage());
+                    if (redisAuthFailClosed) {
+                        throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "会话存储暂不可用，未能确认安全退出，请稍后重试");
+                    }
                 }
             }
         }
@@ -306,6 +332,9 @@ public class RedisMiddlewareService {
                     });
                 } catch (Exception e) {
                     log.warn("Redis revokeSession refresh warning: {}", e.getMessage());
+                    if (redisAuthFailClosed) {
+                        throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "会话存储暂不可用，未能确认刷新令牌注销，请稍后重试");
+                    }
                 }
             }
         }
@@ -416,8 +445,8 @@ public class RedisMiddlewareService {
     public void storePendingMfaSecret(String uid, String secret) {
         if (uid == null || uid.isBlank() || secret == null || secret.isBlank()) return;
         String normSecret = secret.trim().toUpperCase();
-        fallbackPendingMfaSecrets.put(uid, normSecret);
         if (!redisEnabled) {
+            fallbackPendingMfaSecrets.put(uid, normSecret);
             return;
         }
         try {
@@ -425,7 +454,11 @@ public class RedisMiddlewareService {
             String enc = encryptionEngine.encryptString(normSecret);
             redisCircuitBreaker.executeRunnable(() -> redis.opsForValue().set(key, enc, MFA_PENDING_TTL));
         } catch (Exception e) {
-            log.warn("Redis storePendingMfaSecret warning (local bounded fallback active): {}", e.getMessage());
+            log.warn("Redis storePendingMfaSecret failed: {}", e.getMessage());
+            if (redisAuthFailClosed) {
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "MFA 初始化存储暂不可用，请稍后重试");
+            }
+            fallbackPendingMfaSecrets.put(uid, normSecret);
         }
     }
 
@@ -484,26 +517,42 @@ public class RedisMiddlewareService {
     }
 
     /**
-     * Prevents TOTP same-step code replay within the ±30s validity window (RFC 6238).
+     * Enforces RFC 6238 §5.2 monotonic TOTP time-step progression: rejects both identical and older
+     * time steps (timeStep <= lastUsedStep) within the ±30s validity window.
      */
     public boolean consumeTotpStep(String uid, long timeStep) {
         if (uid == null || uid.isBlank()) return false;
-        String stepHash = DbEncryptionEngine.sha256Hex((uid + ":" + timeStep).getBytes(StandardCharsets.UTF_8));
         if (!redisEnabled) {
-            return tryAcquireTimedCacheKey(fallbackTotpSteps, stepHash, TOTP_USED_TTL);
+            return consumeTotpStepLocal(uid, timeStep);
         }
         try {
-            Boolean firstUse = redisCircuitBreaker.executeSupplier(
-                    () -> redis.opsForValue().setIfAbsent(PREFIX_TOTP_USED + stepHash, "1", TOTP_USED_TTL)
-            );
-            return Boolean.TRUE.equals(firstUse);
+            String key = PREFIX_TOTP_USED + encryptionEngine.blindIndex("totp_step", uid);
+            Long accepted = redisCircuitBreaker.executeSupplier(() -> redis.execute(
+                    CONSUME_TOTP_MONOTONIC_SCRIPT,
+                    List.of(key),
+                    String.valueOf(timeStep),
+                    String.valueOf(TOTP_USED_TTL.toSeconds())
+            ));
+            return Long.valueOf(1L).equals(accepted);
         } catch (Exception e) {
             log.error("Redis consumeTotpStep failed: {}", e.getMessage());
             if (redisAuthFailClosed) {
                 return false;
             }
-            return tryAcquireTimedCacheKey(fallbackTotpSteps, stepHash, TOTP_USED_TTL);
+            return consumeTotpStepLocal(uid, timeStep);
         }
+    }
+
+    private boolean consumeTotpStepLocal(String uid, long timeStep) {
+        AtomicBoolean accepted = new AtomicBoolean(false);
+        fallbackTotpSteps.asMap().compute(uid, (k, lastUsedStep) -> {
+            if (lastUsedStep == null || timeStep > lastUsedStep) {
+                accepted.set(true);
+                return timeStep;
+            }
+            return lastUsedStep;
+        });
+        return accepted.get();
     }
 
     /**
@@ -692,7 +741,7 @@ public class RedisMiddlewareService {
                         "origin", instanceId,
                         "ts", Instant.now().toString()
                 ));
-                redis.convertAndSend(CONTROL_CHANNEL, evictMsg);
+                redisCircuitBreaker.executeRunnable(() -> redis.convertAndSend(CONTROL_CHANNEL, evictMsg));
             } catch (Exception ignored) {}
             return deletedCount;
         } catch (Exception e) {
@@ -769,7 +818,7 @@ public class RedisMiddlewareService {
         }
         try {
             String payload = objectMapper.writeValueAsString(event);
-            redis.convertAndSend(CONTROL_CHANNEL, payload);
+            redisCircuitBreaker.executeRunnable(() -> redis.convertAndSend(CONTROL_CHANNEL, payload));
         } catch (Exception e) {
             log.warn("Redis publishControlEvent warning: {}", e.getMessage());
             recordPubSubReceived(event);
@@ -797,7 +846,47 @@ public class RedisMiddlewareService {
         }
     }
 
-    // ==================== 6. O(log N) ZSET 索引遥测 ====================
+    // ==================== 6. 轻量健康探活（5s 缓存）与 O(log N) ZSET 索引遥测 ====================
+
+    /**
+     * Lightweight, single-flight 5-second cached Redis PING protected by redisCircuitBreaker
+     * for unauthenticated /api/v1/health probes (eliminates 9x Redis INFO/ZSET amplification DoS).
+     */
+    public boolean checkHealthPing() {
+        if (!redisEnabled) {
+            return false;
+        }
+        long nowMs = System.currentTimeMillis();
+        if (lastHealthPingAtMs > 0L && (nowMs - lastHealthPingAtMs) < HEALTH_PING_CACHE_TTL_MS) {
+            return lastHealthPingResult;
+        }
+        if (!healthPingLock.tryLock()) {
+            return lastHealthPingResult;
+        }
+        try {
+            long refreshedNow = System.currentTimeMillis();
+            if (lastHealthPingAtMs > 0L && (refreshedNow - lastHealthPingAtMs) < HEALTH_PING_CACHE_TTL_MS) {
+                return lastHealthPingResult;
+            }
+            boolean connected;
+            try {
+                String pong = redisCircuitBreaker.executeSupplier(
+                        () -> redis.execute((RedisConnection conn) -> conn.ping())
+                );
+                connected = "PONG".equalsIgnoreCase(pong);
+            } catch (CallNotPermittedException open) {
+                connected = false;
+            } catch (Exception e) {
+                log.warn("Redis checkHealthPing warning: {}", e.getMessage());
+                connected = false;
+            }
+            lastHealthPingResult = connected;
+            lastHealthPingAtMs = System.currentTimeMillis();
+            return connected;
+        } finally {
+            healthPingLock.unlock();
+        }
+    }
 
     public Map<String, Object> getTelemetry() {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -829,38 +918,43 @@ public class RedisMiddlewareService {
         }
 
         try {
-            long t0 = System.nanoTime();
-            String pong = redis.execute((RedisConnection conn) -> conn.ping());
-            double pingMs = Math.round(((System.nanoTime() - t0) / 1_000_000.0) * 100.0) / 100.0;
+            Map<String, Object> live = redisCircuitBreaker.executeSupplier(() -> {
+                long t0 = System.nanoTime();
+                String pong = redis.execute((RedisConnection conn) -> conn.ping());
+                double pingMs = Math.round(((System.nanoTime() - t0) / 1_000_000.0) * 100.0) / 100.0;
 
-            Properties serverInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("server"));
-            Properties memInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("memory"));
-            Properties statsInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("stats"));
-            String version = serverInfo != null ? serverInfo.getProperty("redis_version", "7.x") : "7.x";
-            String usedMem = memInfo != null ? memInfo.getProperty("used_memory_human", "—") : "—";
-            long evictedKeys = 0L;
-            if (statsInfo != null) {
-                try {
-                    evictedKeys = Long.parseLong(statsInfo.getProperty("evicted_keys", "0"));
-                } catch (NumberFormatException ignored) {}
-            }
+                Properties serverInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("server"));
+                Properties memInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("memory"));
+                Properties statsInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("stats"));
+                String version = serverInfo != null ? serverInfo.getProperty("redis_version", "7.x") : "7.x";
+                String usedMem = memInfo != null ? memInfo.getProperty("used_memory_human", "—") : "—";
+                long evictedKeys = 0L;
+                if (statsInfo != null) {
+                    try {
+                        evictedKeys = Long.parseLong(statsInfo.getProperty("evicted_keys", "0"));
+                    } catch (NumberFormatException ignored) {}
+                }
 
-            long nowMs = System.currentTimeMillis();
-            redis.opsForZSet().removeRangeByScore(KEY_SESSIONS_ZSET, Double.NEGATIVE_INFINITY, nowMs);
-            redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
-            Long sessCount = redis.opsForZSet().count(KEY_SESSIONS_ZSET, nowMs, Double.POSITIVE_INFINITY);
-            Long onlineCount = redis.opsForZSet().count(KEY_ONLINE_NODES_ZSET, nowMs, Double.POSITIVE_INFINITY);
-            Long dbSize = redis.execute((RedisConnection conn) -> conn.serverCommands().dbSize());
+                long nowMs = System.currentTimeMillis();
+                redis.opsForZSet().removeRangeByScore(KEY_SESSIONS_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+                redis.opsForZSet().removeRangeByScore(KEY_ONLINE_NODES_ZSET, Double.NEGATIVE_INFINITY, nowMs);
+                Long sessCount = redis.opsForZSet().count(KEY_SESSIONS_ZSET, nowMs, Double.POSITIVE_INFINITY);
+                Long onlineCount = redis.opsForZSet().count(KEY_ONLINE_NODES_ZSET, nowMs, Double.POSITIVE_INFINITY);
+                Long dbSize = redis.execute((RedisConnection conn) -> conn.serverCommands().dbSize());
 
-            m.put("connected", "PONG".equalsIgnoreCase(pong));
-            m.put("mode", "Docker Redis 7 密码鉴权 + ZSET 索引 + volatile-lru + AOF");
-            m.put("redis_version", "Redis " + version);
-            m.put("ping_ms", pingMs);
-            m.put("used_memory_human", usedMem);
-            m.put("evicted_keys", evictedKeys);
-            m.put("active_sessions", sessCount != null ? sessCount.intValue() : 0);
-            m.put("live_online_nodes", onlineCount != null ? onlineCount.intValue() : 0);
-            m.put("cached_keys", dbSize != null ? dbSize.intValue() : 0);
+                Map<String, Object> stats = new LinkedHashMap<>();
+                stats.put("connected", "PONG".equalsIgnoreCase(pong));
+                stats.put("mode", "Docker Redis 7 密码鉴权 + ZSET 索引 + volatile-lru + AOF");
+                stats.put("redis_version", "Redis " + version);
+                stats.put("ping_ms", pingMs);
+                stats.put("used_memory_human", usedMem);
+                stats.put("evicted_keys", evictedKeys);
+                stats.put("active_sessions", sessCount != null ? sessCount.intValue() : 0);
+                stats.put("live_online_nodes", onlineCount != null ? onlineCount.intValue() : 0);
+                stats.put("cached_keys", dbSize != null ? dbSize.intValue() : 0);
+                return stats;
+            });
+            m.putAll(live);
         } catch (Exception e) {
             m.put("connected", false);
             m.put("mode", "Redis 连接异常（自动降级保护中）");

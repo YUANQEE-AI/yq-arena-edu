@@ -298,6 +298,15 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         updated_at TEXT NOT NULL,
         UNIQUE(session_id, seat_no, unit_id)
       );
+
+      CREATE TABLE IF NOT EXISTS seat_claims (
+        session_id TEXT NOT NULL,
+        seat_no INTEGER NOT NULL,
+        claim_token TEXT NOT NULL,
+        client_version TEXT,
+        claimed_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, seat_no)
+      );
     "#,
     )?;
 
@@ -344,6 +353,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     add_col("server_config", "cloud_lock_reason", "cloud_lock_reason TEXT")?;
     add_col("server_config", "cloud_announcement", "cloud_announcement TEXT")?;
     add_col("server_config", "cloud_synced_at", "cloud_synced_at TEXT")?;
+    add_col("server_config", "cloud_last_signed_policy_at", "cloud_last_signed_policy_at TEXT")?;
     add_col("server_config", "cloud_registered", "cloud_registered INTEGER NOT NULL DEFAULT 0")?;
     add_col("server_config", "cloud_last_command_ack_json", "cloud_last_command_ack_json TEXT")?;
     add_col("seat_registry", "ip_address", "ip_address TEXT")?;
@@ -366,6 +376,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
       CREATE INDEX IF NOT EXISTS idx_afterschool_class_student ON afterschool_attendance(class_id, student_no, credited);
       CREATE INDEX IF NOT EXISTS idx_seat_registry_device_token ON seat_registry(device_token);
       CREATE INDEX IF NOT EXISTS idx_seat_registry_ip_address ON seat_registry(ip_address);
+      CREATE INDEX IF NOT EXISTS idx_seat_claims_claimed_at ON seat_claims(claimed_at);
     "#,
     )?;
     Ok(())

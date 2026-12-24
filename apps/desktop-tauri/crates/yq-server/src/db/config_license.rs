@@ -1,7 +1,7 @@
 use crate::catalog::catalog;
 use crate::crypto::{decrypt_string, encrypt_string, evaluate_license_status, LicenseEvaluation};
 use crate::db::{ArenaDb, ServerConfigRow};
-use chrono::Utc;
+use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +33,7 @@ pub struct PersistedCloudPolicy {
     pub lock_reason: Option<String>,
     pub announcement: Option<String>,
     pub synced_at: Option<String>,
+    pub last_signed_policy_at: Option<String>,
     pub last_command_ack: Option<CommandAck>,
 }
 
@@ -53,7 +54,32 @@ pub struct GuardState {
     pub client_platform: Option<String>,
 }
 
+type PersistedCloudPolicyRow = (
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+type SeatClaimQueryRow = (String, Option<String>, String, String, Option<String>);
+pub type PersistedSeatClaimEntry = (String, Option<String>, i64);
+pub type ActiveSeatClaimsMap = HashMap<String, HashMap<i64, PersistedSeatClaimEntry>>;
+
 impl ArenaDb {
+    pub fn get_server_version(&self) -> String {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT server_version FROM server_config WHERE id = 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_else(|_| catalog().app_version.clone())
+    }
+
     pub fn get_config(&self) -> ServerConfigRow {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -327,20 +353,23 @@ impl ArenaDb {
 
     pub fn get_persisted_cloud_policy(&self) -> PersistedCloudPolicy {
         let conn = self.conn.lock().unwrap();
-        let (reg, locked, reason, ann, synced_at, ack_json): (
-            i64,
-            i64,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = conn
+        let (reg, locked, reason, ann, synced_at, last_signed_at, ack_json): PersistedCloudPolicyRow = conn
             .query_row(
-                "SELECT cloud_registered, cloud_locked, cloud_lock_reason, cloud_announcement, cloud_synced_at, cloud_last_command_ack_json FROM server_config WHERE id = 1",
+                "SELECT cloud_registered, cloud_locked, cloud_lock_reason, cloud_announcement, cloud_synced_at, cloud_last_signed_policy_at, cloud_last_command_ack_json FROM server_config WHERE id = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
             )
-            .unwrap_or((0, 0, None, None, None, None));
+            .unwrap_or((0, 0, None, None, None, None, None));
         let last_command_ack = ack_json
             .as_deref()
             .and_then(|s| serde_json::from_str::<CommandAck>(s).ok());
@@ -350,6 +379,7 @@ impl ArenaDb {
             lock_reason: reason,
             announcement: ann,
             synced_at,
+            last_signed_policy_at: last_signed_at,
             last_command_ack,
         }
     }
@@ -367,7 +397,8 @@ impl ArenaDb {
                    cloud_lock_reason = ?3,
                    cloud_announcement = ?4,
                    cloud_synced_at = ?5,
-                   cloud_last_command_ack_json = ?6
+                   cloud_last_signed_policy_at = ?6,
+                   cloud_last_command_ack_json = ?7
                WHERE id = 1"#,
             params![
                 if p.registered { 1 } else { 0 },
@@ -375,6 +406,7 @@ impl ArenaDb {
                 p.lock_reason.as_deref(),
                 p.announcement.as_deref(),
                 p.synced_at.as_deref(),
+                p.last_signed_policy_at.as_deref(),
                 ack_json.as_deref(),
             ],
         );
@@ -471,10 +503,11 @@ impl ArenaDb {
         );
     }
 
-    pub fn sync_hq_teachers(&self, teachers: &[Value]) -> (usize, usize) {
+    pub fn sync_hq_teachers(&self, teachers: &[Value]) -> (usize, usize, Vec<String>) {
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let conn = self.conn.lock().unwrap();
         let mut seen_uids: HashSet<String> = HashSet::new();
+        let mut revoked_uids: Vec<String> = Vec::new();
         let mut changed = 0usize;
 
         for t in teachers {
@@ -512,7 +545,7 @@ impl ArenaDb {
                 .flatten();
 
             match existing {
-                Some((_uid, role, cur_name, cur_hash, cur_active)) => {
+                Some((existing_uid, role, cur_name, cur_hash, cur_active)) => {
                     if role != "teacher" {
                         continue; // Never overwrite local admin account
                     }
@@ -526,6 +559,9 @@ impl ArenaDb {
                             "UPDATE users SET display_name = ?1, password_hash = ?2, active = ?3, failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 1) + ?4, updated_at = ?5 WHERE username = ?6 AND role = 'teacher'",
                             params![display_name, pw_hash, active, bump_tv, &now, username],
                         );
+                        if bump_tv > 0 {
+                            revoked_uids.push(existing_uid);
+                        }
                         changed += 1;
                     }
                 }
@@ -554,11 +590,129 @@ impl ArenaDb {
                     "UPDATE users SET active = 0, token_version = COALESCE(token_version, 1) + 1, updated_at = ?1 WHERE uid = ?2",
                     params![&now, &uid],
                 );
+                revoked_uids.push(uid);
                 changed += 1;
             }
         }
 
-        (changed, seen_uids.len())
+        (changed, seen_uids.len(), revoked_uids)
+    }
+
+    pub fn upsert_seat_claim(
+        &self,
+        session_id: &str,
+        seat_no: i64,
+        claim_token: &str,
+        client_version: Option<&str>,
+        claimed_at: &str,
+    ) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            r#"INSERT INTO seat_claims (session_id, seat_no, claim_token, client_version, claimed_at)
+               VALUES (?1, ?2, ?3, ?4, ?5)
+               ON CONFLICT(session_id, seat_no) DO UPDATE SET
+                 claim_token = excluded.claim_token,
+                 client_version = excluded.client_version,
+                 claimed_at = excluded.claimed_at"#,
+            params![session_id, seat_no, claim_token, client_version, claimed_at],
+        );
+    }
+
+    pub fn delete_seat_claim(&self, session_id: &str, seat_no: i64) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "DELETE FROM seat_claims WHERE session_id = ?1 AND seat_no = ?2",
+            params![session_id, seat_no],
+        );
+    }
+
+    pub fn prune_expired_seat_claims(&self) {
+        let cutoff = (Utc::now() - Duration::hours(24))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            r#"DELETE FROM seat_claims
+               WHERE session_id NOT IN (SELECT session_id FROM sessions)
+                  OR session_id IN (
+                      SELECT session_id FROM sessions
+                      WHERE status = 'ended' AND ended_at IS NOT NULL AND ended_at < ?1
+                  )"#,
+            params![&cutoff],
+        );
+    }
+
+    /// Returns `(claim_token, client_version, claimed_at_ms, is_active_session)` if a valid
+    /// persisted claim exists (active session OR ended within the last 24 hours).
+    pub fn get_persisted_seat_claim(
+        &self,
+        session_id: &str,
+        seat_no: i64,
+    ) -> Option<(String, Option<String>, i64, bool)> {
+        let cutoff = (Utc::now() - Duration::hours(24))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let conn = self.conn.lock().unwrap();
+        let row: Option<SeatClaimQueryRow> = conn
+            .query_row(
+                r#"SELECT sc.claim_token, sc.client_version, sc.claimed_at, s.status, s.ended_at
+                   FROM seat_claims sc
+                   JOIN sessions s ON s.session_id = sc.session_id
+                   WHERE sc.session_id = ?1 AND sc.seat_no = ?2"#,
+                params![session_id, seat_no],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let (tok, cv, claimed_at, status, ended_at) = row?;
+        if tok.trim().is_empty() {
+            return None;
+        }
+        let is_active = status == "active";
+        if !is_active {
+            let valid_grace = ended_at
+                .as_deref()
+                .is_some_and(|ea| ea >= cutoff.as_str());
+            if !valid_grace {
+                return None;
+            }
+        }
+        let claimed_at_ms = DateTime::parse_from_rfc3339(&claimed_at)
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or_else(|_| Utc::now().timestamp_millis());
+        Some((tok, cv, claimed_at_ms, is_active))
+    }
+
+    pub fn load_active_seat_claims(&self) -> ActiveSeatClaimsMap {
+        self.prune_expired_seat_claims();
+        let conn = self.conn.lock().unwrap();
+        let mut out: ActiveSeatClaimsMap = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare(
+            r#"SELECT sc.session_id, sc.seat_no, sc.claim_token, sc.client_version, sc.claimed_at
+               FROM seat_claims sc
+               JOIN sessions s ON s.session_id = sc.session_id
+               WHERE s.status = 'active'"#,
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            }) {
+                for (sid, sno, tok, cv, claimed_at) in rows.flatten() {
+                    if tok.trim().is_empty() {
+                        continue;
+                    }
+                    let ts_ms = DateTime::parse_from_rfc3339(&claimed_at)
+                        .map(|dt| dt.timestamp_millis())
+                        .unwrap_or_else(|_| Utc::now().timestamp_millis());
+                    out.entry(sid).or_default().insert(sno, (tok, cv, ts_ms));
+                }
+            }
+        }
+        out
     }
 
     pub fn encrypt_student_name(&self, name: &str) -> String {

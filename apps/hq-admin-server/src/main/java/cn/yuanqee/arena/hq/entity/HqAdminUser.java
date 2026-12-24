@@ -54,6 +54,13 @@ public class HqAdminUser {
     @Column(name = "tokens_invalid_before", length = 64)
     private String tokensInvalidBefore;
 
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version = 0L;
+
+    @Column(name = "token_version", nullable = false)
+    private long tokenVersion = 0L;
+
     @Column(name = "created_at", nullable = false, length = 40)
     private String createdAt;
 
@@ -96,6 +103,10 @@ public class HqAdminUser {
     public void setMustChangePassword(boolean mustChangePassword) { this.mustChangePassword = mustChangePassword; }
     public String getTokensInvalidBefore() { return tokensInvalidBefore; }
     public void setTokensInvalidBefore(String tokensInvalidBefore) { this.tokensInvalidBefore = tokensInvalidBefore; }
+    public Long getVersion() { return version; }
+    public void setVersion(Long version) { this.version = version; }
+    public long getTokenVersion() { return tokenVersion; }
+    public void setTokenVersion(long tokenVersion) { this.tokenVersion = tokenVersion; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getUpdatedAt() { return updatedAt; }

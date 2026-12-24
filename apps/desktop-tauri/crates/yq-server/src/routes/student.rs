@@ -1,7 +1,8 @@
 use crate::catalog::{catalog, get_scene_definition, get_scene_family_name, get_trained_replay, get_unit_bundle};
 use crate::db::SeatQuizUpsert;
 use crate::state::{
-    api_error, extract_client_ip, meter_write_error, AppState, ClassCodeFailure, SeatClaim,
+    api_error, api_error_locale, extract_client_ip, meter_write_error, normalize_client_ip,
+    AppState, ClassCodeFailure,
 };
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -14,6 +15,73 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use subtle::ConstantTimeEq;
+
+const CONFLICT_HELP_COOLDOWN_MS: i64 = 30_000;
+const MAX_CONFLICT_HELP_ENTRIES: usize = 1024;
+
+fn ct_str_eq(a: &str, b: &str) -> bool {
+    !a.is_empty() && a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+fn check_cloud_lockdown_for_student(state: &AppState) -> Option<Response> {
+    if state.cloud_control.get_state().locked {
+        let locale = state.db.get_config().default_locale;
+        return Some(api_error_locale(
+            StatusCode::FORBIDDEN,
+            "E410",
+            "student",
+            &[],
+            None,
+            &locale,
+        ));
+    }
+    None
+}
+
+/// Checks whether the caller is the verified registered PC for `seat_no` by EITHER:
+/// 1. Verified peer IP matching `seat_registry.ip_address` (excluding loopback), OR
+/// 2. Server-issued `device_token` matching `seat_registry.device_token` in constant time.
+///
+/// Self-asserted `mac_address` is NEVER trusted to bypass `class_code` or authorize `force_reclaim`.
+fn is_registered_pc_for_seat(
+    state: &AppState,
+    seat_no: i64,
+    client_ip: &str,
+    device_token: Option<&str>,
+) -> bool {
+    let reg: Option<(Option<String>, Option<String>)> = state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT ip_address, device_token FROM seat_registry WHERE seat_no = ?1",
+            params![seat_no],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    });
+    let Some((reg_ip, reg_tok)) = reg else {
+        return false;
+    };
+    let norm_client_ip = normalize_client_ip(Some(client_ip));
+    let ip_match = !norm_client_ip.is_empty()
+        && norm_client_ip != "127.0.0.1"
+        && norm_client_ip != "unknown"
+        && reg_ip
+            .as_deref()
+            .map(|ip| normalize_client_ip(Some(ip)))
+            .is_some_and(|stored_ip| !stored_ip.is_empty() && stored_ip == norm_client_ip);
+    if ip_match {
+        return true;
+    }
+    if let (Some(given), Some(stored)) = (
+        device_token.map(str::trim).filter(|s| !s.is_empty()),
+        reg_tok.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        return ct_str_eq(given, stored);
+    }
+    false
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -48,36 +116,35 @@ async fn student_join(
     Json(body): Json<Value>,
 ) -> Response {
     let cfg = state.db.get_config();
-    let Some(lic) = state.db.get_current_license() else {
-        return api_error(StatusCode::FORBIDDEN, "E109", "student", &[], None);
-    };
-    if !cfg.setup_completed {
+    if state.db.get_current_license().is_none() || !cfg.setup_completed {
         return api_error(StatusCode::FORBIDDEN, "E109", "student", &[], None);
     }
     let eval_lic = state.db.evaluate_current_license();
+    if matches!(eval_lic.license_type.as_str(), "subscription" | "demo") || eval_lic.meter_enabled {
+        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+            return api_error(StatusCode::FORBIDDEN, code, "student", &[], Some(json!({ "detail": reason })));
+        }
+    }
     if eval_lic.expired {
         return api_error(StatusCode::FORBIDDEN, "E405", "student", &[], None);
     }
-    if state.cloud_control.get_state().locked {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "ok": false, "code": "E410", "message": "学校服务已暂停，请联系老师" })),
-        )
-            .into_response();
+    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
+        return resp;
     }
 
     let seat_no_raw = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let class_code = body.get("class_code").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let has_class_code = !class_code.is_empty();
     // Key class_code rate limiting by peer socket IP (or trusted proxy header only when YQ_TRUST_PROXY=1)
     let client_ip = extract_client_ip(&headers, addr.as_ref());
     let client_key = if client_ip.is_empty() {
         "unknown".to_string()
     } else {
-        client_ip
+        client_ip.clone()
     };
 
     let now_ms = Utc::now().timestamp_millis();
-    if !class_code.is_empty() {
+    if has_class_code {
         let locked_until = {
             let mut t = state.trackers.lock().unwrap();
             t.prune_class_code_failures(now_ms);
@@ -172,28 +239,44 @@ async fn student_join(
     }
     let seat_no = seat_no_raw;
     let force_reclaim = body.get("force_reclaim").and_then(|v| v.as_bool()).unwrap_or(false);
-    let req_claim_tok = body.get("claim_token").and_then(|v| v.as_str()).unwrap_or("");
-    let lic_seats = lic.pointer("/payload/student_seats").and_then(|v| v.as_i64()).unwrap_or(45) as usize;
+    let req_claim_tok = extract_claim_token(&headers, &body).unwrap_or("");
+    let lic_seats = seat_capacity as usize;
 
-    let same_client = {
-        let t = state.trackers.lock().unwrap();
-        let existing = t.active_seat_claims.get(&session_id).and_then(|m| m.get(&seat_no));
-        let same = existing.is_some_and(|e| !req_claim_tok.is_empty() && e.claim_token == req_claim_tok);
-        if existing.is_some() && !same && !force_reclaim {
-            return api_error(StatusCode::CONFLICT, "E102", "student", &[("n", seat_no.to_string())], None);
-        }
-        let current_size = t.active_seat_claims.get(&session_id).map(|m| m.len()).unwrap_or(0);
-        if existing.is_none() && current_size >= lic_seats {
-            return api_error(
-                StatusCode::FORBIDDEN,
-                "E104",
-                "student",
-                &[],
-                Some(json!({ "max_seats": lic_seats, "online_seats": current_size })),
-            );
-        }
-        same
-    };
+    let existing_token = state.get_seat_claim_token(&session_id, seat_no);
+    let same_client = existing_token
+        .as_deref()
+        .is_some_and(|expected| ct_str_eq(req_claim_tok, expected));
+
+    let is_registered_pc = is_registered_pc_for_seat(
+        &state,
+        seat_no,
+        &client_ip,
+        body.get("device_token").and_then(|v| v.as_str()),
+    );
+    if !has_class_code && !same_client && !is_registered_pc {
+        return api_error(StatusCode::FORBIDDEN, "E103", "student", &[], None);
+    }
+
+    let current_size = state
+        .trackers
+        .lock()
+        .unwrap()
+        .active_seat_claims
+        .get(&session_id)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if existing_token.is_none() && current_size >= lic_seats {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "E104",
+            "student",
+            &[],
+            Some(json!({ "max_seats": lic_seats, "online_seats": current_size })),
+        );
+    }
+    if existing_token.is_some() && !same_client && !force_reclaim {
+        return api_error(StatusCode::CONFLICT, "E102", "student", &[("n", seat_no.to_string())], None);
+    }
 
     let (student_nos, display_names, display_mode, is_batch) = state.get_effective_seat_students(&session_id, seat_no);
     if !is_batch && student_nos.is_empty() {
@@ -227,18 +310,19 @@ async fn student_join(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .unwrap_or_else(|| cfg.client_version.clone());
+    let claimed_at_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
 
-    {
-        let mut t = state.trackers.lock().unwrap();
-        let claims = t.active_seat_claims.entry(session_id.clone()).or_default();
-        claims.insert(
-            seat_no,
-            SeatClaim {
-                claim_token: claim_token.clone(),
-                client_version: Some(client_ver),
-                claimed_at_ms: now_ms,
-            },
-        );
+    state.set_seat_claim(
+        &session_id,
+        seat_no,
+        &claim_token,
+        Some(client_ver),
+        &claimed_at_iso,
+        now_ms,
+    );
+    if existing_token.is_some() && !same_client {
+        // Proactively terminate displaced student WebSocket connections on force_reclaim
+        state.disconnect_ws_by_seat_claim(&session_id, seat_no, Some(&claim_token));
     }
 
     let Some((plan, plan_units, unit_index, unit_cfg, bundle, task, scene)) =
@@ -311,31 +395,24 @@ async fn student_join(
     .into_response()
 }
 
-async fn student_leave(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
+async fn student_leave(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
     let mut grace_refunded = false;
     if let (Some(sid), Some(sno), Some(tok)) = (
         body.get("session_id").and_then(|v| v.as_str()),
         body.get("seat_no").and_then(|v| v.as_i64()),
-        body.get("claim_token").and_then(|v| v.as_str()),
+        extract_claim_token(&headers, &body),
     ) {
-        let matched = {
-            let mut t = state.trackers.lock().unwrap();
-            let ok = t
-                .active_seat_claims
-                .get(sid)
-                .and_then(|m| m.get(&sno))
-                .is_some_and(|e| e.claim_token == tok);
-            if ok {
-                if let Some(m) = t.active_seat_claims.get_mut(sid) {
-                    m.remove(&sno);
-                }
-                if let Some(s) = t.running_seats_by_session.get_mut(sid) {
-                    s.remove(&sno);
-                }
-            }
-            ok
-        };
+        let matched = state
+            .get_seat_claim_token(sid, sno)
+            .as_deref()
+            .is_some_and(|expected| ct_str_eq(tok, expected));
         if matched {
+            state.remove_seat_claim(sid, sno);
+            state.disconnect_ws_by_seat_claim(sid, sno, None);
             if state.db.evaluate_current_license().meter_enabled {
                 let ses_info: Option<(String, Option<String>)> = state.db.with_conn(|c| {
                     c.query_row(
@@ -360,6 +437,9 @@ async fn student_leave(State(state): State<AppState>, Json(body): Json<Value>) -
 }
 
 async fn demo_kit_units(State(state): State<AppState>) -> Response {
+    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
+        return resp;
+    }
     let eval_lic = state.db.evaluate_current_license();
     if eval_lic.license_type != "demo" {
         return (
@@ -367,6 +447,9 @@ async fn demo_kit_units(State(state): State<AppState>) -> Response {
             Json(json!({ "ok": false, "message": "仅便携演示盒（DEMO-KIT）授权支持学生端演示快切" })),
         )
             .into_response();
+    }
+    if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+        return api_error(StatusCode::FORBIDDEN, code, "student", &[], Some(json!({ "detail": reason })));
     }
     if eval_lic.expired {
         return api_error(StatusCode::FORBIDDEN, "E405", "student", &[], None);
@@ -392,6 +475,9 @@ async fn demo_kit_units(State(state): State<AppState>) -> Response {
 }
 
 async fn demo_kit_unit(State(state): State<AppState>, Path(unit_id): Path<String>) -> Response {
+    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
+        return resp;
+    }
     let eval_lic = state.db.evaluate_current_license();
     if eval_lic.license_type != "demo" {
         return (
@@ -399,6 +485,9 @@ async fn demo_kit_unit(State(state): State<AppState>, Path(unit_id): Path<String
             Json(json!({ "ok": false, "message": "仅便携演示盒（DEMO-KIT）授权支持学生端演示快切" })),
         )
             .into_response();
+    }
+    if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+        return api_error(StatusCode::FORBIDDEN, code, "student", &[], Some(json!({ "detail": reason })));
     }
     if eval_lic.expired {
         return api_error(StatusCode::FORBIDDEN, "E405", "student", &[], None);
@@ -424,6 +513,9 @@ async fn student_runs(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
+        return resp;
+    }
     let session_id = body.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let seat_no = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let unit_id = body.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -524,6 +616,9 @@ async fn student_works(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
+        return resp;
+    }
     let session_id = body.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let seat_no = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let unit_id = body.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -622,6 +717,9 @@ async fn student_quiz(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
+        return resp;
+    }
     let Some(session_id) = body.get("session_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少课堂、座位或单元标识" }))).into_response();
     };
@@ -698,29 +796,72 @@ async fn student_quiz(
 async fn student_help(
     State(state): State<AppState>,
     headers: HeaderMap,
+    addr: Option<ConnectInfo<SocketAddr>>,
     Json(body): Json<Value>,
 ) -> Response {
+    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
+        return resp;
+    }
     let session_id = body.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
     let seat_no = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
     let active = body.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+    let conflict_alert = body.get("conflict_alert").and_then(|v| v.as_bool()).unwrap_or(false);
     let seat_capacity = state.db.get_seat_capacity();
     if seat_no < 1 || seat_no > seat_capacity {
         return api_error(StatusCode::BAD_REQUEST, "E105", "student", &[("n", seat_no.to_string())], None);
     }
-    let ses: Option<i64> = state.db.with_conn(|c| {
+    let ses: Option<(i64, String)> = state.db.with_conn(|c| {
         c.query_row(
-            "SELECT active_unit_index FROM sessions WHERE session_id = ?1",
+            "SELECT active_unit_index, status FROM sessions WHERE session_id = ?1",
             params![session_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .ok()
         .flatten()
     });
-    let Some(uidx) = ses else {
+    let Some((uidx, ses_status)) = ses else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
     };
-    if let Err(resp) = state.verify_student_claim(session_id, seat_no, extract_claim_token(&headers, &body)) {
+    let provided_tok = extract_claim_token(&headers, &body);
+    let allow_conflict_alert = active && conflict_alert && ses_status == "active";
+    if allow_conflict_alert {
+        if state.verify_student_claim(session_id, seat_no, provided_tok).is_err() {
+            let client_ip = extract_client_ip(&headers, addr.as_ref());
+            let rate_key = format!("{}:{seat_no}", if client_ip.is_empty() { "unknown" } else { &client_ip });
+            let now_ms = Utc::now().timestamp_millis();
+            let mut t = state.trackers.lock().unwrap();
+            t.conflict_help_last_ms
+                .retain(|_, ts| now_ms.saturating_sub(*ts) < CONFLICT_HELP_COOLDOWN_MS);
+            if t.conflict_help_last_ms.len() >= MAX_CONFLICT_HELP_ENTRIES {
+                if let Some(oldest_k) = t
+                    .conflict_help_last_ms
+                    .iter()
+                    .min_by_key(|(_, ts)| **ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    t.conflict_help_last_ms.remove(&oldest_k);
+                }
+            }
+            if let Some(&prev_ms) = t.conflict_help_last_ms.get(&rate_key) {
+                let elapsed = now_ms.saturating_sub(prev_ms);
+                if elapsed < CONFLICT_HELP_COOLDOWN_MS {
+                    let retry_s = ((CONFLICT_HELP_COOLDOWN_MS - elapsed) as f64 / 1000.0).ceil() as i64;
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({
+                            "ok": false,
+                            "code": "E106",
+                            "message": format!("座位冲突求助提示过于频繁，请 {retry_s} 秒后再试"),
+                            "retry_after_s": retry_s,
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            t.conflict_help_last_ms.insert(rate_key, now_ms);
+        }
+    } else if let Err(resp) = state.verify_student_claim(session_id, seat_no, provided_tok) {
         return resp;
     }
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -747,7 +888,9 @@ async fn student_help(
                         .build_unit_context_for_session(session_id, uidx)
                         .and_then(|(_, _, _, _, _, task, _)| task["unit_id"].as_str().map(|s| s.to_string()))
                 });
-            let help_id = format!("hlp_{}_{seat_no}", Utc::now().timestamp_millis());
+            let mut rnd = [0u8; 3];
+            rand::thread_rng().fill_bytes(&mut rnd);
+            let help_id = format!("hlp_{}_{seat_no}_{}", Utc::now().timestamp_millis(), hex::encode(rnd));
             state.db.with_conn(|c| {
                 let _ = c.execute(
                     "INSERT INTO help_records (help_id, session_id, seat_no, student_nos_json, unit_id, created_at, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open')",

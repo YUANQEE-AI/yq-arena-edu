@@ -149,6 +149,7 @@ export interface CloudConfigSummary {
   has_device_secret: boolean;
   device_secret_hint: string | null;
   has_hq_public_key: boolean;
+  roster_requires_hmac?: boolean;
   source: 'db' | 'env' | 'none';
   cloud_policy: {
     hq_connected: boolean;
@@ -157,6 +158,7 @@ export interface CloudConfigSummary {
     lock_reason: string | null;
     announcement: string | null;
     synced_at: string | null;
+    roster_requires_hmac?: boolean;
     last_command_ack: { command_id: string; command_type: string; acked_at: string; message: string } | null;
   };
 }

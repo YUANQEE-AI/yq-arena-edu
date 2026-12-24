@@ -145,7 +145,8 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       setLoadError('');
     } catch (err) {
       const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
+      const code = (err as { code?: string })?.code;
+      if (status === 401 || (status === 403 && code === 'E107')) {
         sessionStorage.removeItem(SHOWCASE_TOKEN_KEY);
         setToken(null);
         setLoadError('登录已失效，请重新验证教师或管理员身份。');

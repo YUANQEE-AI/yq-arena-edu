@@ -106,7 +106,6 @@ const StudentFlow = React.lazy(() =>
 import {
   ApiError,
   apiRequest,
-  buildDownloadUrl,
   getAuthToken,
   isDemoMode,
   openClassroomWebSocket,
@@ -351,6 +350,7 @@ function useTeacherPortalState(onGoHome: () => void) {
   const [startPlanId, setStartPlanId] = useState('');
   const replaySeqRef = useRef(0);
   const [wsConnected, setWsConnected] = useState(true);
+  const [wsEpoch, setWsEpoch] = useState(0);
   const [elapsedText, setElapsedText] = useState('00:00');
 
   // 档案与评价（W11）
@@ -395,7 +395,7 @@ function useTeacherPortalState(onGoHome: () => void) {
   };
 
   const handleTeacherAuthErr = useCallback((err: unknown): boolean => {
-    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+    if (err instanceof ApiError && (err.status === 401 || (err.status === 403 && err.code === 'E107'))) {
       setAuthToken('teacher', null);
       setAuthed(false);
       setLoginErr(
@@ -410,6 +410,28 @@ function useTeacherPortalState(onGoHome: () => void) {
     }
     return false;
   }, [tx]);
+
+  const handleTeacherPasswordChanged = useCallback(
+    (nextToken?: string) => {
+      if (nextToken) {
+        setAuthToken('teacher', nextToken);
+        setWsEpoch((v) => v + 1);
+      } else {
+        setAuthToken('teacher', null);
+        setAuthed(false);
+        setLoginPass('');
+        setLoginErr(
+          tx(
+            '密码修改成功，请使用新密码重新登录教师账号。',
+            'Palavra-passe alterada com sucesso. Inicia sessão novamente com a nova palavra-passe.',
+            'Password updated successfully. Please sign in again with your new password.',
+            '密碼修改成功，請使用新密碼重新登入教師帳號。',
+          ),
+        );
+      }
+    },
+    [tx],
+  );
 
   const loadClasses = useCallback(async () => {
     const r = await apiRequest<{ classes: ClassItem[] }>('/api/v1/classes', { role: 'teacher' });
@@ -561,7 +583,11 @@ function useTeacherPortalState(onGoHome: () => void) {
     void apiRequest<NonNullable<typeof meterStatus>>('/api/v1/metering/status', { role: 'teacher' })
       .then((m) => setMeterStatus(m))
       .catch(() => {});
+  }, [authed]);
 
+  // 单独维护教师端 WebSocket 连接，支持改密刷新 JWT 后立即无感重连（P1-3）
+  useEffect(() => {
+    if (!authed) return;
     const refreshClassroom = () => {
       void loadActiveSession().catch((error) => { handleTeacherAuthErr(error); });
     };
@@ -616,7 +642,7 @@ function useTeacherPortalState(onGoHome: () => void) {
       activeSessionIdRef.current = null;
       ws.close();
     };
-  }, [authed]);
+  }, [authed, wsEpoch]);
 
   // 切换班级时总是同步重置当前编辑中的课堂计划，防止跨班误覆盖原班级计划
   useEffect(() => {
@@ -1198,6 +1224,7 @@ function useTeacherPortalState(onGoHome: () => void) {
     importErrors,
     importingSemester,
     labClaimMode,
+    handleTeacherPasswordChanged,
     lectureModal,
     libraryView,
     licStatus,

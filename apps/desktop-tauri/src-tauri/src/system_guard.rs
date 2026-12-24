@@ -48,12 +48,17 @@ impl GuardJobObject {
         }
     }
 
-    fn assign(&self, child: &Child) {
+    fn assign(&self, child: &Child) -> bool {
         use windows_sys::Win32::Foundation::HANDLE;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
         unsafe {
             let proc_handle = child.as_raw_handle() as HANDLE;
-            let _ = AssignProcessToJobObject(self.0, proc_handle);
+            let ok = AssignProcessToJobObject(self.0, proc_handle);
+            if ok == 0 {
+                eprintln!("warning: AssignProcessToJobObject failed for yq-system-guard child");
+                return false;
+            }
+            true
         }
     }
 }
@@ -132,7 +137,9 @@ pub fn resolve_native_guard_path(resource_dir: Option<&PathBuf>) -> Option<PathB
             candidates.push(dir.join("native").join("yq-system-guard.exe"));
         }
     }
-    candidates.push(PathBuf::from("apps/desktop-tauri/src-tauri/resources/native/yq-system-guard.exe"));
+    if cfg!(debug_assertions) {
+        candidates.push(PathBuf::from("apps/desktop-tauri/src-tauri/resources/native/yq-system-guard.exe"));
+    }
     candidates.into_iter().find(|p| p.exists())
 }
 
@@ -203,7 +210,7 @@ impl SystemGuardController {
         };
         #[cfg(windows)]
         if let Some(ref job) = self.job {
-            job.assign(&child);
+            let _ = job.assign(&child);
         }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -265,13 +272,9 @@ impl SystemGuardController {
         stdin.write_all(line.as_bytes()).is_ok() && stdin.flush().is_ok()
     }
 
-    pub fn set_state(&self, keys_locked: bool, input_locked: bool, black_screen: bool, message: &str) {
+    pub fn set_state(&self, keys_locked: bool, input_locked: bool, black_screen: bool, message: &str) -> Result<(), String> {
         let should_send = {
-            let mut g = self.inner.lock().unwrap();
-            g.keys_locked = keys_locked;
-            g.input_locked = input_locked;
-            g.black_screen = black_screen;
-            g.message = message.to_string();
+            let g = self.inner.lock().unwrap();
             keys_locked || input_locked || black_screen || g.child.is_some()
         };
         if should_send {
@@ -282,8 +285,17 @@ impl SystemGuardController {
                 "black_screen": black_screen,
                 "message": message,
             });
-            self.send_cmd(&payload);
+            if !self.send_cmd(&payload) {
+                eprintln!("error: failed to send set_state command to yq-system-guard helper");
+                return Err("无法向 Windows 底层守护进程下发锁定状态".to_string());
+            }
         }
+        let mut g = self.inner.lock().unwrap();
+        g.keys_locked = keys_locked;
+        g.input_locked = input_locked;
+        g.black_screen = black_screen;
+        g.message = message.to_string();
+        Ok(())
     }
 
     pub fn execute_power(&self, mode: &str, delay_s: i64) -> Value {

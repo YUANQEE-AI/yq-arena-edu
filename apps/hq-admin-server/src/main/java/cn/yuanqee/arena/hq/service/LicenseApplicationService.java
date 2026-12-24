@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.dto.HqDtos.ApproveLicenseApplicationRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.LicenseApplyRequest;
@@ -97,19 +98,29 @@ public class LicenseApplicationService {
                 ? "primary_school"
                 : StringSupport.trimToEmpty(body.orgType());
 
-        LicenseApplication app = appRepo
-                .findFirstByServerSerialHashInAndStatusOrderByCreatedAtDesc(serialCandidates, "pending")
-                .orElseGet(() -> {
-                    LicenseApplication fresh = new LicenseApplication();
-                    fresh.setApplicationId("APP-" + LocalDate.now().getYear() + "-"
-                            + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase());
-                    fresh.setServerSerial(serial);
-                    fresh.setServerSerialHash(serialHash);
-                    fresh.setPendingSerialHash(serialHash);
-                    fresh.setStatus("pending");
-                    fresh.setCreatedAt(now);
-                    return fresh;
-                });
+        Optional<LicenseApplication> existingPending = appRepo
+                .findFirstByServerSerialHashInAndStatusOrderByCreatedAtDesc(serialCandidates, "pending");
+        if (existingPending.isPresent()) {
+            LicenseApplication existing = existingPending.get();
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("ok", true);
+            resp.put("already_pending", true);
+            resp.put("application_id", existing.getApplicationId());
+            resp.put("server_serial", existing.getServerSerial());
+            resp.put("status", existing.getStatus());
+            resp.put("application", serializePublicStatusApplication(existing));
+            resp.put("message", "该设备序列号已有待审批的许可申请（单号 " + existing.getApplicationId() + "），请等待总管理后台审批");
+            return resp;
+        }
+
+        LicenseApplication app = new LicenseApplication();
+        app.setApplicationId("APP-" + LocalDate.now().getYear() + "-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase());
+        app.setServerSerial(serial);
+        app.setServerSerialHash(serialHash);
+        app.setPendingSerialHash(serialHash);
+        app.setStatus("pending");
+        app.setCreatedAt(now);
 
         app.setSchoolName(body.schoolName().trim());
         app.setVenueName(venue);
@@ -140,10 +151,11 @@ public class LicenseApplicationService {
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
+        resp.put("already_pending", false);
         resp.put("application_id", saved.getApplicationId());
         resp.put("server_serial", saved.getServerSerial());
         resp.put("status", saved.getStatus());
-        resp.put("application", serializeApplication(saved));
+        resp.put("application", serializePublicStatusApplication(saved));
         resp.put("message", "已提交序列号许可申请（单号 " + saved.getApplicationId() + "），等待总管理后台审批签发");
         return resp;
     }
@@ -154,38 +166,43 @@ public class LicenseApplicationService {
         if (serial.isEmpty()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "缺少 server_serial 参数");
         }
-        List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serial);
-        Optional<Organization> optOrg = orgRepo.findFirstByServerSerialHashIn(serialCandidates);
-        boolean registered = optOrg.isPresent();
-        boolean hasActiveLicense = false;
-        String activeLicenseId = null;
-        if (optOrg.isPresent()) {
-            LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(optOrg.get().getOrgId()).orElse(null);
-            if (lic != null && "active".equalsIgnoreCase(lic.getStatus())) {
-                hasActiveLicense = true;
-                activeLicenseId = lic.getLicenseId();
+        return DataSourceRoutingContext.executeOnPrimary(() -> {
+            List<String> serialCandidates = cryptoService.blindIndexCandidates("server_serial", serial);
+            Optional<Organization> optOrg = orgRepo.findFirstByServerSerialHashIn(serialCandidates);
+            boolean registered = optOrg.isPresent();
+            boolean hasActiveLicense = false;
+            String activeLicenseId = null;
+            if (optOrg.isPresent()) {
+                LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(optOrg.get().getOrgId()).orElse(null);
+                if (lic != null && "active".equalsIgnoreCase(lic.getStatus())) {
+                    hasActiveLicense = true;
+                    activeLicenseId = lic.getLicenseId();
+                }
             }
-        }
 
-        Optional<LicenseApplication> latest = appRepo.findFirstByServerSerialHashInOrderByCreatedAtDesc(serialCandidates);
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("ok", true);
-        resp.put("server_serial", serial);
-        resp.put("registered", registered);
-        resp.put("has_active_license", hasActiveLicense);
-        resp.put("active_license_id", activeLicenseId);
-        if (latest.isEmpty()) {
-            resp.put("status", "none");
-            resp.put("application", null);
-        } else {
-            LicenseApplication app = latest.get();
-            resp.put("status", app.getStatus());
-            resp.put("application_id", app.getApplicationId());
-            resp.put("issued_license_id", app.getIssuedLicenseId());
-            resp.put("updated_at", app.getUpdatedAt());
-            resp.put("application", serializePublicStatusApplication(app));
-        }
-        return resp;
+            Optional<LicenseApplication> latest = appRepo.findFirstByServerSerialHashInOrderByCreatedAtDesc(serialCandidates);
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("ok", true);
+            resp.put("server_serial", serial);
+            resp.put("registered", registered);
+            resp.put("has_active_license", hasActiveLicense);
+            resp.put("active_license_id", activeLicenseId);
+            if (latest.isEmpty()) {
+                resp.put("status", "none");
+                resp.put("application", null);
+            } else {
+                LicenseApplication app = latest.get();
+                resp.put("status", app.getStatus());
+                resp.put("application_id", app.getApplicationId());
+                resp.put("issued_license_id", app.getIssuedLicenseId());
+                if (app.getReviewNote() != null && !app.getReviewNote().isBlank()) {
+                    resp.put("review_note", app.getReviewNote());
+                }
+                resp.put("updated_at", app.getUpdatedAt());
+                resp.put("application", serializePublicStatusApplication(app));
+            }
+            return resp;
+        });
     }
 
     @Transactional(readOnly = true)
@@ -407,7 +424,8 @@ public class LicenseApplicationService {
     }
 
     /**
-     * Public unauthenticated status projection with PII (contact_name, contact_phone, reviewed_by, review_note, org_id, note) stripped.
+     * Public unauthenticated status projection with PII (contact_name, contact_phone, reviewed_by, org_id, note) stripped,
+     * while preserving non-PII review_note so school servers can display approval/rejection feedback.
      */
     private Map<String, Object> serializePublicStatusApplication(LicenseApplication app) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -420,6 +438,9 @@ public class LicenseApplicationService {
         m.put("requested_teachers", app.getRequestedTeachers());
         m.put("status", app.getStatus());
         m.put("issued_license_id", app.getIssuedLicenseId());
+        if (app.getReviewNote() != null && !app.getReviewNote().isBlank()) {
+            m.put("review_note", app.getReviewNote());
+        }
         m.put("created_at", app.getCreatedAt());
         m.put("updated_at", app.getUpdatedAt());
         return m;

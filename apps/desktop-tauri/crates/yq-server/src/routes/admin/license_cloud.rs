@@ -27,10 +27,16 @@ pub(super) async fn import_license(State(state): State<AppState>, headers: Heade
         if state.db.production_mode {
             return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "message": "正式商业版请上传元企科技签发的正式离线授权文件" }))).into_response();
         }
-        let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let full = state.db.sample_dir.join(safe);
-        match fs::read_to_string(&full).ok().and_then(|s| serde_json::from_str(&s).ok()) {
-            Some(loaded) => raw_json = loaded,
+        let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let full = state.db.sample_dir.join(&safe);
+        let loaded = tokio::task::spawn_blocking(move || {
+            fs::read_to_string(&full).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        })
+        .await
+        .ok()
+        .flatten();
+        match loaded {
+            Some(v) => raw_json = v,
             None => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "示例授权文件不存在" }))).into_response(),
         }
     }
@@ -107,6 +113,30 @@ pub(super) async fn put_cloud_config(State(state): State<AppState>, headers: Hea
         Ok(u) => u,
         Err(r) => return r,
     };
+    let current_cfg = state.db.get_cloud_config();
+    let sync_enabled = body.get("hq_sync_enabled").and_then(|v| v.as_bool());
+    // P0-3: While cloud_locked is active, refuse changing hq_api_url or disabling hq_sync_enabled
+    if state.cloud_control.get_state().locked {
+        let trying_change_url = body.get("hq_api_url").is_some_and(|raw_val| {
+            let incoming = raw_val
+                .as_str()
+                .map(|s| s.trim().trim_end_matches('/'))
+                .unwrap_or("");
+            incoming != current_cfg.hq_api_url.as_str()
+        });
+        let trying_disable_sync = sync_enabled == Some(false);
+        if trying_change_url || trying_disable_sync {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false,
+                    "code": "E410",
+                    "message": "当前节点处于总部远程锁定状态，禁止修改总部地址或关闭联网同步",
+                })),
+            )
+                .into_response();
+        }
+    }
     let mut url_patch: Option<Option<String>> = None;
     if let Some(raw_val) = body.get("hq_api_url") {
         if raw_val.is_null() || raw_val.as_str().unwrap_or("").trim().is_empty() {
@@ -127,7 +157,6 @@ pub(super) async fn put_cloud_config(State(state): State<AppState>, headers: Hea
             }
         }
     }
-    let sync_enabled = body.get("hq_sync_enabled").and_then(|v| v.as_bool());
     let clear_secret = body.get("clear_secret").and_then(|v| v.as_bool()).unwrap_or(false);
     let device_secret = body.get("hq_device_secret").and_then(|v| v.as_str());
     state.db.update_cloud_config(
@@ -186,10 +215,16 @@ pub(super) async fn import_pack(State(state): State<AppState>, headers: HeaderMa
         if state.db.production_mode {
             return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "message": "正式商业版请上传正版离线课程包或更新包文件" }))).into_response();
         }
-        let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let full = state.db.sample_dir.join(safe);
-        match fs::read_to_string(&full).ok().and_then(|s| serde_json::from_str(&s).ok()) {
-            Some(loaded) => raw_json = loaded,
+        let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let full = state.db.sample_dir.join(&safe);
+        let loaded = tokio::task::spawn_blocking(move || {
+            fs::read_to_string(&full).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        })
+        .await
+        .ok()
+        .flatten();
+        match loaded {
+            Some(v) => raw_json = v,
             None => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "示例授权文件不存在" }))).into_response(),
         }
     }

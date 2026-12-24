@@ -2,10 +2,30 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { decryptBuffer, encryptBuffer } from '../crypto.js';
+import { computeMeterLedgerHash, decryptBuffer, encryptBuffer } from '../crypto.js';
 import type { ArenaDatabase } from '../db.js';
+import { CLOCK_ROLLBACK_TOLERANCE_MS, readAndVerifyMeterGuard, writeMeterGuardFile } from './metering.js';
 
-const MAX_RETAINED_BACKUPS = 60;
+const RETENTION_BY_KIND: Record<'auto' | 'manual' | 'pre_upgrade', number> = {
+  auto: 30,
+  manual: 20,
+  pre_upgrade: 10,
+};
+const MAX_TOTAL_ORPHAN_CLEANUP = 60;
+
+const restoringDbPaths = new Set<string>();
+
+export class BackupRestoreInProgressError extends Error {
+  public readonly code = 'RESTORE_IN_PROGRESS';
+  constructor(message = '正在执行加密备份恢复，请勿并发重复操作') {
+    super(message);
+    this.name = 'BackupRestoreInProgressError';
+  }
+}
+
+export function isRestoreInProgress(dbPath: string): boolean {
+  return restoringDbPaths.has(path.resolve(dbPath));
+}
 
 export function isSafeBackupFilename(filename: string): boolean {
   if (
@@ -30,6 +50,10 @@ export function createEncryptedBackup(
   size_bytes: number;
   created_at: string;
 } {
+  const dbKey = path.resolve(host.dbPath);
+  if (restoringDbPaths.has(dbKey)) {
+    throw new BackupRestoreInProgressError();
+  }
   const cfg = host.getConfig();
   const created_at = new Date().toISOString();
   const stamp = created_at.replace(/[:.]/g, '-');
@@ -73,10 +97,11 @@ export function createEncryptedBackup(
     host.db.prepare('DELETE FROM backups WHERE backup_id = ?').run(e.backup_id);
   }
 
-  // 2. 强制最多保留 60 份 .yqbak 备份文件（防磁盘爆满）
+  // 2. 按备份类型独立配额清理（防止高频手动备份冲刷驱逐 30 天自动备份）
+  const kindLimit = RETENTION_BY_KIND[kind] ?? 20;
   const overflow = host.db
-    .prepare('SELECT backup_id, filename FROM backups ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?')
-    .all(MAX_RETAINED_BACKUPS) as Array<{ backup_id: string; filename: string }>;
+    .prepare('SELECT backup_id, filename FROM backups WHERE kind = ? ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?')
+    .all(kind, kindLimit) as Array<{ backup_id: string; filename: string }>;
   for (const o of overflow) {
     if (isSafeBackupFilename(o.filename)) {
       const p = path.join(host.backupDir, o.filename);
@@ -85,8 +110,10 @@ export function createEncryptedBackup(
     host.db.prepare('DELETE FROM backups WHERE backup_id = ?').run(o.backup_id);
   }
 
-  // 兜底清理磁盘上可能残留的超量 .yqbak 文件
+  // 3. 兜底清理磁盘上未入库且超量的孤儿 .yqbak 文件（绝不误删仍在库中的 auto/pre_upgrade/manual 备份）
   try {
+    const trackedRows = host.db.prepare('SELECT filename FROM backups').all() as Array<{ filename: string }>;
+    const trackedSet = new Set(trackedRows.map((r) => r.filename));
     const onDisk = fs
       .readdirSync(host.backupDir)
       .filter((f) => isSafeBackupFilename(f))
@@ -95,11 +122,16 @@ export function createEncryptedBackup(
         return { name: f, full, mtimeMs: fs.statSync(full).mtimeMs };
       })
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const extra of onDisk.slice(MAX_RETAINED_BACKUPS)) {
-      try {
-        fs.unlinkSync(extra.full);
-      } catch {
-        // ignore transient unlink error
+    if (onDisk.length > MAX_TOTAL_ORPHAN_CLEANUP) {
+      let remaining = onDisk.length;
+      for (let i = onDisk.length - 1; i >= 0 && remaining > MAX_TOTAL_ORPHAN_CLEANUP; i--) {
+        if (trackedSet.has(onDisk[i].name)) continue;
+        try {
+          fs.unlinkSync(onDisk[i].full);
+          remaining -= 1;
+        } catch {
+          // ignore transient unlink error
+        }
       }
     }
   } catch {
@@ -109,74 +141,259 @@ export function createEncryptedBackup(
   return { backup_id, filename, filePath, size_bytes: encrypted.length, created_at };
 }
 
-/**
- * 从加密 .yqbak 备份恢复数据库（SV-10）
- */
-export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, keyHex?: string): void {
-  const cfg = host.getConfig();
-  const useKey = (keyHex ?? cfg.master_key_hex).trim();
-  const plain = decryptBuffer(blob, useKey);
-  // 校验 SQLite 文件头
-  if (plain.subarray(0, 16).toString('ascii') !== 'SQLite format 3\0') {
-    throw new Error('解密后的文件不是有效的 SQLite 数据库');
-  }
-  const localSerial = cfg.server_serial;
-  const preRestore = path.join(
-    host.backupDir,
-    `.pre_restore_${Date.now()}_${crypto.randomBytes(2).toString('hex')}.sqlite`,
-  );
-  host.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-  fs.copyFileSync(host.dbPath, preRestore);
-  host.db.close();
+function inspectStagingDatabase(
+  stagingPath: string,
+): {
+  masterKeyHex: string;
+  lastMonotonicTs: string | null;
+  voucherCount: number;
+  maxLedgerId: number;
+  ledgerHashById: Map<number, string>;
+  highWaterMs: number;
+} {
+  const stagingDb = new DatabaseSync(stagingPath);
   try {
-    for (const ext of ['-wal', '-shm']) {
-      if (fs.existsSync(host.dbPath + ext)) fs.unlinkSync(host.dbPath + ext);
-    }
-    fs.writeFileSync(host.dbPath, plain);
-    host.db = new DatabaseSync(host.dbPath);
-    host.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
-    `);
-    // 完整自检：确保 SQLite integrity_check 与 server_config id=1 唯一行均通过
-    const icRows = host.db.prepare('PRAGMA integrity_check').all() as Array<Record<string, string>>;
+    const icRows = stagingDb.prepare('PRAGMA integrity_check').all() as Array<Record<string, string>>;
     const icVals = icRows.map((r) => String(Object.values(r)[0] ?? '').toLowerCase());
     if (icVals.length !== 1 || icVals[0] !== 'ok') {
       throw new Error(`备份数据库完整性校验失败：${icVals.join('; ')}`);
     }
-    const row = host.db.prepare('SELECT COUNT(*) as c FROM server_config WHERE id = 1').get() as { c: number } | undefined;
-    if (!row || row.c !== 1) {
+    const cfgRow = stagingDb
+      .prepare('SELECT master_key_hex, last_monotonic_ts FROM server_config WHERE id = 1')
+      .get() as { master_key_hex?: string; last_monotonic_ts?: string | null } | undefined;
+    if (!cfgRow || !cfgRow.master_key_hex) {
       throw new Error('备份数据库缺少有效的 server_config 配置行');
     }
-    // 换机恢复时保留本机硬件序列号（SV-10）
-    if (keyHex && keyHex.trim() && keyHex.trim() !== cfg.master_key_hex) {
-      host.db.prepare('UPDATE server_config SET server_serial = ? WHERE id = 1').run(localSerial);
+    const stagingMasterKey = String(cfgRow.master_key_hex);
+    const stagingMonoTs = cfgRow.last_monotonic_ts ? String(cfgRow.last_monotonic_ts) : null;
+    let highWaterMs = stagingMonoTs ? Date.parse(stagingMonoTs) : Number.NaN;
+
+    let voucherCount = 0;
+    let maxLedgerId = 0;
+    const ledgerHashById = new Map<number, string>();
+
+    const tables = new Set(
+      (stagingDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map(
+        (t) => t.name,
+      ),
+    );
+    if (tables.has('meter_vouchers')) {
+      voucherCount = Number(
+        (stagingDb.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c ?? 0,
+      );
     }
-    // 恢复后平滑补齐字段，确保外键约束开启，并执行计次防回滚审计（E408）
-    host.initSchema();
-    host.db.exec('PRAGMA foreign_keys = ON;');
-    host.checkAndTouchMonotonicClock(new Date());
-    if (fs.existsSync(preRestore)) fs.unlinkSync(preRestore);
-  } catch (err) {
+    if (tables.has('meter_ledger')) {
+      const ledgerRows = stagingDb.prepare('SELECT * FROM meter_ledger ORDER BY id ASC').all() as Array<Record<string, unknown>>;
+      let prevHash = 'GENESIS';
+      let runningBalance = 0;
+      for (const row of ledgerRows) {
+        const delta = Number(row.delta_points);
+        runningBalance += delta;
+        const createdAt = String(row.created_at);
+        const createdMs = Date.parse(createdAt);
+        if (Number.isFinite(createdMs) && (!Number.isFinite(highWaterMs) || createdMs > highWaterMs)) {
+          highWaterMs = createdMs;
+        }
+        const expected = computeMeterLedgerHash(
+          prevHash,
+          {
+            entry_type: String(row.entry_type),
+            delta_points: delta,
+            balance_after: Number(row.balance_after),
+            billing_mode: row.billing_mode ? String(row.billing_mode) : null,
+            class_id: row.class_id ? String(row.class_id) : null,
+            session_id: row.session_id ? String(row.session_id) : null,
+            seat_no: row.seat_no !== null && row.seat_no !== undefined ? Number(row.seat_no) : null,
+            student_key: row.student_key ? String(row.student_key) : null,
+            voucher_id: row.voucher_id ? String(row.voucher_id) : null,
+            detail: String(row.detail),
+            created_at: createdAt,
+          },
+          stagingMasterKey,
+        );
+        if (
+          String(row.prev_hash) !== prevHash ||
+          String(row.entry_hash) !== expected ||
+          Number(row.balance_after) !== runningBalance
+        ) {
+          throw new Error(`E408: 备份中的计次账本第 #${row.id} 条校验哈希异常，拒绝恢复`);
+        }
+        prevHash = expected;
+        const idNum = Number(row.id);
+        maxLedgerId = idNum;
+        ledgerHashById.set(idNum, expected);
+      }
+    }
+
+    return {
+      masterKeyHex: stagingMasterKey,
+      lastMonotonicTs: stagingMonoTs,
+      voucherCount,
+      maxLedgerId,
+      ledgerHashById,
+      highWaterMs,
+    };
+  } finally {
     try {
-      host.db.close();
+      stagingDb.close();
     } catch {
-      // ignore if already closed
+      // ignore
     }
-    for (const ext of ['-wal', '-shm']) {
-      if (fs.existsSync(host.dbPath + ext)) fs.unlinkSync(host.dbPath + ext);
+  }
+}
+
+/**
+ * 从加密 .yqbak 备份恢复数据库（SV-10 / P1-11 / P2-4）
+ */
+export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, keyHex?: string): void {
+  const dbKey = path.resolve(host.dbPath);
+  if (restoringDbPaths.has(dbKey)) {
+    throw new BackupRestoreInProgressError();
+  }
+  restoringDbPaths.add(dbKey);
+
+  const stagingPath = path.join(
+    host.backupDir,
+    `.staging_restore_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.sqlite`,
+  );
+  const preRestore = path.join(
+    host.backupDir,
+    `.pre_restore_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.sqlite`,
+  );
+
+  try {
+    const cfg = host.getConfig();
+    const useKey = (keyHex ?? cfg.master_key_hex).trim();
+    const plain = decryptBuffer(blob, useKey);
+    // 校验 SQLite 文件头
+    if (plain.subarray(0, 16).toString('ascii') !== 'SQLite format 3\0') {
+      throw new Error('解密后的文件不是有效的 SQLite 数据库');
     }
-    fs.copyFileSync(preRestore, host.dbPath);
-    if (fs.existsSync(preRestore)) fs.unlinkSync(preRestore);
-    host.db = new DatabaseSync(host.dbPath);
-    host.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA foreign_keys = ON;
-      PRAGMA busy_timeout = 5000;
-    `);
-    throw err;
+
+    // 1. 替换 live DB 之前，先在临时文件验证完整性、账本哈希链与恢复前 .meter_guard.json 高水位线（P1-11）
+    fs.writeFileSync(stagingPath, plain);
+    const stagingInfo = inspectStagingDatabase(stagingPath);
+
+    const preGuard = readAndVerifyMeterGuard(host.meterGuardPath, cfg.master_key_hex, cfg.server_serial);
+    if (preGuard.status === 'tampered') {
+      throw new Error(`E408: ${preGuard.reason}，拒绝执行备份恢复`);
+    }
+
+    const preVCount = Number(
+      (host.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c ?? 0,
+    );
+    const preMaxLedger = Number(
+      (host.db.prepare('SELECT COALESCE(MAX(id), 0) as m FROM meter_ledger').get() as { m: number }).m ?? 0,
+    );
+    const preMonoMs = cfg.last_monotonic_ts ? Date.parse(cfg.last_monotonic_ts) : Number.NaN;
+
+    const requiredVoucherCount = Math.max(preVCount, preGuard.status === 'ok' ? preGuard.state.voucher_count : 0);
+    const requiredMaxLedgerId = Math.max(preMaxLedger, preGuard.status === 'ok' ? preGuard.state.max_ledger_id : 0);
+    const requiredGuardTsMs =
+      preGuard.status === 'ok' && Number.isFinite(Date.parse(preGuard.state.last_ts))
+        ? Date.parse(preGuard.state.last_ts)
+        : Number.NaN;
+
+    if (stagingInfo.voucherCount < requiredVoucherCount || stagingInfo.maxLedgerId < requiredMaxLedgerId) {
+      throw new Error(
+        `E408: 拒绝恢复导致计次账本或点卡回滚的旧备份（备份 ${stagingInfo.voucherCount}/${stagingInfo.maxLedgerId} < 当前安全水位 ${requiredVoucherCount}/${requiredMaxLedgerId}）`,
+      );
+    }
+    if (preGuard.status === 'ok' && preGuard.state.max_ledger_id > 0) {
+      const anchorHash = stagingInfo.ledgerHashById.get(preGuard.state.max_ledger_id);
+      if (!anchorHash || anchorHash !== preGuard.state.last_entry_hash) {
+        throw new Error(
+          `E408: 备份计次账本锚点哈希与当前安全哨兵（水位 #${preGuard.state.max_ledger_id}）不一致，疑似跨密钥或分叉回滚，已拒绝恢复`,
+        );
+      }
+    }
+    if (
+      Number.isFinite(requiredGuardTsMs) &&
+      (requiredVoucherCount > 0 || requiredMaxLedgerId > 0) &&
+      (!Number.isFinite(stagingInfo.highWaterMs) || stagingInfo.highWaterMs + CLOCK_ROLLBACK_TOLERANCE_MS < requiredGuardTsMs)
+    ) {
+      throw new Error('E408: 备份单调时钟水位早于当前计次安全哨兵，已拒绝回滚恢复');
+    }
+
+    const localSerial = cfg.server_serial;
+    // 2. P2-4：使用原子 VACUUM INTO 创建恢复前安全快照，避免 wal_checkpoint(TRUNCATE) busy 静默丢数据
+    const escapedPreRestore = preRestore.replaceAll("'", "''");
+    host.db.exec(`VACUUM INTO '${escapedPreRestore}';`);
+    host.db.close();
+
+    try {
+      for (const ext of ['-wal', '-shm']) {
+        if (fs.existsSync(host.dbPath + ext)) fs.unlinkSync(host.dbPath + ext);
+      }
+      fs.writeFileSync(host.dbPath, plain);
+      host.db = new DatabaseSync(host.dbPath);
+      host.db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
+      `);
+
+      // 换机恢复时保留本机硬件序列号（SV-10）
+      const keyChanged = Boolean(keyHex && keyHex.trim() && keyHex.trim() !== cfg.master_key_hex);
+      if (keyChanged) {
+        host.db.prepare('UPDATE server_config SET server_serial = ? WHERE id = 1').run(localSerial);
+      }
+
+      // 恢复后平滑补齐字段，确保外键约束开启，保持单调时钟永不倒退
+      host.initSchema();
+      host.db.exec('PRAGMA foreign_keys = ON;');
+      const nowMs = Date.now();
+      const restoredMonoMs = host.getConfig().last_monotonic_ts ? Date.parse(host.getConfig().last_monotonic_ts!) : Number.NaN;
+      const highestMonoMs = Math.max(
+        nowMs,
+        Number.isFinite(preMonoMs) ? preMonoMs : 0,
+        Number.isFinite(requiredGuardTsMs) ? requiredGuardTsMs : 0,
+        Number.isFinite(restoredMonoMs) ? restoredMonoMs : 0,
+      );
+      host.db
+        .prepare('UPDATE server_config SET last_monotonic_ts = ? WHERE id = 1')
+        .run(new Date(highestMonoMs).toISOString());
+
+      // 若合法换密钥恢复（例如无计次历史换机恢复）且已有哨兵文件，则使用新主密钥同步重签哨兵
+      if (keyChanged && fs.existsSync(host.meterGuardPath)) {
+        writeMeterGuardFile(host);
+      }
+      const clockCheck = host.checkAndTouchMonotonicClock(new Date());
+      if (!clockCheck.ok) {
+        throw new Error(`E408: ${clockCheck.reason}`);
+      }
+      if (fs.existsSync(preRestore)) fs.unlinkSync(preRestore);
+    } catch (err) {
+      try {
+        host.db.close();
+      } catch {
+        // ignore if already closed
+      }
+      for (const ext of ['-wal', '-shm']) {
+        if (fs.existsSync(host.dbPath + ext)) fs.unlinkSync(host.dbPath + ext);
+      }
+      if (fs.existsSync(preRestore)) {
+        fs.copyFileSync(preRestore, host.dbPath);
+        fs.unlinkSync(preRestore);
+      }
+      host.db = new DatabaseSync(host.dbPath);
+      host.db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA busy_timeout = 5000;
+      `);
+      throw err;
+    }
+  } finally {
+    if (fs.existsSync(stagingPath)) {
+      try {
+        fs.unlinkSync(stagingPath);
+      } catch {
+        // ignore
+      }
+    }
+    restoringDbPaths.delete(dbKey);
   }
 }

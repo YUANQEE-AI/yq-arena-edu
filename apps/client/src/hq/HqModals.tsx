@@ -1,5 +1,5 @@
 import React from 'react';
-import { Copy, KeyRound, ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, Copy, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
 import type { HqCoursePack, HqOrganization } from './hq-types';
 import { hqRequest, type HqStoredUser } from './hq-api';
 import { ChinaRegionSelect } from '../components/ChinaRegionSelect';
@@ -71,6 +71,21 @@ export interface HqMfaModalState {
   busy: boolean;
 }
 
+export interface HqDeviceSecretModalState {
+  school_name: string;
+  server_serial: string;
+  device_secret: string;
+  title?: string;
+}
+
+export interface HqPasswordModalState {
+  oldPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+  busy: boolean;
+  error?: string | null;
+}
+
 export interface HqModalsProps {
   orgs: HqOrganization[];
   packs: HqCoursePack[];
@@ -88,6 +103,11 @@ export interface HqModalsProps {
   setNewPackModal: React.Dispatch<React.SetStateAction<HqNewPackModalState | null>>;
   mfaModal: HqMfaModalState | null;
   setMfaModal: React.Dispatch<React.SetStateAction<HqMfaModalState | null>>;
+  deviceSecretModal: HqDeviceSecretModalState | null;
+  setDeviceSecretModal: React.Dispatch<React.SetStateAction<HqDeviceSecretModalState | null>>;
+  passwordModal: HqPasswordModalState | null;
+  setPasswordModal: React.Dispatch<React.SetStateAction<HqPasswordModalState | null>>;
+  onPasswordChanged: () => void;
   showKeyModal: boolean;
   setShowKeyModal: (v: boolean) => void;
   pubKeyPem: string;
@@ -113,6 +133,11 @@ export const HqModals: React.FC<HqModalsProps> = ({
   setNewPackModal,
   mfaModal,
   setMfaModal,
+  deviceSecretModal,
+  setDeviceSecretModal,
+  passwordModal,
+  setPasswordModal,
+  onPasswordChanged,
   showKeyModal,
   setShowKeyModal,
   pubKeyPem,
@@ -213,8 +238,19 @@ export const HqModals: React.FC<HqModalsProps> = ({
                 onClick={async () => {
                   try {
                     if (orgModal.mode === 'create') {
-                      await hqRequest('/orgs', { method: 'POST', body: orgModal });
+                      const created = await hqRequest<{
+                        organization?: { school_name?: string; server_serial?: string };
+                        device_secret?: string;
+                      }>('/orgs', { method: 'POST', body: orgModal });
                       notify(`已创建单位「${orgModal.school_name}」`);
+                      if (created.device_secret) {
+                        setDeviceSecretModal({
+                          school_name: created.organization?.school_name || orgModal.school_name,
+                          server_serial: created.organization?.server_serial || orgModal.server_serial,
+                          device_secret: created.device_secret,
+                          title: '新建单位设备防伪密钥（仅展示一次）',
+                        });
+                      }
                     } else {
                       await hqRequest(`/orgs/${orgModal.orgId}`, { method: 'PUT', body: orgModal });
                       notify(`已更新单位「${orgModal.school_name}」`);
@@ -878,6 +914,227 @@ export const HqModals: React.FC<HqModalsProps> = ({
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 弹窗：一次性展示与复制校端设备防伪密钥 ================= */}
+      {deviceSecretModal && (
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-[#EAEFFA] text-[#0E3386]">
+                  <KeyRound className="h-4.5 w-4.5" />
+                </span>
+                <h3 className="text-lg font-black text-[#0F172A]">
+                  {deviceSecretModal.title || '设备防伪密钥（仅此一次明文展示）'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeviceSecretModal(null)}
+                className="rounded-lg p-1 text-[#64748B] hover:bg-[#EFF3F8] cursor-pointer"
+                aria-label="关闭"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-2xl border border-[#F4C4AC] bg-[#FFF8F3] p-3.5 text-xs font-semibold leading-relaxed text-[#9A3412]">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EA5B18]" />
+                <span>
+                  请妥善保存并在校端管理后台「授权与云端配置」中粘贴此密钥以开启严格防伪认证与教师名册同步，关闭后不再明文展示
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs">
+              <div className="grid gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 sm:grid-cols-2">
+                <div>
+                  <div className="font-bold text-[#64748B]">合作单位 / 学校</div>
+                  <div className="mt-0.5 font-black text-[#0F172A]">{deviceSecretModal.school_name}</div>
+                </div>
+                <div>
+                  <div className="font-bold text-[#64748B]">服务器序列号</div>
+                  <div className="mt-0.5 font-mono font-black text-[#0E3386] select-all">
+                    {deviceSecretModal.server_serial}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1.5 font-bold text-[#334155]">设备 HMAC 防伪密钥（device_secret）</div>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#C5D6F5] bg-[#F5F8FF] px-3.5 py-2.5">
+                  <code className="min-w-0 break-all font-mono text-xs font-black text-[#0F172A] select-all">
+                    {deviceSecretModal.device_secret}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(deviceSecretModal.device_secret);
+                      notify('已复制设备防伪密钥，请粘贴到校端管理后台「授权与云端配置」');
+                    }}
+                    className="yq-btn-primary yq-btn-sm shrink-0 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    一键复制
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(deviceSecretModal.device_secret);
+                  notify('已复制设备防伪密钥');
+                }}
+                className="yq-btn-secondary cursor-pointer"
+              >
+                <Copy className="h-4 w-4" />
+                复制密钥
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeviceSecretModal(null)}
+                className="yq-btn-primary cursor-pointer"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                我已保存，关闭窗口
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= 弹窗：管理员主动修改密码 ================= */}
+      {passwordModal && (
+        <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+          <div className="yq-scale-in w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="h-4.5 w-4.5 text-[#0E3386]" />
+                <h3 className="text-lg font-black text-[#0F172A]">修改管理员密码</h3>
+              </div>
+              <button
+                type="button"
+                disabled={passwordModal.busy}
+                onClick={() => setPasswordModal(null)}
+                className="rounded-lg p-1 text-[#64748B] hover:bg-[#EFF3F8] cursor-pointer"
+                aria-label="关闭"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1.5 text-xs text-[#64748B]">
+              修改成功后将立即注销当前账号全部在线会话，需使用新密码重新登录。生产环境要求新密码至少 12 位。
+            </p>
+            <form
+              className="mt-4 space-y-3 text-sm"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (passwordModal.busy) return;
+                if (!passwordModal.oldPassword) {
+                  setPasswordModal((s) => (s ? { ...s, error: '请输入当前密码' } : s));
+                  return;
+                }
+                if (passwordModal.newPassword.length < 6) {
+                  setPasswordModal((s) => (s ? { ...s, error: '新密码长度不足（生产模式要求至少 12 位）' } : s));
+                  return;
+                }
+                if (passwordModal.newPassword === passwordModal.oldPassword) {
+                  setPasswordModal((s) => (s ? { ...s, error: '新密码不能与当前密码相同' } : s));
+                  return;
+                }
+                if (passwordModal.newPassword !== passwordModal.confirmPassword) {
+                  setPasswordModal((s) => (s ? { ...s, error: '两次输入的新密码不一致' } : s));
+                  return;
+                }
+                setPasswordModal((s) => (s ? { ...s, busy: true, error: null } : s));
+                try {
+                  await hqRequest('/auth/change-password', {
+                    method: 'POST',
+                    body: {
+                      old_password: passwordModal.oldPassword,
+                      new_password: passwordModal.newPassword,
+                    },
+                  });
+                  setPasswordModal(null);
+                  onPasswordChanged();
+                } catch (err) {
+                  setPasswordModal((s) =>
+                    s ? { ...s, busy: false, error: err instanceof Error ? err.message : '修改密码失败' } : s,
+                  );
+                }
+              }}
+            >
+              <div>
+                <label className="text-xs font-bold text-[#334155]">当前密码 *</label>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={passwordModal.oldPassword}
+                  onChange={(e) => setPasswordModal((s) => (s ? { ...s, oldPassword: e.target.value, error: null } : s))}
+                  placeholder="请输入当前登录密码"
+                  className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#334155]">新密码（建议 ≥12 位）*</label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={passwordModal.newPassword}
+                  onChange={(e) => setPasswordModal((s) => (s ? { ...s, newPassword: e.target.value, error: null } : s))}
+                  placeholder="至少 12 位强密码（含字母、数字与符号）"
+                  className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                  required
+                />
+                {passwordModal.newPassword.length > 0 && passwordModal.newPassword.length < 12 && (
+                  <div className="mt-1 text-[11px] font-semibold text-[#9A5B13]">
+                    提示：生产环境要求新密码至少 12 位（当前 {passwordModal.newPassword.length} 位）
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#334155]">确认新密码 *</label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={passwordModal.confirmPassword}
+                  onChange={(e) => setPasswordModal((s) => (s ? { ...s, confirmPassword: e.target.value, error: null } : s))}
+                  placeholder="请再次输入新密码"
+                  className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 text-sm outline-none focus:border-[#0E3386] focus:bg-white"
+                  required
+                />
+              </div>
+              {passwordModal.error && (
+                <div role="alert" className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3 py-2 text-xs font-bold text-[#B91C1C]">
+                  {passwordModal.error}
+                </div>
+              )}
+              <div className="mt-5 flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={passwordModal.busy}
+                  onClick={() => setPasswordModal(null)}
+                  className="yq-btn-secondary cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={passwordModal.busy}
+                  className="yq-btn-primary disabled:opacity-50 cursor-pointer"
+                >
+                  {passwordModal.busy ? '提交中…' : '确认修改密码'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

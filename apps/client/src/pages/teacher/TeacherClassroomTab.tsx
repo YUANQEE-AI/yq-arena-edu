@@ -91,7 +91,6 @@ import { downloadStudentReportPng } from '../../utils/student-report';
 import {
   ApiError,
   apiRequest,
-  buildDownloadUrl,
   getAuthToken,
   getServerBaseUrl,
   isDemoMode,
@@ -100,6 +99,7 @@ import {
   setAuthToken,
   setRuntimeMode,
 } from '../../api/client';
+import { SHOWCASE_HANDOFF_KEY, SHOWCASE_TOKEN_KEY } from '../showcase/showcase-types';
 import { CAT_ORDER, type ActiveSessionInfo, type CatalogUnit, type ClassItem, type PlanRow, type PortfolioData, type ReplayPayload, type StudentRow, type TeacherTab } from './teacher-types';
 import type { TeacherPortalCtx } from './TeacherPortal';
 import { useI18n } from '../../i18n';
@@ -213,11 +213,26 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       type="button"
                       onClick={() => {
                         const token = getAuthToken('teacher');
+                        if (token) {
+                          try {
+                            localStorage.setItem(
+                              SHOWCASE_HANDOFF_KEY,
+                              JSON.stringify({ token, expires_at: Date.now() + 60_000 }),
+                            );
+                          } catch {
+                            // ignore storage quota errors
+                          }
+                          try {
+                            sessionStorage.setItem(SHOWCASE_TOKEN_KEY, token);
+                          } catch {
+                            // ignore storage errors
+                          }
+                        }
                         const desktopBase = isDesktopClient() ? getServerBaseUrl() : '';
                         const url = new URL(desktopBase ? `${desktopBase}/showcase` : window.location.href);
                         if (!desktopBase && url.protocol !== 'file:') url.pathname = '/showcase';
                         url.search = '';
-                        url.hash = `/showcase${token ? `?st=${encodeURIComponent(token)}` : ''}`;
+                        url.hash = '/showcase';
                         window.open(url.href, '_blank', 'noopener');
                       }}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0C1316] px-3.5 text-sm font-bold text-white shadow-xs ring-1 ring-[#EA5B18]/60 transition hover:bg-[#EA5B18] cursor-pointer"

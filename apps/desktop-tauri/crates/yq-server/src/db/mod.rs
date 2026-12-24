@@ -62,6 +62,7 @@ pub struct ArenaDbOptions {
 
 pub struct ArenaDb {
     pub conn: Mutex<Connection>,
+    pub restore_lock: Mutex<()>,
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
     pub backup_dir: PathBuf,
@@ -115,6 +116,7 @@ impl ArenaDb {
 
         let db = Self {
             conn: Mutex::new(conn),
+            restore_lock: Mutex::new(()),
             data_dir,
             db_path,
             backup_dir,

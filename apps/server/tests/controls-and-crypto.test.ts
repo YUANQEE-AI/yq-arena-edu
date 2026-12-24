@@ -490,14 +490,22 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       payload: { old_password: 'teacher123', new_password: 'teacherNew456' },
     });
     expect(okChg.statusCode).toBe(200);
+    expect(typeof okChg.json().token).toBe('string');
+    expect(okChg.json().token.length).toBeGreaterThan(20);
 
-    // 改密后旧令牌必须立即失效（token_version 吊销）
+    // 改密后旧令牌必须立即失效（token_version 吊销），但返回的新令牌立即可用（P1-3）
     const revokedOld = await srv.app.inject({
       method: 'GET',
       url: '/api/v1/classes',
       headers: { authorization: `Bearer ${teacherToken}` },
     });
     expect(revokedOld.statusCode).toBe(401);
+    const freshTokenOk = await srv.app.inject({
+      method: 'GET',
+      url: '/api/v1/classes',
+      headers: { authorization: `Bearer ${okChg.json().token}` },
+    });
+    expect(freshTokenOk.statusCode).toBe(200);
 
     // 新密码可登录，再改回原密码并刷新 teacherToken 供后续用例使用
     const relogin = await srv.app.inject({
@@ -828,12 +836,12 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       const seatLockEv = await student7Ws.waitForEvent((m) => m.event === 'seat_lock' && m.seat_no === 7 && m.locked === true);
       expect(seatLockEv.locked).toBe(true);
 
-      // 重连/刷新入座时仍准确下发 focus_locked 与 seat_locked 状态
+      // 重连/刷新入座时（携带同客户端 claim_token）仍准确下发 focus_locked 与 seat_locked 状态，且不断开同会话 WS
       const rejoin7 = (
         await srv.app.inject({
           method: 'POST',
           url: '/api/v1/student/join',
-          payload: { seat_no: 7, class_code: classCode, client_id: 'ctrl_s7', force_reclaim: true },
+          payload: { seat_no: 7, class_code: classCode, client_id: 'ctrl_s7', claim_token: claimToken7 },
         })
       ).json();
       expect(rejoin7.focus_locked).toBe(true);

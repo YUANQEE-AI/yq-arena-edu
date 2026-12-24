@@ -1,12 +1,88 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { MeterBillingMode, SignedVoucherFile } from '@yq-edu/shared';
 import { computeMeterLedgerHash, hashVoucherId, signMeterGuardState } from '../crypto.js';
 import type { ArenaDatabase } from '../db.js';
 
-const CLOCK_ROLLBACK_TOLERANCE_MS = 10 * 60 * 1000;
+export const CLOCK_ROLLBACK_TOLERANCE_MS = 10 * 60 * 1000;
 const STUDY_TOUR_GRACE_WINDOW_MS = 600_000;
 
-function writeMeterGuardFile(host: ArenaDatabase): void {
+export interface MeterGuardState {
+  server_serial: string;
+  voucher_count: number;
+  max_ledger_id: number;
+  last_entry_hash: string;
+  last_ts: string;
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function readAndVerifyMeterGuard(
+  meterGuardPath: string,
+  masterKeyHex: string,
+  expectedSerial: string,
+):
+  | { status: 'missing' }
+  | { status: 'ok'; state: MeterGuardState }
+  | { status: 'tampered'; reason: string } {
+  if (!fs.existsSync(meterGuardPath)) {
+    return { status: 'missing' };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(meterGuardPath, 'utf8'));
+  } catch {
+    return { status: 'tampered', reason: '计次哨兵文件（.meter_guard.json）损坏或无法解析，疑似外部篡改' };
+  }
+  if (!raw || typeof raw !== 'object') {
+    return { status: 'tampered', reason: '计次哨兵文件（.meter_guard.json）结构非法，疑似外部篡改' };
+  }
+  const obj = raw as { state?: Record<string, unknown>; sig?: unknown };
+  if (!obj.state || typeof obj.state !== 'object' || typeof obj.sig !== 'string' || !obj.sig.trim()) {
+    return { status: 'tampered', reason: '计次哨兵文件缺少 state 或签名字段，疑似外部篡改' };
+  }
+  const st = obj.state;
+  if (
+    typeof st.server_serial !== 'string' ||
+    typeof st.voucher_count !== 'number' ||
+    !Number.isInteger(st.voucher_count) ||
+    st.voucher_count < 0 ||
+    typeof st.max_ledger_id !== 'number' ||
+    !Number.isInteger(st.max_ledger_id) ||
+    st.max_ledger_id < 0 ||
+    typeof st.last_entry_hash !== 'string' ||
+    typeof st.last_ts !== 'string'
+  ) {
+    return { status: 'tampered', reason: '计次哨兵文件字段类型异常，疑似外部篡改' };
+  }
+  const expectedSig = signMeterGuardState(st, masterKeyHex);
+  if (!timingSafeHexEqual(obj.sig.trim(), expectedSig)) {
+    return { status: 'tampered', reason: '计次哨兵文件（.meter_guard.json）HMAC 校验失败，疑似外部篡改或跨密钥回滚' };
+  }
+  if (st.server_serial !== expectedSerial) {
+    return {
+      status: 'tampered',
+      reason: `计次哨兵文件设备序列号不匹配（文件 ${st.server_serial}，本机 ${expectedSerial}）`,
+    };
+  }
+  return {
+    status: 'ok',
+    state: {
+      server_serial: st.server_serial,
+      voucher_count: st.voucher_count,
+      max_ledger_id: st.max_ledger_id,
+      last_entry_hash: st.last_entry_hash,
+      last_ts: st.last_ts,
+    },
+  };
+}
+
+export function writeMeterGuardFile(host: ArenaDatabase): void {
   const cfg = host.getConfig();
   const vCount = (host.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c;
   const maxLedgerRow = host.db
@@ -14,14 +90,14 @@ function writeMeterGuardFile(host: ArenaDatabase): void {
       'SELECT COALESCE(MAX(id), 0) as m, COALESCE((SELECT entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1), ?) as h FROM meter_ledger',
     )
     .get('GENESIS') as { m: number; h: string };
-  const state = {
+  const state: MeterGuardState = {
     server_serial: cfg.server_serial,
     voucher_count: vCount,
     max_ledger_id: Number(maxLedgerRow.m ?? 0),
     last_entry_hash: String(maxLedgerRow.h ?? 'GENESIS'),
     last_ts: cfg.last_monotonic_ts ?? new Date().toISOString(),
   };
-  const sig = signMeterGuardState(state, cfg.master_key_hex);
+  const sig = signMeterGuardState(state as unknown as Record<string, unknown>, cfg.master_key_hex);
   try {
     fs.writeFileSync(host.meterGuardPath, JSON.stringify({ state, sig }, null, 2), { encoding: 'utf8', mode: 0o600 });
   } catch {
@@ -86,37 +162,31 @@ export function checkAndTouchMonotonicClock(
   const vCount = (host.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c;
   const maxLedgerId = ledgerRows.length > 0 ? Number(ledgerRows[ledgerRows.length - 1].id) : 0;
 
-  if (fs.existsSync(host.meterGuardPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(host.meterGuardPath, 'utf8')) as {
-        state: { server_serial: string; voucher_count: number; max_ledger_id: number; last_entry_hash: string; last_ts: string };
-        sig: string;
-      };
-      const expectedSig = signMeterGuardState(parsed.state, cfg.master_key_hex);
-      if (parsed.sig === expectedSig && parsed.state.server_serial === cfg.server_serial) {
-        if (vCount < parsed.state.voucher_count || maxLedgerId < parsed.state.max_ledger_id) {
-          return lockMeterSecurity(
-            host,
-            `检测到计次账本或已核销点卡发生回滚（当前 ${vCount}/${maxLedgerId} < 历史水位 ${parsed.state.voucher_count}/${parsed.state.max_ledger_id}）`,
-          );
-        }
-        // 校验历史水位锚点处的 entry_hash，防止回滚旧库后伪造同长度账本分叉
-        if (parsed.state.max_ledger_id > 0) {
-          const anchorRow = ledgerRows.find((r) => Number(r.id) === parsed.state.max_ledger_id);
-          if (!anchorRow || String(anchorRow.entry_hash) !== parsed.state.last_entry_hash) {
-            return lockMeterSecurity(
-              host,
-              `计次账本哨兵哈希不匹配（水位 #${parsed.state.max_ledger_id}），疑似账本被回滚或分叉篡改`,
-            );
-          }
-        }
-        const guardTsMs = Date.parse(parsed.state.last_ts);
-        if (Number.isFinite(guardTsMs) && (!Number.isFinite(highWaterMs) || guardTsMs > highWaterMs)) {
-          highWaterMs = guardTsMs;
-        }
+  const guardCheck = readAndVerifyMeterGuard(host.meterGuardPath, cfg.master_key_hex, cfg.server_serial);
+  if (guardCheck.status === 'tampered') {
+    return lockMeterSecurity(host, guardCheck.reason);
+  }
+  if (guardCheck.status === 'ok') {
+    const g = guardCheck.state;
+    if (vCount < g.voucher_count || maxLedgerId < g.max_ledger_id) {
+      return lockMeterSecurity(
+        host,
+        `检测到计次账本或已核销点卡发生回滚（当前 ${vCount}/${maxLedgerId} < 历史水位 ${g.voucher_count}/${g.max_ledger_id}）`,
+      );
+    }
+    // 校验历史水位锚点处的 entry_hash，防止回滚旧库后伪造同长度账本分叉
+    if (g.max_ledger_id > 0) {
+      const anchorRow = ledgerRows.find((r) => Number(r.id) === g.max_ledger_id);
+      if (!anchorRow || !timingSafeHexEqual(String(anchorRow.entry_hash), g.last_entry_hash)) {
+        return lockMeterSecurity(
+          host,
+          `计次账本哨兵哈希不匹配（水位 #${g.max_ledger_id}），疑似账本被回滚或分叉篡改`,
+        );
       }
-    } catch {
-      // ignore unreadable external guard
+    }
+    const guardTsMs = Date.parse(g.last_ts);
+    if (Number.isFinite(guardTsMs) && (!Number.isFinite(highWaterMs) || guardTsMs > highWaterMs)) {
+      highWaterMs = guardTsMs;
     }
   }
 
@@ -131,7 +201,14 @@ export function checkAndTouchMonotonicClock(
   const nextMonoMs = Number.isFinite(highWaterMs) ? Math.max(highWaterMs, nowMs) : nowMs;
   const nextMono = new Date(nextMonoMs).toISOString();
   host.db.prepare('UPDATE server_config SET last_monotonic_ts = ? WHERE id = 1').run(nextMono);
-  if (vCount > 0 || maxLedgerId > 0) {
+  const evalLic = host.evaluateCurrentLicense(now);
+  if (
+    vCount > 0 ||
+    maxLedgerId > 0 ||
+    evalLic.meter_enabled ||
+    evalLic.license_type === 'subscription' ||
+    evalLic.license_type === 'demo'
+  ) {
     writeMeterGuardFile(host);
   }
   return { ok: true };

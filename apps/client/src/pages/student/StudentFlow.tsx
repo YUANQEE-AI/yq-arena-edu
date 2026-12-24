@@ -175,6 +175,8 @@ const ipConfusedImg = STUDENT_MASCOTS.confused;
 const ipEncourageImg = STUDENT_MASCOTS.encourage;
 const ipWaitImg = STUDENT_MASCOTS.wait;
 
+const DESKTOP_LAST_CLAIM_KEY = 'yq_desktop_last_claim';
+
 type SavedStatusState =
   | { kind: 'auto' }
   | { kind: 'pending_draft' }
@@ -185,6 +187,8 @@ type SavedStatusState =
   | { kind: 'saved_at'; time: string }
   | { kind: 'submitted_locked' }
   | { kind: 'ended' }
+  | { kind: 'seat_reclaimed' }
+  | { kind: 'service_locked' }
   | { kind: 'cached_local' }
   | { kind: 'flushed'; count: number }
   | { kind: 'flushed_submitted' }
@@ -226,6 +230,7 @@ export const StudentFlow: React.FC<{
   const [identify, setIdentify] = useState<SeatIdentifyResp | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [claimingSeat, setClaimingSeat] = useState(false);
+  const [swipeResetKey, setSwipeResetKey] = useState(0);
   const [hotUpdateVersion, setHotUpdateVersion] = useState<string | null>(null);
   const [sessionEnded, setSessionEnded] = useState(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
@@ -320,6 +325,10 @@ export const StudentFlow: React.FC<{
         return tx('作品已提交（如需修改请老师退回）', 'Submetido (pede devolução para editar)', 'Submitted (ask teacher to return)');
       case 'ended':
         return tx('当前课堂已结束', 'Aula terminada', 'Class has ended');
+      case 'seat_reclaimed':
+        return tx('座位已被接管，请重新入座', 'Lugar assumido · volta a entrar', 'Seat reclaimed · please rejoin', '座位已被接管，請重新入座');
+      case 'service_locked':
+        return tx('学校服务已暂停或受限', 'Serviço escolar temporariamente bloqueado', 'School service paused or restricted', '學校服務已暫停或受限');
       case 'cached_local':
         return tx('已暂存本机，连上后自动补传', 'Guardado local · sincroniza ao ligar', 'Saved locally; will sync online');
       case 'flushed':
@@ -346,6 +355,13 @@ export const StudentFlow: React.FC<{
   const [blackScreen, setBlackScreen] = useState(false);
   const [blackScreenMsg, setBlackScreenMsg] = useState('');
   const [inputLocked, setInputLocked] = useState(false);
+  const classroomLocked = classPaused || seatLocked || blackScreen || inputLocked;
+  const lockFlagsRef = useRef({
+    classPaused: false,
+    seatLocked: false,
+    blackScreen: false,
+    inputLocked: false,
+  });
   const [powerNotice, setPowerNotice] = useState<{ mode: 'reboot' | 'shutdown'; delayS: number } | null>(null);
   const [showPython, setShowPython] = useState(() => Boolean(preview && (preview.enablePythonView || preview.level >= 3)));
   const [showWeights, setShowWeights] = useState(false);
@@ -434,7 +450,12 @@ export const StudentFlow: React.FC<{
     setShowLessonDrawer(false);
     setGuideTab('mission');
     setPinnedBrainStage(null);
+    setShowExitConfirm(false);
   }, [ctx?.session_id, ctx?.task.unit_id]);
+
+  useEffect(() => {
+    setShowExitConfirm(false);
+  }, [screen]);
 
   const showToast = useCallback((text: string, tone: 'info' | 'warn' | 'ok' = 'info') => {
     setToast({ text, tone });
@@ -485,10 +506,16 @@ export const StudentFlow: React.FC<{
     stopSpeaking();
     setIsPlaying(false);
     setIsPausedRun(false);
+    setShowExitConfirm(false);
     wsRef.current?.close();
     wsRef.current = null;
     if (activeClaimRef.current?.session_id) {
       autoJoinedSessionRef.current = activeClaimRef.current.session_id;
+    }
+    try {
+      localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+    } catch {
+      // ignore storage errors
     }
     releaseActiveSeat(false);
     setCtx(null);
@@ -712,6 +739,12 @@ export const StudentFlow: React.FC<{
 
   const applyJoinPayload = useCallback(async (data: JoinResponse, jumpToTaskCard = true) => {
     setCtx(data);
+    lockFlagsRef.current = {
+      classPaused: Boolean(data.paused),
+      seatLocked: Boolean(data.seat_locked),
+      blackScreen: Boolean(data.black_screen),
+      inputLocked: Boolean(data.input_locked),
+    };
     setClassPaused(data.paused);
     setFocusLocked(Boolean(data.focus_locked));
     setSeatLocked(Boolean(data.seat_locked));
@@ -796,12 +829,35 @@ export const StudentFlow: React.FC<{
     }
   }, []);
 
-  const joinSeat = async (opts: { seatNo: number; classCode?: string; forceReclaim?: boolean }) => {
+  const joinSeat = async (opts: { seatNo: number; classCode?: string; forceReclaim?: boolean; claimTokenOverride?: string }) => {
     setStartError(null);
     setCodeError(null);
     setCodeConflictSeat(null);
     try {
-      const savedToken = sessionStorage.getItem(`yq_claim_${opts.seatNo}`) ?? undefined;
+      const desktop = getDesktopBridge();
+      let savedToken = opts.claimTokenOverride ?? sessionStorage.getItem(`yq_claim_${opts.seatNo}`) ?? undefined;
+      if (!savedToken && desktop) {
+        try {
+          const rawDesktopClaim = localStorage.getItem(DESKTOP_LAST_CLAIM_KEY);
+          if (rawDesktopClaim) {
+            const parsed = JSON.parse(rawDesktopClaim) as {
+              session_id?: string;
+              seat_no?: number;
+              claim_token?: string;
+            };
+            const activeSid = identify?.active_session?.session_id ?? identify?.active_session_id;
+            if (
+              parsed.claim_token &&
+              parsed.seat_no === opts.seatNo &&
+              (!activeSid || parsed.session_id === activeSid)
+            ) {
+              savedToken = parsed.claim_token;
+            }
+          }
+        } catch {
+          // ignore malformed localStorage
+        }
+      }
       const deviceToken = getBrowserDeviceToken();
       const macAddress = lastIdentifyMacRef.current;
       const resp = await apiRequest<JoinResponse>('/api/v1/student/join', {
@@ -818,8 +874,23 @@ export const StudentFlow: React.FC<{
         },
       });
       sessionStorage.setItem(`yq_claim_${opts.seatNo}`, resp.claim_token);
+      if (desktop) {
+        try {
+          localStorage.setItem(
+            DESKTOP_LAST_CLAIM_KEY,
+            JSON.stringify({
+              session_id: resp.session_id,
+              seat_no: resp.seat_no,
+              claim_token: resp.claim_token,
+            }),
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+      }
       await applyJoinPayload(resp, true);
     } catch (err) {
+      setSwipeResetKey((k) => k + 1);
       if (err instanceof ApiError) {
         if (err.code === 'E106' && err.data?.retry_after_s) {
           setLockCountdown(Number(err.data.retry_after_s));
@@ -915,7 +986,28 @@ export const StudentFlow: React.FC<{
         }
       } catch (err) {
         if (latestWorkWriteRef.current !== attempt) return;
-        // 区分业务终态（409 已提交 / 404 课堂已结束）与真实断网，避免污染离线补传队列
+        // 区分业务终态（409 已提交 / 404 课堂已结束 / 403 座位凭据失效或停服）与真实断网，避免误报 E301 或污染离线补传队列
+        if (err instanceof ApiError && err.status === 403) {
+          await markDraftSynced(key, savedAt).catch(() => {});
+          if (latestWorkWriteRef.current !== attempt) return;
+          attempt.submit = false;
+          if (err.code === 'E102') {
+            setSavedStatus({ kind: 'seat_reclaimed' });
+            showToast(
+              txLive(
+                '当前座位已被接管或凭据已失效，请重新入座后再继续保存',
+                'Este lugar foi assumido ou a sessão expirou. Volta a entrar no lugar para guardar.',
+                'This seat was reclaimed or your session expired. Please rejoin your seat to continue saving.',
+                '目前座位已被接管或憑證已失效，請重新入座後再繼續儲存',
+              ),
+              'warn',
+            );
+          } else {
+            setSavedStatus({ kind: 'service_locked' });
+            showToast(localizeApiErrorLive(err), 'warn');
+          }
+          return;
+        }
         if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
           await markDraftSynced(key, savedAt).catch(() => {});
           if (latestWorkWriteRef.current !== attempt) return;
@@ -951,6 +1043,7 @@ export const StudentFlow: React.FC<{
     const drafts = await getUnsyncedDrafts().catch(() => []);
     const runs = await getPendingRuns().catch(() => []);
     let flushed = 0;
+    let rejected403Notice: string | null = null;
     let activeSubmission: { draft: (typeof drafts)[number]; accepted: boolean } | undefined;
     const isActiveDraft = (draft: (typeof drafts)[number]) => {
       const active = ctxRef.current;
@@ -1002,7 +1095,7 @@ export const StudentFlow: React.FC<{
           setSavedStatus({ kind: 'stale' });
         }
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 409 || err.status === 404 || err.status === 400)) {
+        if (err instanceof ApiError && (err.status === 409 || err.status === 404 || err.status === 400 || err.status === 403)) {
           const current = await markDraftSynced(d.key, d.saved_at).catch(() => false);
           if (!current) continue;
           if (latestWorkWriteRef.current?.key === d.key && latestWorkWriteRef.current.savedAt === d.saved_at) {
@@ -1010,6 +1103,17 @@ export const StudentFlow: React.FC<{
           }
           if (err.status === 409 && isActiveDraft(d)) {
             activeSubmission = { draft: d, accepted: false };
+          }
+          if (err.status === 403 && !rejected403Notice) {
+            rejected403Notice =
+              err.code === 'E102'
+                ? txLive(
+                    '部分旧座位离线暂存因凭据失效已跳过，请重新入座确认',
+                    'Alguns rascunhos offline antigos foram ignorados porque a sessão do lugar expirou.',
+                    'Skipped stale offline drafts whose seat session expired; please rejoin if needed.',
+                    '部分舊座位離線暫存因憑證失效已略過，請重新入座確認',
+                  )
+                : localizeApiErrorLive(err);
           }
           continue;
         }
@@ -1029,8 +1133,19 @@ export const StudentFlow: React.FC<{
         await removePendingRun(r.run_id);
         flushed++;
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 404 || err.status === 400 || err.status === 409)) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 400 || err.status === 409 || err.status === 403)) {
           await removePendingRun(r.run_id).catch(() => {});
+          if (err.status === 403 && !rejected403Notice) {
+            rejected403Notice =
+              err.code === 'E102'
+                ? txLive(
+                    '部分旧座位离线运行记录因凭据失效已跳过',
+                    'Alguns registos offline antigos foram ignorados porque a sessão do lugar expirou.',
+                    'Skipped stale offline run logs whose seat session expired.',
+                    '部分舊座位離線執行記錄因憑證失效已略過',
+                  )
+                : localizeApiErrorLive(err);
+          }
           continue;
         }
         return;
@@ -1049,6 +1164,8 @@ export const StudentFlow: React.FC<{
     } else if (flushed > 0) {
       setWorkStatus((s) => (s === 'pending_sync' ? 'editing' : s));
       setSavedStatus({ kind: 'flushed', count: flushed });
+    } else if (rejected403Notice && remD.length === 0 && remR.length === 0) {
+      setWorkStatus((s) => (s === 'pending_sync' ? 'editing' : s));
     }
     if (flushed > 0) {
       showToast(
@@ -1060,6 +1177,8 @@ export const StudentFlow: React.FC<{
         ),
         'ok',
       );
+    } else if (rejected403Notice) {
+      showToast(rejected403Notice, 'warn');
     }
   }, [isPreview, showToast]);
 
@@ -1113,18 +1232,41 @@ export const StudentFlow: React.FC<{
     const sid = identify.active_session.session_id;
     if (autoJoinedSessionRef.current === sid) return;
     let lastSeat: number | null = null;
-    if (desktop?.watchdogRelaunched) {
+    let savedDesktopClaimToken: string | undefined;
+    if (desktop?.watchdogRelaunched || desktop) {
       try {
-        const raw = Number(localStorage.getItem('yq_last_joined_seat_no') ?? '');
-        if (Number.isInteger(raw) && raw >= 1) lastSeat = raw;
+        const rawClaim = localStorage.getItem(DESKTOP_LAST_CLAIM_KEY);
+        if (rawClaim) {
+          const parsed = JSON.parse(rawClaim) as {
+            session_id?: string;
+            seat_no?: number;
+            claim_token?: string;
+          };
+          if (parsed.session_id === sid && typeof parsed.seat_no === 'number' && parsed.seat_no >= 1) {
+            lastSeat = parsed.seat_no;
+            if (parsed.claim_token) savedDesktopClaimToken = parsed.claim_token;
+          }
+        }
       } catch {
         // ignore storage errors
+      }
+      if (!lastSeat && desktop?.watchdogRelaunched) {
+        try {
+          const raw = Number(localStorage.getItem('yq_last_joined_seat_no') ?? '');
+          if (Number.isInteger(raw) && raw >= 1) lastSeat = raw;
+        } catch {
+          // ignore storage errors
+        }
       }
     }
     const targetSeat = identify.seat_no ?? desktop?.configuredSeatNo ?? lastSeat;
     if (!targetSeat || targetSeat < 1 || targetSeat > seatCapacity) return;
     autoJoinedSessionRef.current = sid;
-    void joinSeatRef.current({ seatNo: targetSeat, forceReclaim: true });
+    void joinSeatRef.current({
+      seatNo: targetSeat,
+      forceReclaim: true,
+      claimTokenOverride: lastSeat === targetSeat ? savedDesktopClaimToken : undefined,
+    });
   }, [isPreview, screen, identify, seatCapacity]);
 
   useEffect(() => {
@@ -1150,9 +1292,14 @@ export const StudentFlow: React.FC<{
         const ev = String(msg.event ?? '');
         if (ev === 'pause_all') {
           const p = Boolean(msg.paused);
+          lockFlagsRef.current.classPaused = p;
           setClassPaused(p);
-          if (p) setIsPausedRun(true);
-          else setIsPausedRun(false);
+          const anyLocked =
+            lockFlagsRef.current.classPaused ||
+            lockFlagsRef.current.seatLocked ||
+            lockFlagsRef.current.blackScreen ||
+            lockFlagsRef.current.inputLocked;
+          setIsPausedRun(anyLocked);
         } else if (ev === 'focus_lock') {
           const locked = Boolean(msg.locked);
           setFocusLocked(locked);
@@ -1164,9 +1311,14 @@ export const StudentFlow: React.FC<{
           );
         } else if (ev === 'seat_lock' && Number(msg.seat_no) === curCtx.seat_no) {
           const locked = Boolean(msg.locked);
+          lockFlagsRef.current.seatLocked = locked;
           setSeatLocked(locked);
-          if (locked) setIsPausedRun(true);
-          else setIsPausedRun(false);
+          const anyLocked =
+            lockFlagsRef.current.classPaused ||
+            lockFlagsRef.current.seatLocked ||
+            lockFlagsRef.current.blackScreen ||
+            lockFlagsRef.current.inputLocked;
+          setIsPausedRun(anyLocked);
           showToast(
             locked
               ? txLive('老师已锁定你的座位，请抬头看老师', 'O professor bloqueou o teu lugar. Olha para o professor.', 'Teacher locked your seat. Look up at the teacher.')
@@ -1175,10 +1327,15 @@ export const StudentFlow: React.FC<{
           );
         } else if (ev === 'black_screen' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
           const enabled = Boolean(msg.enabled);
+          lockFlagsRef.current.blackScreen = enabled;
           setBlackScreen(enabled);
           setBlackScreenMsg(enabled ? String(msg.message ?? '') : '');
-          if (enabled) setIsPausedRun(true);
-          else setIsPausedRun(false);
+          const anyLocked =
+            lockFlagsRef.current.classPaused ||
+            lockFlagsRef.current.seatLocked ||
+            lockFlagsRef.current.blackScreen ||
+            lockFlagsRef.current.inputLocked;
+          setIsPausedRun(anyLocked);
           showToast(
             enabled
               ? txLive('老师已开启课堂肃静黑屏', 'O professor ativou o ecrã de atenção', 'Teacher turned on attention black screen', '老師已開啟課堂肅靜黑屏')
@@ -1187,9 +1344,14 @@ export const StudentFlow: React.FC<{
           );
         } else if (ev === 'input_lock' && (!msg.seat_no || Number(msg.seat_no) === curCtx.seat_no)) {
           const locked = Boolean(msg.locked);
+          lockFlagsRef.current.inputLocked = locked;
           setInputLocked(locked);
-          if (locked) setIsPausedRun(true);
-          else setIsPausedRun(false);
+          const anyLocked =
+            lockFlagsRef.current.classPaused ||
+            lockFlagsRef.current.seatLocked ||
+            lockFlagsRef.current.blackScreen ||
+            lockFlagsRef.current.inputLocked;
+          setIsPausedRun(anyLocked);
           showToast(
             locked
               ? txLive('老师已锁定键鼠操作，请专心听讲', 'Teclado e rato bloqueados pelo professor. Presta atenção.', 'Keyboard & mouse locked by teacher. Please pay attention.', '老師已鎖定鍵鼠操作，請專心聽講')
@@ -1281,7 +1443,9 @@ export const StudentFlow: React.FC<{
           });
         } else if (ev === 'session_started') {
           if (sessionEndedRef.current || (msg.session_id && String(msg.session_id) !== curCtx.session_id)) {
+            lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
             setSessionEnded(false);
+            setClassPaused(false);
             setFocusLocked(false);
             setSeatLocked(false);
             setBlackScreen(false);
@@ -1298,7 +1462,14 @@ export const StudentFlow: React.FC<{
             );
           }
         } else if (ev === 'session_ended') {
+          lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
+          try {
+            localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+          } catch {
+            // ignore storage errors
+          }
           setIsPlaying(false);
+          setClassPaused(false);
           setFocusLocked(false);
           setSeatLocked(false);
           setBlackScreen(false);
@@ -1392,12 +1563,14 @@ export const StudentFlow: React.FC<{
     const desktop = getDesktopBridge();
     const unsubLock = desktop?.onClassroomLockChanged?.((locked) => {
       if (!locked) {
+        lockFlagsRef.current.seatLocked = false;
         setFocusLocked(false);
         setSeatLocked(false);
       }
     });
     const unsubGuard = desktop?.onSystemGuardEvent?.((ev) => {
       if (ev && ev.event === 'emergency_unlock') {
+        lockFlagsRef.current = { ...lockFlagsRef.current, seatLocked: false, blackScreen: false, inputLocked: false };
         setFocusLocked(false);
         setSeatLocked(false);
         setBlackScreen(false);
@@ -1479,9 +1652,11 @@ export const StudentFlow: React.FC<{
     }
   };
 
-  // 举手求助（ST-11 / IF-08）
-  const toggleHelp = async () => {
-    const next = !helpActive;
+  // 举手求助（ST-11 / IF-08，支持座位冲突限流举手并在失败时回滚乐观状态）
+  const toggleHelp = async (opts?: { conflictAlert?: boolean }) => {
+    const prev = helpActive;
+    const isConflictAlert = Boolean(opts?.conflictAlert);
+    const next = isConflictAlert ? true : !helpActive;
     setHelpActive(next);
     if (isPreview) {
       showToast(
@@ -1505,7 +1680,14 @@ export const StudentFlow: React.FC<{
       const claimToken = ctx?.claim_token ?? (sno ? sessionStorage.getItem(`yq_claim_${sno}`) ?? undefined : undefined);
       await apiRequest('/api/v1/student/help', {
         method: 'POST',
-        body: { session_id: sid, seat_no: sno, active: next, unit_id: ctx?.task.unit_id, claim_token: claimToken },
+        body: {
+          session_id: sid,
+          seat_no: sno,
+          active: next,
+          unit_id: ctx?.task.unit_id,
+          claim_token: claimToken,
+          ...(isConflictAlert ? { conflict_alert: true } : {}),
+        },
       });
       showToast(
         next
@@ -1514,6 +1696,7 @@ export const StudentFlow: React.FC<{
         next ? 'ok' : 'info',
       );
     } catch {
+      setHelpActive(prev);
       showToast(
         txLive(
           '暂时没连上老师电脑，请直接举手',
@@ -1694,7 +1877,7 @@ export const StudentFlow: React.FC<{
   // 副作用移出 setPlayTime 纯更新函数，避免 StrictMode 重复播放音效/语音与 WS 上报；
   // 3D 视口直接读取 60fps playTimeRef，React 状态降频至 ~12Hz 同步高亮积木与事件气泡，减少约 80% 整树重渲染
   useEffect(() => {
-    if (!isPlaying || isPausedRun || classPaused || !simResult) return;
+    if (!isPlaying || isPausedRun || classroomLocked || !simResult) return;
     let last = performance.now();
     let lastUiSync = last;
     let raf = 0;
@@ -1736,7 +1919,7 @@ export const StudentFlow: React.FC<{
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, isPausedRun, classPaused, simResult, speedMult]);
+  }, [isPlaying, isPausedRun, classroomLocked, simResult, speedMult]);
 
   // 同步当前高亮积木与实时识别气泡（ST-06 / RT-08，二分检索 + 零分配倒序扫描）
   const activeBlockId = useMemo(() => {
@@ -1838,7 +2021,7 @@ export const StudentFlow: React.FC<{
   }, [ctx?.trained_replay, studentReplaySim]);
 
   useEffect(() => {
-    if (screen !== 'replay' || !replayPlaying || classPaused) return;
+    if (screen !== 'replay' || !replayPlaying || classroomLocked) return;
     let last = performance.now();
     let lastUiSync = last;
     let raf = 0;
@@ -1862,7 +2045,7 @@ export const StudentFlow: React.FC<{
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [screen, replayPlaying, maxReplayDuration, classPaused]);
+  }, [screen, replayPlaying, maxReplayDuration, classroomLocked]);
 
   const pythonLines = useMemo(() => programToPythonLines(program, params), [program, params]);
   const highlightedBlockId = activeBlockId ?? selectedBlockId;
@@ -1889,7 +2072,7 @@ export const StudentFlow: React.FC<{
   };
 
   const handleStep = () => {
-    if (!ctx || classPaused) return;
+    if (!ctx || classroomLocked || powerNotice) return;
     let res = simResult;
     let curT = playTimeRef.current;
     if (!res || curT >= Math.max(0.4, res.durationS) - 0.02) {
@@ -2086,6 +2269,7 @@ export const StudentFlow: React.FC<{
         identify={identify}
         seatCapacity={seatCapacity}
         claimingSeat={claimingSeat}
+        swipeResetKey={swipeResetKey}
         refreshIdentify={refreshIdentify}
         handleBrowserSeatClaim={handleBrowserSeatClaim}
         joinSeat={joinSeat}
@@ -2363,7 +2547,7 @@ export const StudentFlow: React.FC<{
                 program={program}
                 globalParams={params}
                 activeBlockId={activeBlockId}
-                readOnly={lockedBySubmit}
+                readOnly={lockedBySubmit || classroomLocked}
                 canUndo={canUndo}
                 canRedo={canRedo}
                 blockCount={totalBlockCount}

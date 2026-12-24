@@ -31,7 +31,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns(allowedOrigins)
                 .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                 .allowedHeaders("Authorization", "Content-Type", "Idempotency-Key", "X-Trace-Id", "X-Request-Id",
-                        "traceparent", "tracestate", "X-YQ-Timestamp", "X-YQ-Nonce", "X-YQ-Signature")
+                        "traceparent", "tracestate", "X-YQ-Timestamp", "X-YQ-Nonce", "X-YQ-Signature", "X-YQ-Body-SHA256")
                 .exposedHeaders("X-Trace-Id", "X-Span-Id", "traceparent", "Content-Disposition",
                         "X-Rate-Limit-Remaining", "X-Rate-Limit-Policy", "Retry-After")
                 .maxAge(3600);

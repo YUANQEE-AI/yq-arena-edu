@@ -14,7 +14,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use chrono::Utc;
 use rand::RngCore;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -167,25 +167,51 @@ async fn patch_class(
         });
     }
     if body.get("archived").and_then(|v| v.as_bool()) == Some(true) {
-        let studs: Vec<String> = state.db.with_conn(|c| {
-            let _ = c.execute("UPDATE classes SET archived = 1 WHERE class_id = ?1", params![&class_id]);
-            c.prepare("SELECT student_no FROM students WHERE class_id = ?1")
-                .and_then(|mut s| s.query_map(params![&class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
-                .unwrap_or_default()
-        });
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        for st in &studs {
-            if let Some(pf) = state.db.build_student_portfolio(st) {
-                let enc = state.db.encrypt_student_name(&pf.to_string());
-                state.db.with_conn(|c| {
-                    let _ = c.execute(
+        let db = state.db.clone();
+        let cid_owned = class_id.clone();
+        let sem_owned = semester.clone();
+        let archived_count = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+            let studs: Vec<String> = db.with_conn(|c| {
+                let _ = c.execute("UPDATE classes SET archived = 1 WHERE class_id = ?1", params![&cid_owned]);
+                c.prepare("SELECT student_no FROM students WHERE class_id = ?1")
+                    .and_then(|mut s| s.query_map(params![&cid_owned], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
+                    .unwrap_or_default()
+            });
+            let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let mut snapshots: Vec<(String, String, String)> = Vec::with_capacity(studs.len());
+            for st in &studs {
+                if let Some(pf) = db.build_student_portfolio(st) {
+                    let enc = db.encrypt_student_name(&pf.to_string());
+                    let mut rnd = [0u8; 3];
+                    rand::thread_rng().fill_bytes(&mut rnd);
+                    let snap_id = format!("pfs_{}_{st}_{}", Utc::now().timestamp_millis(), hex::encode(rnd));
+                    snapshots.push((snap_id, st.clone(), enc));
+                }
+            }
+            db.with_conn(|c| -> rusqlite::Result<()> {
+                let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+                for (snap_id, st, enc) in &snapshots {
+                    tx.execute(
                         "INSERT INTO portfolio_snapshots (snapshot_id, class_id, student_no, semester, payload_enc, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![format!("pfs_{}_{st}", Utc::now().timestamp_millis()), &class_id, st, &semester, &enc, &now],
-                    );
-                });
+                        params![snap_id, &cid_owned, st, &sem_owned, enc, &now],
+                    )?;
+                }
+                tx.commit()
+            })
+            .map_err(|e| e.to_string())?;
+            Ok(studs.len())
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        match archived_count {
+            Ok(cnt) => {
+                state.db.log_audit(&user.username, &user.role, "archive_class", &format!("归档班级并生成 {cnt} 份学习档案快照"));
+            }
+            Err(e) => {
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": format!("归档班级失败：{e}") }))).into_response();
             }
         }
-        state.db.log_audit(&user.username, &user.role, "archive_class", &format!("归档班级并生成 {} 份学习档案快照", studs.len()));
     }
     Json(json!({ "ok": true })).into_response()
 }
@@ -218,6 +244,9 @@ async fn purge_batch(
         state.clear_session_trackers(sid);
     }
     state.db.with_conn(|c| {
+        for sid in &sids {
+            let _ = c.execute("DELETE FROM seat_claims WHERE session_id = ?1", params![sid]);
+        }
         let _ = c.execute("DELETE FROM classes WHERE class_id = ?1", params![&class_id]);
     });
     state.db.log_audit(&user.username, &user.role, "purge_batch", &format!("彻底清理研学批次 {class_id} 的全部作品与过程记录"));
@@ -457,7 +486,7 @@ async fn import_roster(
             file_bytes = B64.decode(b64).ok();
         } else if let Some(rows) = b.get("rows").and_then(|v| v.as_array()) {
             let mut errors = Vec::new();
-            let mut inserted = 0usize;
+            let mut to_insert: Vec<(String, String)> = Vec::new();
             let mut seen = HashSet::new();
             let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             for (idx, row) in rows.iter().enumerate() {
@@ -470,14 +499,22 @@ async fn import_roster(
                 }
                 seen.insert(no.to_string());
                 let enc = state.db.encrypt_student_name(name);
-                state.db.with_conn(|c| {
-                    let _ = c.execute(
-                        "INSERT INTO students (student_no, name_enc, class_id, status, created_at) VALUES (?1, ?2, ?3, 'active', ?4)",
-                        params![no, &enc, &class_id, &now],
-                    );
-                });
-                inserted += 1;
+                to_insert.push((no.to_string(), enc));
             }
+            let ins_res: rusqlite::Result<()> = state.db.with_conn(|c| {
+                let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+                for (no, enc) in &to_insert {
+                    tx.execute(
+                        "INSERT INTO students (student_no, name_enc, class_id, status, created_at) VALUES (?1, ?2, ?3, 'active', ?4)",
+                        params![no, enc, &class_id, &now],
+                    )?;
+                }
+                tx.commit()
+            });
+            if ins_res.is_err() {
+                return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "花名册导入发生学号冲突，请检查后重试" }))).into_response();
+            }
+            let inserted = to_insert.len();
             state.db.log_audit(&user.username, &user.role, "import_roster", &format!("导入花名册：成功 {inserted} 人，错误 {} 行", errors.len()));
             return Json(json!({ "ok": errors.is_empty(), "imported_count": inserted, "errors": errors })).into_response();
         }
@@ -494,14 +531,22 @@ async fn import_roster(
         return api_error(StatusCode::BAD_REQUEST, "E110", "staff", &[("n", "1".to_string())], None);
     };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    for r in &valid {
-        let enc = state.db.encrypt_student_name(&r.name);
-        state.db.with_conn(|c| {
-            let _ = c.execute(
+    let to_insert: Vec<(String, String)> = valid
+        .iter()
+        .map(|r| (r.student_no.clone(), state.db.encrypt_student_name(&r.name)))
+        .collect();
+    let ins_res: rusqlite::Result<()> = state.db.with_conn(|c| {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+        for (no, enc) in &to_insert {
+            tx.execute(
                 "INSERT INTO students (student_no, name_enc, class_id, status, created_at) VALUES (?1, ?2, ?3, 'active', ?4)",
-                params![&r.student_no, &enc, &class_id, &now],
-            );
-        });
+                params![no, enc, &class_id, &now],
+            )?;
+        }
+        tx.commit()
+    });
+    if ins_res.is_err() {
+        return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "花名册导入发生学号冲突，请检查后重试" }))).into_response();
     }
     state.db.log_audit(&user.username, &user.role, "import_roster", &format!("Excel 导入花名册：成功 {} 人，错误 {} 行", valid.len(), errors.len()));
     Json(json!({ "ok": errors.is_empty(), "imported_count": valid.len(), "errors": errors })).into_response()
@@ -545,20 +590,25 @@ async fn save_seating(
         let per_seat = body
             .get("per_seat")
             .and_then(|v| v.as_u64())
-            .map(|n| n as usize)
+            .map(|n| (n as usize).clamp(1, 2))
             .unwrap_or(if studs.len() > cap { 2 } else { 1 });
-        state.db.with_conn(|c| {
-            let _ = c.execute("DELETE FROM seat_maps WHERE class_id = ?1", params![&class_id]);
+        let save_res: rusqlite::Result<()> = state.db.with_conn(|c| {
+            let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+            tx.execute("DELETE FROM seat_maps WHERE class_id = ?1", params![&class_id])?;
             for s in 1..=cap {
-                let start = (s - 1) * per_seat;
-                let end = (start + per_seat).min(studs.len());
+                let start = (s - 1).saturating_mul(per_seat);
+                let end = start.saturating_add(per_seat).min(studs.len());
                 let chunk: Vec<String> = if start < studs.len() { studs[start..end].to_vec() } else { vec![] };
-                let _ = c.execute(
+                tx.execute(
                     "INSERT INTO seat_maps (class_id, seat_no, student_nos_json) VALUES (?1, ?2, ?3)",
                     params![&class_id, s as i64, serde_json::to_string(&chunk).unwrap()],
-                );
+                )?;
             }
+            tx.commit()
         });
+        if save_res.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "座位分配保存失败" }))).into_response();
+        }
         return Json(json!({ "ok": true, "seat_capacity": cap, "per_seat": per_seat })).into_response();
     }
 
@@ -580,15 +630,20 @@ async fn save_seating(
             }
             normalized.insert(sno, v.clone());
         }
-        state.db.with_conn(|c| {
-            let _ = c.execute("DELETE FROM seat_maps WHERE class_id = ?1", params![&class_id]);
+        let save_res: rusqlite::Result<()> = state.db.with_conn(|c| {
+            let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+            tx.execute("DELETE FROM seat_maps WHERE class_id = ?1", params![&class_id])?;
             for (sno, list) in normalized {
-                let _ = c.execute(
+                tx.execute(
                     "INSERT INTO seat_maps (class_id, seat_no, student_nos_json) VALUES (?1, ?2, ?3)",
                     params![&class_id, sno, serde_json::to_string(&list).unwrap()],
-                );
+                )?;
             }
+            tx.commit()
         });
+        if save_res.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "座位表保存失败" }))).into_response();
+        }
     }
     Json(json!({ "ok": true })).into_response()
 }
@@ -644,6 +699,7 @@ async fn save_plan(State(state): State<AppState>, headers: HeaderMap, Json(body)
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "一节课最多编排 2 个单元" }))).into_response();
     }
     let eval_lic = state.db.evaluate_current_license();
+    let demo_active = eval_lic.license_type == "demo" && !eval_lic.expired;
     let auth_packs = state.db.get_authorized_pack_ids();
     for u in units {
         let uid = u.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -651,7 +707,7 @@ async fn save_plan(State(state): State<AppState>, headers: HeaderMap, Json(body)
             return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": format!("单元 {uid} 不存在") }))).into_response();
         };
         let pid = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
-        if eval_lic.license_type != "demo" && !auth_packs.contains(pid) {
+        if !demo_active && !auth_packs.contains(pid) {
             return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
         }
         let level = u.get("level").and_then(|v| v.as_i64()).unwrap_or(1);
@@ -673,10 +729,14 @@ async fn save_plan(State(state): State<AppState>, headers: HeaderMap, Json(body)
                 }
             }
         }
-        if let Some(ov_sid) = u.get("override_scene_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(ov_sid) = u.get("override_scene_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
             let Some(target_scene) = catalog().scenes_by_id.get(ov_sid) else {
                 return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": format!("目标场景 {ov_sid} 不存在") }))).into_response();
             };
+            let scene_pack_id = target_scene.get("packId").and_then(|v| v.as_str()).unwrap_or("");
+            if !demo_active && !scene_pack_id.is_empty() && !auth_packs.contains(scene_pack_id) {
+                return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
+            }
             let orig_sid = bundle.pointer("/task/scene/scene_id").and_then(|v| v.as_str()).unwrap_or("");
             let orig_scene = get_scene_definition(orig_sid);
             if orig_scene["mode"] != target_scene["mode"] {
@@ -772,16 +832,24 @@ async fn copy_plan(
         _ => {}
     }
     let eval_lic = state.db.evaluate_current_license();
-    if eval_lic.license_type != "demo" {
-        let auth_packs = state.db.get_authorized_pack_ids();
-        let plan_units: Vec<Value> = serde_json::from_str(&units_json).unwrap_or_default();
-        for u in &plan_units {
-            let uid = u.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(bundle) = get_unit_bundle(uid) {
-                let pid = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
-                if !auth_packs.contains(pid) {
-                    return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
-                }
+    let demo_active = eval_lic.license_type == "demo" && !eval_lic.expired;
+    let auth_packs = state.db.get_authorized_pack_ids();
+    let plan_units: Vec<Value> = serde_json::from_str(&units_json).unwrap_or_default();
+    for u in &plan_units {
+        let uid = u.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(bundle) = get_unit_bundle(uid) {
+            let pid = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
+            if !demo_active && !auth_packs.contains(pid) {
+                return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
+            }
+        }
+        if let Some(ov_sid) = u.get("override_scene_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            let Some(target_scene) = catalog().scenes_by_id.get(ov_sid) else {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": format!("目标场景 {ov_sid} 不存在") }))).into_response();
+            };
+            let scene_pack_id = target_scene.get("packId").and_then(|v| v.as_str()).unwrap_or("");
+            if !demo_active && !scene_pack_id.is_empty() && !auth_packs.contains(scene_pack_id) {
+                return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
             }
         }
     }

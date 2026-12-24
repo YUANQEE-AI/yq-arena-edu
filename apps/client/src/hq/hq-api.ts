@@ -11,6 +11,7 @@ export interface HqStoredUser {
   role?: string;
   role_label?: string;
   mfa_enabled?: boolean;
+  must_change_password?: boolean;
 }
 
 export class HqApiError extends Error {
@@ -41,7 +42,13 @@ export function getHqRefreshToken(): string | null {
   }
 }
 
+let sessionEpoch = 0;
+
 export function setHqSession(token: string | null, user?: HqStoredUser, refreshToken?: string | null) {
+  if (!token) {
+    sessionEpoch += 1;
+    inflightRefresh = null;
+  }
   try {
     if (token) {
       sessionStorage.setItem(TOKEN_KEY, token);
@@ -76,20 +83,23 @@ async function tryRotateRefreshToken(): Promise<boolean> {
   const rt = getHqRefreshToken();
   if (!rt) return false;
   if (!inflightRefresh) {
-    inflightRefresh = (async () => {
+    const epoch = sessionEpoch;
+    let promise: Promise<boolean> | null = null;
+    promise = (async () => {
       try {
         const resp = await fetch(`${HQ_API_BASE}/auth/refresh`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refresh_token: rt }),
         });
-        if (!resp.ok) return false;
+        if (!resp.ok || epoch !== sessionEpoch) return false;
         const data = (await resp.json()) as {
           ok?: boolean;
           token?: string;
           refresh_token?: string;
           user?: HqStoredUser;
         };
+        if (epoch !== sessionEpoch) return false;
         if (data.ok && data.token) {
           setHqSession(data.token, data.user ?? getHqStoredUser() ?? undefined, data.refresh_token ?? null);
           return true;
@@ -98,9 +108,12 @@ async function tryRotateRefreshToken(): Promise<boolean> {
       } catch {
         return false;
       } finally {
-        inflightRefresh = null;
+        if (inflightRefresh === promise) {
+          inflightRefresh = null;
+        }
       }
     })();
+    inflightRefresh = promise;
   }
   return inflightRefresh;
 }
@@ -133,7 +146,7 @@ export async function hqRequest<T>(
   const resp = await fetch(`${HQ_API_BASE}${path}`, init);
 
   // Seamless single-use Refresh Token rotation on 401
-  if (resp.status === 401 && auth && !_retried && !path.startsWith('/auth/')) {
+  if (resp.status === 401 && auth && !_retried && path !== '/auth/login' && path !== '/auth/refresh') {
     const latestToken = getHqToken();
     if (latestToken && latestToken !== sentToken) {
       return hqRequest<T>(path, { ...options, _retried: true });

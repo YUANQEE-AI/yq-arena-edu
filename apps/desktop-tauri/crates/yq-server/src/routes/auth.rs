@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 
 pub fn routes() -> Router<AppState> {
@@ -90,20 +90,123 @@ async fn can_authenticate_locally(
     verify_password_async(password.to_string(), pw_hash.clone()).await
 }
 
+struct AuthFailureOutcome {
+    locked: bool,
+    fails_recorded: i64,
+    remaining_attempts: i64,
+    retry_after_s: Option<i64>,
+}
+
+/// Atomically increments `failed_attempts` and evaluates the 5-attempt lockout inside a
+/// `BEGIN IMMEDIATE` transaction so concurrent `scrypt` verifications cannot bypass lockout.
+fn record_auth_failure_atomic(state: &AppState, uid: &str) -> AuthFailureOutcome {
+    state.db.with_conn(|c| {
+        let now_dt = Utc::now();
+        let now_ms = now_dt.timestamp_millis();
+        let Ok(tx) = Transaction::new_unchecked(c, TransactionBehavior::Immediate) else {
+            return AuthFailureOutcome {
+                locked: false,
+                fails_recorded: 1,
+                remaining_attempts: 4,
+                retry_after_s: None,
+            };
+        };
+        let row: Option<(i64, Option<String>)> = tx
+            .query_row(
+                "SELECT failed_attempts, locked_until FROM users WHERE uid = ?1",
+                params![uid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some((cur_fails, cur_locked_until)) = row else {
+            return AuthFailureOutcome {
+                locked: false,
+                fails_recorded: 1,
+                remaining_attempts: 4,
+                retry_after_s: None,
+            };
+        };
+        if let Some(retry_s) = remaining_lock_seconds(cur_locked_until.as_deref(), now_ms) {
+            let _ = tx.commit();
+            return AuthFailureOutcome {
+                locked: true,
+                fails_recorded: 5,
+                remaining_attempts: 0,
+                retry_after_s: Some(retry_s),
+            };
+        }
+        let fails = cur_fails + 1;
+        let lock_at = if fails >= 5 {
+            Some((now_dt + Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        } else {
+            None
+        };
+        let _ = tx.execute(
+            "UPDATE users SET failed_attempts = ?1, locked_until = ?2 WHERE uid = ?3",
+            params![if fails >= 5 { 0 } else { fails }, lock_at.as_deref(), uid],
+        );
+        let _ = tx.commit();
+        AuthFailureOutcome {
+            locked: lock_at.is_some(),
+            fails_recorded: fails,
+            remaining_attempts: (5 - fails).max(0),
+            retry_after_s: if lock_at.is_some() { Some(300) } else { None },
+        }
+    })
+}
+
 fn issue_login_success(
     state: &AppState,
     uid: &str,
     uname: &str,
     role: &str,
     display_name: &str,
-    token_version: i64,
 ) -> Response {
-    state.db.with_conn(|c| {
-        let _ = c.execute(
+    let now_ms = Utc::now().timestamp_millis();
+    let fresh_state: Result<i64, Option<i64>> = state.db.with_conn(|c| {
+        let Ok(tx) = Transaction::new_unchecked(c, TransactionBehavior::Immediate) else {
+            return Err(None);
+        };
+        let row: Option<(i64, Option<String>, i64)> = tx
+            .query_row(
+                "SELECT active, locked_until, COALESCE(token_version, 1) FROM users WHERE uid = ?1 AND role = ?2",
+                params![uid, role],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some((active, locked_until, tv)) = row else {
+            return Err(None);
+        };
+        if active == 0 {
+            return Err(None);
+        }
+        if let Some(retry_s) = remaining_lock_seconds(locked_until.as_deref(), now_ms) {
+            return Err(Some(retry_s));
+        }
+        let _ = tx.execute(
             "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?1",
             params![uid],
         );
+        let _ = tx.commit();
+        Ok(tv)
     });
+    let token_version = match fresh_state {
+        Ok(tv) => tv,
+        Err(Some(retry_s)) => {
+            return api_error(
+                StatusCode::LOCKED,
+                "E107",
+                "staff",
+                &[],
+                Some(json!({ "locked": true, "remaining_attempts": 0, "retry_after_s": retry_s })),
+            );
+        }
+        Err(None) => return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None),
+    };
     let cfg = state.db.get_config();
     let token = create_auth_token(
         uid,
@@ -141,7 +244,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<Value>) -> Respon
     let now_ms = Utc::now().timestamp_millis();
     if let Some(ref u) = user {
         if can_authenticate_locally(u, password, want_role, now_ms).await {
-            return issue_login_success(&state, &u.0, &u.1, &u.3, &u.2, u.8);
+            return issue_login_success(&state, &u.0, &u.1, &u.3, &u.2);
         }
     }
 
@@ -155,12 +258,12 @@ async fn login(State(state): State<AppState>, Json(body): Json<Value>) -> Respon
         let now_ms2 = Utc::now().timestamp_millis();
         if let Some(ref u) = user {
             if can_authenticate_locally(u, password, want_role, now_ms2).await {
-                return issue_login_success(&state, &u.0, &u.1, &u.3, &u.2, u.8);
+                return issue_login_success(&state, &u.0, &u.1, &u.3, &u.2);
             }
         }
     }
 
-    let Some((uid, _uname, _display_name, role, _pw_hash, active, failed_attempts, locked_until, _tv)) = user else {
+    let Some((uid, _uname, _display_name, role, _pw_hash, active, _failed_attempts, locked_until, _tv)) = user else {
         return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
     };
     if active == 0 || want_role.is_some_and(|wr| wr != role) {
@@ -173,34 +276,30 @@ async fn login(State(state): State<AppState>, Json(body): Json<Value>) -> Respon
             "E107",
             "staff",
             &[],
-            Some(json!({ "locked": true, "retry_after_s": retry_s })),
+            Some(json!({ "locked": true, "remaining_attempts": 0, "retry_after_s": retry_s })),
         );
     }
 
-    let fails = failed_attempts + 1;
-    let lock_at = if fails >= 5 {
-        Some((Utc::now() + Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-    } else {
-        None
-    };
-    state.db.with_conn(|c| {
-        let _ = c.execute(
-            "UPDATE users SET failed_attempts = ?1, locked_until = ?2 WHERE uid = ?3",
-            params![if fails >= 5 { 0 } else { fails }, lock_at.as_deref(), &uid],
-        );
-    });
-    let reason = if fails >= 5 {
+    let outcome = record_auth_failure_atomic(&state, &uid);
+    let reason = if outcome.locked {
         "连续输错 5 次锁定 5 分钟".to_string()
     } else {
-        format!("密码错误（第 {fails} 次）")
+        format!("密码错误（第 {} 次）", outcome.fails_recorded)
     };
     state.db.log_audit(username, &role, "login_failed", &reason);
+    let mut extra = json!({
+        "locked": outcome.locked,
+        "remaining_attempts": outcome.remaining_attempts,
+    });
+    if let Some(rs) = outcome.retry_after_s {
+        extra.as_object_mut().unwrap().insert("retry_after_s".to_string(), json!(rs));
+    }
     api_error(
-        if lock_at.is_some() { StatusCode::LOCKED } else { StatusCode::UNAUTHORIZED },
+        if outcome.locked { StatusCode::LOCKED } else { StatusCode::UNAUTHORIZED },
         "E107",
         "staff",
         &[],
-        Some(json!({ "locked": lock_at.is_some(), "remaining_attempts": (5 - fails).max(0) })),
+        Some(extra),
     )
 }
 
@@ -257,6 +356,7 @@ async fn change_password(
         &cfg.token_secret_hex,
         43_200,
     );
+    state.disconnect_ws_by_uid(&user.uid, Some(next_tv));
     state.db.log_audit(&user.username, &user.role, "change_password", "修改本人登录密码（旧令牌已吊销）");
     Json(json!({ "ok": true, "token": fresh_token })).into_response()
 }
@@ -295,7 +395,7 @@ async fn setup_wizard(
         .ok()
         .flatten()
     });
-    let Some((uid, uname, display_name, pw_hash, active, failed_attempts, locked_until, mut token_version)) = admin_row else {
+    let Some((uid, uname, display_name, pw_hash, active, _failed_attempts, locked_until, mut token_version)) = admin_row else {
         return api_error(StatusCode::FORBIDDEN, "E107", "staff", &[], None);
     };
     if active == 0 {
@@ -304,38 +404,37 @@ async fn setup_wizard(
 
     // Unconditionally enforce lockout (both pre-setup and post-setup) to stop OTP/password brute-force
     if let Some(retry_after) = remaining_lock_seconds(locked_until.as_deref(), Utc::now().timestamp_millis()) {
-        return (
+        return api_error(
             StatusCode::LOCKED,
-            Json(json!({
-                "ok": false,
-                "code": "E107",
-                "message": format!("账号已临时锁定，请 {retry_after} 秒后重试"),
-                "retry_after_s": retry_after,
-            })),
-        )
-            .into_response();
+            "E107",
+            "staff",
+            &[],
+            Some(json!({ "locked": true, "remaining_attempts": 0, "retry_after_s": retry_after })),
+        );
     }
 
     let initial_pw = body.get("initial_password").and_then(|v| v.as_str()).unwrap_or("");
     if initial_pw.is_empty() || !verify_password_async(initial_pw.to_string(), pw_hash).await {
-        let fails = failed_attempts + 1;
-        let lock_at = if fails >= 5 {
-            Some((Utc::now() + Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        let outcome = record_auth_failure_atomic(&state, &uid);
+        let reason = if outcome.locked {
+            "初始化向导连续输错 5 次管理员密码，锁定 5 分钟".to_string()
         } else {
-            None
+            format!("初始化向导管理员密码错误（第 {} 次）", outcome.fails_recorded)
         };
-        state.db.with_conn(|c| {
-            let _ = c.execute(
-                "UPDATE users SET failed_attempts = ?1, locked_until = ?2 WHERE uid = ?3",
-                params![if fails >= 5 { 0 } else { fails }, lock_at.as_deref(), &uid],
-            );
+        state.db.log_audit(&uname, "admin", "setup_wizard_failed", &reason);
+        let mut extra = json!({
+            "locked": outcome.locked,
+            "remaining_attempts": outcome.remaining_attempts,
         });
+        if let Some(rs) = outcome.retry_after_s {
+            extra.as_object_mut().unwrap().insert("retry_after_s".to_string(), json!(rs));
+        }
         return api_error(
-            if lock_at.is_some() { StatusCode::LOCKED } else { StatusCode::UNAUTHORIZED },
+            if outcome.locked { StatusCode::LOCKED } else { StatusCode::UNAUTHORIZED },
             "E107",
             "staff",
             &[],
-            None,
+            Some(extra),
         );
     }
 
@@ -420,6 +519,9 @@ async fn setup_wizard(
             params![school_name, venue_name, net_addr],
         );
     });
+    if hashed_new_pass.is_some() {
+        state.disconnect_ws_by_uid(&uid, Some(token_version));
+    }
     state.db.clear_first_run_password_file();
     state.db.log_audit(
         "admin",

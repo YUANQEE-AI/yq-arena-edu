@@ -712,8 +712,39 @@ export function openPrintableStudentReport(
   <div class="card"><h3>${escapeHtml(tx('同步 Python 控制代码', 'Código Python Gerado', 'Synced Python Code', '同步 Python 控制程式碼'))}</h3><pre>${escapeHtml((data.pythonCode || fallbackCode).split('\n').slice(0, 14).join('\n'))}</pre></div>
   <div class="card" style="margin-top:14px;"><h3>${escapeHtml(tx('实训评语', 'Comentário do Treino', 'Lab Feedback'))}</h3><p style="margin:0;font-size:13px;line-height:1.6;color:#334155;">${escapeHtml(comment)}</p></div>
   <div class="foot">${escapeHtml(tx('YQ Arena 具身智能教育实训平台', 'YQ Arena · Plataforma de Robótica Incorporada', 'YQ Arena Embodied Robotics Platform'))}</div>
-  <script>window.onload=function(){setTimeout(function(){window.print();},180);};</script>
 </body></html>`);
   win.document.close();
+  try {
+    win.document
+      .querySelectorAll('.print-btn, [data-yq-print], button[onclick*="print"]')
+      .forEach((btn) => {
+        btn.removeAttribute('onclick');
+        btn.addEventListener('click', () => {
+          try {
+            win.focus();
+            win.print();
+          } catch {
+            // ignore print errors
+          }
+        });
+      });
+  } catch {
+    // ignore DOM binding errors
+  }
+  window.setTimeout(() => {
+    try {
+      if (!win.closed) {
+        win.focus();
+        win.print();
+      }
+    } catch {
+      // ignore print errors
+    }
+  }, 180);
+  try {
+    win.opener = null;
+  } catch {
+    // ignore read-only opener
+  }
   return true;
 }

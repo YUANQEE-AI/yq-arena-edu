@@ -1,15 +1,96 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import { canonicalJson } from '@yq-edu/shared';
 import { verifyCanonical, verifySignedLicenseFile, verifySignedTeacherRoster } from './crypto.js';
 import type { ArenaDatabase } from './db.js';
 
 export const DEFAULT_OFFICIAL_HQ_API_URL = 'https://edu.arena.yuanqee.cn/master/api/v1';
+export const DEFAULT_ALLOWED_HQ_HOSTS = ['edu.arena.yuanqee.cn'] as const;
 
-function isPrivateIpv4Octets(a: number, b: number): boolean {
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
+export function getAllowedHqHosts(): string[] {
+  const allowed = new Set<string>(DEFAULT_ALLOWED_HQ_HOSTS);
+  const extra = (process.env.YQ_ALLOWED_HQ_HOSTS ?? '').trim();
+  if (extra) {
+    for (const part of extra.split(',')) {
+      const normalized = part.trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
+      if (normalized) allowed.add(normalized);
+    }
+  }
+  return Array.from(allowed);
+}
+
+export function isAllowedOfficialHqHost(urlOrHost: string): boolean {
+  let host = String(urlOrHost ?? '').trim();
+  if (!host) return false;
+  if (host.includes('://')) {
+    try {
+      host = new URL(host).hostname;
+    } catch {
+      return false;
+    }
+  }
+  const normalized = host.trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '');
+  if (!normalized) return false;
+  return getAllowedHqHosts().includes(normalized);
+}
+
+function isPrivateIpv4Octets(a: number, b: number, c = 0, d = 0): boolean {
+  if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return true;
+  if (a === 0) return true; // 0.0.0.0/8 ("this network")
+  if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT RFC6598)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a >= 224) return true; // 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved/broadcast)
   return false;
+}
+
+function parseIpv6ToGroups(raw: string): number[] | null {
+  let s = raw.split('%')[0].trim().toLowerCase();
+  if (!s) return null;
+
+  // Handle embedded dotted-quad IPv4 suffix (e.g. ::ffff:127.0.0.1, ::127.0.0.1, 64:ff9b::10.0.0.1)
+  const lastColon = s.lastIndexOf(':');
+  if (lastColon !== -1 && s.slice(lastColon + 1).includes('.')) {
+    const ipv4Part = s.slice(lastColon + 1);
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ipv4Part);
+    if (!m) return null;
+    const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    if (octets.some((n) => n > 255)) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    s = `${s.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const dblIdx = s.indexOf('::');
+  if (dblIdx !== -1) {
+    if (s.indexOf('::', dblIdx + 2) !== -1) return null; // multiple :: invalid
+    const leftRaw = s.slice(0, dblIdx);
+    const rightRaw = s.slice(dblIdx + 2);
+    const left = leftRaw ? leftRaw.split(':') : [];
+    const right = rightRaw ? rightRaw.split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    const all = [...left, ...Array<string>(missing).fill('0'), ...right];
+    const groups: number[] = [];
+    for (const part of all) {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+      groups.push(parseInt(part, 16));
+    }
+    return groups.length === 8 ? groups : null;
+  }
+
+  const parts = s.split(':');
+  if (parts.length !== 8) return null;
+  const groups: number[] = [];
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    groups.push(parseInt(part, 16));
+  }
+  return groups;
 }
 
 export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
@@ -27,40 +108,39 @@ export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
   // IPv4 dotted-quad check (WHATWG URL normalizes decimal/octal/hex IPv4 into dotted-quad)
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    const c = Number(ipv4Match[3]);
-    const d = Number(ipv4Match[4]);
-    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
-    return isPrivateIpv4Octets(a, b);
+    return isPrivateIpv4Octets(
+      Number(ipv4Match[1]),
+      Number(ipv4Match[2]),
+      Number(ipv4Match[3]),
+      Number(ipv4Match[4]),
+    );
   }
 
-  // IPv6 loopback / unspecified / link-local / ULA / IPv4-mapped IPv6
+  // Full IPv6 classification (loopback / unspecified / link-local / site-local / ULA / multicast / NAT64 / v4-mapped / v4-translated / v4-compatible)
   if (host.includes(':')) {
-    const compact = host.split('%')[0];
-    if (
-      compact === '::1' ||
-      compact === '::' ||
-      compact === '0:0:0:0:0:0:0:1' ||
-      compact === '0:0:0:0:0:0:0:0'
-    ) {
+    const g = parseIpv6ToGroups(host);
+    if (!g) return true; // fail-closed on malformed IPv6 literal
+    const allZero = g.every((x) => x === 0);
+    if (allZero) return true; // ::
+    const isLoopback = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1;
+    if (isLoopback) return true; // ::1
+    if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+    if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+    if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    // NAT64 well-known prefix 64:ff9b::/96 & local-use 64:ff9b:1::/48
+    if (g[0] === 0x0064 && g[1] === 0xff9b && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 1)) {
       return true;
     }
-    if (/^fe[89ab][0-9a-f]:/i.test(compact) || /^f[cd][0-9a-f]{2}:/i.test(compact)) {
-      return true;
-    }
-    // IPv4-mapped IPv6 in dotted form: ::ffff:127.0.0.1
-    const v4MappedDotted = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(compact);
-    if (v4MappedDotted) {
-      return isPrivateIpv4Octets(Number(v4MappedDotted[1]), Number(v4MappedDotted[2]));
-    }
-    // IPv4-mapped IPv6 in normalized hex form from WHATWG URL: ::ffff:7f00:1
-    const v4MappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(compact);
-    if (v4MappedHex) {
-      const hi = parseInt(v4MappedHex[1], 16);
-      const a = (hi >> 8) & 0xff;
-      const b = hi & 0xff;
-      return isPrivateIpv4Octets(a, b);
+    const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff;
+    const isV4Translated = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0;
+    const isV4Compatible = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
+    if (isV4Mapped || isV4Translated || isV4Compatible) {
+      const a = (g[6] >> 8) & 0xff;
+      const b = g[6] & 0xff;
+      const c = (g[7] >> 8) & 0xff;
+      const d = g[7] & 0xff;
+      return isPrivateIpv4Octets(a, b, c, d);
     }
   }
 
@@ -99,9 +179,87 @@ export function validateHqApiUrl(
     if (isPrivateOrLoopbackHost(parsed.hostname)) {
       return { ok: false, message: '正式生产模式禁止将总部总控地址指向本机回环、私网或内网域名' };
     }
+    if (!isAllowedOfficialHqHost(parsed.hostname)) {
+      return {
+        ok: false,
+        message: `正式生产模式仅允许连接官方白名单总部域名（${getAllowedHqHosts().join(' / ')}）`,
+      };
+    }
   }
 
   return { ok: true, url: parsed.toString().replace(/\/+$/, '') };
+}
+
+export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+
+const defaultDnsLookup: DnsLookupFn = (hostname) =>
+  dns.lookup(hostname, { all: true, verbatim: true }) as Promise<Array<{ address: string; family: number }>>;
+
+export async function assertPublicResolvedHost(
+  urlStr: string,
+  productionMode: boolean,
+  lookupFn: DnsLookupFn = defaultDnsLookup,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const allowInsecure = process.env.YQ_ALLOW_INSECURE_HQ_URL === '1';
+  if (!productionMode || allowInsecure) {
+    return { ok: true };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return { ok: false, message: '总部总控地址格式无效' };
+  }
+  const host = parsed.hostname.trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  if (!host || isPrivateOrLoopbackHost(host)) {
+    return { ok: false, message: '正式生产模式禁止连接回环、私网或保留地址' };
+  }
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await lookupFn(host);
+  } catch {
+    return { ok: false, message: `无法解析总部总控域名：${host}` };
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    return { ok: false, message: `总部总控域名未返回有效 IP 记录：${host}` };
+  }
+  for (const rec of records) {
+    if (!rec?.address || isPrivateOrLoopbackHost(rec.address)) {
+      return {
+        ok: false,
+        message: `总部总控域名解析到受限私网或保留地址（${rec?.address ?? 'unknown'}），已触发 SSRF 防护拦截`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+export function buildDeviceAuthHeaders(
+  method: string,
+  apiPath: string,
+  serverSerial: string,
+  secret: string | null,
+  bodyJson?: string,
+): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  let bodySha256: string | undefined;
+  if (bodyJson !== undefined) {
+    bodySha256 = crypto.createHash('sha256').update(bodyJson, 'utf8').digest('hex');
+    headers['X-YQ-Body-SHA256'] = bodySha256;
+  }
+  if (secret) {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const nonce = crypto.randomBytes(12).toString('hex');
+    const canonical =
+      bodySha256 !== undefined
+        ? `${method.toUpperCase()}\n${apiPath}\n${ts}\n${nonce}\n${serverSerial.toUpperCase()}\n${bodySha256}`
+        : `${method.toUpperCase()}\n${apiPath}\n${ts}\n${nonce}\n${serverSerial.toUpperCase()}`;
+    const sig = crypto.createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');
+    headers['X-YQ-Timestamp'] = ts;
+    headers['X-YQ-Nonce'] = nonce;
+    headers['X-YQ-Signature'] = sig;
+  }
+  return headers;
 }
 
 export function verifyHqPublicKeySignature(
@@ -166,6 +324,7 @@ export interface CloudSyncResult {
 export interface CloudControlHooks {
   onLockdownActivated?: (reason: string) => void;
   onPolicyChanged?: () => void;
+  onUsersRevoked?: (uids: string[]) => void;
 }
 
 export function createCloudControlClient(
@@ -183,8 +342,22 @@ export function createCloudControlClient(
     synced_at: persisted.synced_at,
     last_command_ack: persisted.last_command_ack,
   };
+  let lastSignedPolicyAt: string | null = persisted.last_signed_policy_at;
   let loginSyncCooldownUntil = 0;
   let inflightLoginSync: Promise<boolean> | null = null;
+
+  const reloadFromDb = () => {
+    const fresh = db.getPersistedCloudPolicy();
+    state.hq_connected = false;
+    state.registered = fresh.registered;
+    state.locked = fresh.locked;
+    state.lock_reason = fresh.lock_reason;
+    state.announcement = fresh.announcement;
+    state.synced_at = fresh.synced_at;
+    state.last_command_ack = fresh.last_command_ack;
+    lastSignedPolicyAt = fresh.last_signed_policy_at;
+    loginSyncCooldownUntil = 0;
+  };
 
   const persistState = () => {
     try {
@@ -194,6 +367,7 @@ export function createCloudControlClient(
         lock_reason: state.lock_reason,
         announcement: state.announcement,
         synced_at: state.synced_at,
+        last_signed_policy_at: lastSignedPolicyAt,
         last_command_ack: state.last_command_ack,
       });
     } catch {
@@ -221,25 +395,6 @@ export function createCloudControlClient(
     };
   };
 
-  const buildSignedHeaders = (
-    method: string,
-    apiPath: string,
-    serverSerial: string,
-    secret: string | null,
-  ): Record<string, string> => {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (secret) {
-      const ts = String(Math.floor(Date.now() / 1000));
-      const nonce = crypto.randomBytes(12).toString('hex');
-      const canonical = `${method.toUpperCase()}\n${apiPath}\n${ts}\n${nonce}\n${serverSerial.toUpperCase()}`;
-      const sig = crypto.createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');
-      headers['X-YQ-Timestamp'] = ts;
-      headers['X-YQ-Nonce'] = nonce;
-      headers['X-YQ-Signature'] = sig;
-    }
-    return headers;
-  };
-
   const ackRemoteCommand = async (
     hqBase: string,
     serverSerial: string,
@@ -250,11 +405,15 @@ export function createCloudControlClient(
     timeoutMs = 4000,
   ) => {
     try {
+      const dnsCheck = await assertPublicResolvedHost(hqBase, db.productionMode);
+      if (!dnsCheck.ok) return;
       const apiPath = `/api/v1/online/commands/${encodeURIComponent(commandId)}/ack`;
+      const bodyJson = canonicalJson({ server_serial: serverSerial, status, message });
       await fetch(`${hqBase}/online/commands/${encodeURIComponent(commandId)}/ack`, {
         method: 'POST',
-        headers: buildSignedHeaders('POST', apiPath, serverSerial, secret),
-        body: JSON.stringify({ server_serial: serverSerial, status, message }),
+        headers: buildDeviceAuthHeaders('POST', apiPath, serverSerial, secret, bodyJson),
+        body: bodyJson,
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
@@ -320,25 +479,45 @@ export function createCloudControlClient(
       };
     }
     const hqBase = urlCheck.url;
+    const dnsCheck = await assertPublicResolvedHost(hqBase, db.productionMode);
+    if (!dnsCheck.ok) {
+      state.hq_connected = false;
+      return {
+        ok: true,
+        hq_connected: false,
+        registered: state.registered,
+        synced_at: new Date().toISOString(),
+        message: dnsCheck.message,
+        executed_commands: executed,
+        license_updated: false,
+        teachers_changed: 0,
+        cloud_policy: { ...state },
+        hq_data: null,
+      };
+    }
+
     const installedSignature = db.getCurrentLicense()?.signature ?? '';
     const onlineSeats = getOnlineSeatsCount();
     const wasLocked = state.locked;
     let licenseUpdated = false;
     let teachersSyncedByCmd = false;
     let teachersChanged = 0;
+    const revokedUids = new Set<string>();
 
     try {
+      const hbBodyJson = canonicalJson({
+        server_serial: cfg.server_serial,
+        client_version: cfg.client_version,
+        online_seats: onlineSeats,
+        school_name: cfg.school_name,
+        silent: Boolean(opts?.silent),
+        installed_license_signature: installedSignature,
+      });
       const resp = await fetch(`${hqBase}/online/heartbeat`, {
         method: 'POST',
-        headers: buildSignedHeaders('POST', '/api/v1/online/heartbeat', cfg.server_serial, conn.device_secret_plain),
-        body: JSON.stringify({
-          server_serial: cfg.server_serial,
-          client_version: cfg.client_version,
-          online_seats: onlineSeats,
-          school_name: cfg.school_name,
-          silent: Boolean(opts?.silent),
-          installed_license_signature: installedSignature,
-        }),
+        headers: buildDeviceAuthHeaders('POST', '/api/v1/online/heartbeat', cfg.server_serial, conn.device_secret_plain, hbBodyJson),
+        body: hbBodyJson,
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
       const data = (await resp.json()) as Record<string, unknown>;
@@ -363,42 +542,94 @@ export function createCloudControlClient(
         };
       }
 
-      // 固定经总部认证返回的验签公钥（生产模式严防未签名私网/HTTP 注入与静默替换已固定公钥）
+      // P0-3：严格固定与轮换总部验签公钥
+      // - 首次固定（productionMode && !allowInsecure）：仅当厂商根签名通过 OR 来自官方 HTTPS 白名单域名
+      // - 密钥轮换（existingPem && existingPem !== incomingPem）：在 productionMode 下无论是否设置 YQ_ALLOW_INSECURE_HQ_URL 均强制要求厂商根签名
       if (typeof data.hq_public_key_pem === 'string' && data.hq_public_key_pem.includes('BEGIN PUBLIC KEY')) {
         const incomingPem = data.hq_public_key_pem.trim();
         const existingPem = db.getPinnedHqPublicKeyPem();
         const allowInsecure = process.env.YQ_ALLOW_INSECURE_HQ_URL === '1';
         const hasValidRootSig = verifyHqPublicKeySignature(incomingPem, data.hq_public_key_sig, db.publicKeyPem);
-        let isSecurePublicHq = false;
+        let isOfficialHttpsHq = false;
         try {
           const parsedBase = new URL(hqBase);
-          isSecurePublicHq = parsedBase.protocol === 'https:' && !isPrivateOrLoopbackHost(parsedBase.hostname);
+          isOfficialHttpsHq =
+            parsedBase.protocol === 'https:' &&
+            !isPrivateOrLoopbackHost(parsedBase.hostname) &&
+            isAllowedOfficialHqHost(parsedBase.hostname);
         } catch {
-          isSecurePublicHq = false;
+          isOfficialHttpsHq = false;
         }
 
         if (db.productionMode) {
-          if (!allowInsecure && !isSecurePublicHq && !hasValidRootSig) {
-            db.logAudit('hq_cloud', 'system', 'hq_public_key_rejected', '生产模式拒绝来自非 HTTPS 或私网地址的未签名总部公钥');
-          } else if (existingPem && existingPem !== incomingPem && !hasValidRootSig) {
-            db.logAudit('hq_cloud', 'system', 'hq_public_key_rotation_rejected', '拒绝未经厂商根私钥签名的总部公钥替换');
-          } else if (existingPem !== incomingPem) {
-            db.updateCloudConfig({ hq_public_key_pem: incomingPem });
+          if (existingPem && existingPem !== incomingPem) {
+            if (hasValidRootSig) {
+              db.updateCloudConfig({ hq_public_key_pem: incomingPem });
+              db.logAudit('hq_cloud', 'system', 'hq_public_key_rotated', '已通过厂商根私钥委托签名校验并轮换总部验签公钥');
+            } else {
+              db.logAudit('hq_cloud', 'system', 'hq_public_key_rotation_rejected', '拒绝未经厂商根私钥签名的总部公钥替换');
+            }
+          } else if (!existingPem) {
+            if (hasValidRootSig || isOfficialHttpsHq || allowInsecure) {
+              db.updateCloudConfig({ hq_public_key_pem: incomingPem });
+            } else {
+              db.logAudit('hq_cloud', 'system', 'hq_public_key_rejected', '生产模式拒绝来自非官方 HTTPS 白名单域名的未签名总部公钥');
+            }
           }
         } else if (existingPem !== incomingPem) {
           db.updateCloudConfig({ hq_public_key_pem: incomingPem });
         }
       }
 
-      const policy = (data.cloud_policy ?? {}) as {
+      const rawPolicy = data.cloud_policy;
+      const policy = (rawPolicy && typeof rawPolicy === 'object' ? rawPolicy : {}) as {
+        server_serial?: unknown;
         locked?: boolean;
         lock_reason?: string | null;
         announcement?: string | null;
+        synced_at?: unknown;
       };
+
+      const allowInsecure = process.env.YQ_ALLOW_INSECURE_HQ_URL === '1';
+      const requireSignedUnlock = db.productionMode && !allowInsecure;
+      const policySig = typeof data.cloud_policy_sig === 'string' ? data.cloud_policy_sig.trim() : '';
+      const policySerial = typeof policy.server_serial === 'string' ? policy.server_serial.trim().toUpperCase() : '';
+      const policySyncedAt = typeof policy.synced_at === 'string' ? policy.synced_at.trim() : '';
+      const policySyncedMs = policySyncedAt ? Date.parse(policySyncedAt) : Number.NaN;
+      const prevSignedMs = lastSignedPolicyAt ? Date.parse(lastSignedPolicyAt) : Number.NaN;
+      const isPolicyTimestampFresh =
+        Number.isFinite(policySyncedMs) && (!Number.isFinite(prevSignedMs) || policySyncedMs >= prevSignedMs);
+      const hasValidPolicySig = Boolean(
+        rawPolicy &&
+          typeof rawPolicy === 'object' &&
+          policySig &&
+          policySerial === cfg.server_serial.trim().toUpperCase() &&
+          isPolicyTimestampFresh &&
+          db.getTrustedPublicKeys().some((k) => verifyCanonical(rawPolicy, policySig, k)),
+      );
+      if (hasValidPolicySig && policySyncedAt) {
+        lastSignedPolicyAt = policySyncedAt;
+      }
+
+      const incomingLocked = Boolean(policy.locked ?? data.org_suspended);
       state.hq_connected = true;
       state.registered = true;
-      state.locked = Boolean(policy.locked ?? data.org_suspended);
-      state.lock_reason = policy.lock_reason ?? null;
+      if (state.locked && !incomingLocked && requireSignedUnlock && !hasValidPolicySig) {
+        db.logAudit(
+          'hq_cloud',
+          'system',
+          'cloud_unlock_rejected',
+          '生产模式拒绝未签名、序列号不符或过期的总部解锁策略（cloud_policy_sig 校验未通过）',
+        );
+      } else {
+        state.locked = incomingLocked;
+        state.lock_reason = incomingLocked ? (policy.lock_reason ?? state.lock_reason ?? null) : null;
+        if (incomingLocked && policySyncedAt && Number.isFinite(policySyncedMs)) {
+          if (!Number.isFinite(prevSignedMs) || policySyncedMs > prevSignedMs) {
+            lastSignedPolicyAt = policySyncedAt;
+          }
+        }
+      }
       state.announcement = policy.announcement ?? null;
       state.synced_at = now;
 
@@ -419,11 +650,23 @@ export function createCloudControlClient(
           if (cmd.command_type === 'SET_LOCKDOWN') {
             state.locked = true;
             state.lock_reason = String(cmd.payload?.reason ?? '总部已远程暂停本校服务');
+            const hqLockTs = policySyncedAt || (typeof data.synced_at === 'string' ? data.synced_at.trim() : '');
+            const hqLockMs = hqLockTs ? Date.parse(hqLockTs) : Number.NaN;
+            const curSignedMs = lastSignedPolicyAt ? Date.parse(lastSignedPolicyAt) : Number.NaN;
+            if (Number.isFinite(hqLockMs) && (!Number.isFinite(curSignedMs) || hqLockMs > curSignedMs)) {
+              lastSignedPolicyAt = hqLockTs;
+            }
             ackMsg = `校端已立即生效远程锁定：${state.lock_reason}`;
           } else if (cmd.command_type === 'RELEASE_LOCKDOWN') {
-            state.locked = false;
-            state.lock_reason = null;
-            ackMsg = '校端已解除远程锁定，恢复正常开课';
+            if (state.locked && requireSignedUnlock && (!hasValidPolicySig || policy.locked !== false)) {
+              ackStatus = 'failed';
+              ackMsg = '生产模式拒绝未经签名策略校验的 RELEASE_LOCKDOWN 解锁指令';
+              db.logAudit('hq_cloud', 'system', 'cloud_release_lockdown_rejected', ackMsg);
+            } else {
+              state.locked = false;
+              state.lock_reason = null;
+              ackMsg = '校端已解除远程锁定，恢复正常开课';
+            }
           } else if (cmd.command_type === 'PUSH_ANNOUNCEMENT') {
             state.announcement = String(cmd.payload?.message ?? '');
             ackMsg = `校端已发布总部公告：${state.announcement.slice(0, 48)}`;
@@ -469,7 +712,8 @@ export function createCloudControlClient(
                 ackStatus = 'failed';
                 ackMsg = `教师名单验签拒绝（${verified.code}）：${verified.reason}`;
               } else {
-                const { changed, total } = db.syncHqTeachers(verified.teachers);
+                const { changed, total, revokedUids: revoked } = db.syncHqTeachers(verified.teachers);
+                for (const u of revoked) revokedUids.add(u);
                 teachersChanged += changed;
                 teachersSyncedByCmd = true;
                 ackMsg = `校端已同步总部教师账号（共 ${total} 位，变更 ${changed} 位）`;
@@ -535,7 +779,8 @@ export function createCloudControlClient(
       if (!teachersSyncedByCmd && data.signed_teacher_roster) {
         const verified = verifySignedTeacherRoster(data.signed_teacher_roster, cfg.server_serial, db.getTrustedPublicKeys());
         if (verified.ok) {
-          const { changed, total } = db.syncHqTeachers(verified.teachers);
+          const { changed, total, revokedUids: revoked } = db.syncHqTeachers(verified.teachers);
+          for (const u of revoked) revokedUids.add(u);
           teachersChanged += changed;
           if (changed > 0) {
             db.logAudit('hq_cloud', 'system', 'cloud_sync_teachers', `自动同步总部教师账号（共 ${total} 位，变更 ${changed} 位）`);
@@ -545,6 +790,9 @@ export function createCloudControlClient(
 
       persistState();
 
+      if (revokedUids.size > 0) {
+        hooks?.onUsersRevoked?.(Array.from(revokedUids));
+      }
       if (state.locked && !wasLocked) {
         hooks?.onLockdownActivated?.(state.lock_reason || '总部已远程暂停本校服务');
       }
@@ -643,6 +891,10 @@ export function createCloudControlClient(
       return { status: 400, data: { ok: false, message: urlCheck.message } };
     }
     const hqBase = urlCheck.url;
+    const dnsCheck = await assertPublicResolvedHost(hqBase, db.productionMode);
+    if (!dnsCheck.ok) {
+      return { status: 400, data: { ok: false, message: dnsCheck.message } };
+    }
     const pickStr = (k: string, fallback: string) => {
       const v = typeof body[k] === 'string' ? String(body[k]).trim() : '';
       return v || fallback;
@@ -676,6 +928,7 @@ export function createCloudControlClient(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        redirect: 'error',
         signal: AbortSignal.timeout(8000),
       });
       const data = (await resp.json()) as Record<string, unknown>;
@@ -708,8 +961,19 @@ export function createCloudControlClient(
       };
     }
     const hqBase = urlCheck.url;
+    const dnsCheck = await assertPublicResolvedHost(hqBase, db.productionMode);
+    if (!dnsCheck.ok) {
+      return {
+        ok: true,
+        hq_reachable: false,
+        server_serial: cfg.server_serial,
+        status: 'unknown',
+        message: dnsCheck.message,
+      };
+    }
     try {
       const resp = await fetch(`${hqBase}/online/license-apply/status?server_serial=${encodeURIComponent(cfg.server_serial)}`, {
+        redirect: 'error',
         signal: AbortSignal.timeout(6000),
       });
       const data = (await resp.json()) as Record<string, unknown>;
@@ -738,6 +1002,7 @@ export function createCloudControlClient(
     getState: (): CloudPolicyState => ({ ...state }),
     getConfigSummary,
     isConfigured: (): boolean => getEffectiveConnection().configured,
+    reloadFromDb,
     syncWithHq,
     syncForTeacherLogin,
     submitLicenseApplication,

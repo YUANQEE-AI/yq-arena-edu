@@ -105,11 +105,14 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     }
     const cloudPolicy = cloudControl.getState();
     if (cloudPolicy.locked) {
-      return reply.code(403).send({
-        ok: false,
-        code: 'E410',
-        message: '学校服务已暂停，请联系老师',
-      });
+      return apiError(reply, 403, 'E410', 'student');
+    }
+    // P1-11：对计次、年租及演示授权统一执行单调时钟防回拨校验
+    if (evalLic.meter_enabled || evalLic.license_type === 'subscription' || evalLic.license_type === 'demo') {
+      const integrity = db.checkAndTouchMonotonicClock();
+      if (!integrity.ok) {
+        return apiError(reply, 403, 'E408', 'student', undefined, { detail: integrity.reason });
+      }
     }
 
     const nowMs = Date.now();
@@ -182,16 +185,24 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       return apiError(reply, 400, 'E105', 'student', { n: seatNo });
     }
 
-    // 未登记终端即使携带 force_reclaim 也必须提供有效班级码，防止任意抢座
+    // P0-4：仅信任服务端可校验的对端固定 IP 或服务端签发的高熵 device_token（恒定时间比较），严禁仅凭客户端自报 mac_address 豁免课堂码或强占座位
     const seatReg = db.db
-      .prepare('SELECT ip_address, device_token, mac_address FROM seat_registry WHERE seat_no = ?')
-      .get(seatNo) as { ip_address: string | null; device_token: string | null; mac_address: string | null } | undefined;
-    const isRegisteredPcForSeat = Boolean(
-      seatReg &&
-        ((clientIp && clientIp !== '127.0.0.1' && clientIp !== 'unknown' && seatReg.ip_address === clientIp) ||
-          (body.device_token?.trim() && seatReg.device_token && seatReg.device_token === body.device_token.trim()) ||
-          (body.mac_address?.trim() && seatReg.mac_address && seatReg.mac_address.toUpperCase() === body.mac_address.trim().toUpperCase())),
+      .prepare('SELECT ip_address, device_token FROM seat_registry WHERE seat_no = ?')
+      .get(seatNo) as { ip_address: string | null; device_token: string | null } | undefined;
+    const matchedIp = Boolean(
+      seatReg?.ip_address &&
+        clientIp &&
+        clientIp !== '127.0.0.1' &&
+        clientIp !== 'unknown' &&
+        seatReg.ip_address === clientIp,
     );
+    const matchedDeviceToken = Boolean(
+      seatReg?.device_token &&
+        typeof body.device_token === 'string' &&
+        body.device_token.trim().length > 0 &&
+        timingSafeStringEqual(seatReg.device_token, body.device_token.trim()),
+    );
+    const isRegisteredPcForSeat = matchedIp || matchedDeviceToken;
     if (!hasClassCode && !sameClient && !isRegisteredPcForSeat) {
       return apiError(reply, 403, 'E103', 'student');
     }
@@ -224,6 +235,10 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
 
     const claimToken = sameClient && body.claim_token ? body.claim_token.trim() : crypto.randomBytes(12).toString('hex');
     ctx.setSeatClaim(sessionId, seatNo, claimToken, body.client_version ?? cfg.client_version);
+    // P1-13：座位被新凭据强占（force_reclaim）后立即关闭旧占座者的存量 WebSocket
+    if (existing && !sameClient && body.force_reclaim) {
+      ctx.closeSocketsForSeat(sessionId, seatNo, claimToken, 'Seat reclaimed');
+    }
 
     const unitCtx = buildUnitContextForSession(sessionRow);
     const cls = db.db.prepare('SELECT name, grade FROM classes WHERE class_id = ?').get(String(sessionRow.class_id)) as Record<string, unknown>;
@@ -283,6 +298,7 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       const ex = ctx.getActiveSeatClaim(body.session_id, seatNo);
       if (ex && timingSafeStringEqual(ex.claimToken, body.claim_token.trim())) {
         ctx.deleteSeatClaim(body.session_id, seatNo);
+        ctx.closeSocketsForSeat(body.session_id, seatNo, undefined, 'Seat left');
         runningSeatsBySession.get(body.session_id)?.delete(seatNo);
         // 研学体验模式 10 分钟内误入退座不扣点（自动退回）
         const evalLic = db.evaluateCurrentLicense();
@@ -304,6 +320,9 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
   // PRD V2.0 3.3：DEMO-KIT 便携演示盒专属「3 分钟演示快切」接口（仅 demo 授权开放）
   // ============================================================================
   app.get('/api/v1/demo-kit/units', async (_req, reply) => {
+    if (cloudControl.getState().locked) {
+      return apiError(reply, 403, 'E410', 'student');
+    }
     const evalLic = db.evaluateCurrentLicense();
     if (evalLic.license_type !== 'demo') {
       return reply.code(403).send({ ok: false, message: '仅便携演示盒（DEMO-KIT）授权支持学生端演示快切' });
@@ -325,6 +344,9 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
   });
 
   app.get('/api/v1/demo-kit/units/:unitId', async (req, reply) => {
+    if (cloudControl.getState().locked) {
+      return apiError(reply, 403, 'E410', 'student');
+    }
     const evalLic = db.evaluateCurrentLicense();
     if (evalLic.license_type !== 'demo') {
       return reply.code(403).send({ ok: false, message: '仅便携演示盒（DEMO-KIT）授权支持学生端演示快切' });
@@ -372,14 +394,22 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       load_time_ms?: number;
       avg_fps?: number;
     };
+    if (cloudControl.getState().locked) {
+      return apiError(reply, 403, 'E410', 'student');
+    }
+    const seatNo = Number(body.seat_no);
+    const seatCapacity = db.getSeatCapacity();
+    if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > seatCapacity) {
+      return apiError(reply, 400, 'E105', 'student', { n: body.seat_no ?? 0 });
+    }
     const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(body.session_id) as Record<string, unknown> | undefined;
     if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
     const providedToken = body.claim_token ?? (req.headers['x-yq-claim-token'] as string | undefined);
-    if (!ctx.verifySeatClaimToken(body.session_id, Number(body.seat_no), providedToken)) {
+    if (!ctx.verifySeatClaimToken(body.session_id, seatNo, providedToken)) {
       return reply.code(403).send({ ok: false, code: 'E102', message: '座位登录凭据无效或缺失，请重新进入课堂' });
     }
 
-    const seatInfo = getEffectiveSeatStudents(body.session_id, Number(body.seat_no));
+    const seatInfo = getEffectiveSeatStudents(body.session_id, seatNo);
     const runId = body.run_id || `run_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const startedAt = body.started_at || new Date().toISOString();
 
@@ -450,12 +480,19 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       submit?: boolean;
       saved_at?: string;
     };
+    if (cloudControl.getState().locked) {
+      return apiError(reply, 403, 'E410', 'student');
+    }
     const timestamp = body.saved_at ? new Date(body.saved_at) : new Date();
     if (Number.isNaN(timestamp.getTime())) {
       return reply.code(400).send({ ok: false, message: '作品保存时间无效' });
     }
     const savedAt = timestamp.toISOString();
     const seatNo = Number(body.seat_no);
+    const seatCapacity = db.getSeatCapacity();
+    if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > seatCapacity) {
+      return apiError(reply, 400, 'E105', 'student', { n: body.seat_no ?? 0 });
+    }
     const providedToken = body.claim_token ?? (req.headers['x-yq-claim-token'] as string | undefined);
     if (!ctx.verifySeatClaimToken(body.session_id, seatNo, providedToken)) {
       return reply.code(403).send({ ok: false, code: 'E102', message: '座位登录凭据无效或缺失，请重新进入课堂' });
@@ -522,13 +559,24 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       unit_id?: string;
       answers?: Record<string, number>;
     };
+    if (cloudControl.getState().locked) {
+      return apiError(reply, 403, 'E410', 'student');
+    }
     if (!body.session_id || !body.seat_no || !body.unit_id) {
       return reply.code(400).send({ ok: false, message: '缺少课堂、座位或单元标识' });
     }
+    const seatNo = Number(body.seat_no);
+    const seatCapacity = db.getSeatCapacity();
+    if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > seatCapacity) {
+      return apiError(reply, 400, 'E105', 'student', { n: body.seat_no ?? 0 });
+    }
     const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(body.session_id) as Record<string, unknown> | undefined;
     if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
+    if (ses.status !== 'active') {
+      return reply.code(400).send({ ok: false, message: '当前课堂已结束' });
+    }
     const providedToken = body.claim_token ?? (req.headers['x-yq-claim-token'] as string | undefined);
-    if (!ctx.verifySeatClaimToken(body.session_id, Number(body.seat_no), providedToken)) {
+    if (!ctx.verifySeatClaimToken(body.session_id, seatNo, providedToken)) {
       return reply.code(403).send({ ok: false, code: 'E102', message: '座位登录凭据无效或缺失，请重新进入课堂' });
     }
     const bundle = getUnitBundle(body.unit_id);
@@ -569,22 +617,55 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
   // IF-08 举手求助（学生端一键求助 / 再次点击取消）
   // ============================================================================
   app.post('/api/v1/student/help', async (req, reply) => {
-    const body = (req.body ?? {}) as { session_id: string; seat_no: number; claim_token?: string; active: boolean; unit_id?: string };
+    if (cloudControl.getState().locked) {
+      return apiError(reply, 403, 'E410', 'student');
+    }
+    const body = (req.body ?? {}) as {
+      session_id: string;
+      seat_no: number;
+      claim_token?: string;
+      active: boolean;
+      conflict_alert?: boolean;
+      unit_id?: string;
+    };
+    const seatNo = Number(body.seat_no);
+    const seatCapacity = db.getSeatCapacity();
+    if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > seatCapacity) {
+      return apiError(reply, 400, 'E105', 'student', { n: body.seat_no ?? 0 });
+    }
     const ses = body.session_id
       ? (db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(body.session_id) as Record<string, unknown> | undefined)
       : undefined;
     if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
+    if (ses.status !== 'active') {
+      return reply.code(400).send({ ok: false, message: '当前课堂已结束' });
+    }
     const providedToken = body.claim_token ?? (req.headers['x-yq-claim-token'] as string | undefined);
-    if (!ctx.verifySeatClaimToken(body.session_id, Number(body.seat_no), providedToken)) {
-      return reply.code(403).send({ ok: false, code: 'E102', message: '座位登录凭据无效或缺失，请重新进入课堂' });
+    const hasValidClaim = ctx.verifySeatClaimToken(body.session_id, seatNo, providedToken);
+    if (!hasValidClaim) {
+      // P1-5：座位冲突（409 E102）时允许学生无 claim_token 发起限流举手求助（仅允许 active=true，严禁取消他人求助）
+      if (body.active === true && body.conflict_alert === true) {
+        const clientIp = getRequestClientIp(req) || 'unknown';
+        const rl = ctx.checkAndRecordConflictHelpRateLimit(`${clientIp}:${body.session_id}:${seatNo}`);
+        if (!rl.allowed) {
+          return reply.code(429).send({
+            ok: false,
+            code: 'E106',
+            message: '举手求助已发送，请稍候片刻再试',
+            retry_after_s: rl.retryAfterS,
+          });
+        }
+      } else {
+        return reply.code(403).send({ ok: false, code: 'E102', message: '座位登录凭据无效或缺失，请重新进入课堂' });
+      }
     }
     const now = new Date().toISOString();
     if (body.active) {
       const ex = db.db
         .prepare("SELECT help_id FROM help_records WHERE session_id = ? AND seat_no = ? AND status = 'open' LIMIT 1")
-        .get(body.session_id, Number(body.seat_no));
+        .get(body.session_id, seatNo);
       if (!ex) {
-        const seatInfo = getEffectiveSeatStudents(body.session_id, Number(body.seat_no));
+        const seatInfo = getEffectiveSeatStudents(body.session_id, seatNo);
         let activeUid = body.unit_id ?? null;
         if (!activeUid) {
           try {
@@ -596,9 +677,9 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
         db.db
           .prepare('INSERT INTO help_records (help_id, session_id, seat_no, student_nos_json, unit_id, created_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)')
           .run(
-            `hlp_${Date.now()}_${body.seat_no}_${crypto.randomBytes(3).toString('hex')}`,
+            `hlp_${Date.now()}_${seatNo}_${crypto.randomBytes(3).toString('hex')}`,
             body.session_id,
-            Number(body.seat_no),
+            seatNo,
             JSON.stringify(seatInfo.studentNos),
             activeUid,
             now,
@@ -608,7 +689,7 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     } else {
       db.db
         .prepare("UPDATE help_records SET status = 'resolved', resolved_at = ? WHERE session_id = ? AND seat_no = ? AND status = 'open'")
-        .run(now, body.session_id, Number(body.seat_no));
+        .run(now, body.session_id, seatNo);
     }
     broadcastDashboard(body.session_id);
     return { ok: true, active: body.active };

@@ -151,6 +151,16 @@ export class ArenaDatabase {
     if (!this.productionMode) {
       this.ensureSamplePackages();
     }
+
+    // P1-11: 启动时对计次 / 年租 / 演示授权统一执行单调时钟与防篡改校验
+    const startupEval = this.evaluateCurrentLicense();
+    if (
+      startupEval.meter_enabled ||
+      startupEval.license_type === 'subscription' ||
+      startupEval.license_type === 'demo'
+    ) {
+      this.checkAndTouchMonotonicClock();
+    }
   }
 
   public clearFirstRunPasswordFile(): void {
@@ -357,6 +367,7 @@ export class ArenaDatabase {
     lock_reason: string | null;
     announcement: string | null;
     synced_at: string | null;
+    last_signed_policy_at: string | null;
     last_command_ack: {
       command_id: string;
       command_type: string;
@@ -366,7 +377,7 @@ export class ArenaDatabase {
   } {
     const r = this.db
       .prepare(
-        'SELECT cloud_registered, cloud_locked, cloud_lock_reason, cloud_announcement, cloud_synced_at, cloud_last_command_ack_json FROM server_config WHERE id = 1',
+        'SELECT cloud_registered, cloud_locked, cloud_lock_reason, cloud_announcement, cloud_synced_at, cloud_last_signed_policy_at, cloud_last_command_ack_json FROM server_config WHERE id = 1',
       )
       .get() as {
       cloud_registered: number;
@@ -374,6 +385,7 @@ export class ArenaDatabase {
       cloud_lock_reason: string | null;
       cloud_announcement: string | null;
       cloud_synced_at: string | null;
+      cloud_last_signed_policy_at: string | null;
       cloud_last_command_ack_json: string | null;
     };
     let lastAck: {
@@ -395,6 +407,7 @@ export class ArenaDatabase {
       lock_reason: r.cloud_lock_reason ? String(r.cloud_lock_reason) : null,
       announcement: r.cloud_announcement ? String(r.cloud_announcement) : null,
       synced_at: r.cloud_synced_at ? String(r.cloud_synced_at) : null,
+      last_signed_policy_at: r.cloud_last_signed_policy_at ? String(r.cloud_last_signed_policy_at) : null,
       last_command_ack: lastAck,
     };
   }
@@ -405,6 +418,7 @@ export class ArenaDatabase {
     lock_reason: string | null;
     announcement: string | null;
     synced_at: string | null;
+    last_signed_policy_at?: string | null;
     last_command_ack: {
       command_id: string;
       command_type: string;
@@ -420,6 +434,7 @@ export class ArenaDatabase {
              cloud_lock_reason = ?,
              cloud_announcement = ?,
              cloud_synced_at = ?,
+             cloud_last_signed_policy_at = COALESCE(?, cloud_last_signed_policy_at),
              cloud_last_command_ack_json = ?
          WHERE id = 1`,
       )
@@ -429,6 +444,7 @@ export class ArenaDatabase {
         policy.lock_reason,
         policy.announcement,
         policy.synced_at,
+        policy.last_signed_policy_at ?? null,
         policy.last_command_ack ? JSON.stringify(policy.last_command_ack) : null,
       );
   }
@@ -481,10 +497,11 @@ export class ArenaDatabase {
 
   public syncHqTeachers(
     teachers: Array<{ uid?: string; username?: string; display_name?: string; password_hash?: string; active?: boolean }>,
-  ): { changed: number; total: number } {
+  ): { changed: number; total: number; revokedUids: string[] } {
     return this.writeTransaction(() => {
       const now = new Date().toISOString();
       const seenUids = new Set<string>();
+      const revokedUids: string[] = [];
       let changed = 0;
 
       for (const t of teachers) {
@@ -515,6 +532,9 @@ export class ArenaDatabase {
                  WHERE username = ? AND role = 'teacher'`,
               )
               .run(displayName, pwHash, active, shouldBumpTokenVersion ? 1 : 0, now, username);
+            if (shouldBumpTokenVersion) {
+              revokedUids.push(existing.uid);
+            }
             changed += 1;
           }
         } else {
@@ -535,11 +555,12 @@ export class ArenaDatabase {
           this.db
             .prepare('UPDATE users SET active = 0, token_version = token_version + 1, updated_at = ? WHERE uid = ?')
             .run(now, row.uid);
+          revokedUids.push(row.uid);
           changed += 1;
         }
       }
 
-      return { changed, total: seenUids.size };
+      return { changed, total: seenUids.size, revokedUids };
     });
   }
 

@@ -121,7 +121,7 @@ export interface StudentCodeEntryScreenProps {
   onGoHome: () => void;
   wsConnected: boolean;
   helpActive: boolean;
-  toggleHelp: () => void;
+  toggleHelp: (opts?: { conflictAlert?: boolean }) => void;
   identify: SeatIdentifyResp | null;
   ctx: JoinResponse | null;
   seatCapacity: number;
@@ -422,7 +422,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                       <div className="yq-btn-group mt-2.5 flex flex-wrap gap-2 text-sm">
                         <button
                           type="button"
-                          onClick={() => void toggleHelp()}
+                          onClick={() => void toggleHelp({ conflictAlert: true })}
                           className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-[#EA5B18] bg-white px-3 py-1.5 font-bold text-[#9A3412] hover:bg-[#FFF3EC] cursor-pointer"
                         >
                           <Hand className="h-4 w-4" />

@@ -463,11 +463,33 @@ export async function downloadApiFile(
       pendingWin.document.open();
       pendingWin.document.write(html);
       pendingWin.document.close();
+      try {
+        pendingWin.document
+          .querySelectorAll('.print-btn, [data-yq-print], button[onclick*="print"]')
+          .forEach((btn) => {
+            btn.removeAttribute('onclick');
+            btn.addEventListener('click', () => {
+              try {
+                pendingWin.focus();
+                pendingWin.print();
+              } catch {
+                // ignore print errors
+              }
+            });
+          });
+      } catch {
+        // ignore DOM binding errors
+      }
+      try {
+        pendingWin.opener = null;
+      } catch {
+        // ignore read-only opener
+      }
       return;
     }
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const blobUrl = URL.createObjectURL(blob);
-    const opened = window.open(blobUrl, '_blank');
+    const opened = window.open(blobUrl, '_blank', 'noopener');
     if (!opened) {
       const link = document.createElement('a');
       link.href = blobUrl;
@@ -493,13 +515,6 @@ export async function downloadApiFile(
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export function buildDownloadUrl(path: string, role: 'teacher' | 'admin'): string {
-  const base = getServerBaseUrl();
-  const token = getAuthToken(role) ?? '';
-  const sep = path.includes('?') ? '&' : '?';
-  return `${base}${path}${sep}token=${encodeURIComponent(token)}`;
 }
 
 export function openClassroomWebSocket(params: {
@@ -556,9 +571,10 @@ export function openClassroomWebSocket(params: {
           // ignore
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         params.onStatusChange?.(false);
-        if (!closed) retryTimer = window.setTimeout(connect, 1800);
+        // Terminal auth/policy close code 1008 must not trigger an infinite reconnect storm
+        if (!closed && ev.code !== 1008) retryTimer = window.setTimeout(connect, 1800);
       };
       ws.onerror = () => {
         ws?.close();
@@ -580,6 +596,7 @@ export function openClassroomWebSocket(params: {
     close() {
       closed = true;
       if (retryTimer !== null) clearTimeout(retryTimer);
+      params.onStatusChange?.(false);
       ws?.close();
     },
   };

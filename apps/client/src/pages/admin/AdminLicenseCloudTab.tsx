@@ -48,7 +48,6 @@ export interface AdminLicenseCloudTabProps {
   handleImportVoucher: (input: File | string) => Promise<void>;
   handleImportPackOrUpdate: (input: File | string) => Promise<void>;
   handleToggleRemoteSupport: () => Promise<void>;
-  triggerDownload: (url: string, filename?: string) => void;
   flash: (text: string, tone?: 'ok' | 'err' | 'warn') => void;
 }
 
@@ -109,6 +108,21 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
   const [applyTeachers, setApplyTeachers] = useState(5);
   const [applyPacks, setApplyPacks] = useState<string[]>(['base_v2', 'park_expansion', 'secondary_virtual_lab']);
   const [applyNote, setApplyNote] = useState('');
+  const [syncRosterRequiresHmac, setSyncRosterRequiresHmac] = useState<boolean>(false);
+
+  const rosterRequiresHmac = Boolean(
+    cloudCfg?.cloud_policy?.roster_requires_hmac ??
+      cloudCfg?.roster_requires_hmac ??
+      syncRosterRequiresHmac,
+  );
+
+  useEffect(() => {
+    if (cloudCfg?.has_device_secret) {
+      setSyncRosterRequiresHmac(false);
+    } else if (typeof cloudCfg?.cloud_policy?.roster_requires_hmac === 'boolean') {
+      setSyncRosterRequiresHmac(cloudCfg.cloud_policy.roster_requires_hmac);
+    }
+  }, [cloudCfg?.has_device_secret, cloudCfg?.cloud_policy?.roster_requires_hmac]);
 
   useEffect(() => {
     if (!applySchool && status.school_name && status.school_name !== '未设置学校') {
@@ -137,8 +151,17 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
           hq_connected: boolean;
           registered: boolean;
           license_updated?: boolean;
+          roster_requires_hmac?: boolean;
+          cloud_policy?: { roster_requires_hmac?: boolean };
+          hq_data?: { roster_requires_hmac?: boolean } | null;
           message: string;
         }>('/api/v1/license/sync-online', { method: 'POST', role: 'admin' });
+        const reqHmac = Boolean(
+          syncRes.roster_requires_hmac ??
+            syncRes.cloud_policy?.roster_requires_hmac ??
+            syncRes.hq_data?.roster_requires_hmac,
+        );
+        if (reqHmac) setSyncRosterRequiresHmac(true);
         await refreshAll();
         if (syncRes.license_updated) {
           window.dispatchEvent(new Event('yq:license-updated'));
@@ -440,8 +463,21 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                     </StatusPill>
                   </div>
 
-                  {applyInfo?.review_note && applyInfo.status !== 'none' && (
-                    <div className={`rounded-xl px-3.5 py-2 text-xs font-semibold ${applyInfo.status === 'rejected' ? 'border border-[#F5BDBD] bg-[#FEECEB] text-[#991B1B]' : 'border border-[#B6DFC7] bg-[#E9F5EE] text-[#1D5C3B]'}`}>
+                  {applyInfo?.status === 'rejected' && (
+                    <div className="flex items-start gap-2 rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-xs text-[#991B1B]">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-black">
+                          许可申请{applyInfo.application_id ? `（${applyInfo.application_id}）` : ''}已被总部驳回
+                        </div>
+                        <div className="mt-0.5 break-words font-semibold">
+                          驳回原因：{applyInfo.review_note?.trim() || '资料待补充，请核对学校信息或联系元企科技客服后重新提交'}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  {applyInfo?.review_note && applyInfo.status !== 'none' && applyInfo.status !== 'rejected' && (
+                    <div className="rounded-xl border border-[#B6DFC7] bg-[#E9F5EE] px-3.5 py-2 text-xs font-semibold text-[#1D5C3B] break-words">
                       审批说明：{applyInfo.review_note}
                     </div>
                   )}
@@ -668,6 +704,20 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                         <span>总部公告：{cloudCfg.cloud_policy.announcement}</span>
                       </div>
                     )}
+                    {rosterRequiresHmac && !cloudCfg.has_device_secret && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2.5 rounded-xl border border-[#F4C4AC] bg-[#FFF8F3] px-3.5 py-2.5 text-xs text-[#9A3412]"
+                      >
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EA5B18]" />
+                        <div>
+                          <div className="font-black">总部已开启教师名册同步防伪校验，请配置设备防重放密钥</div>
+                          <div className="mt-0.5 leading-relaxed">
+                            当前本机尚未配置 <span className="font-mono font-bold">device_secret</span>，总部暂停下发加密教师名册（<span className="font-mono">SYNC_TEACHERS</span>）。请在总部管理端建档/审批或「轮换设备密钥」弹窗中复制密钥，粘贴至下方「设备防重放密钥」输入框后点击「保存并测试连通」。
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     <div className="grid gap-3 md:grid-cols-2">
                       <label className="space-y-1 text-xs font-bold text-[#334155]">
@@ -753,7 +803,15 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                             setCloudSaving(true);
                             try {
                               const r = await apiRequest<{
-                                sync_result?: { hq_connected: boolean; registered: boolean; message: string } | null;
+                                cloud_policy?: { roster_requires_hmac?: boolean };
+                                sync_result?: {
+                                  hq_connected: boolean;
+                                  registered: boolean;
+                                  roster_requires_hmac?: boolean;
+                                  cloud_policy?: { roster_requires_hmac?: boolean };
+                                  hq_data?: { roster_requires_hmac?: boolean } | null;
+                                  message: string;
+                                } | null;
                               }>('/api/v1/admin/cloud-config', {
                                 method: 'PUT',
                                 role: 'admin',
@@ -764,6 +822,13 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                                   sync_now: cloudSyncEnabled,
                                 },
                               });
+                              const reqHmac = Boolean(
+                                r.cloud_policy?.roster_requires_hmac ??
+                                  r.sync_result?.roster_requires_hmac ??
+                                  r.sync_result?.cloud_policy?.roster_requires_hmac ??
+                                  r.sync_result?.hq_data?.roster_requires_hmac,
+                              );
+                              setSyncRosterRequiresHmac(reqHmac);
                               setCloudSecretInput('');
                               await refreshAll();
                               const msg = r.sync_result?.message ?? '云控配置已保存';
@@ -789,11 +854,20 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                                 hq_connected: boolean;
                                 registered: boolean;
                                 license_updated?: boolean;
+                                roster_requires_hmac?: boolean;
+                                cloud_policy?: { roster_requires_hmac?: boolean };
+                                hq_data?: { roster_requires_hmac?: boolean } | null;
                                 message: string;
                               }>('/api/v1/license/sync-online', {
                                 method: 'POST',
                                 role: 'admin',
                               });
+                              const reqHmac = Boolean(
+                                res.roster_requires_hmac ??
+                                  res.cloud_policy?.roster_requires_hmac ??
+                                  res.hq_data?.roster_requires_hmac,
+                              );
+                              setSyncRosterRequiresHmac(reqHmac);
                               await refreshAll();
                               flash(res.message, res.hq_connected ? 'ok' : 'warn');
                             } catch (err) {

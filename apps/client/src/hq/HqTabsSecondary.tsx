@@ -50,6 +50,7 @@ export interface HqSecondaryTabsProps {
   onOpenGrantPack: (pack: HqCoursePack) => void;
   onOpenNewPack: () => void;
   onRefresh: () => void;
+  onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
 }
 
 export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
@@ -74,6 +75,7 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
   onOpenGrantPack,
   onOpenNewPack,
   onRefresh,
+  onNotify,
 }) => {
   const [chainResult, setChainResult] = useState<HqAuditChainVerifyResp | null>(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
@@ -155,7 +157,12 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => void downloadHqFile(`/vouchers/${v.voucherId}/download`, `${v.voucherId}_${v.serverSerial}.yqvoucher.json`)}
+                    onClick={() =>
+                      void downloadHqFile(
+                        `/vouchers/${v.voucherId}/download`,
+                        `${v.voucherId}_${v.serverSerial}.yqvoucher.json`,
+                      ).catch((err) => onNotify(err instanceof Error ? err.message : '下载点卡凭证失败', 'warn'))
+                    }
                     className="yq-btn-secondary yq-btn-sm shrink-0"
                   >
                     <Download className="h-3.5 w-3.5 text-[#0E3386]" />
@@ -415,7 +422,11 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void downloadHqFile('/audit-logs/export', 'yq_hq_audit_logs.csv')}
+              onClick={() =>
+                void downloadHqFile('/audit-logs/export', 'yq_hq_audit_logs.csv').catch((err) =>
+                  onNotify(err instanceof Error ? err.message : '导出审计日志失败', 'warn'),
+                )
+              }
               className="yq-btn-primary"
             >
               <Download className="h-4 w-4" />

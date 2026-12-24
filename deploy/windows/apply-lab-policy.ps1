@@ -4,6 +4,7 @@
 .DESCRIPTION
   兼容 Windows 10 / 11（PowerShell 5.1+）及机房还原卡母盘制作。
   支持按需组合启用：
+    -TargetUser            指定目标学生账号（如 Student），避免提权运行时策略错写到管理员 HKCU 配置单元
     -LockTaskManager       禁用任务管理器（拦截 Ctrl+Shift+Esc 与 Ctrl+Alt+Del 任务管理器）
     -DisableWinKeys        禁用 Windows 徽标快捷键（拦截 Win / Win+D / Win+E / Win+R）
     -DisableLockAndSwitch  禁用锁屏与快速切换用户（适合考试/实训专用终端）
@@ -15,6 +16,7 @@
 param(
   [string]$ServerUrl = "__YQ_SERVER_URL__",
   [string]$ClientExePath = "",
+  [string]$TargetUser = "",
   [int]$SeatNo = 0,
   [switch]$LockTaskManager,
   [switch]$DisableWinKeys,
@@ -32,14 +34,40 @@ function Test-IsAdministrator {
   return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Escape-XmlAttributeValue {
+  param([string]$Value)
+  if ($null -eq $Value) { return "" }
+  return [System.Security.SecurityElement]::Escape($Value)
+}
+
+function Resolve-TargetUserInfo {
+  param([string]$UserName)
+  if ([string]::IsNullOrWhiteSpace($UserName)) { return $null }
+  $ntAccount = New-Object System.Security.Principal.NTAccount($UserName)
+  $sid = $ntAccount.Translate([System.Security.Principal.SecurityIdentifier]).Value
+  $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+  $profilePath = (Get-ItemProperty -Path $profileKey -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
+  return @{
+    UserName    = $UserName
+    Sid         = $sid
+    ProfilePath = $profilePath
+  }
+}
+
 function Resolve-ClientExe {
-  param([string]$Explicit)
-  if ($Explicit -and (Test-Path $Explicit)) { return $Explicit }
-  $candidates = @(
-    (Join-Path $env:LOCALAPPDATA "YQ Arena 学生端\yq-arena-student.exe"),
-    (Join-Path $env:ProgramFiles "YQ Arena 学生端\yq-arena-student.exe"),
-    "C:\YQArenaOS\yq-arena-student.exe"
+  param(
+    [string]$Explicit,
+    [hashtable]$TargetInfo
   )
+  if ($Explicit -and (Test-Path $Explicit)) { return $Explicit }
+  $candidates = New-Object System.Collections.Generic.List[string]
+  # 优先检测全机共享目录（多用户机房/标准学生账户均可访问）
+  $candidates.Add((Join-Path $env:ProgramFiles "YQ Arena 学生端\yq-arena-student.exe"))
+  $candidates.Add("C:\YQArenaOS\yq-arena-student.exe")
+  if ($TargetInfo -and $TargetInfo.ProfilePath) {
+    $candidates.Add((Join-Path $TargetInfo.ProfilePath "AppData\Local\YQ Arena 学生端\yq-arena-student.exe"))
+  }
+  $candidates.Add((Join-Path $env:LOCALAPPDATA "YQ Arena 学生端\yq-arena-student.exe"))
   foreach ($c in $candidates) {
     if (Test-Path $c) { return $c }
   }
@@ -72,7 +100,17 @@ if (-not $DryRun -and -not (Test-IsAdministrator)) {
   exit 1
 }
 
-$resolvedClient = Resolve-ClientExe -Explicit $ClientExePath
+$targetInfo = $null
+if (-not [string]::IsNullOrWhiteSpace($TargetUser)) {
+  try {
+    $targetInfo = Resolve-TargetUserInfo -UserName $TargetUser
+  } catch {
+    Write-Error "无法解析目标学生账号 '$TargetUser'，请确认该本地或域用户已存在：$($_.Exception.Message)"
+    exit 1
+  }
+}
+
+$resolvedClient = Resolve-ClientExe -Explicit $ClientExePath -TargetInfo $targetInfo
 $backupDir = Join-Path $env:ProgramData "YQArenaOS"
 $backupPath = Join-Path $backupDir "lab-policy-backup.json"
 
@@ -80,75 +118,132 @@ Write-Host "============================================================" -Foreg
 Write-Host " YQ Arena OS 机房系统级管控策略部署" -ForegroundColor White
 Write-Host " 校内服务器：$ServerUrl" -ForegroundColor Gray
 Write-Host " 客户端路径：$resolvedClient" -ForegroundColor Gray
+if ($targetInfo) {
+  Write-Host " 目标学生账户：$($targetInfo.UserName) ($($targetInfo.Sid))" -ForegroundColor Gray
+} else {
+  Write-Host " 目标用户配置单元：当前登录账户 (HKCU) — 多账户机房请加 -TargetUser Student 并使用每机安装目录" -ForegroundColor Yellow
+}
 if ($DryRun) { Write-Host " 运行模式：DryRun（演练模式，不写入系统配置）" -ForegroundColor Yellow }
 Write-Host "============================================================" -ForegroundColor Blue
 
-# 1. 备份当前策略状态，便于一键回滚
-$snapshot = @{
-  saved_at = (Get-Date).ToString("o")
-  server_url = $ServerUrl
-  client_exe = $resolvedClient
-  task_mgr_hkcu = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableTaskMgr" -ErrorAction SilentlyContinue).DisableTaskMgr
-  win_keys_hkcu = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name "NoWinKeys" -ErrorAction SilentlyContinue).NoWinKeys
-  lock_ws_hkcu  = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableLockWorkstation" -ErrorAction SilentlyContinue).DisableLockWorkstation
+if ($resolvedClient -like "$env:LOCALAPPDATA*" -and ($targetInfo -or (Test-IsAdministrator))) {
+  Write-Warning "检测到客户端位于管理员个人目录（$env:LOCALAPPDATA），标准学生账户可能无权运行。建议安装至 C:\Program Files\YQ Arena 学生端 或 C:\YQArenaOS 并通过 -ClientExePath 指定。"
 }
 
-if (-not $DryRun) {
-  New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-  if (-not (Test-Path $backupPath)) {
-    $snapshot | ConvertTo-Json -Depth 4 | Set-Content -Path $backupPath -Encoding UTF8
-    Write-Host "[OK] 已保存策略回滚快照：$backupPath" -ForegroundColor Green
+$userHiveRoot = "HKCU:"
+$tempHiveMountName = $null
+
+try {
+  if ($targetInfo) {
+    $loadedHive = "Registry::HKEY_USERS\$($targetInfo.Sid)"
+    if (Test-Path $loadedHive) {
+      $userHiveRoot = $loadedHive
+    } elseif ($targetInfo.ProfilePath -and (Test-Path (Join-Path $targetInfo.ProfilePath "NTUSER.DAT"))) {
+      $ntUserDat = Join-Path $targetInfo.ProfilePath "NTUSER.DAT"
+      if ($DryRun) {
+        Write-Host "[DRY-RUN] 将临时挂载目标用户配置单元 $ntUserDat 到 HKU\YQArenaTargetUser" -ForegroundColor Cyan
+        $userHiveRoot = "Registry::HKEY_USERS\YQArenaTargetUser"
+      } else {
+        $tempHiveMountName = "HKU\YQArenaTargetUser"
+        & reg.exe load $tempHiveMountName $ntUserDat | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+          throw "挂载用户注册表配置单元失败：$ntUserDat"
+        }
+        $userHiveRoot = "Registry::HKEY_USERS\YQArenaTargetUser"
+      }
+    } else {
+      Write-Warning "目标用户 $($targetInfo.UserName) 尚未生成本地配置文件（NTUSER.DAT），请先用该账号登录一次系统后再执行用户策略。"
+    }
   }
-} else {
-  Write-Host "[DRY-RUN] 将保存原始策略快照到 $backupPath" -ForegroundColor Cyan
-}
 
-# 2. 禁用任务管理器（防学生 Ctrl+Shift+Esc / Ctrl+Alt+Del 强杀客户端）
-if ($LockTaskManager) {
-  Set-RegDwordSafe -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableTaskMgr" -Value 1
-}
+  $sysPolPath = "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+  $expPolPath = "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 
-# 3. 禁用 Windows 徽标快捷键（拦截 Win / Win+D / Win+E / Win+R）
-if ($DisableWinKeys) {
-  Set-RegDwordSafe -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name "NoWinKeys" -Value 1
-}
+  # 1. 备份当前策略状态，便于一键回滚
+  $snapshot = @{
+    saved_at      = (Get-Date).ToString("o")
+    server_url    = $ServerUrl
+    client_exe    = $resolvedClient
+    target_user   = $TargetUser
+    task_mgr_hkcu = (Get-ItemProperty -Path $sysPolPath -Name "DisableTaskMgr" -ErrorAction SilentlyContinue).DisableTaskMgr
+    win_keys_hkcu = (Get-ItemProperty -Path $expPolPath -Name "NoWinKeys" -ErrorAction SilentlyContinue).NoWinKeys
+    lock_ws_hkcu  = (Get-ItemProperty -Path $sysPolPath -Name "DisableLockWorkstation" -ErrorAction SilentlyContinue).DisableLockWorkstation
+  }
 
-# 4. 可选：禁用锁屏与快速切换用户（适合考试与专机教室）
-if ($DisableLockAndSwitch) {
-  Set-RegDwordSafe -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableLockWorkstation" -Value 1
-  Set-RegDwordSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "HideFastUserSwitching" -Value 1
-}
-
-# 5. 安装常驻后台守护代理（Windows 计划任务，登录后常驻 Tauri 2 客户端连接校内服务器）
-if ($InstallWatchdogService) {
-  $seatArg = if ($SeatNo -gt 0) { " --seat-no=$SeatNo" } else { "" }
-  $cmdArgs = "--autostart --server-url=`"$ServerUrl`"$seatArg"
-
-  if ($DryRun) {
-    Write-Host "[DRY-RUN] 将注册计划任务 YQArenaWatchdog，启动参数：$resolvedClient $cmdArgs" -ForegroundColor Cyan
+  if (-not $DryRun) {
+    New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+    if (-not (Test-Path $backupPath)) {
+      $snapshot | ConvertTo-Json -Depth 4 | Set-Content -Path $backupPath -Encoding UTF8
+      Write-Host "[OK] 已保存策略回滚快照：$backupPath" -ForegroundColor Green
+    }
   } else {
-    $launcherBat = Join-Path $backupDir "start-watchdog-agent.cmd"
-    $batContent = "@echo off`r`n`"$resolvedClient`" $cmdArgs`r`n"
-    [System.IO.File]::WriteAllText($launcherBat, $batContent, [System.Text.Encoding]::ASCII)
-
-    $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$launcherBat`""
-    $trigger = New-ScheduledTaskTrigger -AtLogOn
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
-    Register-ScheduledTask -TaskName "YQArenaWatchdog" -Action $action -Trigger $trigger -Settings $settings -Description "YQ Arena OS 教室终端后台系统守护代理" -Force | Out-Null
-    Write-Host "[OK] 已注册常驻守护计划任务：YQArenaWatchdog（自动重启保护已启用）" -ForegroundColor Green
+    Write-Host "[DRY-RUN] 将保存原始策略快照到 $backupPath" -ForegroundColor Cyan
   }
-}
 
-# 6. 可选：为 Windows 专业版/教育版/企业版输出定制单应用 Kiosk Shell 配置文件
-if ($EnableShellLauncher) {
-  $xmlTemplate = Join-Path $PSScriptRoot "kiosk-shell-launcher.xml"
-  $xmlOut = Join-Path $backupDir "kiosk-shell-launcher-configured.xml"
-  if ($DryRun) {
-    Write-Host "[DRY-RUN] 将生成定制单应用 Kiosk 配置文件：$xmlOut" -ForegroundColor Cyan
-  } elseif (Test-Path $xmlTemplate) {
-    $xmlText = (Get-Content -Path $xmlTemplate -Raw -Encoding UTF8).Replace("__YQ_CLIENT_EXE__", $resolvedClient).Replace("__YQ_SERVER_URL__", $ServerUrl)
-    [System.IO.File]::WriteAllText($xmlOut, $xmlText, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host "[OK] 已生成单应用 Kiosk Shell 模板：$xmlOut（可通过 WMI/MDM 或本地管理员导入）" -ForegroundColor Green
+  # 2. 禁用任务管理器（防学生 Ctrl+Shift+Esc / Ctrl+Alt+Del 强杀客户端）
+  if ($LockTaskManager) {
+    Set-RegDwordSafe -Path $sysPolPath -Name "DisableTaskMgr" -Value 1
+  }
+
+  # 3. 禁用 Windows 徽标快捷键（拦截 Win / Win+D / Win+E / Win+R）
+  if ($DisableWinKeys) {
+    Set-RegDwordSafe -Path $expPolPath -Name "NoWinKeys" -Value 1
+  }
+
+  # 4. 可选：禁用锁屏与快速切换用户（适合考试与专机教室）
+  if ($DisableLockAndSwitch) {
+    Set-RegDwordSafe -Path $sysPolPath -Name "DisableLockWorkstation" -Value 1
+    Set-RegDwordSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "HideFastUserSwitching" -Value 1
+  }
+
+  # 5. 安装常驻后台守护代理（直接通过原生 Unicode Task Scheduler 执行客户端，彻底消除中文路径 ASCII 乱码损坏）
+  if ($InstallWatchdogService) {
+    $seatArg = if ($SeatNo -gt 0) { " --seat-no=$SeatNo" } else { "" }
+    $cmdArgs = "--autostart --server-url=`"$ServerUrl`"$seatArg"
+
+    if ($DryRun) {
+      Write-Host "[DRY-RUN] 将注册计划任务 YQArenaWatchdog，直接启动：$resolvedClient $cmdArgs" -ForegroundColor Cyan
+    } else {
+      $action = New-ScheduledTaskAction -Execute $resolvedClient -Argument $cmdArgs
+      $trigger = if ($targetInfo) {
+        New-ScheduledTaskTrigger -AtLogOn -User $targetInfo.UserName
+      } else {
+        New-ScheduledTaskTrigger -AtLogOn
+      }
+      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+      if ($targetInfo) {
+        $principal = New-ScheduledTaskPrincipal -UserId $targetInfo.UserName -LogonType Interactive -RunLevel Limited
+        Register-ScheduledTask -TaskName "YQArenaWatchdog" -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description "YQ Arena OS 教室终端后台系统守护代理" -Force | Out-Null
+      } else {
+        Register-ScheduledTask -TaskName "YQArenaWatchdog" -Action $action -Trigger $trigger -Settings $settings -Description "YQ Arena OS 教室终端后台系统守护代理" -Force | Out-Null
+      }
+      Write-Host "[OK] 已注册常驻守护计划任务：YQArenaWatchdog（Unicode 原生路径 + 自动重启保护已启用）" -ForegroundColor Green
+    }
+  }
+
+  # 6. 可选：为 Windows 专业版/教育版/企业版输出定制单应用 Kiosk Shell 配置文件（严格 XML 属性转义）
+  if ($EnableShellLauncher) {
+    $xmlTemplate = Join-Path $PSScriptRoot "kiosk-shell-launcher.xml"
+    $xmlOut = Join-Path $backupDir "kiosk-shell-launcher-configured.xml"
+    if ($DryRun) {
+      Write-Host "[DRY-RUN] 将生成定制单应用 Kiosk 配置文件：$xmlOut" -ForegroundColor Cyan
+    } elseif (Test-Path $xmlTemplate) {
+      $escapedExe = Escape-XmlAttributeValue $resolvedClient
+      $escapedUrl = Escape-XmlAttributeValue $ServerUrl
+      $xmlText = (Get-Content -Path $xmlTemplate -Raw -Encoding UTF8).Replace("__YQ_CLIENT_EXE__", $escapedExe).Replace("__YQ_SERVER_URL__", $escapedUrl)
+      if ($targetInfo) {
+        $escapedUser = Escape-XmlAttributeValue $targetInfo.UserName
+        $xmlText = $xmlText.Replace('Account Name="Student"', "Account Name=`"$escapedUser`"")
+      }
+      [System.IO.File]::WriteAllText($xmlOut, $xmlText, (New-Object System.Text.UTF8Encoding($false)))
+      Write-Host "[OK] 已生成单应用 Kiosk Shell 模板：$xmlOut（可通过 WMI/MDM 或本地管理员导入）" -ForegroundColor Green
+    }
+  }
+} finally {
+  if ($tempHiveMountName) {
+    [System.GC]::Collect()
+    [System.GC]::WaitForPendingFinalizers()
+    & reg.exe unload $tempHiveMountName | Out-Null
   }
 }
 

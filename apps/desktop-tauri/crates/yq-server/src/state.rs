@@ -39,10 +39,18 @@ pub struct ClassCodeFailure {
 }
 
 #[derive(Debug, Clone)]
+pub enum WsOutMsg {
+    Text(String),
+    Close(u16, &'static str),
+}
+
+#[derive(Debug, Clone)]
 pub struct WsClientEntry {
     pub id: u64,
-    pub tx: Sender<String>,
+    pub tx: Sender<WsOutMsg>,
     pub role: String,
+    pub uid: Option<String>,
+    pub token_version: Option<i64>,
     pub seat_no: Option<i64>,
     pub session_id: Option<String>,
     pub claim_token: Option<String>,
@@ -62,6 +70,7 @@ pub struct RuntimeTrackers {
     pub focus_state_by_session: HashMap<String, HashMap<i64, FocusState>>,
     pub guard_state_by_session: HashMap<String, HashMap<i64, GuardState>>,
     pub class_code_failures: HashMap<String, ClassCodeFailure>,
+    pub conflict_help_last_ms: HashMap<String, i64>,
     pub last_dashboard_push: HashMap<String, Instant>,
     pub pending_dashboard_sessions: HashSet<String>,
 }
@@ -76,6 +85,7 @@ impl Default for RuntimeTrackers {
             focus_state_by_session: HashMap::new(),
             guard_state_by_session: HashMap::new(),
             class_code_failures: HashMap::new(),
+            conflict_help_last_ms: HashMap::new(),
             last_dashboard_push: HashMap::new(),
             pending_dashboard_sessions: HashSet::new(),
         }
@@ -138,7 +148,7 @@ fn broadcast_to_students_with(
                 continue;
             }
         }
-        match c.tx.try_send(raw.clone()) {
+        match c.tx.try_send(WsOutMsg::Text(raw.clone())) {
             Ok(()) | Err(TrySendError::Full(_)) => {}
             Err(TrySendError::Closed(_)) => dead.push(*id),
         }
@@ -157,7 +167,7 @@ fn broadcast_to_showcase_and_teachers_with(
     let mut t = trackers.lock().unwrap();
     for (id, c) in &t.ws_clients {
         if c.role == "teacher" || c.role == "showcase" {
-            match c.tx.try_send(raw.clone()) {
+            match c.tx.try_send(WsOutMsg::Text(raw.clone())) {
                 Ok(()) | Err(TrySendError::Full(_)) => {}
                 Err(TrySendError::Closed(_)) => dead.push(*id),
             }
@@ -316,7 +326,21 @@ fn broadcast_dashboard_with(
 
 impl AppState {
     pub fn new(db: Arc<ArenaDb>) -> Self {
-        let trackers = Arc::new(Mutex::new(RuntimeTrackers::default()));
+        let mut initial_trackers = RuntimeTrackers::default();
+        for (sid, map) in db.load_active_seat_claims() {
+            let entry = initial_trackers.active_seat_claims.entry(sid).or_default();
+            for (sno, (claim_token, client_version, claimed_at_ms)) in map {
+                entry.insert(
+                    sno,
+                    SeatClaim {
+                        claim_token,
+                        client_version,
+                        claimed_at_ms,
+                    },
+                );
+            }
+        }
+        let trackers = Arc::new(Mutex::new(initial_trackers));
         // Use Weak references inside CloudControlClient callbacks to avoid any Arc cycle
         let weak_db_count = Arc::downgrade(&db);
         let weak_tr_count = Arc::downgrade(&trackers);
@@ -356,6 +380,7 @@ impl AppState {
         let weak_tr_lock = Arc::downgrade(&trackers);
         let weak_db_policy = Arc::downgrade(&db);
         let weak_tr_policy = Arc::downgrade(&trackers);
+        let weak_tr_revoked = Arc::downgrade(&trackers);
 
         let cloud_control = CloudControlClient::new(
             db.clone(),
@@ -407,6 +432,22 @@ impl AppState {
                     broadcast_dashboard_with(&db_p, &tr_p, sid);
                 }
             }),
+            Arc::new(move |revoked_uids: &[String]| {
+                let Some(tr_r) = weak_tr_revoked.upgrade() else {
+                    return;
+                };
+                let mut t = tr_r.lock().unwrap();
+                let mut to_remove = Vec::new();
+                for (id, c) in &t.ws_clients {
+                    if c.uid.as_ref().is_some_and(|u| revoked_uids.iter().any(|r| r == u)) {
+                        let _ = c.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+                        to_remove.push(*id);
+                    }
+                }
+                for id in to_remove {
+                    t.ws_clients.remove(&id);
+                }
+            }),
         );
 
         Self {
@@ -416,60 +457,216 @@ impl AppState {
         }
     }
 
-    pub fn clear_session_trackers(&self, session_id: &str) {
+    pub fn set_seat_claim(
+        &self,
+        session_id: &str,
+        seat_no: i64,
+        claim_token: &str,
+        client_version: Option<String>,
+        claimed_at_iso: &str,
+        claimed_at_ms: i64,
+    ) {
+        self.db.upsert_seat_claim(
+            session_id,
+            seat_no,
+            claim_token,
+            client_version.as_deref(),
+            claimed_at_iso,
+        );
         let mut t = self.trackers.lock().unwrap();
-        t.active_seat_claims.remove(session_id);
-        t.running_seats_by_session.remove(session_id);
-        t.focus_state_by_session.remove(session_id);
-        t.guard_state_by_session.remove(session_id);
-        t.last_dashboard_push.remove(session_id);
-        t.pending_dashboard_sessions.remove(session_id);
+        let claims = t
+            .active_seat_claims
+            .entry(session_id.to_string())
+            .or_default();
+        claims.insert(
+            seat_no,
+            SeatClaim {
+                claim_token: claim_token.to_string(),
+                client_version,
+                claimed_at_ms,
+            },
+        );
+    }
+
+    pub fn remove_seat_claim(&self, session_id: &str, seat_no: i64) {
+        self.db.delete_seat_claim(session_id, seat_no);
+        let mut t = self.trackers.lock().unwrap();
+        if let Some(m) = t.active_seat_claims.get_mut(session_id) {
+            m.remove(&seat_no);
+        }
+        if let Some(s) = t.running_seats_by_session.get_mut(session_id) {
+            s.remove(&seat_no);
+        }
+    }
+
+    /// Looks up the active/grace-period `claim_token` for `(session_id, seat_no)`, hydrating from
+    /// SQLite if missing from memory. Returns `None` when unclaimed or expired (>24h post-session).
+    pub fn get_seat_claim_token(&self, session_id: &str, seat_no: i64) -> Option<String> {
+        {
+            let t = self.trackers.lock().unwrap();
+            if let Some(tok) = t
+                .active_seat_claims
+                .get(session_id)
+                .and_then(|m| m.get(&seat_no))
+                .map(|c| c.claim_token.clone())
+                .filter(|tok| !tok.is_empty())
+            {
+                return Some(tok);
+            }
+        }
+        let (tok, cv, claimed_at_ms, is_active) =
+            self.db.get_persisted_seat_claim(session_id, seat_no)?;
+        if is_active {
+            let mut t = self.trackers.lock().unwrap();
+            t.active_seat_claims
+                .entry(session_id.to_string())
+                .or_default()
+                .insert(
+                    seat_no,
+                    SeatClaim {
+                        claim_token: tok.clone(),
+                        client_version: cv,
+                        claimed_at_ms,
+                    },
+                );
+        }
+        Some(tok)
+    }
+
+    pub fn disconnect_ws_by_uid(&self, uid: &str, except_token_version: Option<i64>) {
+        let mut t = self.trackers.lock().unwrap();
+        let mut to_remove = Vec::new();
+        for (id, c) in &t.ws_clients {
+            if c.uid.as_deref() == Some(uid) {
+                if except_token_version.is_some() && c.token_version == except_token_version {
+                    continue;
+                }
+                let _ = c.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+                to_remove.push(*id);
+            }
+        }
+        for id in to_remove {
+            t.ws_clients.remove(&id);
+        }
+    }
+
+    pub fn disconnect_ws_by_seat_claim(
+        &self,
+        session_id: &str,
+        seat_no: i64,
+        except_claim_token: Option<&str>,
+    ) {
+        let mut t = self.trackers.lock().unwrap();
+        let mut to_remove = Vec::new();
+        for (id, c) in &t.ws_clients {
+            if c.role == "student"
+                && c.session_id.as_deref() == Some(session_id)
+                && c.seat_no == Some(seat_no)
+            {
+                let matches_new = except_claim_token.is_some_and(|keep| {
+                    c.claim_token.as_deref().is_some_and(|cur| {
+                        cur.len() == keep.len() && bool::from(cur.as_bytes().ct_eq(keep.as_bytes()))
+                    })
+                });
+                if matches_new {
+                    continue;
+                }
+                let _ = c.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+                to_remove.push(*id);
+            }
+        }
+        for id in to_remove {
+            t.ws_clients.remove(&id);
+        }
+    }
+
+    pub fn disconnect_all_ws(&self) {
+        let mut t = self.trackers.lock().unwrap();
+        for c in t.ws_clients.values() {
+            let _ = c.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+        }
+        t.ws_clients.clear();
+    }
+
+    pub fn clear_session_trackers(&self, session_id: &str) {
+        {
+            let mut t = self.trackers.lock().unwrap();
+            t.active_seat_claims.remove(session_id);
+            t.running_seats_by_session.remove(session_id);
+            t.focus_state_by_session.remove(session_id);
+            t.guard_state_by_session.remove(session_id);
+            t.class_code_failures.clear();
+            t.last_dashboard_push.remove(session_id);
+            t.pending_dashboard_sessions.remove(session_id);
+        }
+        // Preserve this session's persisted seat_claims for 24h post-session offline sync;
+        // only prune claims belonging to sessions that ended >24h ago.
+        self.db.prune_expired_seat_claims();
     }
 
     pub fn clear_all_trackers(&self) {
+        let restored = self.db.load_active_seat_claims();
         let mut t = self.trackers.lock().unwrap();
         t.active_seat_claims.clear();
+        for (sid, map) in restored {
+            let entry = t.active_seat_claims.entry(sid).or_default();
+            for (sno, (claim_token, client_version, claimed_at_ms)) in map {
+                entry.insert(
+                    sno,
+                    SeatClaim {
+                        claim_token,
+                        client_version,
+                        claimed_at_ms,
+                    },
+                );
+            }
+        }
         t.running_seats_by_session.clear();
         t.focus_state_by_session.clear();
         t.guard_state_by_session.clear();
         t.class_code_failures.clear();
+        t.conflict_help_last_ms.clear();
         t.last_dashboard_push.clear();
         t.pending_dashboard_sessions.clear();
     }
 
+    /// Fail-closed verification of a student's `claim_token` for `(session_id, seat_no)`.
+    /// Rejects with `403 E102` when no claim exists, when expired (>24h post-session),
+    /// or when the provided token does not match in constant time.
     pub fn verify_student_claim(
         &self,
         session_id: &str,
         seat_no: i64,
         provided_token: Option<&str>,
     ) -> Result<(), Response> {
-        let expected_opt = {
-            let t = self.trackers.lock().unwrap();
-            t.active_seat_claims
-                .get(session_id)
-                .and_then(|m| m.get(&seat_no))
-                .map(|c| c.claim_token.clone())
-                .filter(|tok| !tok.is_empty())
+        let Some(expected) = self.get_seat_claim_token(session_id, seat_no) else {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false,
+                    "code": "E102",
+                    "message": "座位会话凭证无效或尚未入座，请先验证入座",
+                })),
+            )
+                .into_response());
         };
-        if let Some(expected) = expected_opt {
-            let ok = provided_token
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_some_and(|given| {
-                    given.len() == expected.len()
-                        && bool::from(given.as_bytes().ct_eq(expected.as_bytes()))
-                });
-            if !ok {
-                return Err((
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "ok": false,
-                        "code": "E102",
-                        "message": "座位会话凭证无效或已被其他设备接管，请重新入座",
-                    })),
-                )
-                    .into_response());
-            }
+        let ok = provided_token
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|given| {
+                given.len() == expected.len()
+                    && bool::from(given.as_bytes().ct_eq(expected.as_bytes()))
+            });
+        if !ok {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false,
+                    "code": "E102",
+                    "message": "座位会话凭证无效或已被其他设备接管，请重新入座",
+                })),
+            )
+                .into_response());
         }
         Ok(())
     }
@@ -528,7 +725,7 @@ impl AppState {
                     continue;
                 }
             }
-            match c.tx.try_send(raw.clone()) {
+            match c.tx.try_send(WsOutMsg::Text(raw.clone())) {
                 Ok(()) | Err(TrySendError::Full(_)) => {}
                 Err(TrySendError::Closed(_)) => dead.push(*id),
             }
@@ -569,18 +766,11 @@ impl AppState {
         let secret = self.db.get_config().token_secret_hex;
         let Some(user) = verify_auth_token(raw_tok, &secret) else {
             return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({ "ok": false, "code": "E107", "message": "无权执行此操作" })),
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "ok": false, "code": "E107", "message": "登录已失效，请重新登录" })),
             )
                 .into_response());
         };
-        if !roles.contains(&user.role.as_str()) {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({ "ok": false, "code": "E107", "message": "无权执行此操作" })),
-            )
-                .into_response());
-        }
         let row: Option<(i64, i64)> = self.db.with_conn(|c| {
             c.query_row(
                 "SELECT active, COALESCE(token_version, 1) FROM users WHERE uid = ?1 AND role = ?2",
@@ -592,9 +782,18 @@ impl AppState {
             .flatten()
         });
         match row {
-            Some((1, db_tv)) if db_tv == user.tv => Ok(user),
+            Some((1, db_tv)) if db_tv == user.tv => {
+                if !roles.contains(&user.role.as_str()) {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "ok": false, "code": "E107", "message": "无权执行此操作" })),
+                    )
+                        .into_response());
+                }
+                Ok(user)
+            }
             _ => Err((
-                StatusCode::FORBIDDEN,
+                StatusCode::UNAUTHORIZED,
                 Json(json!({ "ok": false, "code": "E107", "message": "账号已停用、密码已变更或凭证已失效，请重新登录" })),
             )
                 .into_response()),

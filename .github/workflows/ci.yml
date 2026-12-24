@@ -33,6 +33,58 @@ jobs:
           bun run build
           bun run --filter @yq-edu/client build:hq
 
+  rust-server-and-desktop:
+    name: Rust yq-server & Tauri Desktop (Clippy + Unit Tests + Cross-Runtime Parity)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install workspace dependencies
+        run: bun install --frozen-lockfile
+      - name: Rust Clippy strict gate
+        working-directory: apps/desktop-tauri
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust unit & security tests
+        working-directory: apps/desktop-tauri
+        run: cargo test --workspace
+      - name: Build yq-server binary for Node/Rust parity test
+        working-directory: apps/desktop-tauri
+        run: cargo build -p yq-server
+      - name: Run Rust parity E2E test suite
+        run: bunx vitest run tests/rust-server-parity.test.ts
+
+  docker-image-check:
+    name: Docker Production Image Build & Dependency Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build school server production Docker image
+        run: docker build -t yq-arena-os-edu:ci .
+      - name: Verify runtime node_modules excludes frontend-only bundles
+        run: |
+          docker run --rm --entrypoint node yq-arena-os-edu:ci -e "
+            const fs = require('node:fs');
+            for (const pkg of ['three', 'blockly', 'react', 'react-dom', '@sparkjsdev/spark']) {
+              if (fs.existsSync('/app/node_modules/' + pkg)) {
+                console.error('Forbidden frontend package found in runtime image:', pkg);
+                process.exit(1);
+              }
+            }
+            if (!fs.existsSync('/app/node_modules/fastify')) {
+              console.error('Missing fastify in runtime image');
+              process.exit(1);
+            }
+            console.log('Runtime image dependency hygiene verified.');
+          "
+
   hq-java-backend:
     name: Java 21 HQ Backend (H2 + Real PostgreSQL 16 + Redis 7)
     runs-on: ubuntu-latest

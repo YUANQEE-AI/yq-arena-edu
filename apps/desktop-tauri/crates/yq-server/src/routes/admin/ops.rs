@@ -165,6 +165,7 @@ pub(super) async fn restore_backup(State(state): State<AppState>, headers: Heade
     if let Err(e) = restore_res {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": format!("恢复失败：{e}") }))).into_response();
     }
+    state.disconnect_all_ws();
     state.clear_all_trackers();
     state.cloud_control.reload_from_db();
     state.db.log_audit(&user.username, &user.role, "restore_backup", "从加密备份成功恢复数据库");
@@ -395,40 +396,105 @@ pub(super) async fn search_students(State(state): State<AppState>, headers: Head
         return r;
     }
     let kw = q.q.unwrap_or_default().trim().to_string();
-    let rows: Vec<(String, String, String, String, String)> = state.db.with_conn(|c| {
-        c.prepare("SELECT s.student_no, s.name_enc, s.class_id, c.name, c.semester FROM students s JOIN classes c ON s.class_id = c.class_id ORDER BY s.student_no ASC")
-            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|x| x.flatten().collect()))
-            .unwrap_or_default()
-    });
-    let list: Vec<Value> = rows
-        .into_iter()
-        .map(|(no, enc, cid, cname, sem)| {
-            let name = state.db.decrypt_student_name(&enc);
-            (no, name, cid, cname, sem)
-        })
-        .filter(|(no, name, _, cname, _)| kw.is_empty() || no.contains(&kw) || name.contains(&kw) || cname.contains(&kw))
-        .map(|(no, name, cid, cname, sem)| json!({ "student_no": no, "name": name, "class_id": cid, "class_name": cname, "semester": sem }))
-        .collect();
+    let db = state.db.clone();
+    let list = tokio::task::spawn_blocking(move || -> Vec<Value> {
+        let rows: Vec<(String, String, String, String, String)> = db.with_conn(|c| {
+            c.prepare("SELECT s.student_no, s.name_enc, s.class_id, c.name, c.semester FROM students s JOIN classes c ON s.class_id = c.class_id ORDER BY s.student_no ASC")
+                .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|x| x.flatten().collect()))
+                .unwrap_or_default()
+        });
+        rows.into_iter()
+            .map(|(no, enc, cid, cname, sem)| {
+                let name = db.decrypt_student_name(&enc);
+                (no, name, cid, cname, sem)
+            })
+            .filter(|(no, name, _, cname, _)| kw.is_empty() || no.contains(&kw) || name.contains(&kw) || cname.contains(&kw))
+            .map(|(no, name, cid, cname, sem)| json!({ "student_no": no, "name": name, "class_id": cid, "class_name": cname, "semester": sem }))
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
     Json(json!({ "ok": true, "students": list })).into_response()
 }
 
-pub(super) async fn post_telemetry(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
-    if let Some(ev) = body.get("event_type").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        state.db.with_conn(|c| {
-            let _ = c.execute(
-                "INSERT INTO telemetry_events (seat_no, event_type, value_num, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    body.get("seat_no").and_then(|v| v.as_i64()),
-                    ev,
-                    body.get("value_num").and_then(|v| v.as_f64()),
-                    body.get("detail").and_then(|v| v.as_str()),
-                    &now,
-                ],
-            );
-        });
+const MAX_TELEMETRY_ROWS: i64 = 10_000;
+
+pub(super) async fn post_telemetry(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+    let Some(obj) = body.as_object() else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "无效的遥测载荷" }))).into_response();
+    };
+    let Some(ev_raw) = obj.get("event_type").and_then(|v| v.as_str()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少 event_type 字段" }))).into_response();
+    };
+    let ev = ev_raw.trim();
+    if ev.is_empty()
+        || ev.len() > 64
+        || !ev
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "event_type 格式不合法（仅允许 1–64 位 ASCII [a-zA-Z0-9._:-]）" })),
+        )
+            .into_response();
     }
-    Json(json!({ "ok": true }))
+
+    let seat_capacity = state.db.get_seat_capacity();
+    let seat_no = match obj.get("seat_no") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_i64() {
+            Some(n) if n >= 1 && n <= seat_capacity => Some(n),
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "message": format!("seat_no 超出合法范围（1–{seat_capacity}）") })),
+                )
+                    .into_response();
+            }
+        },
+    };
+
+    let value_num = match obj.get("value_num") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_f64() {
+            Some(n) if n.is_finite() => Some(n),
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "message": "value_num 必须为有限数值" })),
+                )
+                    .into_response();
+            }
+        },
+    };
+
+    let detail = match obj.get("detail") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_str() {
+            Some(s) if s.chars().count() <= 512 => Some(s),
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "message": "detail 必须为不超过 512 字符的字符串" })),
+                )
+                    .into_response();
+            }
+        },
+    };
+
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    state.db.with_conn(|c| {
+        let _ = c.execute(
+            "INSERT INTO telemetry_events (seat_no, event_type, value_num, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![seat_no, ev, value_num, detail, &now],
+        );
+        let _ = c.execute(
+            "DELETE FROM telemetry_events WHERE id <= (SELECT id FROM telemetry_events ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+            params![MAX_TELEMETRY_ROWS],
+        );
+    });
+    Json(json!({ "ok": true })).into_response()
 }
 
 pub(super) async fn training_jobs_stub() -> Response {

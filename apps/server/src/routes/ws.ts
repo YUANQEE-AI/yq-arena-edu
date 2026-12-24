@@ -1,92 +1,35 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import {
-  APP_VERSION,
-  formatErrorMessage,
-  MAX_STUDENT_SEATS,
-  maxOpenParamsForLevel,
-  TrainingJobRequestSchema,
-  type ClassroomPushEvent,
-  type DifficultyLevel,
-  type LessonPlanUnitConfig,
-  type MeterBillingMode,
-} from '@yq-edu/shared';
-import {
-  ALL_UNITS,
-  canSwitchUnitToScene,
-  COURSE_PACK_CATALOG,
-  CURRICULUM_FRAMEWORK,
-  getSceneDefinition,
-  getSceneFamilyName,
-  getSemesterPlanTemplate,
-  getTrainedReplay,
-  getUnitBundle,
-  SCENE_DEFINITIONS,
-  SECONDARY_SIM_TRACKS,
-  SEMESTER_PLAN_TEMPLATES,
-  VIRTUAL_ROBOT_SPECS,
-} from '@yq-edu/curriculum';
-import {
-  createAuthToken,
-  hashPassword,
-  verifyAuthToken,
-  verifyPassword,
-  verifySignedCoursePackFile,
-  verifySignedLicenseFile,
-  verifySignedUpdatePackFile,
-  verifySignedVoucherFile,
-} from '../crypto.js';
-import { DEMO_SCHOOL_OPTIONS } from '../db.js';
-import { getLanIpAddresses } from '../discovery.js';
-import {
-  buildCertificatesPrintableHtml,
-  buildDiagnosticZip,
-  buildGradesCsv,
-  buildGradesXlsx,
-  buildLabPolicyKitZip,
-  buildMeterStatementCsv,
-  buildMeterStatementPrintableHtml,
-  buildPortfolioPrintableHtml,
-  buildRosterTemplateXlsx,
-  buildSemesterSyllabusHtml,
-  escapeCsvCell,
-  parseRosterXlsx,
-  type GradeExportRow,
-} from '../exports.js';
-import { apiError, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
+import { verifyAuthToken } from '../crypto.js';
+import { getRequestClientIp, isAllowedCorsOrigin, type ServerContext, type WsClient } from '../context.js';
 
 export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
   const {
     db,
     wsClients,
-    activeSeatClaims,
     runningSeatsBySession,
     focusStateBySession,
     guardStateBySession,
-    classCodeFailures,
-    getOnlineAgentSeats,
-    getOnlineSeatsMap,
-    safeWsSend,
-    broadcastToStudents,
-    broadcastToAgents,
     broadcastDashboard,
-    broadcastToShowcaseAndTeachers,
-    requireRole,
-    getEffectiveSeatStudents,
-    buildUnitContextForSession,
-    buildDiscoveryPayload,
   } = ctx;
 
   // ============================================================================
   // WebSocket 实时通道（IF-05 课堂事件推送 / IF-08 求助 / IF-09 看板推送）
   // ============================================================================
   app.get('/ws', { websocket: true }, (socket, req) => {
+    // P0-7：WebSocket 升级握手严格校验 Origin，阻断跨站 WebSocket 劫持（CSWSH）
+    const originHeader = req.headers.origin;
+    if (typeof originHeader === 'string' && originHeader.trim() !== '' && !isAllowedCorsOrigin(originHeader)) {
+      socket.close?.(1008, 'Forbidden Origin');
+      return;
+    }
+
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const role: WsClient['role'] =
       q.role === 'teacher' || q.role === 'admin' || q.role === 'showcase' || q.role === 'agent' ? q.role : 'student';
-    // 教师/管理员/大屏展演 WebSocket 必须携带有效且未吊销的签名 Token（SV-11 / NF-07）
+    const seatCapacity = db.getSeatCapacity();
+    let authUid: string | undefined;
+
+    // 教师/管理员/大屏展演 WebSocket 必须携带有效且未吊销的签名 Token（SV-11 / NF-07 / P1-13）
     if (role === 'teacher' || role === 'admin' || role === 'showcase') {
       const authHeader = req.headers.authorization;
       const rawTok = q.token || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '');
@@ -99,38 +42,118 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
       const tokenVersionValid = Boolean(
         verified && dbUser?.active && typeof verified.tv === 'number' && verified.tv === Number(dbUser.token_version),
       );
+      // SV-11：大屏展演看板推送包含学生姓名与作品运行态，仅允许教师角色接入
       const roleAllowed =
         role === 'showcase'
-          ? Boolean(tokenVersionValid && (verified!.role === 'teacher' || verified!.role === 'admin'))
+          ? Boolean(tokenVersionValid && verified!.role === 'teacher')
           : Boolean(tokenVersionValid && verified!.role === role);
       if (!roleAllowed) {
         socket.close?.(1008, 'Unauthorized');
         return;
       }
+      authUid = verified!.uid;
     }
-    const seatNo = q.seat_no ? Number(q.seat_no) : undefined;
+
+    const rawSeatNo = q.seat_no !== undefined && q.seat_no !== '' ? Number(q.seat_no) : undefined;
+    if (rawSeatNo !== undefined && (!Number.isInteger(rawSeatNo) || rawSeatNo < 1 || rawSeatNo > seatCapacity)) {
+      socket.close?.(1008, 'Invalid seat_no');
+      return;
+    }
     const sessionId = q.session_id || undefined;
     const clientVersion = q.client_version || null;
     const macAddress = q.mac ? q.mac.trim().toUpperCase() : null;
     let studentClaimToken = q.claim_token ? q.claim_token.trim() : '';
 
-    // 学生端 WebSocket 连接若目标座位已有活跃认领凭据，则强制校验 claim_token
-    if (role === 'student' && sessionId && seatNo) {
-      if (!ctx.verifySeatClaimToken(sessionId, seatNo, studentClaimToken)) {
+    // P0-6：学生端 WebSocket 只要携带 session_id & seat_no，必须通过 Fail-Closed claim_token 校验
+    if (role === 'student' && sessionId && rawSeatNo !== undefined) {
+      if (!ctx.verifySeatClaimToken(sessionId, rawSeatNo, studentClaimToken)) {
         socket.close?.(1008, 'Unauthorized');
         return;
       }
     }
 
-    let resolvedSeatNo = seatNo;
-    if (role === 'agent' && !resolvedSeatNo && macAddress) {
-      const reg = db.db.prepare('SELECT seat_no FROM seat_registry WHERE UPPER(mac_address) = ?').get(macAddress) as
-        | { seat_no: number }
-        | undefined;
-      if (reg) resolvedSeatNo = Number(reg.seat_no);
+    const peerIp = getRequestClientIp(req);
+    const isLoopbackPeer = peerIp === '127.0.0.1' || peerIp === '::1';
+
+    const resolveAuthorizedAgentSeat = (
+      requestedSeat?: number,
+      requestedMac?: string | null,
+    ): { ok: true; seatNo: number | undefined } | { ok: false; reason: string } => {
+      const cap = db.getSeatCapacity();
+      if (requestedSeat !== undefined && (!Number.isInteger(requestedSeat) || requestedSeat < 1 || requestedSeat > cap)) {
+        return { ok: false, reason: 'Invalid agent seat_no' };
+      }
+      if (isLoopbackPeer) {
+        if (requestedSeat !== undefined) return { ok: true, seatNo: requestedSeat };
+        if (requestedMac) {
+          const reg = db.db
+            .prepare('SELECT seat_no FROM seat_registry WHERE UPPER(mac_address) = ?')
+            .get(requestedMac) as { seat_no: number } | undefined;
+          if (reg && Number(reg.seat_no) >= 1 && Number(reg.seat_no) <= cap) {
+            return { ok: true, seatNo: Number(reg.seat_no) };
+          }
+        }
+        return { ok: true, seatNo: undefined };
+      }
+
+      const byIp = peerIp
+        ? (db.db.prepare('SELECT seat_no FROM seat_registry WHERE ip_address = ?').get(peerIp) as
+            | { seat_no: number }
+            | undefined)
+        : undefined;
+      if (byIp) {
+        const ipSeat = Number(byIp.seat_no);
+        if (ipSeat < 1 || ipSeat > cap) return { ok: false, reason: 'Agent seat out of range' };
+        if (requestedSeat !== undefined && requestedSeat !== ipSeat) {
+          return { ok: false, reason: 'Agent seat does not match registered peer IP' };
+        }
+        return { ok: true, seatNo: ipSeat };
+      }
+
+      if (db.productionMode) {
+        return { ok: false, reason: 'Unregistered agent peer IP' };
+      }
+
+      // 开发/测试模式：若目标座位未登记固定 IP，允许绑定，但禁止冒充已登记其他 IP 的座位
+      let candidateSeat = requestedSeat;
+      if (candidateSeat === undefined && requestedMac) {
+        const reg = db.db
+          .prepare('SELECT seat_no FROM seat_registry WHERE UPPER(mac_address) = ?')
+          .get(requestedMac) as { seat_no: number } | undefined;
+        if (reg) candidateSeat = Number(reg.seat_no);
+      }
+      if (candidateSeat !== undefined) {
+        if (candidateSeat < 1 || candidateSeat > cap) return { ok: false, reason: 'Agent seat out of range' };
+        const seatReg = db.db
+          .prepare('SELECT ip_address FROM seat_registry WHERE seat_no = ?')
+          .get(candidateSeat) as { ip_address: string | null } | undefined;
+        if (seatReg?.ip_address && seatReg.ip_address !== peerIp) {
+          return { ok: false, reason: 'Cross-seat agent IP mismatch' };
+        }
+      }
+      return { ok: true, seatNo: candidateSeat };
+    };
+
+    let resolvedSeatNo = rawSeatNo;
+    if (role === 'agent') {
+      const agentCheck = resolveAuthorizedAgentSeat(rawSeatNo, macAddress);
+      if (!agentCheck.ok) {
+        socket.close?.(1008, agentCheck.reason);
+        return;
+      }
+      resolvedSeatNo = agentCheck.seatNo;
     }
 
-    const client: WsClient = { socket, role, seatNo: resolvedSeatNo, sessionId, clientVersion, macAddress };
+    const client: WsClient = {
+      socket,
+      role,
+      uid: authUid,
+      seatNo: resolvedSeatNo,
+      sessionId,
+      claimToken: role === 'student' ? studentClaimToken : undefined,
+      clientVersion,
+      macAddress,
+    };
     wsClients.add(client);
 
     socket.on('error', () => {
@@ -150,16 +173,27 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
       try {
         const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
         if (msg.type === 'register') {
+          // P0-7：严格仅允许 student 角色发送学生态帧，彻底阻断 role=agent 绕过 claim_token
+          if (client.role !== 'student') {
+            socket.close?.(1008, 'Forbidden');
+            return;
+          }
           const nextSeatNo = typeof msg.seat_no === 'number' ? msg.seat_no : client.seatNo;
           const nextSessionId = typeof msg.session_id === 'string' ? msg.session_id : client.sessionId;
           const nextClaimToken = typeof msg.claim_token === 'string' ? msg.claim_token.trim() : studentClaimToken;
-          if (client.role === 'student' && nextSessionId && nextSeatNo) {
+          const cap = db.getSeatCapacity();
+          if (nextSeatNo !== undefined && (!Number.isInteger(nextSeatNo) || nextSeatNo < 1 || nextSeatNo > cap)) {
+            socket.close?.(1008, 'Invalid seat_no');
+            return;
+          }
+          if (nextSessionId && nextSeatNo !== undefined) {
             if (!ctx.verifySeatClaimToken(nextSessionId, nextSeatNo, nextClaimToken)) {
               socket.close?.(1008, 'Unauthorized');
               return;
             }
           }
           studentClaimToken = nextClaimToken;
+          client.claimToken = nextClaimToken;
           client.seatNo = nextSeatNo;
           client.sessionId = nextSessionId;
           if (typeof msg.client_version === 'string') client.clientVersion = msg.client_version;
@@ -182,22 +216,32 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
             });
           }
           if (client.sessionId) broadcastDashboard(client.sessionId);
-        } else if (msg.type === 'agent_register' && client.role === 'agent') {
-          if (typeof msg.seat_no === 'number' && msg.seat_no > 0) client.seatNo = msg.seat_no;
-          if (typeof msg.mac_address === 'string') client.macAddress = msg.mac_address.trim().toUpperCase();
-          if (typeof msg.hostname === 'string') client.hostname = msg.hostname;
-          if (!client.seatNo && client.macAddress) {
-            const reg = db.db.prepare('SELECT seat_no FROM seat_registry WHERE UPPER(mac_address) = ?').get(client.macAddress) as
-              | { seat_no: number }
-              | undefined;
-            if (reg) client.seatNo = Number(reg.seat_no);
+        } else if (msg.type === 'agent_register') {
+          if (client.role !== 'agent') {
+            socket.close?.(1008, 'Forbidden');
+            return;
           }
+          const reqSeat = typeof msg.seat_no === 'number' ? msg.seat_no : undefined;
+          const reqMac = typeof msg.mac_address === 'string' ? msg.mac_address.trim().toUpperCase() : client.macAddress;
+          const agentCheck = resolveAuthorizedAgentSeat(reqSeat, reqMac);
+          if (!agentCheck.ok) {
+            socket.close?.(1008, agentCheck.reason);
+            return;
+          }
+          if (agentCheck.seatNo !== undefined) client.seatNo = agentCheck.seatNo;
+          if (reqMac) client.macAddress = reqMac;
+          if (typeof msg.hostname === 'string') client.hostname = msg.hostname.slice(0, 128);
           const act = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1").get() as
             | { session_id: string }
             | undefined;
           if (act) broadcastDashboard(act.session_id);
-        } else if (msg.type === 'guard_state' && client.sessionId && client.seatNo) {
-          if (client.role === 'student' && !ctx.verifySeatClaimToken(client.sessionId, client.seatNo, studentClaimToken)) {
+        } else if (msg.type === 'guard_state') {
+          if (client.role !== 'student') {
+            socket.close?.(1008, 'Forbidden');
+            return;
+          }
+          if (!client.sessionId || !client.seatNo) return;
+          if (!ctx.verifySeatClaimToken(client.sessionId, client.seatNo, studentClaimToken)) {
             socket.close?.(1008, 'Unauthorized');
             return;
           }
@@ -216,8 +260,13 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
             clientPlatform: nextPlatform,
           });
           broadcastDashboard(client.sessionId);
-        } else if (msg.type === 'running_state' && client.sessionId && client.seatNo) {
-          if (client.role === 'student' && !ctx.verifySeatClaimToken(client.sessionId, client.seatNo, studentClaimToken)) {
+        } else if (msg.type === 'running_state') {
+          if (client.role !== 'student') {
+            socket.close?.(1008, 'Forbidden');
+            return;
+          }
+          if (!client.sessionId || !client.seatNo) return;
+          if (!ctx.verifySeatClaimToken(client.sessionId, client.seatNo, studentClaimToken)) {
             socket.close?.(1008, 'Unauthorized');
             return;
           }
@@ -229,8 +278,13 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
           if (msg.running) set.add(client.seatNo);
           else set.delete(client.seatNo);
           broadcastDashboard(client.sessionId);
-        } else if (msg.type === 'focus_state' && client.sessionId && client.seatNo) {
-          if (client.role === 'student' && !ctx.verifySeatClaimToken(client.sessionId, client.seatNo, studentClaimToken)) {
+        } else if (msg.type === 'focus_state') {
+          if (client.role !== 'student') {
+            socket.close?.(1008, 'Forbidden');
+            return;
+          }
+          if (!client.sessionId || !client.seatNo) return;
+          if (!ctx.verifySeatClaimToken(client.sessionId, client.seatNo, studentClaimToken)) {
             socket.close?.(1008, 'Unauthorized');
             return;
           }
@@ -263,5 +317,4 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
       }
     });
   });
-
 }

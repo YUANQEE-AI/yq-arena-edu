@@ -43,7 +43,6 @@ export interface AdminTeachersSeatsTabProps {
   setConfirmState: (v: Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null) => void;
   refreshAll: () => Promise<void>;
   handleAuthExpired: (err: unknown) => boolean;
-  triggerDownload: (url: string, filename?: string) => void;
   flash: (text: string, tone?: 'ok' | 'err' | 'warn') => void;
 }
 

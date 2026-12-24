@@ -13,19 +13,23 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy;
 import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Primary/Read-Replica DataSource routing configuration.
+ * Primary/Read-Replica DataSource routing configuration with automatic failover to PRIMARY.
  * - Flyway migrations ALWAYS target primaryDataSource via @FlywayDataSource.
  * - LazyConnectionDataSourceProxy defers JDBC checkout until after Spring sets isCurrentTransactionReadOnly(true),
- *   so @Transactional(readOnly = true) methods transparently route to the replica pool when configured.
+ *   so @Transactional(readOnly = true) methods transparently route to the replica pool when configured and healthy,
+ *   and seamlessly fall back to PRIMARY if the replica fails health checks or connection acquisition.
  */
 @Configuration
 @EnableConfigurationProperties(DataSourceProperties.class)
@@ -78,7 +82,7 @@ public class ReadWriteRoutingDataSourceConfig {
         replica.setReadOnly(true);
         replica.setMaximumPoolSize(Math.max(1, replicaMaxPoolSize));
         replica.setMinimumIdle(Math.max(0, Math.min(replicaMinIdle, Math.max(1, replicaMaxPoolSize))));
-        replica.setConnectionTimeout(15_000L);
+        replica.setConnectionTimeout(3_000L);
         replica.setIdleTimeout(300_000L);
         replica.setMaxLifetime(1_200_000L);
         replica.setLeakDetectionThreshold(15_000L);
@@ -98,8 +102,11 @@ public class ReadWriteRoutingDataSourceConfig {
                 if (topology.isReplicaEnabled()
                         && !DataSourceRoutingContext.isForcePrimary()
                         && TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
-                    topology.recordRoute(DataSourceRoutingContext.Role.REPLICA);
-                    return DataSourceRoutingContext.Role.REPLICA;
+                    if (topology.shouldAttemptReplica()) {
+                        topology.recordRoute(DataSourceRoutingContext.Role.REPLICA);
+                        return DataSourceRoutingContext.Role.REPLICA;
+                    }
+                    topology.recordReplicaFallback();
                 }
                 topology.recordRoute(DataSourceRoutingContext.Role.PRIMARY);
                 return DataSourceRoutingContext.Role.PRIMARY;
@@ -109,13 +116,60 @@ public class ReadWriteRoutingDataSourceConfig {
         Map<Object, Object> targets = new HashMap<>();
         targets.put(DataSourceRoutingContext.Role.PRIMARY, topology.getPrimaryDataSource());
         if (topology.isReplicaEnabled()) {
-            targets.put(DataSourceRoutingContext.Role.REPLICA, topology.getReplicaDataSource());
+            targets.put(
+                    DataSourceRoutingContext.Role.REPLICA,
+                    new FallbackReplicaDataSource(topology.getReplicaDataSource(), topology.getPrimaryDataSource(), topology)
+            );
         }
         routing.setTargetDataSources(targets);
         routing.setDefaultTargetDataSource(topology.getPrimaryDataSource());
         routing.afterPropertiesSet();
 
         return new LazyConnectionDataSourceProxy(routing);
+    }
+
+    /**
+     * Wraps the read-replica DataSource so that any connection acquisition failure (e.g. replica down or restarting)
+     * marks the replica unhealthy for a short cooldown window and transparently falls back to PRIMARY.
+     */
+    public static final class FallbackReplicaDataSource extends AbstractDataSource {
+        private final DataSource replica;
+        private final DataSource primary;
+        private final DataSourceTopologyHolder topology;
+
+        public FallbackReplicaDataSource(DataSource replica, DataSource primary, DataSourceTopologyHolder topology) {
+            this.replica = replica;
+            this.primary = primary;
+            this.topology = topology;
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            try {
+                Connection conn = replica.getConnection();
+                topology.markReplicaHealthy();
+                return conn;
+            } catch (SQLException | RuntimeException ex) {
+                topology.markReplicaUnhealthy();
+                log.warn("Read replica unavailable, transparently falling back to PRIMARY: {}", ex.getMessage());
+                topology.recordRoute(DataSourceRoutingContext.Role.PRIMARY);
+                return primary.getConnection();
+            }
+        }
+
+        @Override
+        public Connection getConnection(String username, String password) throws SQLException {
+            try {
+                Connection conn = replica.getConnection(username, password);
+                topology.markReplicaHealthy();
+                return conn;
+            } catch (SQLException | RuntimeException ex) {
+                topology.markReplicaUnhealthy();
+                log.warn("Read replica unavailable, transparently falling back to PRIMARY: {}", ex.getMessage());
+                topology.recordRoute(DataSourceRoutingContext.Role.PRIMARY);
+                return primary.getConnection(username, password);
+            }
+        }
     }
 
     @PreDestroy

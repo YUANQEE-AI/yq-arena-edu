@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   Delete,
   ChevronLeft,
@@ -183,6 +183,9 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
   returnToStart,
 }) => {
     const { tx, tUnit, tScene, tModule, tLevel, tDyn } = useI18n();
+    useEffect(() => {
+      setShowExitConfirm(false);
+    }, [ctx.session_id, ctx.task.unit_id, setShowExitConfirm]);
     const lesson = ctx.task.meta.lesson;
     const activeCardStep: 'brief' | 'principles' = lesson ? cardStep : 'brief';
     const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);

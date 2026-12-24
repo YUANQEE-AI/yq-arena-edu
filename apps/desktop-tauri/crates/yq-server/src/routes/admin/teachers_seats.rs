@@ -9,8 +9,9 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use rand::RngCore;
 use regex::Regex;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -47,29 +48,18 @@ pub(super) async fn create_teacher(State(state): State<AppState>, headers: Heade
         Ok(u) => u,
         Err(r) => return r,
     };
-    let max_acc = state
-        .db
-        .get_current_license()
-        .and_then(|l| l.pointer("/payload/teacher_accounts").and_then(|v| v.as_i64()))
-        .unwrap_or(1);
-    let active_cnt: i64 = state.db.with_conn(|c| {
-        c.query_row("SELECT COUNT(*) FROM users WHERE role = 'teacher' AND active = 1", [], |r| r.get(0)).unwrap_or(0)
-    });
-    if active_cnt >= max_acc {
-        return api_error(StatusCode::FORBIDDEN, "E108", "staff", &[], None);
-    }
     let uname = body.get("username").and_then(|v| v.as_str()).unwrap_or("").trim();
     let dname = body.get("display_name").and_then(|v| v.as_str()).unwrap_or("").trim();
     let pw = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
     if uname.is_empty() || dname.is_empty() || pw.len() < 6 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请填写账号、姓名与至少 6 位密码" }))).into_response();
     }
-    let dup: bool = state.db.with_conn(|c| {
-        c.query_row("SELECT 1 FROM users WHERE username = ?1", params![uname], |r| r.get::<_, i64>(0)).optional().ok().flatten().is_some()
-    });
-    if dup {
-        return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "该登录账号已存在" }))).into_response();
-    }
+    let max_acc = state
+        .db
+        .get_current_license()
+        .and_then(|l| l.pointer("/payload/teacher_accounts").and_then(|v| v.as_i64()))
+        .unwrap_or(1);
+
     let pw_owned = pw.to_string();
     let pw_hash = match tokio::task::spawn_blocking(move || hash_password(&pw_owned)).await {
         Ok(h) => h,
@@ -82,15 +72,64 @@ pub(super) async fn create_teacher(State(state): State<AppState>, headers: Heade
         }
     };
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let uid = format!("usr_t_{}", Utc::now().timestamp_millis());
-    state.db.with_conn(|c| {
-        let _ = c.execute(
+    let mut rnd = [0u8; 4];
+    rand::thread_rng().fill_bytes(&mut rnd);
+    let uid = format!("usr_t_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd));
+
+    enum CreateTeacherErr {
+        QuotaExceeded,
+        DuplicateUsername,
+        Storage(String),
+    }
+
+    let insert_res: Result<(), CreateTeacherErr> = state.db.with_conn(|c| {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)
+            .map_err(|e| CreateTeacherErr::Storage(e.to_string()))?;
+        let active_cnt: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM users WHERE role = 'teacher' AND active = 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| CreateTeacherErr::Storage(e.to_string()))?;
+        if active_cnt >= max_acc {
+            return Err(CreateTeacherErr::QuotaExceeded);
+        }
+        let dup: bool = tx
+            .query_row("SELECT 1 FROM users WHERE username = ?1", params![uname], |r| r.get::<_, i64>(0))
+            .optional()
+            .map_err(|e| CreateTeacherErr::Storage(e.to_string()))?
+            .is_some();
+        if dup {
+            return Err(CreateTeacherErr::DuplicateUsername);
+        }
+        tx.execute(
             "INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?1, ?2, ?3, 'teacher', ?4, 1, ?5, ?5)",
             params![&uid, uname, dname, &pw_hash, &now],
-        );
+        )
+        .map_err(|e| {
+            if matches!(e, rusqlite::Error::SqliteFailure(ref f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation) {
+                CreateTeacherErr::DuplicateUsername
+            } else {
+                CreateTeacherErr::Storage(e.to_string())
+            }
+        })?;
+        tx.commit().map_err(|e| CreateTeacherErr::Storage(e.to_string()))
     });
-    state.db.log_audit(&user.username, "admin", "create_teacher", &format!("创建教师账号：{uname}"));
-    Json(json!({ "ok": true, "uid": uid })).into_response()
+
+    match insert_res {
+        Ok(()) => {
+            state.db.log_audit(&user.username, "admin", "create_teacher", &format!("创建教师账号：{uname}"));
+            Json(json!({ "ok": true, "uid": uid })).into_response()
+        }
+        Err(CreateTeacherErr::QuotaExceeded) => api_error(StatusCode::FORBIDDEN, "E108", "staff", &[], None),
+        Err(CreateTeacherErr::DuplicateUsername) => {
+            (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "该登录账号已存在" }))).into_response()
+        }
+        Err(CreateTeacherErr::Storage(msg)) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": format!("创建教师账号失败：{msg}") }))).into_response()
+        }
+    }
 }
 
 pub(super) async fn update_teacher(
@@ -109,53 +148,85 @@ pub(super) async fn update_teacher(
     if !exists {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "教师账号不存在" }))).into_response();
     }
-    if body.get("active").and_then(|v| v.as_bool()) == Some(true) {
-        let max_acc = state
-            .db
-            .get_current_license()
-            .and_then(|l| l.pointer("/payload/teacher_accounts").and_then(|v| v.as_i64()))
-            .unwrap_or(1);
-        let active_cnt: i64 = state.db.with_conn(|c| {
-            c.query_row("SELECT COUNT(*) FROM users WHERE role = 'teacher' AND active = 1 AND uid != ?1", params![&uid], |r| r.get(0)).unwrap_or(0)
-        });
-        if active_cnt >= max_acc {
-            return api_error(StatusCode::FORBIDDEN, "E108", "staff", &[], None);
-        }
-    }
-    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    if let Some(active) = body.get("active").and_then(|v| v.as_bool()) {
-        let bump_tv = if !active { 1i64 } else { 0i64 };
-        state.db.with_conn(|c| {
-            let _ = c.execute(
-                "UPDATE users SET active = ?1, token_version = COALESCE(token_version, 1) + ?2, updated_at = ?3 WHERE uid = ?4 AND role = 'teacher'",
-                params![if active { 1 } else { 0 }, bump_tv, &now, &uid],
-            );
-        });
-    }
-    if let Some(pw) = body.get("reset_password").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    let reset_pw = body.get("reset_password").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    if let Some(pw) = reset_pw {
         if pw.len() < 6 {
             return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "密码至少 6 位" }))).into_response();
         }
-        let pw_owned = pw.to_string();
-        let pw_hash = match tokio::task::spawn_blocking(move || hash_password(&pw_owned)).await {
-            Ok(h) => h,
-            Err(_) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "ok": false, "message": "密码哈希计算失败" })),
-                )
-                    .into_response();
-            }
-        };
-        state.db.with_conn(|c| {
-            let _ = c.execute(
-                "UPDATE users SET password_hash = ?1, failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 1) + 1, updated_at = ?2 WHERE uid = ?3 AND role = 'teacher'",
-                params![&pw_hash, &now, &uid],
-            );
-        });
     }
-    state.db.log_audit(&user.username, "admin", "update_teacher", &format!("更新教师账号 {uid}"));
-    Json(json!({ "ok": true })).into_response()
+    let hashed_pw = match reset_pw {
+        Some(pw) => {
+            let pw_owned = pw.to_string();
+            match tokio::task::spawn_blocking(move || hash_password(&pw_owned)).await {
+                Ok(h) => Some(h),
+                Err(_) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "ok": false, "message": "密码哈希计算失败" })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        None => None,
+    };
+    let max_acc = state
+        .db
+        .get_current_license()
+        .and_then(|l| l.pointer("/payload/teacher_accounts").and_then(|v| v.as_i64()))
+        .unwrap_or(1);
+    let active_patch = body.get("active").and_then(|v| v.as_bool());
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    let update_res: Result<bool, &'static str> = state.db.with_conn(|c| {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate).map_err(|_| "db")?;
+        if active_patch == Some(true) {
+            let active_cnt: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE role = 'teacher' AND active = 1 AND uid != ?1",
+                    params![&uid],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "db")?;
+            if active_cnt >= max_acc {
+                return Err("quota");
+            }
+        }
+        let mut should_disconnect = false;
+        if let Some(active) = active_patch {
+            let bump_tv = if !active { 1i64 } else { 0i64 };
+            tx.execute(
+                "UPDATE users SET active = ?1, token_version = COALESCE(token_version, 1) + ?2, updated_at = ?3 WHERE uid = ?4 AND role = 'teacher'",
+                params![if active { 1 } else { 0 }, bump_tv, &now, &uid],
+            )
+            .map_err(|_| "db")?;
+            if !active {
+                should_disconnect = true;
+            }
+        }
+        if let Some(ref pw_hash) = hashed_pw {
+            tx.execute(
+                "UPDATE users SET password_hash = ?1, failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 1) + 1, updated_at = ?2 WHERE uid = ?3 AND role = 'teacher'",
+                params![pw_hash, &now, &uid],
+            )
+            .map_err(|_| "db")?;
+            should_disconnect = true;
+        }
+        tx.commit().map_err(|_| "db")?;
+        Ok(should_disconnect)
+    });
+
+    match update_res {
+        Ok(should_disconnect) => {
+            if should_disconnect {
+                state.disconnect_ws_by_uid(&uid, None);
+            }
+            state.db.log_audit(&user.username, "admin", "update_teacher", &format!("更新教师账号 {uid}"));
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err("quota") => api_error(StatusCode::FORBIDDEN, "E108", "staff", &[], None),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "更新教师账号失败" }))).into_response(),
+    }
 }
 
 pub(super) async fn list_seats(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
@@ -304,8 +375,13 @@ pub(super) async fn batch_ip_seats(State(state): State<AppState>, headers: Heade
     let count = body.get("count").and_then(|v| v.as_i64()).unwrap_or_else(|| state.db.get_seat_capacity());
     static IP_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
     let re = IP_PREFIX_RE.get_or_init(|| Regex::new(r"^(\d{1,3}\.){3}$").unwrap());
-    if !re.is_match(prefix) {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "网段前缀格式应如 192.168.10." }))).into_response();
+    let octets_valid = re.is_match(prefix)
+        && prefix
+            .trim_end_matches('.')
+            .split('.')
+            .all(|seg| seg.parse::<u8>().is_ok());
+    if !octets_valid {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "网段前缀格式应如 192.168.10. 且每段不超过 255" }))).into_response();
     }
     let max_s = catalog().max_student_seats;
     if !(1..=250).contains(&start_host) || count < 1 || count > max_s || start_host + count - 1 > 254 {
@@ -313,14 +389,19 @@ pub(super) async fn batch_ip_seats(State(state): State<AppState>, headers: Heade
     }
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let cv = state.db.get_config().client_version;
-    state.db.with_conn(|c| {
+    let res: rusqlite::Result<()> = state.db.with_conn(|c| {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
         for i in 1..=count {
-            let _ = c.execute(
+            tx.execute(
                 "INSERT INTO seat_registry (seat_no, ip_address, binding_source, label, last_seen_at, client_version, cache_synced) VALUES (?1, ?2, 'ip', ?3, ?4, ?5, 1) ON CONFLICT(seat_no) DO UPDATE SET ip_address = excluded.ip_address, binding_source = 'ip', last_seen_at = excluded.last_seen_at",
                 params![i, format!("{prefix}{}", start_host + i - 1), format!("{i:02} 号机位"), &now, &cv],
-            );
+            )?;
         }
+        tx.commit()
     });
+    if res.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "批量生成 IP 机位失败，请稍后重试" }))).into_response();
+    }
     let range = format!("{prefix}{start_host} ~ {prefix}{}", start_host + count - 1);
     state.db.log_audit(&user.username, &user.role, "batch_ip_seats", &format!("一键按固定 IP 段生成 1–{count} 号机位（{range}）"));
     Json(json!({ "ok": true, "count": count, "range": range })).into_response()
@@ -352,6 +433,7 @@ pub(super) async fn update_seats(State(state): State<AppState>, headers: HeaderM
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let cv = state.db.get_config().client_version;
     let res: Result<(), rusqlite::Error> = state.db.with_conn(|c| {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
         for it in &items {
             let sno = it["seat_no"].as_i64().unwrap();
             let mac = it.get("mac_address").and_then(|v| v.as_str()).map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty());
@@ -359,15 +441,15 @@ pub(super) async fn update_seats(State(state): State<AppState>, headers: HeaderM
             let src = if ip.is_some() { "ip" } else if mac.is_some() { "mac" } else { "browser" };
             let explicit_label = it.get("label").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
             let label = explicit_label.clone().unwrap_or_else(|| format!("{sno:02} 号机位"));
-            c.execute(
+            tx.execute(
                 "INSERT INTO seat_registry (seat_no, mac_address, ip_address, binding_source, label, last_seen_at, client_version, cache_synced) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1) ON CONFLICT(seat_no) DO UPDATE SET mac_address = COALESCE(excluded.mac_address, seat_registry.mac_address), ip_address = excluded.ip_address, binding_source = excluded.binding_source, label = COALESCE(?8, seat_registry.label)",
                 params![sno, mac.as_deref(), ip.as_deref(), src, &label, &now, &cv, explicit_label.as_deref()],
             )?;
             if clear_tok {
-                let _ = c.execute("UPDATE seat_registry SET device_token = NULL WHERE seat_no = ?1", params![sno]);
+                tx.execute("UPDATE seat_registry SET device_token = NULL WHERE seat_no = ?1", params![sno])?;
             }
         }
-        Ok(())
+        tx.commit()
     });
     if res.is_err() {
         return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "网卡地址或 IP 已被其他机位登记" }))).into_response();

@@ -74,10 +74,11 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
                 Optional<HqAdminUser> userOpt = adminUserRepository.findById(claims.uid());
                 if (userOpt.isPresent()) {
                     HqAdminUser user = userOpt.get();
-                    if (user.isActive() && !isRevokedByWatermark(claims, user)) {
+                    if (user.isActive() && !isRevokedByTokenVersionOrWatermark(claims, user)) {
                         String effectiveRole = HqRole.normalizeCode(user.getRole());
                         CryptoService.TokenClaims effectiveClaims = new CryptoService.TokenClaims(
-                                claims.uid(), claims.username(), claims.displayName(), effectiveRole, claims.issuedAt()
+                                claims.uid(), claims.username(), claims.displayName(), effectiveRole,
+                                claims.issuedAt(), claims.tokenVersion()
                         );
                         String authority = HqRole.authorityOf(effectiveRole);
                         UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
@@ -100,7 +101,10 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
         filterChain.doFilter(request, response);
     }
 
-    private boolean isRevokedByWatermark(CryptoService.TokenClaims claims, HqAdminUser user) {
+    private boolean isRevokedByTokenVersionOrWatermark(CryptoService.TokenClaims claims, HqAdminUser user) {
+        if (claims.tokenVersion() != null) {
+            return claims.tokenVersion().longValue() != user.getTokenVersion();
+        }
         String cutoffRaw = user.getTokensInvalidBefore();
         if (cutoffRaw == null || cutoffRaw.isBlank()) {
             return false;
@@ -115,7 +119,7 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
     }
 
     private boolean isBlockedWhilePasswordChangeRequired(HttpServletRequest req) {
-        String path = normalizeApiPath(req);
+        String path = RequestPathSupport.normalizeApplicationPath(req);
         if (path.isEmpty()) return false;
         if (ALLOWED_WHEN_PASSWORD_CHANGE_REQUIRED.contains(path)) {
             return false;
@@ -127,20 +131,6 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
                 || path.startsWith("/actuator/")
                 || path.startsWith("/v3/api-docs")
                 || path.startsWith("/swagger-ui");
-    }
-
-    private static String normalizeApiPath(HttpServletRequest req) {
-        String path = req.getServletPath();
-        if (path == null || path.isBlank()) {
-            String uri = req.getRequestURI();
-            String ctx = req.getContextPath();
-            if (uri != null && ctx != null && !ctx.isEmpty() && uri.startsWith(ctx)) {
-                path = uri.substring(ctx.length());
-            } else {
-                path = uri != null ? uri : "";
-            }
-        }
-        return path;
     }
 
     private void writePasswordChangeRequired(HttpServletRequest req, HttpServletResponse res) throws IOException {

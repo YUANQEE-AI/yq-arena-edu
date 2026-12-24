@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { StatusPill } from '../components/AppChrome';
 import { downloadHqFile, hqRequest } from './hq-api';
-import type { HqControlOverviewResp, HqTab, HqVaultStatusResp } from './hq-types';
+import type { HqControlNode, HqControlOverviewResp, HqTab, HqVaultStatusResp } from './hq-types';
 
 const CMD_LABELS: Record<string, string> = {
   PUSH_LICENSE: '远程推送授权',
@@ -59,7 +59,8 @@ export const HqCloudControlVaultTab: React.FC<{
   vaultData: HqVaultStatusResp | null;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, tone?: 'ok' | 'warn' | 'info') => void;
-}> = ({ tab, controlData, vaultData, onRefresh, onNotify }) => {
+  onRotateDeviceSecret?: (node: HqControlNode) => void;
+}> = ({ tab, controlData, vaultData, onRefresh, onNotify, onRotateDeviceSecret }) => {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [announceTarget, setAnnounceTarget] = useState<string>('ALL');
   const [announceText, setAnnounceText] = useState('');
@@ -311,6 +312,16 @@ export const HqCloudControlVaultTab: React.FC<{
                       <Radio className="h-3.5 w-3.5" />
                       刷新课包
                     </button>
+                    {onRotateDeviceSecret && (
+                      <button
+                        type="button"
+                        onClick={() => onRotateDeviceSecret(node)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-bold text-[#334155] hover:border-[#0E3386] hover:text-[#0E3386] cursor-pointer"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        轮换设备密钥
+                      </button>
+                    )}
                     {node.cloud_locked ? (
                       <button
                         type="button"
@@ -436,15 +447,22 @@ export const HqCloudControlVaultTab: React.FC<{
             <h1 className="text-2xl font-black text-[#0F172A]">存储与缓存</h1>
           </div>
           <div className="flex flex-wrap gap-2">
-            <a
-              href="/master/swagger-ui/index.html"
-              target="_blank"
-              rel="noreferrer"
-              className="yq-btn-secondary"
-            >
-              <FileKey2 className="h-4 w-4 text-[#0E3386]" />
-              OpenAPI 文档
-            </a>
+            {vaultData?.openapi_public === true ? (
+              <a
+                href="/master/swagger-ui/index.html"
+                target="_blank"
+                rel="noreferrer"
+                className="yq-btn-secondary"
+              >
+                <FileKey2 className="h-4 w-4 text-[#0E3386]" />
+                OpenAPI 文档
+              </a>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-bold text-[#64748B]">
+                <Lock className="h-3.5 w-3.5" />
+                生产模式已锁定 OpenAPI
+              </span>
+            )}
             <button
               type="button"
               disabled={busyKey === 'rotate-enc'}
@@ -660,7 +678,11 @@ export const HqCloudControlVaultTab: React.FC<{
                         {f.downloadable ? (
                           <button
                             type="button"
-                            onClick={() => void downloadHqFile(`/vault/files/${f.file_id}/download`, f.file_name)}
+                            onClick={() =>
+                              void downloadHqFile(`/vault/files/${f.file_id}/download`, f.file_name).catch((err) =>
+                                onNotify(err instanceof Error ? err.message : '解密下载失败', 'warn'),
+                              )
+                            }
                             className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1"
                           >
                             <Download className="h-3.5 w-3.5 text-[#0E3386]" />

@@ -257,50 +257,79 @@ public class EncryptedFileVaultService {
     /**
      * Keyset-paginated (file_id ASC + PESSIMISTIC_WRITE) re-encryption of all vault files,
      * eliminating PostgreSQL CTID heap-tuple movement skips during online key rotation.
+     * For S3-backed files, writes re-encrypted ciphertext to a new versioned object key BEFORE DB commit,
+     * and deletes old S3 objects ONLY after the DB transaction commits (cleaning up new keys on rollback)
+     * so mid-batch failures never corrupt existing S3 ciphertext.
      */
     public int reEncryptAllVaultFiles() {
         String now = Instant.now().toString();
+        String targetVersion = encryptionEngine.getActiveKeyVersion();
         int count = 0;
         String lastFileId = null;
         final int pageSize = 100;
         while (true) {
             final String cursor = lastFileId;
-            List<String> processedIds = txTemplate.execute(status -> {
-                List<EncryptedDataFile> batch = (cursor == null)
-                        ? fileRepo.findFirstBatchOrderByFileIdAscForUpdate(PageRequest.of(0, pageSize))
-                        : fileRepo.findNextBatchOrderByFileIdAscForUpdate(cursor, PageRequest.of(0, pageSize));
-                if (batch.isEmpty()) {
-                    return List.of();
-                }
-                List<String> ids = new ArrayList<>(batch.size());
-                for (EncryptedDataFile f : batch) {
-                    byte[] rawCipher = loadRawCipherBytes(f);
-                    byte[] plain = encryptionEngine.decryptBytes(rawCipher);
-                    byte[] reEncrypted = encryptionEngine.encryptBytes(plain);
-
-                    if (BACKEND_S3.equals(f.getStorageBackend()) && s3BlobStore.isAvailable()) {
-                        String key = (f.getStorageObjectKey() != null && !f.getStorageObjectKey().isBlank())
-                                ? f.getStorageObjectKey()
-                                : s3BlobStore.buildObjectKey(f.getFileId(), f.getFileCategory(), f.getOrgId());
-                        s3BlobStore.putCiphertextAtKey(key, reEncrypted);
-                        f.setStorageObjectKey(key);
-                        f.setEncryptedBlob(EMPTY_BYTES);
-                    } else {
-                        f.setStorageBackend(BACKEND_POSTGRES);
-                        f.setStorageObjectKey(null);
-                        f.setEncryptedBlob(reEncrypted);
+            List<String> oldKeysToDeleteAfterCommit = new ArrayList<>();
+            List<String> newKeysWrittenInBatch = new ArrayList<>();
+            List<String> processedIds;
+            try {
+                processedIds = txTemplate.execute(status -> {
+                    List<EncryptedDataFile> batch = (cursor == null)
+                            ? fileRepo.findFirstBatchOrderByFileIdAscForUpdate(PageRequest.of(0, pageSize))
+                            : fileRepo.findNextBatchOrderByFileIdAscForUpdate(cursor, PageRequest.of(0, pageSize));
+                    if (batch.isEmpty()) {
+                        return List.of();
                     }
+                    List<String> ids = new ArrayList<>(batch.size());
+                    for (EncryptedDataFile f : batch) {
+                        byte[] rawCipher = loadRawCipherBytes(f);
+                        byte[] plain = encryptionEngine.decryptBytes(rawCipher);
+                        byte[] reEncrypted = encryptionEngine.encryptBytes(plain);
 
-                    f.setEncryptedBytes(reEncrypted.length);
-                    f.setKeyVersion(encryptionEngine.getActiveKeyVersion());
-                    f.setFileName(f.getFileName());
-                    f.setUpdatedAt(now);
-                    fileRepo.save(f);
-                    ids.add(f.getFileId());
+                        if (BACKEND_S3.equals(f.getStorageBackend()) && s3BlobStore.isAvailable()) {
+                            String oldKey = (f.getStorageObjectKey() != null && !f.getStorageObjectKey().isBlank())
+                                    ? f.getStorageObjectKey()
+                                    : null;
+                            String baseKey = stripVersionSuffix(
+                                    oldKey != null ? oldKey : s3BlobStore.buildObjectKey(f.getFileId(), f.getFileCategory(), f.getOrgId())
+                            );
+                            String newKey = buildVersionedKey(baseKey, targetVersion, oldKey);
+                            s3BlobStore.putCiphertextAtKey(newKey, reEncrypted);
+                            newKeysWrittenInBatch.add(newKey);
+                            if (oldKey != null && !oldKey.equals(newKey)) {
+                                oldKeysToDeleteAfterCommit.add(oldKey);
+                            }
+                            f.setStorageObjectKey(newKey);
+                            f.setEncryptedBlob(EMPTY_BYTES);
+                        } else {
+                            f.setStorageBackend(BACKEND_POSTGRES);
+                            f.setStorageObjectKey(null);
+                            f.setEncryptedBlob(reEncrypted);
+                        }
+
+                        f.setEncryptedBytes(reEncrypted.length);
+                        f.setKeyVersion(targetVersion);
+                        f.setFileName(f.getFileName());
+                        f.setUpdatedAt(now);
+                        fileRepo.save(f);
+                        ids.add(f.getFileId());
+                    }
+                    fileRepo.flush();
+                    return ids;
+                });
+            } catch (RuntimeException ex) {
+                // DB batch rolled back: remove newly written orphan objects while leaving original S3 keys intact
+                for (String orphanKey : newKeysWrittenInBatch) {
+                    s3BlobStore.deleteCiphertext(orphanKey);
                 }
-                fileRepo.flush();
-                return ids;
-            });
+                throw ex;
+            }
+
+            // DB transaction committed safely: now delete superseded S3 objects
+            for (String oldKey : oldKeysToDeleteAfterCommit) {
+                s3BlobStore.deleteCiphertext(oldKey);
+            }
+
             if (processedIds == null || processedIds.isEmpty()) {
                 break;
             }
@@ -311,5 +340,22 @@ public class EncryptedFileVaultService {
             }
         }
         return count;
+    }
+
+    static String stripVersionSuffix(String objectKey) {
+        if (objectKey == null) return "";
+        return objectKey.replaceFirst("\\.v[A-Za-z0-9_-]+(?:\\.[0-9a-f]{8})?$", "");
+    }
+
+    static String buildVersionedKey(String baseKey, String targetVersion, String currentKey) {
+        String safeVer = (targetVersion != null && !targetVersion.isBlank())
+                ? targetVersion.trim().replaceAll("[^A-Za-z0-9_-]", "_")
+                : "v1";
+        String verTag = (safeVer.startsWith("v") || safeVer.startsWith("V")) ? safeVer : ("v" + safeVer);
+        String candidate = baseKey + "." + verTag;
+        if (candidate.equals(currentKey)) {
+            candidate = candidate + "." + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        }
+        return candidate;
     }
 }

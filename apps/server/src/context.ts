@@ -28,13 +28,65 @@ export interface MinimalSocket {
 export interface WsClient {
   socket: MinimalSocket;
   role: 'student' | 'teacher' | 'admin' | 'showcase' | 'agent';
+  uid?: string;
   seatNo?: number;
   sessionId?: string;
+  claimToken?: string;
   clientVersion?: string | null;
   macAddress?: string | null;
   hostname?: string | null;
   clientPlatform?: 'desktop' | 'web' | null;
   osGuardActive?: boolean;
+}
+
+function isRfc1918Ipv4(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+export function isAllowedCorsOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  const normalized = origin.trim().replace(/\/+$/, '');
+  const extraRaw = process.env.YQ_CORS_ORIGINS ?? '';
+  if (extraRaw.trim()) {
+    const allowlist = extraRaw
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
+      .filter(Boolean);
+    if (allowlist.includes(normalized.toLowerCase())) return true;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  if (parsed.protocol === 'tauri:' && host === 'localhost') {
+    return true;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === 'tauri.localhost' ||
+    host.endsWith('.tauri.localhost')
+  ) {
+    return true;
+  }
+  return isRfc1918Ipv4(host);
 }
 
 export function normalizeClientIp(raw: string | undefined | null): string {
@@ -46,8 +98,8 @@ export function normalizeClientIp(raw: string | undefined | null): string {
 }
 
 export function getRequestClientIp(req: FastifyRequest): string {
-  const xff = process.env.YQ_TRUST_PROXY === '1' ? (req.headers['x-forwarded-for'] as string | undefined) : undefined;
-  return normalizeClientIp(xff || req.ip);
+  // P1-11：仅信任 Fastify 经受信任代理白名单（trustProxy）解析后的 req.ip，绝不直接盲信 X-Forwarded-For 最左项
+  return normalizeClientIp(req.ip);
 }
 
 export function timingSafeStringEqual(a: string, b: string): boolean {
@@ -155,9 +207,71 @@ export function createServerContext(db: ArenaDatabase) {
     return hydrated;
   };
 
+  /** 座位冲突（409 E102）无令牌举手求助限流（P1-5：每 IP+课次+座位 30 秒 1 次，有界自动清理） */
+  const MAX_CONFLICT_HELP_ENTRIES = 1024;
+  const CONFLICT_HELP_COOLDOWN_MS = 30 * 1000;
+  const conflictHelpCooldowns = new Map<string, number>();
+
+  const checkAndRecordConflictHelpRateLimit = (
+    key: string,
+    nowMs = Date.now(),
+  ): { allowed: true } | { allowed: false; retryAfterS: number } => {
+    for (const [k, ts] of conflictHelpCooldowns.entries()) {
+      if (nowMs - ts >= CONFLICT_HELP_COOLDOWN_MS) {
+        conflictHelpCooldowns.delete(k);
+      }
+    }
+    const prev = conflictHelpCooldowns.get(key);
+    if (prev !== undefined && nowMs - prev < CONFLICT_HELP_COOLDOWN_MS) {
+      return { allowed: false, retryAfterS: Math.max(1, Math.ceil((CONFLICT_HELP_COOLDOWN_MS - (nowMs - prev)) / 1000)) };
+    }
+    while (conflictHelpCooldowns.size >= MAX_CONFLICT_HELP_ENTRIES) {
+      const oldestKey = conflictHelpCooldowns.keys().next().value;
+      if (oldestKey === undefined) break;
+      conflictHelpCooldowns.delete(oldestKey);
+    }
+    conflictHelpCooldowns.set(key, nowMs);
+    return { allowed: true };
+  };
+
+  const SEAT_CLAIM_GRACE_MS = 24 * 60 * 60 * 1000;
+
+  const pruneExpiredSeatClaims = (nowMs = Date.now()) => {
+    const cutoffIso = new Date(nowMs - SEAT_CLAIM_GRACE_MS).toISOString();
+    try {
+      db.db
+        .prepare(
+          `DELETE FROM seat_claims
+           WHERE session_id IN (
+             SELECT session_id FROM sessions WHERE status = 'ended' AND COALESCE(ended_at, started_at) < ?
+           )`,
+        )
+        .run(cutoffIso);
+    } catch {
+      // ignore if db momentarily closed
+    }
+  };
+
+  const isClaimGraceExpired = (sessionId: string, nowMs = Date.now()): boolean => {
+    const row = db.db
+      .prepare('SELECT status, ended_at, started_at FROM sessions WHERE session_id = ?')
+      .get(sessionId) as { status: string; ended_at: string | null; started_at: string } | undefined;
+    if (!row) return true;
+    if (row.status === 'ended') {
+      const refIso = row.ended_at ?? row.started_at;
+      const refMs = Date.parse(refIso);
+      if (Number.isFinite(refMs) && nowMs - refMs > SEAT_CLAIM_GRACE_MS) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const verifySeatClaimToken = (sessionId: string, seatNo: number, providedToken: unknown): boolean => {
+    // P0-6：严格 Fail-Closed，未认领座位、已失效或超过结课 24h 宽限期一律拒绝
+    if (isClaimGraceExpired(sessionId)) return false;
     const existing = getActiveSeatClaim(sessionId, seatNo);
-    if (!existing || !existing.claimToken) return true;
+    if (!existing || !existing.claimToken) return false;
     if (typeof providedToken !== 'string') return false;
     const candidate = providedToken.trim();
     if (!candidate) return false;
@@ -169,11 +283,8 @@ export function createServerContext(db: ArenaDatabase) {
     runningSeatsBySession.delete(sessionId);
     focusStateBySession.delete(sessionId);
     guardStateBySession.delete(sessionId);
-    try {
-      db.db.prepare('DELETE FROM seat_claims WHERE session_id = ?').run(sessionId);
-    } catch {
-      // ignore if session already cascade-deleted
-    }
+    // P0-6：结课后保留 seat_claims 24 小时宽限期以支持离线队列安全补传，仅清理超过 24 小时的历史结课记录
+    pruneExpiredSeatClaims();
   };
 
   const clearAllRuntimeState = () => {
@@ -182,6 +293,49 @@ export function createServerContext(db: ArenaDatabase) {
     focusStateBySession.clear();
     guardStateBySession.clear();
     classCodeFailures.clear();
+    conflictHelpCooldowns.clear();
+  };
+
+  const closeSocketsForUser = (uid: string, reason = 'Session revoked') => {
+    for (const c of Array.from(wsClients)) {
+      if (c.uid === uid) {
+        wsClients.delete(c);
+        try {
+          c.socket.close?.(1008, reason);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  const closeSocketsForSeat = (
+    sessionId: string,
+    seatNo: number,
+    exceptClaimToken?: string,
+    reason = 'Seat reclaimed',
+  ) => {
+    for (const c of Array.from(wsClients)) {
+      if (c.role !== 'student' || c.sessionId !== sessionId || c.seatNo !== seatNo) continue;
+      if (exceptClaimToken && c.claimToken && timingSafeStringEqual(c.claimToken, exceptClaimToken)) continue;
+      wsClients.delete(c);
+      try {
+        c.socket.close?.(1008, reason);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const closeAllSockets = (reason = 'Server state restored') => {
+    for (const c of Array.from(wsClients)) {
+      wsClients.delete(c);
+      try {
+        c.socket.close?.(1008, reason);
+      } catch {
+        // ignore
+      }
+    }
   };
 
   const getOnlineAgentSeats = (): Set<number> => {
@@ -233,11 +387,25 @@ export function createServerContext(db: ArenaDatabase) {
     }
   };
 
-  const broadcastToStudents = (sessionId: string, payload: ClassroomPushEvent, onlySeatNo?: number) => {
-    const raw = JSON.stringify(payload);
+  type StudentPushEvent =
+    | Exclude<ClassroomPushEvent, { event: 'session_started' }>
+    | { event: 'session_started'; session_id: string; unit_id: string; unit_index: number };
+
+  const broadcastToStudents = (sessionId: string, payload: StudentPushEvent, onlySeatNo?: number) => {
+    // P0-7：绝不向未认证的学生等待页 WS 广播明文 class_code
+    const safePayload =
+      payload.event === 'session_started'
+        ? {
+            event: 'session_started' as const,
+            session_id: payload.session_id,
+            unit_id: payload.unit_id,
+            unit_index: payload.unit_index,
+          }
+        : payload;
+    const raw = JSON.stringify(safePayload);
     for (const c of Array.from(wsClients)) {
       if (c.role !== 'student') continue;
-      if (c.sessionId && c.sessionId !== sessionId && payload.event !== 'session_started') continue;
+      if (c.sessionId && c.sessionId !== sessionId && safePayload.event !== 'session_started') continue;
       if (onlySeatNo !== undefined && c.seatNo !== onlySeatNo) continue;
       safeWsSend(c, raw);
     }
@@ -480,6 +648,11 @@ export function createServerContext(db: ArenaDatabase) {
         // ignore transient db error
       }
     },
+    onUsersRevoked: (uids) => {
+      for (const uid of uids) {
+        closeSocketsForUser(uid, 'Account revoked by HQ');
+      }
+    },
   });
 
   const buildDiscoveryPayload = (opts?: { includeClassCode?: boolean }) => {
@@ -550,12 +723,17 @@ export function createServerContext(db: ArenaDatabase) {
     guardStateBySession,
     classCodeFailures,
     pruneClassCodeFailures,
+    checkAndRecordConflictHelpRateLimit,
+    pruneExpiredSeatClaims,
     setSeatClaim,
     deleteSeatClaim,
     getActiveSeatClaim,
     verifySeatClaimToken,
     clearSessionRuntimeState,
     clearAllRuntimeState,
+    closeSocketsForUser,
+    closeSocketsForSeat,
+    closeAllSockets,
     getOnlineAgentSeats,
     getOnlineSeatsMap,
     safeWsSend,

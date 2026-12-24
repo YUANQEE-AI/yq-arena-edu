@@ -8,8 +8,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { canonicalJson } from '@yq-edu/shared';
 
 const ROOT = path.resolve(__dirname, '..');
-const RUST_BIN_DEBUG = path.join(ROOT, 'apps/desktop-tauri/target/debug/yq-server.exe');
-const RUST_BIN_RELEASE = path.join(ROOT, 'apps/desktop-tauri/target/release/yq-server.exe');
+const RUST_BIN_NAME = process.platform === 'win32' ? 'yq-server.exe' : 'yq-server';
+const RUST_BIN_DEBUG = path.join(ROOT, 'apps/desktop-tauri/target/debug', RUST_BIN_NAME);
+const RUST_BIN_RELEASE = path.join(ROOT, 'apps/desktop-tauri/target/release', RUST_BIN_NAME);
 const RUST_BIN = fs.existsSync(RUST_BIN_RELEASE) ? RUST_BIN_RELEASE : RUST_BIN_DEBUG;
 
 const hasRustBin = fs.existsSync(RUST_BIN);

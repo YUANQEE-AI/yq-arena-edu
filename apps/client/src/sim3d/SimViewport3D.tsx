@@ -76,6 +76,7 @@ export const SimViewport3D = React.memo(
     const progressBarRef = useRef<HTMLDivElement | null>(null);
     const [internalMode, setInternalMode] = useState<CameraMode>('follow');
     const [webglFailed, setWebglFailed] = useState(false);
+    const [webglRestoreEpoch, setWebglRestoreEpoch] = useState(0);
     const [routeHasWarning, setRouteHasWarning] = useState(false);
     const [isNarrow, setIsNarrow] = useState(false);
     const [sensorsEnabled, setSensorsEnabled] = useState<boolean>(showSensors ?? !compact);
@@ -886,9 +887,21 @@ export const SimViewport3D = React.memo(
         needsImmediateRender = true;
         labelsDirty = true;
       };
+      let contextLost = false;
       const onContextLost = (ev: Event) => {
         ev.preventDefault();
+        contextLost = true;
+        if (animId) {
+          cancelAnimationFrame(animId);
+          animId = 0;
+        }
         setWebglFailed(true);
+      };
+      const onContextRestored = () => {
+        if (disposed) return;
+        contextLost = false;
+        setWebglFailed(false);
+        setWebglRestoreEpoch((v) => v + 1);
       };
       dom.addEventListener('pointerdown', onDown);
       dom.addEventListener('pointermove', onMove);
@@ -897,6 +910,7 @@ export const SimViewport3D = React.memo(
       dom.addEventListener('lostpointercapture', onUp);
       dom.addEventListener('wheel', onWheel, { passive: false });
       dom.addEventListener('webglcontextlost', onContextLost);
+      dom.addEventListener('webglcontextrestored', onContextRestored);
 
       const loadTimeMs = Math.round(performance.now() - tStart);
       let frameCount = 0;
@@ -940,7 +954,7 @@ export const SimViewport3D = React.memo(
       const startPos = anchorMap.get('start')?.position ?? scene.defaultAnchors.start?.position ?? [0, 0, 0];
 
       const renderLoop = (nowMs: number) => {
-        if (disposed || document.hidden) {
+        if (disposed || document.hidden || contextLost) {
           animId = 0;
           return;
         }
@@ -1545,7 +1559,7 @@ export const SimViewport3D = React.memo(
             cancelAnimationFrame(animId);
             animId = 0;
           }
-        } else if (!animId) {
+        } else if (!animId && !contextLost) {
           needsImmediateRender = true;
           labelsDirty = true;
           lastFpsTick = performance.now();
@@ -1571,6 +1585,7 @@ export const SimViewport3D = React.memo(
         dom.removeEventListener('lostpointercapture', onUp);
         dom.removeEventListener('wheel', onWheel);
         dom.removeEventListener('webglcontextlost', onContextLost);
+        dom.removeEventListener('webglcontextrestored', onContextRestored);
         // 完整释放 Spark.js、IBL 环境光与全部 Three.js PBR 贴图资源，防止切单元耗尽 WebGL 上下文
         disposed = true;
         sparkLayer?.dispose();
@@ -1626,7 +1641,7 @@ export const SimViewport3D = React.memo(
         labelMetaRef.current = [];
         threeApiRef.current = null;
       };
-    }, [scene.sceneId, modelId, JSON.stringify(taskAnchors), splatUrl, compact]);
+    }, [scene.sceneId, modelId, JSON.stringify(taskAnchors), splatUrl, compact, webglRestoreEpoch]);
 
     // Update projected 3D label DOM text in-place when language switches (zero WebGL teardown)
     useEffect(() => {
@@ -1647,7 +1662,7 @@ export const SimViewport3D = React.memo(
 
     return (
       <div className="relative h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#E2E8F0] shadow-[0_1px_2px_rgba(20,20,20,0.04)] select-none">
-        {webglFailed ? (
+        {webglFailed && (
           <FallbackCanvas2D
             scene={scene}
             taskAnchors={taskAnchors}
@@ -1655,9 +1670,11 @@ export const SimViewport3D = React.memo(
             currentTime={currentTime}
             collisionPos={collisionPos}
           />
-        ) : (
-          <div ref={containerRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
         )}
+        <div
+          ref={containerRef}
+          className={webglFailed ? 'hidden' : 'h-full w-full cursor-grab active:cursor-grabbing'}
+        />
 
         {/* 屏幕投影 Retina 高清 3D 对象铭牌层（与 WebGL 解耦，文字始终清晰不糊） */}
         {!webglFailed && (

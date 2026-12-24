@@ -4,6 +4,8 @@ import cn.yuanqee.arena.hq.dto.HqDtos.CommandAckRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.LicenseApplyRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.MeterConsumeRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.SchoolHeartbeatRequest;
+import cn.yuanqee.arena.hq.security.OnlineDeviceBodyCachingFilter;
+import cn.yuanqee.arena.hq.security.RequestPathSupport;
 import cn.yuanqee.arena.hq.service.DeviceHeartbeatService;
 import cn.yuanqee.arena.hq.service.LicenseApplicationService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -110,6 +112,9 @@ public class OnlineVerifyController {
     }
 
     private static DeviceHeartbeatService.DeviceAuthHeaders buildAuthHeaders(HttpServletRequest req, Object body) {
+        byte[] rawBody = (req.getAttribute(OnlineDeviceBodyCachingFilter.ATTR_RAW_BODY_BYTES) instanceof byte[] b)
+                ? b
+                : null;
         return new DeviceHeartbeatService.DeviceAuthHeaders(
                 req.getMethod(),
                 canonicalApiPath(req),
@@ -117,23 +122,12 @@ public class OnlineVerifyController {
                 req.getHeader(HDR_NONCE),
                 req.getHeader(HDR_SIGNATURE),
                 req.getHeader(HDR_BODY_SHA256),
-                body
+                body,
+                rawBody
         );
     }
 
     private static String canonicalApiPath(HttpServletRequest req) {
-        String path = req.getServletPath();
-        String ctx = req.getContextPath();
-        if (path == null || path.isBlank()) {
-            String uri = req.getRequestURI();
-            if (uri != null && ctx != null && !ctx.isEmpty() && uri.startsWith(ctx)) {
-                path = uri.substring(ctx.length());
-            } else {
-                path = uri != null ? uri : "";
-            }
-        } else if (ctx != null && !ctx.isEmpty() && path.startsWith(ctx + "/")) {
-            path = path.substring(ctx.length());
-        }
-        return path;
+        return RequestPathSupport.normalizeApplicationPath(req);
     }
 }

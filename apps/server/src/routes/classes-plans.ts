@@ -283,26 +283,30 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
       if (b.base64) {
         fileBuf = Buffer.from(b.base64, 'base64');
       } else if (Array.isArray(b.rows)) {
-        const existing = new Set(
-          (db.db.prepare('SELECT student_no FROM students').all() as Array<{ student_no: string }>).map((r) => r.student_no),
-        );
-        const errors: Array<{ row: number; code: 'E110'; message: string }> = [];
-        const inserted: number[] = [];
-        const seen = new Set<string>();
-        const now = new Date().toISOString();
-        b.rows.forEach((row, idx) => {
-          const rn = idx + 2;
-          const no = String(row.student_no ?? '').trim();
-          const name = String(row.name ?? '').trim();
-          if (!no || !name || seen.has(no) || existing.has(no)) {
-            errors.push({ row: rn, code: 'E110', message: formatErrorMessage('E110', 'staff', { n: rn }) });
-            return;
-          }
-          seen.add(no);
-          db.db
-            .prepare('INSERT INTO students (student_no, name_enc, class_id, status, created_at) VALUES (?, ?, ?, ?, ?)')
-            .run(no, db.encryptStudentName(name), classId, 'active', now);
-          inserted.push(rn);
+        const { inserted, errors } = db.writeTransaction(() => {
+          const existing = new Set(
+            (db.db.prepare('SELECT student_no FROM students').all() as Array<{ student_no: string }>).map((r) => r.student_no),
+          );
+          const errs: Array<{ row: number; code: 'E110'; message: string }> = [];
+          const insRows: number[] = [];
+          const seen = new Set<string>();
+          const now = new Date().toISOString();
+          const stmt = db.db.prepare(
+            'INSERT INTO students (student_no, name_enc, class_id, status, created_at) VALUES (?, ?, ?, ?, ?)',
+          );
+          b.rows!.forEach((row, idx) => {
+            const rn = idx + 2;
+            const no = String(row.student_no ?? '').trim();
+            const name = String(row.name ?? '').trim();
+            if (!no || !name || seen.has(no) || existing.has(no)) {
+              errs.push({ row: rn, code: 'E110', message: formatErrorMessage('E110', 'staff', { n: rn }) });
+              return;
+            }
+            seen.add(no);
+            stmt.run(no, db.encryptStudentName(name), classId, 'active', now);
+            insRows.push(rn);
+          });
+          return { inserted: insRows, errors: errs };
         });
         db.logAudit(req.authUser!.username, req.authUser!.role, 'import_roster', `导入花名册：成功 ${inserted.length} 人，错误 ${errors.length} 行`);
         return { ok: errors.length === 0, imported_count: inserted.length, errors };
@@ -321,16 +325,11 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
     }
     const now = new Date().toISOString();
     const ins = db.db.prepare('INSERT INTO students (student_no, name_enc, class_id, status, created_at) VALUES (?, ?, ?, ?, ?)');
-    db.db.exec('BEGIN');
-    try {
+    db.writeTransaction(() => {
       for (const r of parsed.validRows) {
         ins.run(r.student_no, db.encryptStudentName(r.name), classId, 'active', now);
       }
-      db.db.exec('COMMIT');
-    } catch (err) {
-      db.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     db.logAudit(req.authUser!.username, req.authUser!.role, 'import_roster', `Excel 导入花名册：成功 ${parsed.validRows.length} 人，错误 ${parsed.errors.length} 行`);
     return {
       ok: parsed.errors.length === 0,
@@ -437,11 +436,12 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
       return reply.code(400).send({ ok: false, message: '一节课最多编排 2 个单元' });
     }
     const evalLic = db.evaluateCurrentLicense();
+    const isActiveDemo = evalLic.license_type === 'demo' && !evalLic.expired;
     const authPacks = db.getAuthorizedPackIds();
     for (const u of body.units) {
       const bundle = getUnitBundle(u.unit_id);
       if (!bundle) return reply.code(404).send({ ok: false, message: `单元 ${u.unit_id} 不存在` });
-      if (evalLic.license_type !== 'demo' && !authPacks.has(bundle.task.pack_id)) {
+      if (!isActiveDemo && !authPacks.has(bundle.task.pack_id)) {
         return apiError(reply, 403, 'E402', 'staff');
       }
       const maxParams = maxOpenParamsForLevel(u.level as DifficultyLevel);
@@ -467,7 +467,7 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
         if (!targetScene) {
           return reply.code(400).send({ ok: false, message: `目标场景 ${u.override_scene_id} 不存在` });
         }
-        if (evalLic.license_type !== 'demo' && !authPacks.has(targetScene.packId)) {
+        if (!isActiveDemo && !authPacks.has(targetScene.packId)) {
           return apiError(reply, 403, 'E402', 'staff');
         }
         const origScene = getSceneDefinition(bundle.task.scene.scene_id);
@@ -522,7 +522,7 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
     if (targetCls.archived) return reply.code(400).send({ ok: false, message: '已归档班级只读' });
 
     const evalLic = db.evaluateCurrentLicense();
-    if (evalLic.license_type !== 'demo') {
+    if (!(evalLic.license_type === 'demo' && !evalLic.expired)) {
       const authPacks = db.getAuthorizedPackIds();
       const origUnits = JSON.parse(String(orig.units_json || '[]')) as LessonPlanUnitConfig[];
       for (const u of origUnits) {

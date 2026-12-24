@@ -60,11 +60,13 @@ import type {
 
 import { HqLoginView } from './HqLoginView';
 import type {
+  HqDeviceSecretModalState,
   HqGrantPackModalState,
   HqLicModalState,
   HqMfaModalState,
   HqNewPackModalState,
   HqOrgModalState,
+  HqPasswordModalState,
   HqTeacherModalState,
   HqVoucherModalState,
 } from './HqModals';
@@ -104,13 +106,25 @@ export const HqAdminApp: React.FC = () => {
   const [adminUser, setAdminUser] = useState<HqStoredUser>(
     () => getHqStoredUser() ?? { username: 'admin', display_name: '总部超级管理员', role: 'super_admin', role_label: '超级管理员' },
   );
+  const [mustChangePassword, setMustChangePassword] = useState<boolean>(
+    () => Boolean(getHqStoredUser()?.must_change_password),
+  );
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [loginTotp, setLoginTotp] = useState('');
   const [mfaChallenge, setMfaChallenge] = useState(false);
   const [showPass, setShowPass] = useState(false);
   const [loginErr, setLoginErr] = useState<string | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
+
+  // Forced initial password change gate state (P0-1)
+  const [forcedOldPwd, setForcedOldPwd] = useState('');
+  const [forcedNewPwd, setForcedNewPwd] = useState('');
+  const [forcedConfirmPwd, setForcedConfirmPwd] = useState('');
+  const [forcedShowPass, setForcedShowPass] = useState(false);
+  const [forcedPwdErr, setForcedPwdErr] = useState<string | null>(null);
+  const [forcedPwdBusy, setForcedPwdBusy] = useState(false);
 
   const [initialMonitorFullscreen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -147,6 +161,8 @@ export const HqAdminApp: React.FC = () => {
   const [pubKeyPem, setPubKeyPem] = useState<string>('');
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [mfaModal, setMfaModal] = useState<HqMfaModalState | null>(null);
+  const [deviceSecretModal, setDeviceSecretModal] = useState<HqDeviceSecretModalState | null>(null);
+  const [passwordModal, setPasswordModal] = useState<HqPasswordModalState | null>(null);
 
   // Filters
   const [orgSearch, setOrgSearch] = useState('');
@@ -177,16 +193,45 @@ export const HqAdminApp: React.FC = () => {
   }, []);
 
   const handleAuthErr = useCallback((err: unknown): boolean => {
+    if (err instanceof HqApiError && err.code === 'PASSWORD_CHANGE_REQUIRED') {
+      setMustChangePassword(true);
+      setAdminUser((prev) => {
+        const next = { ...prev, must_change_password: true };
+        const tok = getHqToken();
+        if (tok) setHqSession(tok, next);
+        return next;
+      });
+      return true;
+    }
     if (err instanceof HqApiError && err.status === 401) {
       setHqSession(null);
+      setMustChangePassword(false);
       setAuthed(false);
+      setLoginNotice(null);
       setLoginErr('登录状态已过期，请重新登录总部管理后台');
       return true;
     }
     return false;
   }, []);
 
+  const handlePasswordChangeCompleted = useCallback(() => {
+    setHqSession(null);
+    setMustChangePassword(false);
+    setAuthed(false);
+    setPasswordModal(null);
+    setForcedOldPwd('');
+    setForcedNewPwd('');
+    setForcedConfirmPwd('');
+    setForcedPwdErr(null);
+    setLoginPass('');
+    setLoginTotp('');
+    setMfaChallenge(false);
+    setLoginErr(null);
+    setLoginNotice('管理员密码修改成功！全部旧会话已安全注销，请使用新密码重新登录。');
+  }, []);
+
   const refreshAll = useCallback(async (opts?: { silent?: boolean }) => {
+    if (mustChangePassword) return;
     try {
       const [ov, oRes, lRes, appRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
         hqRequest<HqOverviewResp>('/dashboard/overview'),
@@ -218,16 +263,16 @@ export const HqAdminApp: React.FC = () => {
         notify(err instanceof Error ? err.message : '加载平台数据失败', 'warn');
       }
     }
-  }, [handleAuthErr, notify]);
+  }, [handleAuthErr, mustChangePassword, notify]);
 
   useEffect(() => {
-    if (authed) {
+    if (authed && !mustChangePassword) {
       void refreshAll();
     }
-  }, [authed, refreshAll]);
+  }, [authed, mustChangePassword, refreshAll]);
 
   useEffect(() => {
-    if (!authed) return;
+    if (!authed || mustChangePassword) return;
     if (tab !== 'overview' && tab !== 'orgs' && tab !== 'control' && tab !== 'licenses') return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -235,7 +280,7 @@ export const HqAdminApp: React.FC = () => {
       }
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [authed, tab, refreshAll]);
+  }, [authed, mustChangePassword, tab, refreshAll]);
 
   if (desktopBlockReason) {
     return <DesktopOnlyGate reason={desktopBlockReason} />;
@@ -244,6 +289,7 @@ export const HqAdminApp: React.FC = () => {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginErr(null);
+    setLoginNotice(null);
     setLoggingIn(true);
     try {
       const resp = await hqRequest<{
@@ -261,6 +307,14 @@ export const HqAdminApp: React.FC = () => {
       });
       setHqSession(resp.token, resp.user, resp.refresh_token ?? null);
       setAdminUser(resp.user);
+      const mustChange = Boolean(resp.user?.must_change_password);
+      setMustChangePassword(mustChange);
+      if (mustChange) {
+        setForcedOldPwd(loginPass);
+        setForcedNewPwd('');
+        setForcedConfirmPwd('');
+        setForcedPwdErr(null);
+      }
       setMfaChallenge(false);
       setLoginTotp('');
       setAuthed(true);
@@ -272,6 +326,80 @@ export const HqAdminApp: React.FC = () => {
     } finally {
       setLoggingIn(false);
     }
+  };
+
+  const handleForcedPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (forcedPwdBusy) return;
+    setForcedPwdErr(null);
+    if (!forcedOldPwd) {
+      setForcedPwdErr('请输入当前初始密码');
+      return;
+    }
+    if (forcedNewPwd.length < 12) {
+      setForcedPwdErr('生产环境初始改密要求新密码至少 12 位字符');
+      return;
+    }
+    if (forcedNewPwd === forcedOldPwd) {
+      setForcedPwdErr('新密码不能与初始密码相同');
+      return;
+    }
+    if (forcedNewPwd !== forcedConfirmPwd) {
+      setForcedPwdErr('两次输入的新密码不一致');
+      return;
+    }
+    setForcedPwdBusy(true);
+    try {
+      await hqRequest('/auth/change-password', {
+        method: 'POST',
+        body: {
+          old_password: forcedOldPwd,
+          new_password: forcedNewPwd,
+        },
+      });
+      handlePasswordChangeCompleted();
+    } catch (err) {
+      if (!handleAuthErr(err)) {
+        setForcedPwdErr(err instanceof Error ? err.message : '修改密码失败，请检查输入后重试');
+      }
+    } finally {
+      setForcedPwdBusy(false);
+    }
+  };
+
+  const handleRotateDeviceSecret = (target: { org_id: string; school_name: string; server_serial: string }) => {
+    setConfirmState({
+      title: `轮换「${target.school_name}」的设备防伪密钥？`,
+      description: `序列号 ${target.server_serial}。轮换后将立即生成新的 HMAC 设备密钥并使旧密钥失效，请将新密钥复制并粘贴到该校管理后台「授权与云端配置」中。`,
+      confirmLabel: '确认轮换密钥',
+      tone: 'primary',
+      onConfirm: async () => {
+        try {
+          const res = await hqRequest<{
+            org_id?: string;
+            server_serial?: string;
+            device_secret?: string;
+          }>(`/orgs/${target.org_id}/rotate-device-secret`, { method: 'POST' });
+          setConfirmState(null);
+          await refreshAll();
+          if (res.device_secret) {
+            setDeviceSecretModal({
+              school_name: target.school_name,
+              server_serial: res.server_serial || target.server_serial,
+              device_secret: res.device_secret,
+              title: '已轮换设备防伪密钥（仅展示一次）',
+            });
+          } else {
+            notify(`已轮换「${target.school_name}」的设备防伪密钥`);
+          }
+        } catch (err) {
+          setConfirmState(null);
+          if (!handleAuthErr(err)) {
+            notify(err instanceof Error ? err.message : '轮换设备密钥失败', 'warn');
+          }
+        }
+      },
+    });
   };
 
   if (!authed) {
@@ -287,9 +415,163 @@ export const HqAdminApp: React.FC = () => {
         showPass={showPass}
         setShowPass={setShowPass}
         loginErr={loginErr}
+        loginNotice={loginNotice}
         loggingIn={loggingIn}
         onSubmit={(e) => void handleLogin(e)}
       />
+    );
+  }
+
+  if (mustChangePassword) {
+    const lenOk = forcedNewPwd.length >= 12;
+    const diffOk = Boolean(forcedNewPwd) && forcedNewPwd !== forcedOldPwd;
+    const matchOk = Boolean(forcedNewPwd) && forcedNewPwd === forcedConfirmPwd;
+    const canSubmitForced = Boolean(forcedOldPwd) && lenOk && diffOk && matchOk && !forcedPwdBusy;
+
+    return (
+      <div className="flex min-h-screen flex-col yq-page-canvas">
+        <AppTopBar
+          roleLabel="总管理端 · 安全初始化"
+          subtitle={adminUser.display_name || adminUser.username}
+          connected
+          connectedLabel="服务在线"
+          showLanguageSwitcher={false}
+          rightSlot={
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await hqRequest('/auth/logout', {
+                    method: 'POST',
+                    body: { refresh_token: getHqRefreshToken() },
+                  });
+                } catch {
+                  // Clear session regardless
+                }
+                setHqSession(null);
+                setMustChangePassword(false);
+                setAuthed(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              退出登录
+            </button>
+          }
+        />
+
+        <div className="flex flex-1 items-center justify-center px-4 py-8">
+          <div className="w-full max-w-lg rounded-[28px] border border-[#E2E8F0] bg-white p-7 shadow-xl sm:p-9">
+            <div className="flex items-center gap-3">
+              <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#FFF3EC] text-[#EA5B18] ring-1 ring-[#F4C4AC]">
+                <Lock className="h-5 w-5" />
+              </span>
+              <div>
+                <h1 className="text-xl font-black text-[#0F172A]">首次登录强制修改管理员密码</h1>
+                <p className="mt-0.5 text-xs text-[#64748B]">
+                  账号 <span className="font-mono font-bold text-[#0F172A]">{adminUser.username}</span> 正在使用首次引导密码，请立即设置高强度新密码后方可进入总部控制台。
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={(e) => void handleForcedPasswordSubmit(e)} className="mt-6 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-[#334155]">当前初始密码 *</label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                  <input
+                    type={forcedShowPass ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    value={forcedOldPwd}
+                    onChange={(e) => {
+                      setForcedOldPwd(e.target.value);
+                      setForcedPwdErr(null);
+                    }}
+                    placeholder="请输入当前初始密码"
+                    className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-10 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setForcedShowPass((v) => !v)}
+                    aria-label={forcedShowPass ? '隐藏密码' : '显示密码'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#EFF3F8] hover:text-[#475569] cursor-pointer"
+                  >
+                    {forcedShowPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-[#334155]">新管理员密码（至少 12 位）*</label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                  <input
+                    type={forcedShowPass ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={forcedNewPwd}
+                    onChange={(e) => {
+                      setForcedNewPwd(e.target.value);
+                      setForcedPwdErr(null);
+                    }}
+                    placeholder="请输入至少 12 位高强度新密码"
+                    className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-3.5 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-[#334155]">确认新密码 *</label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                  <input
+                    type={forcedShowPass ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={forcedConfirmPwd}
+                    onChange={(e) => {
+                      setForcedConfirmPwd(e.target.value);
+                      setForcedPwdErr(null);
+                    }}
+                    placeholder="请再次输入新密码"
+                    className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] pl-10 pr-3.5 text-sm font-medium text-[#0F172A] outline-none transition focus:border-[#0E3386] focus:bg-white focus:ring-2 focus:ring-[#0E3386]/12"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-1.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs sm:grid-cols-3">
+                <div className={`flex items-center gap-1.5 font-semibold ${lenOk ? 'text-[#1D5C3B]' : 'text-[#64748B]'}`}>
+                  <CheckCircle2 className={`h-3.5 w-3.5 ${lenOk ? 'text-[#16A34A]' : 'text-[#CBD5E1]'}`} />
+                  长度 ≥ 12 位
+                </div>
+                <div className={`flex items-center gap-1.5 font-semibold ${diffOk ? 'text-[#1D5C3B]' : 'text-[#64748B]'}`}>
+                  <CheckCircle2 className={`h-3.5 w-3.5 ${diffOk ? 'text-[#16A34A]' : 'text-[#CBD5E1]'}`} />
+                  不同于初始密码
+                </div>
+                <div className={`flex items-center gap-1.5 font-semibold ${matchOk ? 'text-[#1D5C3B]' : 'text-[#64748B]'}`}>
+                  <CheckCircle2 className={`h-3.5 w-3.5 ${matchOk ? 'text-[#16A34A]' : 'text-[#CBD5E1]'}`} />
+                  两次输入一致
+                </div>
+              </div>
+
+              {forcedPwdErr && (
+                <div role="alert" className="rounded-xl border border-[#F5BDBD] bg-[#FEECEB] px-3.5 py-2.5 text-xs font-bold text-[#B91C1C]">
+                  {forcedPwdErr}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={!canSubmitForced}
+                className="yq-btn-primary h-11 w-full text-sm font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {forcedPwdBusy ? '正在保存新密码…' : '确认修改密码并重新登录'}
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -344,6 +626,10 @@ export const HqAdminApp: React.FC = () => {
                 try {
                   const me = await hqRequest<{ user: HqStoredUser }>('/auth/me');
                   setAdminUser(me.user);
+                  if (me.user.must_change_password) {
+                    setMustChangePassword(true);
+                    return;
+                  }
                   setMfaModal({
                     mfaEnabled: Boolean(me.user.mfa_enabled),
                     code: '',
@@ -351,7 +637,9 @@ export const HqAdminApp: React.FC = () => {
                     busy: false,
                   });
                 } catch (err) {
-                  notify(err instanceof Error ? err.message : '加载安全状态失败', 'warn');
+                  if (!handleAuthErr(err)) {
+                    notify(err instanceof Error ? err.message : '加载安全状态失败', 'warn');
+                  }
                 }
               }}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ring-1 transition cursor-pointer ${
@@ -362,6 +650,22 @@ export const HqAdminApp: React.FC = () => {
             >
               <Smartphone className="h-3.5 w-3.5" />
               {adminUser.mfa_enabled ? 'MFA 已保护' : '双因素认证'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPasswordModal({
+                  oldPassword: '',
+                  newPassword: '',
+                  confirmPassword: '',
+                  busy: false,
+                  error: null,
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-bold text-[#334155] ring-1 ring-[#E2E8F0] transition hover:bg-[#EAEFFA] hover:text-[#0E3386] cursor-pointer"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              修改密码
             </button>
             <button
               type="button"
@@ -555,7 +859,11 @@ export const HqAdminApp: React.FC = () => {
                   tone: 'primary',
                   onConfirm: async () => {
                     try {
-                      const res = await hqRequest<{ message?: string }>(
+                      const res = await hqRequest<{
+                        message?: string;
+                        device_secret?: string;
+                        organization?: { school_name?: string; server_serial?: string };
+                      }>(
                         `/license-applications/${app.application_id}/approve`,
                         {
                           method: 'POST',
@@ -571,10 +879,20 @@ export const HqAdminApp: React.FC = () => {
                       setConfirmState(null);
                       await refreshAll();
                       notify(res.message || `已批准申请 ${app.application_id} 并推送授权`);
+                      if (res.device_secret) {
+                        setDeviceSecretModal({
+                          school_name: res.organization?.school_name || app.school_name,
+                          server_serial: res.organization?.server_serial || app.server_serial,
+                          device_secret: res.device_secret,
+                          title: '审批建档成功 · 设备防伪密钥（仅展示一次）',
+                        });
+                      }
                       // Follow-up refresh after the school desktop's 5s poll checks in and activates
                       window.setTimeout(() => void refreshAll({ silent: true }), 6000);
                     } catch (err) {
-                      notify(err instanceof Error ? err.message : '审批失败', 'warn');
+                      if (!handleAuthErr(err)) {
+                        notify(err instanceof Error ? err.message : '审批失败', 'warn');
+                      }
                     }
                   },
                 })
@@ -613,6 +931,8 @@ export const HqAdminApp: React.FC = () => {
                   note: '',
                 })
               }
+              onRotateDeviceSecret={(org) => handleRotateDeviceSecret(org)}
+              onNotify={notify}
             />
             )}
 
@@ -710,6 +1030,7 @@ export const HqAdminApp: React.FC = () => {
                 })
               }
               onRefresh={() => void refreshAll()}
+              onNotify={notify}
             />
             )}
 
@@ -720,6 +1041,7 @@ export const HqAdminApp: React.FC = () => {
               vaultData={vaultData}
               onRefresh={refreshAll}
               onNotify={notify}
+              onRotateDeviceSecret={(node) => handleRotateDeviceSecret(node)}
             />
             )}
 
@@ -742,7 +1064,7 @@ export const HqAdminApp: React.FC = () => {
         </main>
       </div>
 
-      {Boolean(orgModal || licModal || voucherModal || teacherModal || grantPackModal || newPackModal || mfaModal || showKeyModal) && (
+      {Boolean(orgModal || licModal || voucherModal || teacherModal || grantPackModal || newPackModal || mfaModal || deviceSecretModal || passwordModal || showKeyModal) && (
       <Suspense fallback={null}>
       <HqModals
         orgs={orgs}
@@ -761,6 +1083,11 @@ export const HqAdminApp: React.FC = () => {
         setNewPackModal={setNewPackModal}
         mfaModal={mfaModal}
         setMfaModal={setMfaModal}
+        deviceSecretModal={deviceSecretModal}
+        setDeviceSecretModal={setDeviceSecretModal}
+        passwordModal={passwordModal}
+        setPasswordModal={setPasswordModal}
+        onPasswordChanged={handlePasswordChangeCompleted}
         showKeyModal={showKeyModal}
         setShowKeyModal={setShowKeyModal}
         pubKeyPem={pubKeyPem}

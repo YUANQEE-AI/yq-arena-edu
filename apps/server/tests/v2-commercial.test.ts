@@ -226,6 +226,9 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     });
     expect(claimOk.statusCode).toBe(200);
     expect(claimOk.json().seat_no).toBe(33);
+    const issuedDeviceToken = claimOk.json().device_token as string;
+    expect(issuedDeviceToken).toMatch(/^dev_[0-9a-f]{48}$/);
+    expect(issuedDeviceToken).not.toBe('bdev_chrome_33');
 
     await srv.app.inject({
       method: 'POST',
@@ -237,7 +240,7 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     const idByBrowser = await srv.app.inject({
       method: 'POST',
       url: '/api/v1/seats/identify',
-      payload: { device_token: 'bdev_chrome_33' },
+      payload: { device_token: issuedDeviceToken },
     });
     expect(idByBrowser.statusCode).toBe(200);
     expect(idByBrowser.json().registered).toBe(true);
@@ -580,8 +583,12 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
       expect(certsHtml.statusCode).toBe(200);
       expect(certsHtml.body).toContain('具身智能实践结业证书');
 
-      // Anti-tamper E408: restoring old backup after points were consumed triggers out-of-band sentinel lock!
-      meterSrv.db.restoreFromEncryptedBackup(fs.readFileSync(bakAt500.filePath));
+      // Anti-tamper E408: restoring old backup after points were consumed is rejected upfront without rolling back balance!
+      expect(() => meterSrv.db.restoreFromEncryptedBackup(fs.readFileSync(bakAt500.filePath))).toThrow(/E408/);
+      expect(meterSrv.db.getMeterState().balance).toBe(499);
+
+      // Out-of-band sentinel tampering (.meter_guard.json corruption) locks metering with E408!
+      fs.writeFileSync(meterSrv.db.meterGuardPath, '{"state":{"tampered":true},"sig":"bad"}', 'utf8');
       const tamperedCheck = meterSrv.db.checkAndTouchMonotonicClock();
       expect(tamperedCheck.ok).toBe(false);
       expect(meterSrv.db.getMeterState().security_locked).toBe(true);
@@ -847,14 +854,21 @@ describe('PRD V2.0 / V2.3 Commercial Upgrade, 45-Seat Concurrency, Metering, Sho
     expect(pfHtml.statusCode).toBe(200);
     expect(pfHtml.body).toContain(expectedBadge);
 
-    // 7. Admin logged into Showcase can inspect seat replay (200) while /records remains forbidden (403)
+    // 7. SV-11: Admin is strictly forbidden from student replay (403) & /records (403), while teacher can inspect replay (200)
     const adminReplay = await srv.app.inject({
       method: 'GET',
       url: `/api/v1/sessions/${sessionId}/replay?seat_no=7`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
-    expect(adminReplay.statusCode).toBe(200);
-    expect(adminReplay.json().seat_no).toBe(7);
+    expect(adminReplay.statusCode).toBe(403);
+
+    const teacherReplay = await srv.app.inject({
+      method: 'GET',
+      url: `/api/v1/sessions/${sessionId}/replay?seat_no=7`,
+      headers: { authorization: `Bearer ${teacherToken}` },
+    });
+    expect(teacherReplay.statusCode).toBe(200);
+    expect(teacherReplay.json().seat_no).toBe(7);
 
     const adminRecords = await srv.app.inject({
       method: 'GET',

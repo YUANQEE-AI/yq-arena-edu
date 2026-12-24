@@ -13,6 +13,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace YqSystemGuard
 {
@@ -20,6 +21,8 @@ namespace YqSystemGuard
     {
         private readonly Label _titleLabel;
         private readonly Label _subLabel;
+        private readonly Font _titleFont;
+        private readonly Font _subFont;
 
         public BlackoutForm(Rectangle bounds, string message)
         {
@@ -31,6 +34,9 @@ namespace YqSystemGuard
             ShowInTaskbar = false;
             KeyPreview = true;
 
+            _titleFont = new Font("Microsoft YaHei UI", 32f, FontStyle.Bold);
+            _subFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular);
+
             _titleLabel = new Label
             {
                 Text = string.IsNullOrWhiteSpace(message) ? "请抬头看老师 · 课堂肃静模式" : message,
@@ -38,7 +44,7 @@ namespace YqSystemGuard
                 BackColor = Color.Transparent,
                 AutoSize = false,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Font = new Font("Microsoft YaHei UI", 32f, FontStyle.Bold),
+                Font = _titleFont,
                 Dock = DockStyle.Fill
             };
 
@@ -50,12 +56,28 @@ namespace YqSystemGuard
                 AutoSize = false,
                 Height = 56,
                 TextAlign = ContentAlignment.MiddleCenter,
-                Font = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular),
+                Font = _subFont,
                 Dock = DockStyle.Bottom
             };
 
             Controls.Add(_titleLabel);
             Controls.Add(_subLabel);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_titleFont != null)
+                {
+                    _titleFont.Dispose();
+                }
+                if (_subFont != null)
+                {
+                    _subFont.Dispose();
+                }
+            }
+            base.Dispose(disposing);
         }
 
         public void SetMessage(string message)
@@ -84,6 +106,10 @@ namespace YqSystemGuard
         private const int WM_KEYUP = 0x0101;
         private const int WM_SYSKEYDOWN = 0x0104;
         private const int WM_SYSKEYUP = 0x0105;
+        private const int WM_LBUTTONUP = 0x0202;
+        private const int WM_RBUTTONUP = 0x0205;
+        private const int WM_MBUTTONUP = 0x0208;
+        private const int WM_XBUTTONUP = 0x020C;
 
         private const int VK_TAB = 0x09;
         private const int VK_ESCAPE = 0x1B;
@@ -165,6 +191,8 @@ namespace YqSystemGuard
             _kbProc = KeyboardHookCallback;
             _mouseProc = MouseHookCallback;
 
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+
             StartStdinLoop();
             if (_parentPid > 0)
             {
@@ -172,6 +200,26 @@ namespace YqSystemGuard
             }
 
             EmitStatus("ready");
+        }
+
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            BeginInvokeSafe(RebuildBlackoutWindowsOnDisplayChange);
+        }
+
+        private void RebuildBlackoutWindowsOnDisplayChange()
+        {
+            if (_shuttingDown) return;
+            if (_blackScreen)
+            {
+                foreach (var f in _blackoutForms)
+                {
+                    try { f.Hide(); f.Close(); f.Dispose(); } catch { }
+                }
+                _blackoutForms.Clear();
+                SyncBlackoutWindows();
+            }
+            EmitStatus("status");
         }
 
         private static bool IsKeyDown(int vk)
@@ -383,6 +431,12 @@ namespace YqSystemGuard
         {
             if (nCode >= 0 && (_inputLocked || _blackScreen))
             {
+                int msg = wParam.ToInt32();
+                // Always allow mouse button-up messages through so mid-drag locking never sticks mouse buttons
+                if (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP)
+                {
+                    return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+                }
                 return new IntPtr(1);
             }
             return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
@@ -574,9 +628,21 @@ namespace YqSystemGuard
             _keysLocked = false;
             _inputLocked = false;
             _blackScreen = false;
+            try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
             try { SyncHooks(); } catch { }
             try { SyncBlackoutWindows(); } catch { }
             ExitThread();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
+                try { _invoker.Dispose(); } catch { }
+                try { _writer.Dispose(); } catch { }
+            }
+            base.Dispose(disposing);
         }
     }
 

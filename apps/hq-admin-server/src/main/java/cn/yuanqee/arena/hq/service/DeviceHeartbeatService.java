@@ -61,6 +61,8 @@ public class DeviceHeartbeatService {
     private final TransactionTemplate txTemplate;
     private final long heartbeatDbPersistIntervalSeconds;
     private final boolean requireHmacForTeacherRoster;
+    private final String publicKeyDelegationSig;
+    private final boolean requireBodyShaOnStrictWrite;
 
     public DeviceHeartbeatService(
             OrganizationRepository orgRepo,
@@ -75,7 +77,9 @@ public class DeviceHeartbeatService {
             ObjectMapper objectMapper,
             PlatformTransactionManager txManager,
             @Value("${yq.hq.heartbeat.db-persist-interval-seconds:120}") long heartbeatDbPersistIntervalSeconds,
-            @Value("${yq.hq.security.require-hmac-for-teacher-roster:true}") boolean requireHmacForTeacherRoster
+            @Value("${yq.hq.security.require-hmac-for-teacher-roster:true}") boolean requireHmacForTeacherRoster,
+            @Value("${yq.hq.security.public-key-delegation-sig:}") String publicKeyDelegationSig,
+            @Value("${yq.hq.security.require-body-sha-on-strict-write:false}") boolean requireBodyShaOnStrictWrite
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -90,6 +94,8 @@ public class DeviceHeartbeatService {
         this.txTemplate = new TransactionTemplate(txManager);
         this.heartbeatDbPersistIntervalSeconds = Math.max(0L, heartbeatDbPersistIntervalSeconds);
         this.requireHmacForTeacherRoster = requireHmacForTeacherRoster;
+        this.publicKeyDelegationSig = publicKeyDelegationSig != null ? publicKeyDelegationSig.trim() : "";
+        this.requireBodyShaOnStrictWrite = requireBodyShaOnStrictWrite;
     }
 
     public record DeviceAuthHeaders(
@@ -99,10 +105,23 @@ public class DeviceHeartbeatService {
             String nonce,
             String signature,
             String bodySha256,
-            Object bodyPayload
+            Object bodyPayload,
+            byte[] rawBodyBytes
     ) {
         public DeviceAuthHeaders(String method, String path, String timestamp, String nonce, String signature) {
-            this(method, path, timestamp, nonce, signature, null, null);
+            this(method, path, timestamp, nonce, signature, null, null, null);
+        }
+
+        public DeviceAuthHeaders(
+                String method,
+                String path,
+                String timestamp,
+                String nonce,
+                String signature,
+                String bodySha256,
+                Object bodyPayload
+        ) {
+            this(method, path, timestamp, nonce, signature, bodySha256, bodyPayload, null);
         }
     }
 
@@ -228,7 +247,7 @@ public class DeviceHeartbeatService {
 
     @Transactional
     public Map<String, Object> cancelCommand(String commandId, CryptoService.TokenClaims actor) {
-        CloudControlCommand cmd = commandRepo.findById(commandId)
+        CloudControlCommand cmd = commandRepo.findByIdForUpdate(commandId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "控制指令不存在"));
         if ("acked".equals(cmd.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该指令已被校端执行完成，无法撤销");
@@ -343,7 +362,7 @@ public class DeviceHeartbeatService {
             String message,
             DeviceAuthHeaders authHeaders
     ) {
-        CloudControlCommand cmd = commandRepo.findById(commandId).orElse(null);
+        CloudControlCommand cmd = commandRepo.findByIdForUpdate(commandId).orElse(null);
         if (cmd == null) {
             return Map.of("ok", false, "message", "控制指令不存在");
         }
@@ -353,7 +372,9 @@ public class DeviceHeartbeatService {
         }
         String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
         Organization org = orgRepo.findById(cmd.getOrgId()).orElse(null);
-        boolean hmacVerified = org != null && verifyDeviceAuth(org, serialHash, authHeaders, true);
+        // Respect org.deviceAuthMode: strict_hmac enforces HMAC on /ack, while hybrid verifies HMAC whenever
+        // a signature header is provided without trapping unsigned hybrid school nodes in a 401 re-delivery loop.
+        boolean hmacVerified = org != null && verifyDeviceAuth(org, serialHash, authHeaders, false, true);
 
         if ("cancelled".equalsIgnoreCase(cmd.getStatus())) {
             return Map.of("ok", false, "command_id", cmd.getCommandId(), "status", cmd.getStatus(), "message", "该控制指令已被总部撤销，拒绝回执");
@@ -362,9 +383,16 @@ public class DeviceHeartbeatService {
             return Map.of("ok", true, "idempotent_replay", true, "command_id", cmd.getCommandId(),
                     "status", cmd.getStatus(), "device_auth_verified", hmacVerified);
         }
+        String normStatus = "failed".equalsIgnoreCase(status) ? "failed" : "acked";
+        if ("failed".equalsIgnoreCase(cmd.getStatus())) {
+            if ("failed".equals(normStatus)) {
+                return Map.of("ok", true, "idempotent_replay", true, "command_id", cmd.getCommandId(),
+                        "status", cmd.getStatus(), "device_auth_verified", hmacVerified);
+            }
+            return Map.of("ok", false, "command_id", cmd.getCommandId(), "status", cmd.getStatus(), "message", "该控制指令已标记执行失败，无法覆盖为成功状态");
+        }
 
         String now = auditChainService.nowIso();
-        String normStatus = "failed".equalsIgnoreCase(status) ? "failed" : "acked";
         cmd.setStatus(normStatus);
         cmd.setAckedAt(now);
         cmd.setAckMessage(message != null && !message.isBlank() ? message.trim() : "校端已执行完成");
@@ -445,6 +473,10 @@ public class DeviceHeartbeatService {
         );
         List<Map<String, Object>> pendingCmds = new ArrayList<>();
         for (CloudControlCommand cmd : waiting) {
+            if ("SYNC_TEACHERS".equals(cmd.getCommandType()) && signedTeacherRoster == null) {
+                // Leave SYNC_TEACHERS pending until the school authenticates with HMAC instead of delivering empty payloads
+                continue;
+            }
             if ("pending".equals(cmd.getStatus())) {
                 cmd.setStatus("delivered");
                 cmd.setDeliveredAt(now);
@@ -456,7 +488,7 @@ public class DeviceHeartbeatService {
             Map<String, Object> cmdPayload = new LinkedHashMap<>(parseJsonMap(cmd.getPayloadJson()));
             if ("PUSH_LICENSE".equals(cmd.getCommandType()) && lic != null) {
                 cmdPayload.put("signed_license_json", lic.getSignedJson());
-            } else if ("SYNC_TEACHERS".equals(cmd.getCommandType()) && signedTeacherRoster != null) {
+            } else if ("SYNC_TEACHERS".equals(cmd.getCommandType())) {
                 cmdPayload.put("signed_teacher_roster", signedTeacherRoster);
             }
             cMap.put("payload", cmdPayload);
@@ -489,12 +521,19 @@ public class DeviceHeartbeatService {
         }
 
         Map<String, Object> cloudPolicy = new LinkedHashMap<>();
+        cloudPolicy.put("server_serial", org.getServerSerial());
         cloudPolicy.put("locked", orgSuspended);
-        cloudPolicy.put("lock_reason", org.isCloudLocked()
+        String lockReason = org.isCloudLocked()
                 ? org.getCloudLockReason()
-                : (!"active".equalsIgnoreCase(org.getStatus()) ? "单位服务已被总部暂停" : null));
-        cloudPolicy.put("announcement", org.getCloudAnnouncement());
+                : (!"active".equalsIgnoreCase(org.getStatus()) ? "单位服务已被总部暂停" : null);
+        if (lockReason != null) {
+            cloudPolicy.put("lock_reason", lockReason);
+        }
+        if (org.getCloudAnnouncement() != null) {
+            cloudPolicy.put("announcement", org.getCloudAnnouncement());
+        }
         cloudPolicy.put("synced_at", now);
+        String cloudPolicySig = cryptoService.signCanonical(cloudPolicy);
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
@@ -509,12 +548,16 @@ public class DeviceHeartbeatService {
         resp.put("org_status", org.getStatus());
         resp.put("org_suspended", orgSuspended);
         resp.put("cloud_policy", cloudPolicy);
+        resp.put("cloud_policy_sig", cloudPolicySig);
         resp.put("pending_commands", pendingCmds);
         resp.put("server_serial", org.getServerSerial());
         resp.put("point_balance", org.getPointBalance());
         resp.put("total_recharged_points", org.getTotalRechargedPoints());
         resp.put("total_consumed_points", org.getTotalConsumedPoints());
         resp.put("hq_public_key_pem", cryptoService.getPublicKeyPem());
+        if (!publicKeyDelegationSig.isEmpty()) {
+            resp.put("hq_public_key_sig", publicKeyDelegationSig);
+        }
         resp.put("license_eval", eval);
         if (signedTeacherRoster != null) {
             resp.put("signed_teacher_roster", signedTeacherRoster);
@@ -574,7 +617,7 @@ public class DeviceHeartbeatService {
         }
         Organization org = orgRepo.findFirstByServerSerialHashInForUpdate(serialCandidates)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "该设备序列号尚未在总部多单位管理平台登记"));
-        boolean hmacVerified = verifyDeviceAuth(org, serialHash, authHeaders, true);
+        boolean hmacVerified = verifyDeviceAuth(org, serialHash, authHeaders, true, true);
         Map<String, Object> result = new LinkedHashMap<>(licenseVoucherService.consumeMeteredPoints(
                 org, body.points(), body.batchId(), body.billingMode(), body.detail(), "school_node"
         ));
@@ -611,9 +654,19 @@ public class DeviceHeartbeatService {
             DeviceAuthHeaders h,
             boolean requireHmacIfSecretConfigured
     ) {
+        return verifyDeviceAuth(org, serialHash, h, requireHmacIfSecretConfigured, false);
+    }
+
+    private boolean verifyDeviceAuth(
+            Organization org,
+            String serialHash,
+            DeviceAuthHeaders h,
+            boolean requireHmacIfSecretConfigured,
+            boolean isWriteEndpoint
+    ) {
         boolean hasConfiguredSecret = org.getDeviceSecret() != null && !org.getDeviceSecret().isBlank();
-        boolean strict = "strict_hmac".equalsIgnoreCase(org.getDeviceAuthMode())
-                || (requireHmacIfSecretConfigured && hasConfiguredSecret);
+        boolean strictModeOrg = "strict_hmac".equalsIgnoreCase(org.getDeviceAuthMode());
+        boolean strict = strictModeOrg || (requireHmacIfSecretConfigured && hasConfiguredSecret);
         boolean hasSig = h != null && h.signature() != null && !h.signature().isBlank();
         if (!hasSig) {
             if (strict) {
@@ -640,20 +693,32 @@ public class DeviceHeartbeatService {
         String providedBodySha = (h.bodySha256() != null && !h.bodySha256().isBlank())
                 ? h.bodySha256().trim().toLowerCase()
                 : null;
+        if (providedBodySha == null && strictModeOrg && isWriteEndpoint && requireBodyShaOnStrictWrite) {
+            throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "严格写接口已启用请求体完整性校验，缺少 X-YQ-Body-SHA256 请求头");
+        }
         String canonical;
         if (providedBodySha != null) {
-            if (h.bodyPayload() == null) {
+            String rawBodySha = (h.rawBodyBytes() != null)
+                    ? DbEncryptionEngine.sha256Hex(h.rawBodyBytes())
+                    : null;
+            String canonicalBodySha = (h.bodyPayload() != null)
+                    ? DbEncryptionEngine.sha256Hex(
+                            cryptoService.toCanonicalJson(objectMapper.valueToTree(h.bodyPayload()))
+                                    .getBytes(StandardCharsets.UTF_8))
+                    : null;
+            if (rawBodySha == null && canonicalBodySha == null) {
                 throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "缺少请求体上下文，无法验证 X-YQ-Body-SHA256");
             }
-            String canonicalBody = cryptoService.toCanonicalJson(objectMapper.valueToTree(h.bodyPayload()));
-            String expectedBodySha = DbEncryptionEngine.sha256Hex(canonicalBody.getBytes(StandardCharsets.UTF_8));
-            if (!MessageDigest.isEqual(
-                    expectedBodySha.getBytes(StandardCharsets.UTF_8),
-                    providedBodySha.getBytes(StandardCharsets.UTF_8))) {
+            byte[] providedBytes = providedBodySha.getBytes(StandardCharsets.UTF_8);
+            boolean matchesRaw = rawBodySha != null
+                    && MessageDigest.isEqual(rawBodySha.getBytes(StandardCharsets.UTF_8), providedBytes);
+            boolean matchesCanonical = canonicalBodySha != null
+                    && MessageDigest.isEqual(canonicalBodySha.getBytes(StandardCharsets.UTF_8), providedBytes);
+            if (!matchesRaw && !matchesCanonical) {
                 throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "请求体摘要校验失败（X-YQ-Body-SHA256 不匹配）");
             }
             canonical = h.method().toUpperCase() + "\n" + h.path() + "\n" + tsSec + "\n" + h.nonce().trim()
-                    + "\n" + org.getServerSerial().toUpperCase() + "\n" + expectedBodySha;
+                    + "\n" + org.getServerSerial().toUpperCase() + "\n" + providedBodySha;
         } else {
             canonical = h.method().toUpperCase() + "\n" + h.path() + "\n" + tsSec + "\n" + h.nonce().trim()
                     + "\n" + org.getServerSerial().toUpperCase();

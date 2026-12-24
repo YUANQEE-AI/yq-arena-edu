@@ -107,7 +107,11 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
     }
 
     const evalLic = db.evaluateCurrentLicense();
-    if (evalLic.license_type !== 'demo') {
+    // P2-1：过期演示授权（DEMO-KIT）不得绕过课程包权限匿名拉取单元资源
+    if (evalLic.license_type === 'demo' && evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'staff');
+    }
+    if (!(evalLic.license_type === 'demo' && !evalLic.expired)) {
       const authPacks = db.getAuthorizedPackIds();
       if (!authPacks.has(bundle.task.pack_id)) {
         return apiError(reply, 403, 'E403', 'staff', undefined, { detail: '该课程包未开通授权' });
@@ -119,9 +123,30 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
 
     const sceneId = overrideScene || bundle.task.scene.scene_id;
     const staff = ctx.tryAuthenticateStaff(req, ['teacher', 'admin']);
+    // P2-2：未鉴权调用者同时脱敏测验答案（quiz.answer_index / explanation）与预测题答案（predict_prompt.answer_index）
+    const taskForResponse = !staff && bundle.task.meta.lesson
+      ? {
+          ...bundle.task,
+          scene: { ...bundle.task.scene, scene_id: sceneId },
+          meta: {
+            ...bundle.task.meta,
+            lesson: {
+              ...bundle.task.meta.lesson,
+              predict_prompt: bundle.task.meta.lesson.predict_prompt
+                ? (() => {
+                    const { answer_index: _ans, ...rest } = bundle.task.meta.lesson!.predict_prompt;
+                    return rest;
+                  })()
+                : bundle.task.meta.lesson.predict_prompt,
+              quiz: bundle.task.meta.lesson.quiz.map(({ answer_index: _ans, explanation: _exp, ...rest }) => rest),
+            },
+          },
+        }
+      : { ...bundle.task, scene: { ...bundle.task.scene, scene_id: sceneId } };
+
     const basePayload = {
       ok: true,
-      task: { ...bundle.task, scene: { ...bundle.task.scene, scene_id: sceneId } },
+      task: taskForResponse,
       scene: getSceneDefinition(sceneId),
       initial_program: bundle.initialProgram,
       trained_replay: getTrainedReplay(unitId, overrideScene),
@@ -284,7 +309,7 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
     if (!tpl) return reply.code(404).send({ ok: false, message: '学期课标套餐不存在' });
 
     const evalLic = db.evaluateCurrentLicense();
-    if (evalLic.license_type !== 'demo') {
+    if (!(evalLic.license_type === 'demo' && !evalLic.expired)) {
       const authPacks = db.getAuthorizedPackIds();
       for (const lesson of tpl.lessons) {
         const bundle = getUnitBundle(lesson.unit_id);
@@ -299,8 +324,7 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
     const ins = db.db.prepare(
       'INSERT INTO lesson_plans (plan_id, class_id, title, units_json, created_by, prep_duration_s, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     );
-    db.db.exec('BEGIN');
-    try {
+    db.writeTransaction(() => {
       for (const lesson of tpl.lessons) {
         const bundle = getUnitBundle(lesson.unit_id);
         if (!bundle) continue;
@@ -313,14 +337,10 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
           open_params: bundle.task.params.slice(0, maxP),
           enable_python_view: lesson.enable_python_view,
         };
-        ins.run(planId, body.class_id, lesson.title, JSON.stringify([unitCfg]), req.authUser!.displayName, 60, now, now);
+        ins.run(planId, body.class_id!, lesson.title, JSON.stringify([unitCfg]), req.authUser!.displayName, 60, now, now);
         createdIds.push(planId);
       }
-      db.db.exec('COMMIT');
-    } catch (err) {
-      db.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     db.logAudit(
       req.authUser!.username,
       'teacher',

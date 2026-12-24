@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -136,6 +136,11 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
   const [orgType, setOrgType] = useState('primary_school');
   const [savingSetup, setSavingSetup] = useState(false);
   const [localDoneSetup, setLocalDoneSetup] = useState(setupCompleted);
+  const savedStep2SnapshotRef = useRef({
+    school: wizSchool.trim(),
+    venue: wizVenue.trim(),
+    net: wizNet.trim(),
+  });
   const desktopMode = isDesktopClient();
 
   useEffect(() => {
@@ -145,6 +150,11 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
   useEffect(() => {
     if (initialStep) setStep(initialStep);
   }, [initialStep]);
+
+  const step2Dirty =
+    wizSchool.trim() !== savedStep2SnapshotRef.current.school ||
+    wizVenue.trim() !== savedStep2SnapshotRef.current.venue ||
+    wizNet.trim() !== savedStep2SnapshotRef.current.net;
 
   const handleActivated = useCallback(() => {
     onSetupStateChange?.({ hasValidLicense: true });
@@ -173,9 +183,47 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
       flash('请填写学校名称和教学场地名称', 'warn');
       return;
     }
-    // If setup already completed & admin already authenticated, skip re-calling setup-wizard and proceed directly to Step 3
+    // If setup already completed & admin already authenticated:
+    // - when Step 2 fields were NOT modified (and no password entered), proceed directly to Step 3
+    // - when Step 2 fields WERE modified, persist them via authenticated POST /api/v1/admin/setup-wizard (with role: 'admin')
     if (localDoneSetup && authed) {
-      setStep(3);
+      if (!step2Dirty && !wizOtp.trim()) {
+        setStep(3);
+        return;
+      }
+      if (!wizOtp.trim()) {
+        flash('检测到学校或机房配置已修改，请填写下方当前管理员密码以保存修改', 'warn');
+        return;
+      }
+      setSavingSetup(true);
+      try {
+        const r = await apiRequest<{ token: string; master_key_fingerprint: string }>('/api/v1/admin/setup-wizard', {
+          method: 'POST',
+          role: 'admin',
+          body: {
+            initial_password: wizOtp.trim(),
+            school_name: wizSchool.trim(),
+            venue_name: wizVenue.trim(),
+            network_address: wizNet.trim() || 'http://127.0.0.1:8780',
+          },
+        });
+        setAuthToken('admin', r.token);
+        setAuthed(true);
+        savedStep2SnapshotRef.current = {
+          school: wizSchool.trim(),
+          venue: wizVenue.trim(),
+          net: wizNet.trim(),
+        };
+        setWizOtp('');
+        flash('学校与机房建档修改已保存生效！', 'ok');
+        setStep(3);
+      } catch (err) {
+        if (!onAuthExpired(err)) {
+          flash(err instanceof Error ? err.message : '保存机房配置失败，请检查当前管理员密码是否正确', 'err');
+        }
+      } finally {
+        setSavingSetup(false);
+      }
       return;
     }
     if (!step1Valid) {
@@ -187,6 +235,7 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
     try {
       const r = await apiRequest<{ token: string; master_key_fingerprint: string }>('/api/v1/admin/setup-wizard', {
         method: 'POST',
+        ...(authed ? { role: 'admin' as const } : {}),
         body: {
           initial_password: wizOtp.trim(),
           new_admin_password: wizNewPass,
@@ -198,11 +247,18 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
       setAuthToken('admin', r.token);
       setAuthed(true);
       setLocalDoneSetup(true);
+      savedStep2SnapshotRef.current = {
+        school: wizSchool.trim(),
+        venue: wizVenue.trim(),
+        net: wizNet.trim(),
+      };
       onSetupStateChange?.({ setupCompleted: true });
       flash('机房基础建档已完成，一次性初始密码文件已自动销毁。请在第 3 步填写序列号申请授权！', 'ok');
       setStep(3);
     } catch (err) {
-      flash(err instanceof Error ? err.message : '保存初始化配置失败，请检查初始密码是否正确', 'err');
+      if (!onAuthExpired(err)) {
+        flash(err instanceof Error ? err.message : '保存初始化配置失败，请检查初始密码是否正确', 'err');
+      }
     } finally {
       setSavingSetup(false);
     }
@@ -572,6 +628,24 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                       教师主机（端口 <span className="font-mono font-bold">8780</span>）⇄ 局域网学生端自动发现（UDP <span className="font-mono font-bold">41234</span>）
                     </div>
                   </div>
+
+                  {localDoneSetup && authed && (
+                    <div className="space-y-2 rounded-2xl border border-[#E2E8F0] bg-[#FFFBF7] p-4">
+                      <label className="block space-y-1 text-xs font-bold text-[#334155]">
+                        <span>
+                          当前管理员密码{step2Dirty ? '（已修改学校/机房配置，保存时必填）*' : '（如修改了上方信息，保存时需校验）'}
+                        </span>
+                        <input
+                          type="password"
+                          autoComplete="current-password"
+                          value={wizOtp}
+                          onChange={(e) => setWizOtp(e.target.value)}
+                          placeholder="未修改上方信息可留空直接前往下一步"
+                          className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-sm font-normal outline-none focus:border-[#0E3386]"
+                        />
+                      </label>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                     <button

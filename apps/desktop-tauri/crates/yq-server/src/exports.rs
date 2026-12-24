@@ -4,11 +4,15 @@ use regex::Regex;
 use rust_xlsxwriter::{Color, Format, Workbook};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::sync::OnceLock;
 use url::Url;
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+const MAX_ROSTER_XLSX_UNCOMPRESSED_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_ROSTER_XLSX_ZIP_ENTRIES: usize = 256;
+const MAX_ROSTER_XLSX_ROWS: usize = 5000;
 
 #[derive(Debug, Clone)]
 pub struct GradeExportRow {
@@ -132,6 +136,32 @@ pub fn parse_roster_xlsx(
     bytes: &[u8],
     existing: &HashSet<String>,
 ) -> Result<(Vec<RosterRow>, Vec<Value>), String> {
+    // ZIP-bomb protection: inspect ZIP archive and cap total decompressed size (20 MB) before calamine parses it
+    if bytes.len() >= 4 && &bytes[..4] == b"PK\x03\x04" {
+        let mut archive = ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| format!("无法读取 Excel 压缩包：{e}"))?;
+        if archive.len() > MAX_ROSTER_XLSX_ZIP_ENTRIES {
+            return Err("Excel 压缩包内文件数量超过安全上限".to_string());
+        }
+        let mut total_uncompressed: u64 = 0;
+        for i in 0..archive.len() {
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| format!("读取 Excel 条目失败：{e}"))?;
+            if entry.size() > MAX_ROSTER_XLSX_UNCOMPRESSED_BYTES {
+                return Err("Excel 解压体积超过 20MB 安全上限".to_string());
+            }
+            let remaining = MAX_ROSTER_XLSX_UNCOMPRESSED_BYTES.saturating_sub(total_uncompressed);
+            let mut limited = entry.take(remaining.saturating_add(1));
+            let actual = io::copy(&mut limited, &mut io::sink())
+                .map_err(|e| format!("校验 Excel 解压体积失败：{e}"))?;
+            total_uncompressed = total_uncompressed.saturating_add(actual);
+            if total_uncompressed > MAX_ROSTER_XLSX_UNCOMPRESSED_BYTES {
+                return Err("Excel 解压体积超过 20MB 安全上限".to_string());
+            }
+        }
+    }
+
     let cursor = Cursor::new(bytes);
     let mut workbook = open_workbook_auto_from_rs(cursor).map_err(|e| e.to_string())?;
     let Some(sheet_name) = workbook.sheet_names().first().cloned() else {
@@ -141,6 +171,9 @@ pub fn parse_roster_xlsx(
         ));
     };
     let range = workbook.worksheet_range(&sheet_name).map_err(|e| e.to_string())?;
+    if range.height() > MAX_ROSTER_XLSX_ROWS + 1 {
+        return Err(format!("花名册行数超过上限（最多 {MAX_ROSTER_XLSX_ROWS} 行）"));
+    }
     let cell_text = |d: Option<&Data>| -> String {
         match d {
             Some(Data::String(s)) => s.trim().to_string(),
@@ -164,6 +197,9 @@ pub fn parse_roster_xlsx(
     for (idx, row) in range.rows().enumerate() {
         if idx == 0 {
             continue;
+        }
+        if idx > MAX_ROSTER_XLSX_ROWS {
+            return Err(format!("花名册行数超过上限（最多 {MAX_ROSTER_XLSX_ROWS} 行）"));
         }
         let rn = idx + 1;
         let no = cell_text(row.first());

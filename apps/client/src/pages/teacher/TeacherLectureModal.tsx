@@ -96,7 +96,6 @@ import { downloadStudentReportPng } from '../../utils/student-report';
 import {
   ApiError,
   apiRequest,
-  buildDownloadUrl,
   getAuthToken,
   isDemoMode,
   openClassroomWebSocket,

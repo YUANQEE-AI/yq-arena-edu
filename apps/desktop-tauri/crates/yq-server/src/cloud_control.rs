@@ -1,43 +1,111 @@
 use crate::crypto::{
     verify_hq_public_key_delegation, verify_signed_license_file, verify_signed_teacher_roster,
+    verify_with_any_key,
 };
-use crate::db::{CommandAck, PersistedCloudPolicy};
 use crate::db::ArenaDb;
-use chrono::Utc;
+use crate::db::{CommandAck, PersistedCloudPolicy};
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use rand::RngCore;
+use reqwest::redirect::Policy as RedirectPolicy;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::Sha256;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use sha2::{Digest, Sha256};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::{Host, Url};
 
 type HmacSha256 = Hmac<Sha256>;
 
+pub const DEFAULT_OFFICIAL_HQ_HOST: &str = "edu.arena.yuanqee.cn";
 pub const DEFAULT_OFFICIAL_HQ_API_URL: &str = "https://edu.arena.yuanqee.cn/master/api/v1";
 
-fn is_restricted_ipv4(ip: Ipv4Addr) -> bool {
+pub fn allowed_hq_hosts() -> Vec<String> {
+    let mut hosts = vec![DEFAULT_OFFICIAL_HQ_HOST.to_string()];
+    if let Ok(extra) = std::env::var("YQ_ALLOWED_HQ_HOSTS") {
+        for item in extra.split(',') {
+            let clean = item.trim().trim_end_matches('.').to_ascii_lowercase();
+            if !clean.is_empty() && !hosts.iter().any(|h| h == &clean) {
+                hosts.push(clean);
+            }
+        }
+    }
+    hosts
+}
+
+pub fn is_allowed_official_hq_host(parsed: &Url) -> bool {
+    match parsed.host() {
+        Some(Host::Domain(raw)) => {
+            let d = raw.trim_end_matches('.').to_ascii_lowercase();
+            allowed_hq_hosts().iter().any(|h| h == &d)
+        }
+        _ => false,
+    }
+}
+
+pub fn is_restricted_ipv4(ip: Ipv4Addr) -> bool {
     let o = ip.octets();
-    ip.is_loopback()
+    o[0] == 0 // 0.0.0.0/8
+        || o[0] >= 224 // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + broadcast
+        || ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
         || ip.is_multicast()
-        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || (o[0] == 100 && (64..=127).contains(&o[1])) // 100.64.0.0/10 CGNAT
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // 198.18.0.0/15 benchmark
 }
 
-fn is_restricted_ipv6(ip: Ipv6Addr) -> bool {
+pub fn is_restricted_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_restricted_ipv4(v4);
     }
-    let seg0 = ip.segments()[0];
-    let is_ula = (seg0 & 0xfe00) == 0xfc00;
-    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || is_ula || is_link_local
+    let s = ip.segments();
+    // IPv4-compatible ::/96 (includes :: and ::1 and ::a.b.c.d)
+    if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        return true;
+    }
+    // IPv4-translated ::ffff:0:0:0/96 (RFC 2765)
+    if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0xffff && s[5] == 0 {
+        return true;
+    }
+    // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48
+    if s[0] == 0x0064
+        && s[1] == 0xff9b
+        && ((s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0) || s[2] == 0x0001)
+    {
+        return true;
+    }
+    // 6to4 2002::/16
+    if s[0] == 0x2002 {
+        return true;
+    }
+    // Discard-Only 100::/64
+    if s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0 {
+        return true;
+    }
+    let seg0 = s[0];
+    let is_ula = (seg0 & 0xfe00) == 0xfc00; // fc00::/7
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80; // fe80::/10
+    let is_site_local = (seg0 & 0xffc0) == 0xfec0; // fec0::/10
+    let is_multicast = (seg0 & 0xff00) == 0xff00; // ff00::/8
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_ula
+        || is_link_local
+        || is_site_local
+        || is_multicast
+}
+
+pub fn is_restricted_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_restricted_ipv4(v4),
+        IpAddr::V6(v6) => is_restricted_ipv6(v6),
+    }
 }
 
 pub fn is_restricted_hq_host(parsed: &Url) -> bool {
@@ -58,17 +126,14 @@ pub fn is_restricted_hq_host(parsed: &Url) -> bool {
                 return true;
             }
             if let Ok(ip) = d.parse::<IpAddr>() {
-                return match ip {
-                    IpAddr::V4(v4) => is_restricted_ipv4(v4),
-                    IpAddr::V6(v6) => is_restricted_ipv6(v6),
-                };
+                return is_restricted_ip(ip);
             }
             false
         }
     }
 }
 
-pub fn is_secure_https_public_hq(raw: &str) -> bool {
+pub fn is_secure_https_official_hq(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
@@ -79,7 +144,10 @@ pub fn is_secure_https_public_hq(raw: &str) -> bool {
     parsed.scheme() == "https"
         && parsed.username().is_empty()
         && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
         && !is_restricted_hq_host(&parsed)
+        && is_allowed_official_hq_host(&parsed)
 }
 
 pub fn validate_hq_api_url(raw: &str, production_mode: bool) -> Result<String, String> {
@@ -98,6 +166,9 @@ pub fn validate_hq_api_url(raw: &str, production_mode: bool) -> Result<String, S
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("官网总部总控地址不允许包含用户名或密码".to_string());
     }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("官网总部总控地址不允许包含查询参数或片段".to_string());
+    }
     if parsed.host().is_none() {
         return Err("官网总部总控地址缺少有效主机名".to_string());
     }
@@ -109,8 +180,93 @@ pub fn validate_hq_api_url(raw: &str, production_mode: bool) -> Result<String, S
         if is_restricted_hq_host(&parsed) {
             return Err("正式商业版禁止将总部总控地址指向本机回环或内网保留地址".to_string());
         }
+        if !is_allowed_official_hq_host(&parsed) {
+            return Err("正式商业版仅允许连接官方授权的总部总控域名".to_string());
+        }
     }
     Ok(trimmed.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HqKeyPinDecision {
+    Unchanged,
+    PinInitial,
+    RotateSigned,
+    RejectInitialUntrusted,
+    RejectUnsignedRotation,
+}
+
+pub fn evaluate_hq_key_pin_decision(
+    production_mode: bool,
+    allow_insecure: bool,
+    existing_pin: Option<&str>,
+    incoming_pub: &str,
+    has_valid_vendor_sig: bool,
+    is_official_https_hq: bool,
+) -> HqKeyPinDecision {
+    if existing_pin == Some(incoming_pub) {
+        return HqKeyPinDecision::Unchanged;
+    }
+    if !production_mode {
+        return if existing_pin.is_some() {
+            HqKeyPinDecision::RotateSigned
+        } else {
+            HqKeyPinDecision::PinInitial
+        };
+    }
+    if existing_pin.is_some() {
+        // Key rotation in production_mode ALWAYS requires valid vendor root signature,
+        // even when YQ_ALLOW_INSECURE_HQ_URL=1.
+        if has_valid_vendor_sig {
+            HqKeyPinDecision::RotateSigned
+        } else {
+            HqKeyPinDecision::RejectUnsignedRotation
+        }
+    } else if !allow_insecure && !has_valid_vendor_sig && !is_official_https_hq {
+        HqKeyPinDecision::RejectInitialUntrusted
+    } else {
+        HqKeyPinDecision::PinInitial
+    }
+}
+
+pub fn verify_signed_cloud_policy(
+    policy: &Value,
+    sig: &str,
+    expected_serial: &str,
+    public_keys: &[String],
+    last_signed_at: Option<&str>,
+) -> Result<String, &'static str> {
+    if !policy.is_object() || sig.trim().is_empty() {
+        return Err("missing_policy_signature");
+    }
+    if !verify_with_any_key(policy, sig, public_keys) {
+        return Err("invalid_policy_signature");
+    }
+    let policy_serial = policy
+        .get("server_serial")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if policy_serial.is_empty() || !policy_serial.eq_ignore_ascii_case(expected_serial.trim()) {
+        return Err("policy_serial_mismatch");
+    }
+    let synced_at = policy
+        .get("synced_at")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("missing_policy_synced_at")?;
+    let cur_dt = DateTime::parse_from_rfc3339(synced_at).map_err(|_| "invalid_policy_synced_at")?;
+    if let Some(prev) = last_signed_at.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(prev_dt) = DateTime::parse_from_rfc3339(prev) {
+            if cur_dt.timestamp_millis() < prev_dt.timestamp_millis() {
+                return Err("non_monotonic_policy_synced_at");
+            }
+        } else if synced_at < prev {
+            return Err("non_monotonic_policy_synced_at");
+        }
+    }
+    Ok(synced_at.to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,16 +290,20 @@ pub struct CloudConfigSummary {
     pub source: String,
 }
 
+pub type OnTeachersRevokedFn = Arc<dyn Fn(&[String]) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct CloudControlClient {
     db: Arc<ArenaDb>,
     client: Client,
     state: Arc<Mutex<CloudPolicyState>>,
+    last_signed_policy_at: Arc<Mutex<Option<String>>>,
     login_sync_cooldown_until: Arc<Mutex<Option<Instant>>>,
     login_sync_lock: Arc<tokio::sync::Mutex<()>>,
     get_online_seats: Arc<dyn Fn() -> usize + Send + Sync>,
     on_lockdown_activated: Arc<dyn Fn(String) + Send + Sync>,
     on_policy_changed: Arc<dyn Fn() + Send + Sync>,
+    on_teachers_revoked: OnTeachersRevokedFn,
 }
 
 impl CloudControlClient {
@@ -152,6 +312,7 @@ impl CloudControlClient {
         get_online_seats: Arc<dyn Fn() -> usize + Send + Sync>,
         on_lockdown_activated: Arc<dyn Fn(String) + Send + Sync>,
         on_policy_changed: Arc<dyn Fn() + Send + Sync>,
+        on_teachers_revoked: OnTeachersRevokedFn,
     ) -> Self {
         let p = db.get_persisted_cloud_policy();
         let initial = CloudPolicyState {
@@ -164,6 +325,7 @@ impl CloudControlClient {
             last_command_ack: p.last_command_ack,
         };
         let client = Client::builder()
+            .redirect(RedirectPolicy::none())
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap_or_else(|_| Client::new());
@@ -171,11 +333,13 @@ impl CloudControlClient {
             db,
             client,
             state: Arc::new(Mutex::new(initial)),
+            last_signed_policy_at: Arc::new(Mutex::new(p.last_signed_policy_at)),
             login_sync_cooldown_until: Arc::new(Mutex::new(None)),
             login_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             get_online_seats,
             on_lockdown_activated,
             on_policy_changed,
+            on_teachers_revoked,
         }
     }
 
@@ -195,6 +359,7 @@ impl CloudControlClient {
             st.synced_at = p.synced_at;
             st.last_command_ack = p.last_command_ack;
         }
+        *self.last_signed_policy_at.lock().unwrap() = p.last_signed_policy_at;
         *self.login_sync_cooldown_until.lock().unwrap() = None;
     }
 
@@ -215,15 +380,70 @@ impl CloudControlClient {
         cfg.hq_sync_enabled && !cfg.hq_api_url.is_empty()
     }
 
+    fn advance_last_signed_policy_at(&self, candidate_ts: &str) {
+        let candidate = candidate_ts.trim();
+        let Ok(cand_dt) = DateTime::parse_from_rfc3339(candidate) else {
+            return;
+        };
+        let mut guard = self.last_signed_policy_at.lock().unwrap();
+        let should_advance = match guard.as_deref().and_then(|prev| DateTime::parse_from_rfc3339(prev.trim()).ok()) {
+            Some(prev_dt) => cand_dt.timestamp_millis() > prev_dt.timestamp_millis(),
+            None => true,
+        };
+        if should_advance {
+            *guard = Some(candidate.to_string());
+        }
+    }
+
     fn persist_state(&self, s: &CloudPolicyState) {
+        let last_signed = self.last_signed_policy_at.lock().unwrap().clone();
         self.db.save_persisted_cloud_policy(&PersistedCloudPolicy {
             registered: s.registered,
             locked: s.locked,
             lock_reason: s.lock_reason.clone(),
             announcement: s.announcement.clone(),
             synced_at: s.synced_at.clone(),
+            last_signed_policy_at: last_signed,
             last_command_ack: s.last_command_ack.clone(),
         });
+    }
+
+    async fn build_client_for_hq_url(&self, hq_base: &str, timeout: Duration) -> Result<Client, String> {
+        let allow_insecure = std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1");
+        if !self.db.production_mode || allow_insecure {
+            return Ok(self.client.clone());
+        }
+        let parsed = Url::parse(hq_base).map_err(|_| "总部地址格式无效".to_string())?;
+        let host_str = parsed
+            .host_str()
+            .ok_or_else(|| "总部地址缺少有效主机名".to_string())?;
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let lookup = tokio::time::timeout(
+            timeout.min(Duration::from_secs(4)),
+            tokio::net::lookup_host((host_str, port)),
+        )
+        .await
+        .map_err(|_| "解析总部服务器域名超时".to_string())?
+        .map_err(|_| "无法解析总部服务器域名".to_string())?;
+        let addrs: Vec<SocketAddr> = lookup.collect();
+        if addrs.is_empty() {
+            return Err("总部服务器域名未解析到任何可用地址".to_string());
+        }
+        for addr in &addrs {
+            if is_restricted_ip(addr.ip()) {
+                return Err(format!(
+                    "正式商业版已拦截指向回环或内网保留 IP 的 DNS 解析结果（{}）",
+                    addr.ip()
+                ));
+            }
+        }
+        let validated_addr = addrs[0];
+        Client::builder()
+            .redirect(RedirectPolicy::none())
+            .timeout(timeout)
+            .resolve(host_str, validated_addr)
+            .build()
+            .map_err(|e| format!("初始化安全连接客户端失败：{e}"))
     }
 
     pub fn build_signed_headers(
@@ -231,6 +451,7 @@ impl CloudControlClient {
         api_path: &str,
         server_serial: &str,
         secret: Option<&str>,
+        body_bytes: &[u8],
     ) -> Vec<(String, String)> {
         let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
         if let Some(sec) = secret {
@@ -239,41 +460,97 @@ impl CloudControlClient {
                 let mut nonce_bytes = [0u8; 12];
                 rand::thread_rng().fill_bytes(&mut nonce_bytes);
                 let nonce = hex::encode(nonce_bytes);
+                let body_sha256 = hex::encode(Sha256::digest(body_bytes));
                 let canonical = format!(
-                    "{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}",
                     method.to_uppercase(),
                     api_path,
                     ts,
                     nonce,
-                    server_serial.to_uppercase()
+                    server_serial.to_uppercase(),
+                    body_sha256
                 );
                 let mut mac = HmacSha256::new_from_slice(sec.as_bytes()).expect("valid hmac key");
                 mac.update(canonical.as_bytes());
                 let sig = hex::encode(mac.finalize().into_bytes());
                 headers.push(("X-YQ-Timestamp".to_string(), ts));
                 headers.push(("X-YQ-Nonce".to_string(), nonce));
+                headers.push(("X-YQ-Body-SHA256".to_string(), body_sha256));
                 headers.push(("X-YQ-Signature".to_string(), sig));
             }
         }
         headers
     }
 
-    async fn ack_remote_command(&self, ack: RemoteCommandAck<'_>) {
+    async fn ack_remote_command(&self, client: &Client, ack: RemoteCommandAck<'_>) {
         let encoded_id = url_encode_segment(ack.command_id);
         let api_path = format!("/api/v1/online/commands/{encoded_id}/ack");
         let url = format!("{}/online/commands/{encoded_id}/ack", ack.hq_base);
-        let mut req = self.client.post(&url).timeout(ack.timeout);
-        for (k, v) in Self::build_signed_headers("POST", &api_path, ack.server_serial, ack.secret) {
+        let body_str = serde_json::to_string(&json!({
+            "server_serial": ack.server_serial,
+            "status": ack.status,
+            "message": ack.message,
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+        let mut req = client.post(&url).timeout(ack.timeout);
+        for (k, v) in Self::build_signed_headers(
+            "POST",
+            &api_path,
+            ack.server_serial,
+            ack.secret,
+            body_str.as_bytes(),
+        ) {
             req = req.header(&k, &v);
         }
-        let _ = req
-            .json(&json!({
-                "server_serial": ack.server_serial,
-                "status": ack.status,
-                "message": ack.message,
-            }))
+        let _ = req.body(body_str).send().await;
+    }
+
+    pub async fn report_meter_consume(
+        &self,
+        points: i64,
+        batch_id: &str,
+        billing_mode: &str,
+        detail: &str,
+    ) -> Result<Value, String> {
+        let conn = self.db.get_cloud_config();
+        if !conn.hq_sync_enabled || conn.hq_api_url.is_empty() {
+            return Err("未启用联网同步".to_string());
+        }
+        let hq_base = validate_hq_api_url(&conn.hq_api_url, self.db.production_mode)?;
+        if hq_base.is_empty() {
+            return Err("未配置总部地址".to_string());
+        }
+        let timeout = Duration::from_secs(6);
+        let client = self.build_client_for_hq_url(&hq_base, timeout).await?;
+        let cfg = self.db.get_config();
+        let body_str = serde_json::to_string(&json!({
+            "server_serial": cfg.server_serial,
+            "points": points,
+            "batch_id": batch_id,
+            "billing_mode": billing_mode,
+            "detail": detail,
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+        let mut req = client
+            .post(format!("{hq_base}/online/meter-consume"))
+            .timeout(timeout);
+        for (k, v) in Self::build_signed_headers(
+            "POST",
+            "/api/v1/online/meter-consume",
+            &cfg.server_serial,
+            conn.device_secret_plain.as_deref(),
+            body_str.as_bytes(),
+        ) {
+            req = req.header(&k, &v);
+        }
+        let resp = req
+            .body(body_str)
             .send()
-            .await;
+            .await
+            .map_err(|e| format!("上报计次核销失败：{e}"))?;
+        resp.json::<Value>()
+            .await
+            .map_err(|e| format!("解析计次核销响应失败：{e}"))
     }
 
     pub async fn sync_with_hq(&self, silent: bool, actor: Option<&str>, role: Option<&str>) -> Value {
@@ -431,6 +708,35 @@ impl CloudControlClient {
                 "hq_data": null,
             });
         }
+        let http_client = match self.build_client_for_hq_url(&hq_base, timeout).await {
+            Ok(c) => c,
+            Err(reason) => {
+                let snapshot = {
+                    let mut st = self.state.lock().unwrap();
+                    st.hq_connected = false;
+                    st.clone()
+                };
+                self.db.log_audit(
+                    "hq_cloud",
+                    "system",
+                    "cloud_sync_dns_rejected",
+                    &format!("已拦截不安全的总部连接：{reason}"),
+                );
+                return json!({
+                    "ok": true,
+                    "hq_connected": false,
+                    "registered": snapshot.registered,
+                    "synced_at": now_fallback,
+                    "message": reason,
+                    "executed_commands": executed,
+                    "license_updated": false,
+                    "teachers_changed": 0,
+                    "cloud_policy": snapshot,
+                    "hq_data": null,
+                });
+            }
+        };
+
         let installed_signature = self.db.get_current_license()
             .and_then(|license| license["signature"].as_str().map(str::to_string))
             .unwrap_or_default();
@@ -440,8 +746,17 @@ impl CloudControlClient {
         let mut teachers_synced_by_cmd = false;
         let mut teachers_changed: usize = 0;
 
-        let mut req = self
-            .client
+        let hb_body_str = serde_json::to_string(&json!({
+            "server_serial": cfg.server_serial,
+            "client_version": cfg.client_version,
+            "online_seats": online_seats,
+            "school_name": cfg.school_name,
+            "silent": silent,
+            "installed_license_signature": installed_signature,
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+
+        let mut req = http_client
             .post(format!("{hq_base}/online/heartbeat"))
             .timeout(timeout);
         for (k, v) in Self::build_signed_headers(
@@ -449,21 +764,12 @@ impl CloudControlClient {
             "/api/v1/online/heartbeat",
             &cfg.server_serial,
             conn.device_secret_plain.as_deref(),
+            hb_body_str.as_bytes(),
         ) {
             req = req.header(&k, &v);
         }
 
-        let resp_res = req
-            .json(&json!({
-                "server_serial": cfg.server_serial,
-                "client_version": cfg.client_version,
-                "online_seats": online_seats,
-                "school_name": cfg.school_name,
-                "silent": silent,
-                "installed_license_signature": installed_signature,
-            }))
-            .send()
-            .await;
+        let resp_res = req.body(hb_body_str).send().await;
 
         let Ok(resp) = resp_res else {
             let snapshot = {
@@ -539,72 +845,134 @@ impl CloudControlClient {
             });
         }
 
+        let allow_insecure = std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1");
+
         if let Some(hq_pub) = data.get("hq_public_key_pem").and_then(|v| v.as_str()).map(str::trim) {
             if hq_pub.contains("BEGIN PUBLIC KEY") {
-                let allow_insecure = std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1");
-                if self.db.production_mode && !allow_insecure {
-                    let hq_sig = data
-                        .get("hq_public_key_sig")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    let has_valid_vendor_sig = hq_sig.is_some_and(|sig| {
-                        verify_hq_public_key_delegation(hq_pub, sig, &self.db.public_key_pem)
-                    });
-                    let existing_pin = self.db.get_hq_public_key_pem();
-                    let secure_origin = is_secure_https_public_hq(&hq_base);
-
-                    if !secure_origin && !has_valid_vendor_sig {
+                let hq_sig = data
+                    .get("hq_public_key_sig")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let has_valid_vendor_sig = hq_sig.is_some_and(|sig| {
+                    verify_hq_public_key_delegation(hq_pub, sig, &self.db.public_key_pem)
+                });
+                let existing_pin = self.db.get_hq_public_key_pem();
+                match evaluate_hq_key_pin_decision(
+                    self.db.production_mode,
+                    allow_insecure,
+                    existing_pin.as_deref(),
+                    hq_pub,
+                    has_valid_vendor_sig,
+                    is_secure_https_official_hq(&hq_base),
+                ) {
+                    HqKeyPinDecision::Unchanged => {}
+                    HqKeyPinDecision::PinInitial => {
+                        self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
+                    }
+                    HqKeyPinDecision::RotateSigned => {
+                        self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
+                        if self.db.production_mode {
+                            self.db.log_audit(
+                                "hq_cloud",
+                                "system",
+                                "hq_public_key_rotated",
+                                "已通过厂商根公钥委托签名校验并更新总部验签公钥",
+                            );
+                        }
+                    }
+                    HqKeyPinDecision::RejectUnsignedRotation => {
+                        self.db.log_audit(
+                            "hq_cloud",
+                            "system",
+                            "hq_public_key_swap_rejected",
+                            "已拦截未经厂商根公钥签名的总部公钥静默替换请求",
+                        );
+                    }
+                    HqKeyPinDecision::RejectInitialUntrusted => {
                         self.db.log_audit(
                             "hq_cloud",
                             "system",
                             "hq_public_key_rejected",
-                            "拒绝接受来自非 HTTPS 或私网地址的未签名总部公钥",
+                            "拒绝首次固定来自非官方 HTTPS 域名且未经厂商根公钥签名的总部公钥",
                         );
-                    } else if let Some(ref pinned) = existing_pin {
-                        if pinned != hq_pub {
-                            if has_valid_vendor_sig {
-                                self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
-                                self.db.log_audit(
-                                    "hq_cloud",
-                                    "system",
-                                    "hq_public_key_rotated",
-                                    "已通过厂商根公钥委托签名校验并更新总部验签公钥",
-                                );
-                            } else {
-                                self.db.log_audit(
-                                    "hq_cloud",
-                                    "system",
-                                    "hq_public_key_swap_rejected",
-                                    "已拦截未经厂商根公钥签名的总部公钥静默替换请求",
-                                );
-                            }
-                        }
-                    } else {
-                        self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
                     }
-                } else {
-                    self.db.update_cloud_config(None, None, None, false, Some(Some(hq_pub)));
                 }
             }
         }
 
+        let enforce_signed_unlock = self.db.production_mode && !allow_insecure;
+        let policy_val = data.get("cloud_policy");
+        let policy_sig = data
+            .get("cloud_policy_sig")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let prev_signed_policy_at = self.last_signed_policy_at.lock().unwrap().clone();
+        let trusted_keys = self.db.get_trusted_public_keys();
+        let verified_policy_synced_at = policy_val.and_then(|pol| {
+            verify_signed_cloud_policy(
+                pol,
+                policy_sig,
+                &cfg.server_serial,
+                &trusted_keys,
+                prev_signed_policy_at.as_deref(),
+            )
+            .ok()
+        });
+        let signed_policy_valid = verified_policy_synced_at.is_some();
+        if let Some(ref next_signed_ts) = verified_policy_synced_at {
+            *self.last_signed_policy_at.lock().unwrap() = Some(next_signed_ts.clone());
+        }
+        let signed_policy_allows_unlock = signed_policy_valid
+            && policy_val
+                .and_then(|p| p.get("locked").and_then(|v| v.as_bool()))
+                == Some(false);
+
+        let mut rejected_unsigned_unlock = false;
+        let policy_synced_at_str = policy_val
+            .and_then(|p| p.get("synced_at").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let incoming_locked = policy_val
+            .and_then(|p| p.get("locked").and_then(|v| v.as_bool()))
+            .or_else(|| data.get("org_suspended").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
         {
             let mut st = self.state.lock().unwrap();
-            let policy = data.get("cloud_policy");
             st.hq_connected = true;
             st.registered = true;
-            st.locked = policy
-                .and_then(|p| p.get("locked").and_then(|v| v.as_bool()))
-                .or_else(|| data.get("org_suspended").and_then(|v| v.as_bool()))
-                .unwrap_or(false);
-            st.lock_reason = policy
-                .and_then(|p| p.get("lock_reason").and_then(|v| v.as_str()))
-                .map(|s| s.to_string());
-            st.announcement = policy
+            if st.locked && !incoming_locked && enforce_signed_unlock && !signed_policy_allows_unlock {
+                // Keep lockdown engaged when unlock policy lacks valid Ed25519 signature, serial match, or monotonic timestamp
+                rejected_unsigned_unlock = true;
+            } else {
+                st.locked = incoming_locked;
+                st.lock_reason = if incoming_locked {
+                    policy_val
+                        .and_then(|p| p.get("lock_reason").and_then(|v| v.as_str()))
+                        .map(|s| s.to_string())
+                        .or_else(|| st.lock_reason.clone())
+                } else {
+                    None
+                };
+            }
+            st.announcement = policy_val
                 .and_then(|p| p.get("announcement").and_then(|v| v.as_str()))
                 .map(|s| s.to_string());
             st.synced_at = Some(synced_at.clone());
+        }
+        if incoming_locked {
+            if let Some(ts) = policy_synced_at_str {
+                self.advance_last_signed_policy_at(ts);
+            }
+        }
+        if rejected_unsigned_unlock {
+            self.db.log_audit(
+                "hq_cloud",
+                "system",
+                "cloud_unlock_rejected",
+                "生产模式已拦截未携带有效签名、序列号不匹配或时间戳回退的解锁策略",
+            );
         }
 
         let expected_region = std::env::var("YQ_REGION_CODE")
@@ -631,16 +999,51 @@ impl CloudControlClient {
                         .and_then(|p| p.get("reason").and_then(|v| v.as_str()))
                         .unwrap_or("总部已远程暂停本校服务")
                         .to_string();
-                    let mut st = self.state.lock().unwrap();
-                    st.locked = true;
-                    st.lock_reason = Some(reason.clone());
+                    {
+                        let mut st = self.state.lock().unwrap();
+                        st.locked = true;
+                        st.lock_reason = Some(reason.clone());
+                    }
+                    let hq_lock_ts = policy_synced_at_str.unwrap_or(synced_at.as_str());
+                    self.advance_last_signed_policy_at(hq_lock_ts);
                     ack_msg = format!("校端已立即生效远程锁定：{reason}");
                 }
                 "RELEASE_LOCKDOWN" => {
-                    let mut st = self.state.lock().unwrap();
-                    st.locked = false;
-                    st.lock_reason = None;
-                    ack_msg = "校端已解除远程锁定，恢复正常开课".to_string();
+                    let currently_locked = self.state.lock().unwrap().locked;
+                    let cmd_signed_unlock = payload
+                        .and_then(|p| {
+                            let cp = p.get("cloud_policy")?;
+                            let sig = p.get("cloud_policy_sig").and_then(|v| v.as_str())?;
+                            let last_ts = self.last_signed_policy_at.lock().unwrap().clone();
+                            let next_ts = verify_signed_cloud_policy(
+                                cp,
+                                sig,
+                                &cfg.server_serial,
+                                &self.db.get_trusted_public_keys(),
+                                last_ts.as_deref(),
+                            )
+                            .ok()?;
+                            if cp.get("locked").and_then(|v| v.as_bool()) == Some(false) {
+                                *self.last_signed_policy_at.lock().unwrap() = Some(next_ts);
+                                Some(true)
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(false);
+                    if currently_locked
+                        && enforce_signed_unlock
+                        && !signed_policy_allows_unlock
+                        && !cmd_signed_unlock
+                    {
+                        ack_status = "failed";
+                        ack_msg = "生产模式拒绝未携带有效签名的解除远程锁定指令".to_string();
+                    } else {
+                        let mut st = self.state.lock().unwrap();
+                        st.locked = false;
+                        st.lock_reason = None;
+                        ack_msg = "校端已解除远程锁定，恢复正常开课".to_string();
+                    }
                 }
                 "PUSH_ANNOUNCEMENT" => {
                     let msg = payload
@@ -720,7 +1123,10 @@ impl CloudControlClient {
                                         .and_then(|v| v.as_array())
                                         .cloned()
                                         .unwrap_or_default();
-                                    let (changed, total) = self.db.sync_hq_teachers(&list);
+                                    let (changed, total, revoked_uids) = self.db.sync_hq_teachers(&list);
+                                    if !revoked_uids.is_empty() {
+                                        (self.on_teachers_revoked)(&revoked_uids);
+                                    }
                                     teachers_changed += changed;
                                     teachers_synced_by_cmd = true;
                                     ack_msg = format!("校端已同步总部教师账号（共 {total} 位，变更 {changed} 位）");
@@ -735,15 +1141,18 @@ impl CloudControlClient {
                 _ => {}
             }
 
-            self.ack_remote_command(RemoteCommandAck {
-                hq_base: &hq_base,
-                server_serial: &cfg.server_serial,
-                secret: conn.device_secret_plain.as_deref(),
-                command_id: &cmd_id,
-                status: ack_status,
-                message: &ack_msg,
-                timeout: timeout.min(Duration::from_secs(4)),
-            })
+            self.ack_remote_command(
+                &http_client,
+                RemoteCommandAck {
+                    hq_base: &hq_base,
+                    server_serial: &cfg.server_serial,
+                    secret: conn.device_secret_plain.as_deref(),
+                    command_id: &cmd_id,
+                    status: ack_status,
+                    message: &ack_msg,
+                    timeout: timeout.min(Duration::from_secs(4)),
+                },
+            )
             .await;
 
             let acked_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -818,7 +1227,10 @@ impl CloudControlClient {
                         .and_then(|v| v.as_array())
                         .cloned()
                         .unwrap_or_default();
-                    let (changed, total) = self.db.sync_hq_teachers(&list);
+                    let (changed, total, revoked_uids) = self.db.sync_hq_teachers(&list);
+                    if !revoked_uids.is_empty() {
+                        (self.on_teachers_revoked)(&revoked_uids);
+                    }
                     teachers_changed += changed;
                     if changed > 0 {
                         self.db.log_audit(
@@ -958,10 +1370,19 @@ impl CloudControlClient {
         });
 
         let url = format!("{hq_base}/online/license-apply");
-        let resp_res = self
-            .client
+        let timeout = Duration::from_secs(8);
+        let http_client = match self.build_client_for_hq_url(&hq_base, timeout).await {
+            Ok(c) => c,
+            Err(reason) => {
+                return (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    json!({ "ok": false, "message": reason }),
+                );
+            }
+        };
+        let resp_res = http_client
             .post(&url)
-            .timeout(Duration::from_secs(8))
+            .timeout(timeout)
             .json(&payload)
             .send()
             .await;
@@ -1014,10 +1435,25 @@ impl CloudControlClient {
         };
         let encoded_serial = url_encode_segment(&cfg.server_serial);
         let url = format!("{hq_base}/online/license-apply/status?server_serial={encoded_serial}");
-        let resp_res = self
-            .client
+        let timeout = Duration::from_secs(6);
+        let http_client = match self.build_client_for_hq_url(&hq_base, timeout).await {
+            Ok(c) => c,
+            Err(reason) => {
+                return (
+                    axum::http::StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "hq_reachable": false,
+                        "server_serial": cfg.server_serial,
+                        "status": "unknown",
+                        "message": reason,
+                    }),
+                );
+            }
+        };
+        let resp_res = http_client
             .get(&url)
-            .timeout(Duration::from_secs(6))
+            .timeout(timeout)
             .send()
             .await;
 
@@ -1082,18 +1518,36 @@ fn url_encode_segment(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::canonical_json;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+    use ed25519_dalek::pkcs8::EncodePublicKey;
+    use ed25519_dalek::{Signer, SigningKey};
 
     #[test]
     fn validates_hq_api_url_strictly_in_production_and_demo() {
         assert!(validate_hq_api_url(DEFAULT_OFFICIAL_HQ_API_URL, true).is_ok());
-        assert!(validate_hq_api_url("https://hq.yuanqee.cn/api/v1", true).is_ok());
 
         for bad_prod in [
+            "https://evil.example.com/api/v1",
+            "https://edu.arena.yuanqee.cn/api/v1?foo=bar",
+            "https://edu.arena.yuanqee.cn/api/v1#frag",
             "http://edu.arena.yuanqee.cn/api/v1",
             "https://localhost:8443/api/v1",
             "https://127.0.0.1:8443/api/v1",
             "https://0.0.0.0/api/v1",
+            "https://0.1.2.3/api/v1",
+            "https://100.64.0.1/api/v1",
+            "https://198.18.0.1/api/v1",
+            "https://224.0.0.1/api/v1",
+            "https://240.0.0.1/api/v1",
             "https://[::1]/api/v1",
+            "https://[::127.0.0.1]/api/v1",
+            "https://[::ffff:0:127.0.0.1]/api/v1",
+            "https://[64:ff9b::127.0.0.1]/api/v1",
+            "https://[2002:7f00:1::1]/api/v1",
+            "https://[fec0::1]/api/v1",
+            "https://[ff02::1]/api/v1",
             "https://10.0.0.1/api/v1",
             "https://172.16.0.5/api/v1",
             "https://172.31.255.1/api/v1",
@@ -1104,9 +1558,9 @@ mod tests {
             "https://[fd12::1]/api/v1",
             "https://printer.local/api/v1",
             "https://hq.internal/api/v1",
-            "https://user:pass@hq.yuanqee.cn/api/v1",
-            "https://hq.yuanqee.cn/api\n/v1",
-            "ftp://hq.yuanqee.cn/api/v1",
+            "https://user:pass@edu.arena.yuanqee.cn/api/v1",
+            "https://edu.arena.yuanqee.cn/api\n/v1",
+            "ftp://edu.arena.yuanqee.cn/api/v1",
             "file:///etc/passwd",
         ] {
             assert!(
@@ -1115,9 +1569,118 @@ mod tests {
             );
         }
 
-        // Demo mode allows loopback http for local test harness while still blocking userinfo/non-http
+        // Demo mode allows loopback http for local test harness while still blocking userinfo/query/fragment/non-http
         assert!(validate_hq_api_url("http://127.0.0.1:8088/api/v1", false).is_ok());
+        assert!(validate_hq_api_url("http://127.0.0.1:8088/api/v1?x=1", false).is_err());
+        assert!(validate_hq_api_url("http://127.0.0.1:8088/api/v1#h", false).is_err());
         assert!(validate_hq_api_url("http://user:pass@127.0.0.1:8088/api/v1", false).is_err());
         assert!(validate_hq_api_url("javascript:alert(1)", false).is_err());
+    }
+
+    #[test]
+    fn signed_headers_include_body_sha256_in_header_and_hmac_canonical() {
+        let body = br#"{"server_serial":"YQSRV-1","points":1}"#;
+        let headers = CloudControlClient::build_signed_headers(
+            "POST",
+            "/api/v1/online/meter-consume",
+            "yqsrv-1",
+            Some("test-secret-123"),
+            body,
+        );
+        let find = |name: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+        };
+        let ts = find("X-YQ-Timestamp").expect("timestamp");
+        let nonce = find("X-YQ-Nonce").expect("nonce");
+        let body_sha = find("X-YQ-Body-SHA256").expect("body sha256");
+        let sig = find("X-YQ-Signature").expect("signature");
+
+        let expected_sha = hex::encode(Sha256::digest(body));
+        assert_eq!(body_sha, expected_sha);
+
+        let canonical = format!(
+            "POST\n/api/v1/online/meter-consume\n{ts}\n{nonce}\nYQSRV-1\n{expected_sha}"
+        );
+        let mut mac = HmacSha256::new_from_slice(b"test-secret-123").unwrap();
+        mac.update(canonical.as_bytes());
+        let expected_sig = hex::encode(mac.finalize().into_bytes());
+        assert_eq!(sig, expected_sig);
+    }
+
+    #[test]
+    fn verifies_signed_cloud_policy_serial_and_monotonic_synced_at() {
+        let sk = SigningKey::from_bytes(&[91u8; 32]);
+        let pub_pem = sk
+            .verifying_key()
+            .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+            .unwrap();
+        let keys = vec![pub_pem];
+
+        let policy1 = json!({
+            "server_serial": "YQSRV-TEST-01",
+            "locked": false,
+            "lock_reason": null,
+            "announcement": null,
+            "synced_at": "2026-12-24T10:00:00.000Z"
+        });
+        let sig1 = B64.encode(sk.sign(canonical_json(&policy1).as_bytes()).to_bytes());
+        assert!(verify_signed_cloud_policy(&policy1, &sig1, "yqsrv-test-01", &keys, None).is_ok());
+        // Reject wrong serial
+        assert!(verify_signed_cloud_policy(&policy1, &sig1, "YQSRV-OTHER", &keys, None).is_err());
+        // Reject stale timestamp replay
+        assert!(verify_signed_cloud_policy(
+            &policy1,
+            &sig1,
+            "YQSRV-TEST-01",
+            &keys,
+            Some("2026-12-24T10:00:01.000Z")
+        )
+        .is_err());
+        // Allow same or newer monotonic timestamp
+        assert!(verify_signed_cloud_policy(
+            &policy1,
+            &sig1,
+            "YQSRV-TEST-01",
+            &keys,
+            Some("2026-12-24T10:00:00.000Z")
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn production_hq_key_pinning_and_rotation_matrix() {
+        // Rotation ALWAYS requires valid vendor root sig, even when allow_insecure == true
+        assert_eq!(
+            evaluate_hq_key_pin_decision(true, true, Some("KEY_A"), "KEY_B", false, true),
+            HqKeyPinDecision::RejectUnsignedRotation
+        );
+        assert_eq!(
+            evaluate_hq_key_pin_decision(true, false, Some("KEY_A"), "KEY_B", false, true),
+            HqKeyPinDecision::RejectUnsignedRotation
+        );
+        assert_eq!(
+            evaluate_hq_key_pin_decision(true, true, Some("KEY_A"), "KEY_B", true, false),
+            HqKeyPinDecision::RotateSigned
+        );
+        // Initial pinning when !allow_insecure requires valid sig OR official HTTPS HQ host
+        assert_eq!(
+            evaluate_hq_key_pin_decision(true, false, None, "KEY_A", false, false),
+            HqKeyPinDecision::RejectInitialUntrusted
+        );
+        assert_eq!(
+            evaluate_hq_key_pin_decision(true, false, None, "KEY_A", false, true),
+            HqKeyPinDecision::PinInitial
+        );
+        assert_eq!(
+            evaluate_hq_key_pin_decision(true, false, None, "KEY_A", true, false),
+            HqKeyPinDecision::PinInitial
+        );
+        assert_eq!(
+            evaluate_hq_key_pin_decision(true, false, Some("KEY_A"), "KEY_A", false, false),
+            HqKeyPinDecision::Unchanged
+        );
     }
 }

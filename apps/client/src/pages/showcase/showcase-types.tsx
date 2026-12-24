@@ -86,23 +86,36 @@ export interface CelebrationEvent {
 }
 
 export const SHOWCASE_TOKEN_KEY = 'yq_showcase_token';
+export const SHOWCASE_HANDOFF_KEY = 'yq_showcase_token_handoff';
 export const AUTO_ROTATE_MS = 14000;
 
 export function extractShowcaseToken(): string | null {
   try {
+    // Strip any legacy query fragment from URL without reading JWTs out of the URL
     const hash = window.location.hash || '';
     const qIdx = hash.indexOf('?');
     if (qIdx >= 0) {
-      const params = new URLSearchParams(hash.slice(qIdx + 1));
-      const st = params.get('st') || params.get('token');
-      if (st) {
-        sessionStorage.setItem(SHOWCASE_TOKEN_KEY, st);
-        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/showcase`);
-        return st;
-      }
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/showcase`);
     }
   } catch {
     // ignore
+  }
+  try {
+    const rawHandoff = localStorage.getItem(SHOWCASE_HANDOFF_KEY);
+    if (rawHandoff) {
+      localStorage.removeItem(SHOWCASE_HANDOFF_KEY);
+      const parsed = JSON.parse(rawHandoff) as { token?: string; expires_at?: number };
+      if (parsed.token && typeof parsed.expires_at === 'number' && parsed.expires_at > Date.now()) {
+        sessionStorage.setItem(SHOWCASE_TOKEN_KEY, parsed.token);
+        return parsed.token;
+      }
+    }
+  } catch {
+    try {
+      localStorage.removeItem(SHOWCASE_HANDOFF_KEY);
+    } catch {
+      // ignore
+    }
   }
   return (
     sessionStorage.getItem(SHOWCASE_TOKEN_KEY) ||

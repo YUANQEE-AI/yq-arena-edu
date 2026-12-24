@@ -37,13 +37,22 @@ describe('Commercial Cloud Closed-Loop (HQ ⇄ School Host ⇄ Student)', () => 
   let adminToken = '';
   let teacherToken = '';
 
-  const verifyHmac = (method: string, apiPath: string, headers: http.IncomingHttpHeaders, serial: string): boolean => {
+  const verifyHmac = (
+    method: string,
+    apiPath: string,
+    headers: http.IncomingHttpHeaders,
+    serial: string,
+    rawBody: string,
+  ): boolean => {
     const ts = String(headers['x-yq-timestamp'] ?? '');
     const nonce = String(headers['x-yq-nonce'] ?? '');
     const sig = String(headers['x-yq-signature'] ?? '');
-    if (!ts || !nonce || !sig) return false;
+    const bodySha = String(headers['x-yq-body-sha256'] ?? '').toLowerCase();
+    if (!ts || !nonce || !sig || !bodySha) return false;
+    const expectedBodySha = crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex');
+    if (bodySha !== expectedBodySha) return false;
     if (seenNonces.has(nonce)) return false;
-    const canonical = `${method.toUpperCase()}\n${apiPath}\n${ts}\n${nonce}\n${serial.toUpperCase()}`;
+    const canonical = `${method.toUpperCase()}\n${apiPath}\n${ts}\n${nonce}\n${serial.toUpperCase()}\n${bodySha}`;
     const expected = crypto.createHmac('sha256', DEVICE_SECRET).update(canonical, 'utf8').digest('hex');
     if (sig !== expected) return false;
     seenNonces.add(nonce);
@@ -65,7 +74,7 @@ describe('Commercial Cloud Closed-Loop (HQ ⇄ School Host ⇄ Student)', () => 
 
         if (url === '/master/api/v1/online/heartbeat' && req.method === 'POST') {
           const serial = String(body.server_serial ?? '');
-          const hmacOk = verifyHmac('POST', '/api/v1/online/heartbeat', req.headers, serial);
+          const hmacOk = verifyHmac('POST', '/api/v1/online/heartbeat', req.headers, serial, rawBody);
           if (!hmacOk) {
             res.statusCode = 401;
             res.end(JSON.stringify({ ok: false, registered: true, message: 'HMAC 设备认证失败' }));
@@ -102,7 +111,7 @@ describe('Commercial Cloud Closed-Loop (HQ ⇄ School Host ⇄ Student)', () => 
         if (ackMatch && req.method === 'POST') {
           const cmdId = decodeURIComponent(ackMatch[1]);
           const serial = String(body.server_serial ?? '');
-          const hmacOk = verifyHmac('POST', `/api/v1/online/commands/${cmdId}/ack`, req.headers, serial);
+          const hmacOk = verifyHmac('POST', `/api/v1/online/commands/${cmdId}/ack`, req.headers, serial, rawBody);
           hqAcked.push({
             command_id: cmdId,
             status: String(body.status ?? ''),

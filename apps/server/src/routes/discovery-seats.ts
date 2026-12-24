@@ -55,7 +55,7 @@ import {
   parseRosterXlsx,
   type GradeExportRow,
 } from '../exports.js';
-import { apiError, getRequestClientIp, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
+import { apiError, getRequestClientIp, normalizeClientIp, timingSafeStringEqual, type ServerContext, type WsClient } from '../context.js';
 
 export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerContext) {
   const {
@@ -107,13 +107,9 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
 
   app.get('/api/v1/client/version', async (req) => {
     const cfg = db.getConfig();
-    const q = req.query as { version?: string; seat_no?: string };
+    const q = req.query as { version?: string };
     const clientVer = q.version ?? APP_VERSION;
-    if (q.seat_no) {
-      db.db
-        .prepare('UPDATE seat_registry SET client_version = ?, last_seen_at = ? WHERE seat_no = ?')
-        .run(clientVer, new Date().toISOString(), Number(q.seat_no));
-    }
+    // P2-3：严格只读，禁止未鉴权 GET 修改 seat_registry
     const compatible = clientVer === cfg.client_version;
     return {
       ok: true,
@@ -129,15 +125,15 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
   });
 
   // ============================================================================
-  // IF-02 纯浏览器无 MAC 三层渐进认座（PRD V2.0 2.1）
-  // ① 固定内网 IP 映射 -> ② 机房认座模式持久化浏览器标识 -> ③ 兼容可选 MAC -> ④ 4位班级码 + 45格选座兜底
+  // IF-02 纯浏览器无 MAC 三层渐进认座（PRD V2.0 2.1 / P0-4 安全加固）
+  // ① 固定内网 IP 映射 -> ② 机房认座模式服务端高熵 device_token -> ③ 兼容可选 MAC（仅预览，不可免课堂码入座）
+  // 严禁未鉴权按 seat_no 枚举座位信息，严禁回显 mac_address / ip_address
   // ============================================================================
   app.post('/api/v1/seats/identify', async (req) => {
     const body = (req.body ?? {}) as {
       mac_address?: string;
       ip_address?: string;
       device_token?: string;
-      seat_no?: number;
       client_version?: string;
     };
     const cfg = db.getConfig();
@@ -146,7 +142,7 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
     );
 
     let seatRow: Record<string, unknown> | undefined;
-    let matchedBy: 'ip' | 'browser' | 'mac' | 'seat' | null = null;
+    let matchedBy: 'ip' | 'browser' | 'mac' | null = null;
 
     // ① 首选固定内网 IP 映射座位号
     if (clientIp && clientIp !== '127.0.0.1') {
@@ -155,26 +151,26 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
         .get(clientIp) as Record<string, unknown> | undefined;
       if (seatRow) matchedBy = 'ip';
     }
-    // ② 次选浏览器持久化认座标识（机房认座模式绑定）
-    if (!seatRow && body.device_token?.trim()) {
-      seatRow = db.db
-        .prepare('SELECT * FROM seat_registry WHERE device_token = ?')
-        .get(body.device_token.trim()) as Record<string, unknown> | undefined;
-      if (seatRow) matchedBy = 'browser';
+    // ② 次选服务端签发的浏览器持久化认座标识（恒定时间比较防时序侧信道）
+    if (!seatRow && typeof body.device_token === 'string' && body.device_token.trim()) {
+      const candidateTok = body.device_token.trim();
+      const tokenRows = db.db
+        .prepare('SELECT * FROM seat_registry WHERE device_token IS NOT NULL')
+        .all() as Array<Record<string, unknown>>;
+      for (const r of tokenRows) {
+        if (typeof r.device_token === 'string' && timingSafeStringEqual(r.device_token, candidateTok)) {
+          seatRow = r;
+          matchedBy = 'browser';
+          break;
+        }
+      }
     }
-    // ③ 兼容桌面客户端或演示模拟 MAC 地址
-    if (!seatRow && body.mac_address?.trim()) {
+    // ③ 兼容桌面客户端或演示模拟 MAC 地址（不写入 DB、不回显 MAC/IP、不可用于免课堂码入座）
+    if (!seatRow && typeof body.mac_address === 'string' && body.mac_address.trim()) {
       seatRow = db.db
         .prepare('SELECT * FROM seat_registry WHERE UPPER(mac_address) = UPPER(?)')
         .get(body.mac_address.trim()) as Record<string, unknown> | undefined;
       if (seatRow) matchedBy = 'mac';
-    }
-    // ④ 显式座位号查询
-    if (!seatRow && body.seat_no) {
-      seatRow = db.db
-        .prepare('SELECT * FROM seat_registry WHERE seat_no = ?')
-        .get(Number(body.seat_no)) as Record<string, unknown> | undefined;
-      if (seatRow) matchedBy = 'seat';
     }
 
     const activeSes = db.db
@@ -198,10 +194,11 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
       };
     }
 
-    if (body.client_version) {
+    // P2-3：仅当通过可信对端 IP 或服务端签发 device_token 命中时，才更新 client_version 与 last_seen_at
+    if (body.client_version && (matchedBy === 'ip' || matchedBy === 'browser')) {
       db.db
         .prepare('UPDATE seat_registry SET client_version = ?, last_seen_at = ? WHERE seat_no = ?')
-        .run(body.client_version, new Date().toISOString(), Number(seatRow.seat_no));
+        .run(String(body.client_version).slice(0, 32), new Date().toISOString(), Number(seatRow.seat_no));
     }
 
     let preview: Record<string, unknown> | null = null;
@@ -224,8 +221,6 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
       ok: true,
       registered: true,
       seat_no: Number(seatRow.seat_no),
-      mac_address: seatRow.mac_address,
-      ip_address: seatRow.ip_address ?? null,
       matched_by: matchedBy,
       client_ip: clientIp,
       lab_seat_claim_mode: cfg.lab_seat_claim_mode,
@@ -237,7 +232,7 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
     };
   });
 
-  // PRD V2.0 2.1：机房认座模式 —— 学生首次打开浏览器点选对应座位号，服务端写入持久化 device_token
+  // PRD V2.0 2.1 / P2-3：机房认座模式 —— 始终由服务端生成高熵 device_token（拒绝客户端自定弱 token）
   app.post('/api/v1/seats/claim', async (req, reply) => {
     const cfg = db.getConfig();
     if (!cfg.lab_seat_claim_mode) {
@@ -249,29 +244,41 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
     if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > cap) {
       return reply.code(400).send({ ok: false, message: `请选择有效座位号（1–${cap}）` });
     }
-    const token = (body.device_token || '').trim() || `dev_${crypto.randomBytes(12).toString('hex')}`;
+    const prevToken = typeof body.device_token === 'string' ? body.device_token.trim() : '';
+    const token = `dev_${crypto.randomBytes(24).toString('hex')}`;
     const clientIp = getRequestClientIp(req);
     const now = new Date().toISOString();
 
-    // 若该浏览器标识曾绑过其它机位，先解绑旧机位
-    db.db.prepare('UPDATE seat_registry SET device_token = NULL WHERE device_token = ?').run(token);
-    db.db
-      .prepare(
-        `INSERT INTO seat_registry (seat_no, ip_address, device_token, binding_source, label, last_seen_at, client_version, cache_synced)
-         VALUES (?, ?, ?, 'browser', ?, ?, ?, 1)
-         ON CONFLICT(seat_no) DO UPDATE SET
-           device_token = excluded.device_token,
-           binding_source = 'browser',
-           last_seen_at = excluded.last_seen_at`,
-      )
-      .run(
-        seatNo,
-        clientIp && clientIp !== '127.0.0.1' ? clientIp : null,
-        token,
-        `${String(seatNo).padStart(2, '0')} 号机位`,
-        now,
-        cfg.client_version,
-      );
+    db.writeTransaction(() => {
+      // 若该浏览器曾持有旧的服务端 token，先解绑原机位
+      if (prevToken) {
+        const existingRows = db.db
+          .prepare('SELECT seat_no, device_token FROM seat_registry WHERE device_token IS NOT NULL')
+          .all() as Array<{ seat_no: number; device_token: string }>;
+        for (const r of existingRows) {
+          if (timingSafeStringEqual(String(r.device_token), prevToken)) {
+            db.db.prepare('UPDATE seat_registry SET device_token = NULL WHERE seat_no = ?').run(r.seat_no);
+          }
+        }
+      }
+      db.db
+        .prepare(
+          `INSERT INTO seat_registry (seat_no, ip_address, device_token, binding_source, label, last_seen_at, client_version, cache_synced)
+           VALUES (?, ?, ?, 'browser', ?, ?, ?, 1)
+           ON CONFLICT(seat_no) DO UPDATE SET
+             device_token = excluded.device_token,
+             binding_source = 'browser',
+             last_seen_at = excluded.last_seen_at`,
+        )
+        .run(
+          seatNo,
+          clientIp && clientIp !== '127.0.0.1' ? clientIp : null,
+          token,
+          `${String(seatNo).padStart(2, '0')} 号机位`,
+          now,
+          cfg.client_version,
+        );
+    });
     db.logAudit(`seat-${seatNo}`, 'student', 'browser_seat_claim', `机房认座模式绑定 ${String(seatNo).padStart(2, '0')} 号机位`);
     return { ok: true, seat_no: seatNo, device_token: token, binding_source: 'browser' };
   });

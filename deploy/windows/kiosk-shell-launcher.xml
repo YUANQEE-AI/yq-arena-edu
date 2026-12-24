@@ -13,7 +13,7 @@
       <Shell Shell="explorer.exe" />
     </DefaultProfile>
     <Profile Id="{6A2E3B10-4D7E-4D1B-9F51-5A8C24D8E101}">
-      <Shell Shell="__YQ_CLIENT_EXE__ --autostart --server-url=__YQ_SERVER_URL__">
+      <Shell Shell="&quot;__YQ_CLIENT_EXE__&quot; --autostart --server-url=&quot;__YQ_SERVER_URL__&quot;">
         <DefaultAction Action="RestartShell" />
       </Shell>
     </Profile>

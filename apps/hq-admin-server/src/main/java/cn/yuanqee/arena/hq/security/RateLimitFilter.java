@@ -88,12 +88,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
         filterChain.doFilter(request, response);
     }
 
-    private RateLimitService.Tier classifyTier(HttpServletRequest req) {
-        String uri = req.getRequestURI();
-        if (uri == null) return null;
-        int apiIdx = uri.indexOf("/api/v1/");
-        if (apiIdx < 0) return null;
-        String apiPath = uri.substring(apiIdx);
+    public RateLimitService.Tier classifyTier(HttpServletRequest req) {
+        String apiPath = RequestPathSupport.extractApiV1Path(req);
+        if (apiPath == null) return null;
 
         // Apply tiered limits to public self-service license application & school online endpoints
         if (apiPath.equals("/api/v1/online/license-apply")) {

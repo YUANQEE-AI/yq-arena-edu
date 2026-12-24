@@ -78,13 +78,15 @@ pub fn is_allowed_cors_origin(origin: &HeaderValue) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    if let Ok(extra) = std::env::var("YQ_CORS_ALLOWED_ORIGINS") {
-        if extra
-            .split(',')
-            .map(str::trim)
-            .any(|allowed| !allowed.is_empty() && allowed.eq_ignore_ascii_case(trimmed))
-        {
-            return true;
+    for env_key in ["YQ_CORS_ORIGINS", "YQ_CORS_ALLOWED_ORIGINS"] {
+        if let Ok(extra) = std::env::var(env_key) {
+            if extra
+                .split(',')
+                .map(str::trim)
+                .any(|allowed| !allowed.is_empty() && allowed.eq_ignore_ascii_case(trimmed))
+            {
+                return true;
+            }
         }
     }
     let Ok(parsed) = Url::parse(trimmed) else {
@@ -135,12 +137,13 @@ pub fn build_router(
     static_client_dir: Option<PathBuf>,
     embedded_asset_resolver: Option<EmbeddedAssetFn>,
 ) -> Router {
-    let app_version_hdr = HeaderValue::from_str(&state.db.get_config().server_version).ok();
+    let db_for_ver = state.db.clone();
     let app_ver_mw = move |req: Request<axum::body::Body>, next: Next| {
-        let ver_hdr = app_version_hdr.clone();
+        let db = db_for_ver.clone();
         async move {
             let mut resp: Response = next.run(req).await;
-            if let Some(hv) = ver_hdr {
+            let ver = db.get_server_version();
+            if let Ok(hv) = HeaderValue::from_str(&ver) {
                 resp.headers_mut().insert("x-app-version", hv);
             }
             resp

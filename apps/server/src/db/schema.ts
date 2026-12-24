@@ -344,6 +344,7 @@ import type { DatabaseSync } from 'node:sqlite';
     addColIfMissing('server_config', 'cloud_lock_reason', 'cloud_lock_reason TEXT');
     addColIfMissing('server_config', 'cloud_announcement', 'cloud_announcement TEXT');
     addColIfMissing('server_config', 'cloud_synced_at', 'cloud_synced_at TEXT');
+    addColIfMissing('server_config', 'cloud_last_signed_policy_at', 'cloud_last_signed_policy_at TEXT');
     addColIfMissing('server_config', 'cloud_registered', 'cloud_registered INTEGER NOT NULL DEFAULT 0');
     addColIfMissing('server_config', 'cloud_last_command_ack_json', 'cloud_last_command_ack_json TEXT');
     addColIfMissing('seat_registry', 'ip_address', 'ip_address TEXT');

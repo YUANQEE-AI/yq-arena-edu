@@ -654,7 +654,7 @@ public class SystemMonitoringService {
         return m;
     }
 
-    private List<Map<String, Object>> computeAlerts(
+    public List<Map<String, Object>> computeAlerts(
             Map<String, Object> runtime,
             Map<String, Object> db,
             Map<String, Object> redis,
@@ -667,6 +667,13 @@ public class SystemMonitoringService {
         }
         if (Boolean.TRUE.equals(redis.get("enabled")) && !Boolean.TRUE.equals(redis.get("connected"))) {
             alerts.add(alert("redis_down", "critical", "缓存服务", "缓存连接中断", "会话与心跳状态已降级，请检查缓存服务实例", "vault"));
+        }
+        long evictedKeys = toLong(redis.get("evicted_keys"));
+        if (evictedKeys > 0) {
+            alerts.add(alert("redis_evicted_keys", "critical", "缓存服务",
+                    "Redis 发生键驱逐（evicted_keys=" + evictedKeys + "）",
+                    "内存承压导致 volatile-lru 驱逐键，可能影响防重放 Nonce、TOTP 与限流安全状态，请立即扩容 maxmemory",
+                    "vault"));
         }
         if (toDouble(runtime.get("jvm_heap_usage_pct")) >= 85.0) {
             alerts.add(alert("jvm_heap", "warn", "运行时", "JVM 堆内存偏高", "当前堆内存使用率 " + runtime.get("jvm_heap_usage_pct") + "%", "monitor"));

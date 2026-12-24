@@ -82,6 +82,8 @@ export interface HqPrimaryTabsProps {
   onRejectApplication: (app: HqLicenseApplication) => void;
   onJumpTeachers: (orgId: string) => void;
   onOpenIssueVoucher: (orgId?: string) => void;
+  onRotateDeviceSecret: (org: HqOrganization) => void;
+  onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
 }
 
 export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
@@ -113,6 +115,8 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
   onRejectApplication,
   onJumpTeachers,
   onOpenIssueVoucher,
+  onRotateDeviceSecret,
+  onNotify,
 }) => {
   if (tab === 'overview' && overview) {
     const k = overview.kpis;
@@ -507,6 +511,15 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
                       <Coins className="h-3.5 w-3.5" />
                       充值点卡
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => onRotateDeviceSecret(org)}
+                      className="yq-btn-secondary yq-btn-sm"
+                      title="轮换该校端设备 HMAC 防伪密钥"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-[#0E3386]" />
+                      轮换设备密钥
+                    </button>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -795,7 +808,12 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => void downloadHqFile(`/licenses/${lic.license_id}/download`, `${lic.license_id}_${lic.server_serial}.json`)}
+                            onClick={() =>
+                              void downloadHqFile(
+                                `/licenses/${lic.license_id}/download`,
+                                `${lic.license_id}_${lic.server_serial}.json`,
+                              ).catch((err) => onNotify(err instanceof Error ? err.message : '下载签名授权文件失败', 'warn'))
+                            }
                             className="yq-btn-secondary yq-btn-sm"
                             title="下载数字签名离线授权凭证"
                           >

@@ -13,6 +13,7 @@ export interface HqLoginViewProps {
   showPass: boolean;
   setShowPass: React.Dispatch<React.SetStateAction<boolean>>;
   loginErr: string | null;
+  loginNotice?: string | null;
   loggingIn: boolean;
   onSubmit: (e: React.FormEvent) => void;
 }
@@ -28,6 +29,7 @@ export const HqLoginView: React.FC<HqLoginViewProps> = ({
   showPass,
   setShowPass,
   loginErr,
+  loginNotice,
   loggingIn,
   onSubmit: handleLogin,
 }) => {
@@ -175,6 +177,12 @@ export const HqLoginView: React.FC<HqLoginViewProps> = ({
                           required
                         />
                       </div>
+                    </div>
+                  )}
+
+                  {loginNotice && (
+                    <div role="status" className="rounded-xl border border-[#B6DFC7] bg-[#E9F5EE] px-3.5 py-2.5 text-sm font-semibold text-[#1D5C3B]">
+                      {loginNotice}
                     </div>
                   )}
 

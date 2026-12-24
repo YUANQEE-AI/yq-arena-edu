@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use rand::RngCore;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -71,14 +71,43 @@ async fn resource_unit(
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "单元不存在" }))).into_response();
     };
     let eval_lic = state.db.evaluate_current_license();
-    if eval_lic.license_type != "demo" {
+    if matches!(eval_lic.license_type.as_str(), "demo" | "subscription") {
+        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+            return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
+        }
+    }
+    if eval_lic.license_type == "demo" && eval_lic.expired {
+        return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
+    }
+    let demo_active = eval_lic.license_type == "demo" && !eval_lic.expired;
+    let auth_packs = state.db.get_authorized_pack_ids();
+    if !demo_active {
         let pack_id = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
-        if !state.db.get_authorized_pack_ids().contains(pack_id) {
+        if !auth_packs.contains(pack_id) {
             return api_error(StatusCode::FORBIDDEN, "E403", "staff", &[], None);
         }
     }
     let default_sid = bundle.pointer("/task/scene/scene_id").and_then(|v| v.as_str()).unwrap_or("");
-    let scene_id = q.scene_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(default_sid);
+    let scene_id = q
+        .scene_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_sid);
+    let Some(scene_def) = catalog().scenes_by_id.get(scene_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "message": format!("目标场景 {scene_id} 不存在") })),
+        )
+            .into_response();
+    };
+    if !demo_active {
+        let scene_pack_id = scene_def.get("packId").and_then(|v| v.as_str()).unwrap_or("");
+        if !scene_pack_id.is_empty() && !auth_packs.contains(scene_pack_id) {
+            return api_error(StatusCode::FORBIDDEN, "E403", "staff", &[], None);
+        }
+    }
+
     let mut task = bundle["task"].clone();
     if let Some(s_obj) = task.get_mut("scene").and_then(|v| v.as_object_mut()) {
         s_obj.insert("scene_id".to_string(), Value::String(scene_id.to_string()));
@@ -86,10 +115,25 @@ async fn resource_unit(
     let is_staff = state
         .require_role(&headers, q.token.as_deref(), &["teacher", "admin"])
         .is_ok();
+    if !is_staff {
+        // Redact quiz answers & explanations from task.meta.lesson for unauthenticated callers
+        if let Some(lesson_obj) = task.pointer_mut("/meta/lesson").and_then(|v| v.as_object_mut()) {
+            lesson_obj.remove("answer_index");
+            lesson_obj.remove("explanation");
+            if let Some(quiz_arr) = lesson_obj.get_mut("quiz").and_then(|v| v.as_array_mut()) {
+                for q_item in quiz_arr {
+                    if let Some(qm) = q_item.as_object_mut() {
+                        qm.remove("answer_index");
+                        qm.remove("explanation");
+                    }
+                }
+            }
+        }
+    }
     let mut payload = json!({
         "ok": true,
         "task": task,
-        "scene": get_scene_definition(scene_id),
+        "scene": scene_def,
         "initial_program": bundle["initialProgram"],
         "trained_replay": get_trained_replay(&unit_id, q.scene_id.as_deref()),
     });
@@ -397,7 +441,8 @@ async fn import_semester(
     };
     let lessons = tpl["lessons"].as_array().cloned().unwrap_or_default();
     let eval_lic = state.db.evaluate_current_license();
-    if eval_lic.license_type != "demo" {
+    let demo_active = eval_lic.license_type == "demo" && !eval_lic.expired;
+    if !demo_active {
         let auth_packs = state.db.get_authorized_pack_ids();
         for lesson in &lessons {
             let uid = lesson["unit_id"].as_str().unwrap_or("");
@@ -410,12 +455,13 @@ async fn import_semester(
         }
     }
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let mut created_ids = Vec::new();
-    state.db.with_conn(|c| {
+    let tx_res: rusqlite::Result<Vec<String>> = state.db.with_conn(|c| {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+        let mut created_ids = Vec::new();
         for lesson in &lessons {
             let uid = lesson["unit_id"].as_str().unwrap_or("");
             let Some(bundle) = get_unit_bundle(uid) else { continue };
-            let mut rnd = [0u8; 2];
+            let mut rnd = [0u8; 3];
             rand::thread_rng().fill_bytes(&mut rnd);
             let lno = lesson["lesson_no"].as_i64().unwrap_or(0);
             let plan_id = format!("plan_sem_{template_id}_{lno}_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd));
@@ -430,13 +476,18 @@ async fn import_semester(
                 "open_params": open_params,
                 "enable_python_view": lesson["enable_python_view"].as_bool().unwrap_or(false),
             }]);
-            let _ = c.execute(
+            tx.execute(
                 "INSERT INTO lesson_plans (plan_id, class_id, title, units_json, created_by, prep_duration_s, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, 60, ?6, ?6)",
                 params![&plan_id, class_id, lesson["title"].as_str().unwrap_or(""), units_json.to_string(), &user.display_name, &now],
-            );
+            )?;
             created_ids.push(plan_id);
         }
+        tx.commit()?;
+        Ok(created_ids)
     });
+    let Ok(created_ids) = tx_res else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "导入学期计划失败，请稍后重试" }))).into_response();
+    };
     state.db.log_audit(
         &user.username,
         "teacher",

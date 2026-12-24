@@ -160,14 +160,15 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
           : 'study_tour')
       : (body.billing_mode ?? (cls.billing_mode ? (String(cls.billing_mode) as MeterBillingMode) : null));
 
-    if (evalLic.meter_enabled) {
+    // P1-11：对计次、年租及演示授权统一执行单调时钟防回拨校验
+    if (evalLic.meter_enabled || evalLic.license_type === 'subscription' || evalLic.license_type === 'demo') {
       const integrity = db.checkAndTouchMonotonicClock();
       if (!integrity.ok) {
         return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
       }
-      if (db.getMeterState().balance <= 0) {
-        return apiError(reply, 403, 'E406', 'staff');
-      }
+    }
+    if (evalLic.meter_enabled && db.getMeterState().balance <= 0) {
+      return apiError(reply, 403, 'E406', 'staff');
     }
 
     const now = new Date().toISOString();
@@ -203,6 +204,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: old.session_id, ts: now });
       ctx.clearSessionRuntimeState(old.session_id);
     }
+    ctx.pruneExpiredSeatClaims();
     classCodeFailures.clear();
 
     db.logAudit(
@@ -211,15 +213,22 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       'start_session',
       `开课：${cls.name} · ${plan.title}（班级码 ${classCode}${effectiveBilling ? ` · 计次口径 ${effectiveBilling}` : ''}）`,
     );
-    const startPayload: ClassroomPushEvent = {
+    // P0-7：学生端等待页 WS 不下发 class_code，仅教师/大屏展演通道保留 class_code
+    const studentStartPayload = {
+      event: 'session_started' as const,
+      session_id: sessionId,
+      unit_id: planUnits[0].unit_id,
+      unit_index: 0,
+    };
+    const staffStartPayload: ClassroomPushEvent = {
       event: 'session_started',
       session_id: sessionId,
       unit_id: planUnits[0].unit_id,
       unit_index: 0,
       class_code: classCode,
     };
-    broadcastToStudents(sessionId, startPayload);
-    broadcastToShowcaseAndTeachers(startPayload);
+    broadcastToStudents(sessionId, studentStartPayload);
+    broadcastToShowcaseAndTeachers(staffStartPayload);
     broadcastDashboard(sessionId);
     return { ok: true, session_id: sessionId, class_code: classCode, billing_mode: effectiveBilling };
   });
@@ -485,30 +494,32 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         if (!body.confirmed) {
           return reply.code(400).send({ ok: false, message: '全班清空需要二次确认' });
         }
-        // TE-12：清空前自动保存一份作品快照
-        const ctx = buildUnitContextForSession(ses);
-        const works = db.db
-          .prepare('SELECT * FROM works WHERE session_id = ? AND unit_id = ?')
-          .all(sessionId, ctx.task.unit_id) as Array<Record<string, unknown>>;
-        const insSnap = db.db.prepare(
-          `INSERT INTO work_snapshots (snapshot_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, reason, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, '全班清空前自动快照', ?)`,
-        );
-        for (const w of works) {
-          insSnap.run(
-            `snp_${Date.now()}_${w.seat_no}_${crypto.randomBytes(2).toString('hex')}`,
-            sessionId,
-            Number(w.seat_no),
-            String(w.student_nos_json),
-            ctx.task.unit_id,
-            String(w.program_json),
-            String(w.params_json),
-            now,
+        // TE-12 / P3：清空前自动保存一份作品快照，全部写入纳入原子事务
+        const unitCtx = buildUnitContextForSession(ses);
+        db.writeTransaction(() => {
+          const works = db.db
+            .prepare('SELECT * FROM works WHERE session_id = ? AND unit_id = ?')
+            .all(sessionId, unitCtx.task.unit_id) as Array<Record<string, unknown>>;
+          const insSnap = db.db.prepare(
+            `INSERT INTO work_snapshots (snapshot_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, reason, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, '全班清空前自动快照', ?)`,
           );
-          db.db
-            .prepare("UPDATE works SET program_json = ?, saved_at = ?, status = 'editing' WHERE work_id = ?")
-            .run(JSON.stringify(ctx.bundle.initialProgram), now, String(w.work_id));
-        }
+          const resetWork = db.db.prepare("UPDATE works SET program_json = ?, saved_at = ?, status = 'editing' WHERE work_id = ?");
+          const initialProgJson = JSON.stringify(unitCtx.bundle.initialProgram);
+          for (const w of works) {
+            insSnap.run(
+              `snp_${Date.now()}_${w.seat_no}_${crypto.randomBytes(2).toString('hex')}`,
+              sessionId,
+              Number(w.seat_no),
+              String(w.student_nos_json),
+              unitCtx.task.unit_id,
+              String(w.program_json),
+              String(w.params_json),
+              now,
+            );
+            resetWork.run(initialProgJson, now, String(w.work_id));
+          }
+        });
         broadcastToStudents(sessionId, { event: 'clear_all', session_id: sessionId, ts: now });
         break;
       }
@@ -568,13 +579,18 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         break;
       }
       case 'temp_seat': {
-        if (!body.seat_no || !Array.isArray(body.student_nos) || body.student_nos.length > 2) {
+        const seatNo = Number(body.seat_no);
+        const cap = db.getSeatCapacity();
+        if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > cap) {
+          return reply.code(400).send({ ok: false, message: `请指定有效座位号（1–${cap}）` });
+        }
+        if (!Array.isArray(body.student_nos) || body.student_nos.length > 2) {
           return reply.code(400).send({ ok: false, message: '每座最多安排 2 名学生' });
         }
         const ts = JSON.parse(String(ses.temp_seating_json || '{}')) as Record<string, string[]>;
-        ts[String(body.seat_no)] = body.student_nos;
+        ts[String(seatNo)] = body.student_nos;
         db.db.prepare('UPDATE sessions SET temp_seating_json = ? WHERE session_id = ?').run(JSON.stringify(ts), sessionId);
-        broadcastToStudents(sessionId, { event: 'seating_updated', session_id: sessionId, seat_no: body.seat_no }, body.seat_no);
+        broadcastToStudents(sessionId, { event: 'seating_updated', session_id: sessionId, seat_no: seatNo }, seatNo);
         break;
       }
       case 'toggle_absent': {
@@ -630,9 +646,9 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
   });
 
   // ============================================================================
-  // IF-10 投屏重放（按任务描述、程序与运行记录重放，不传视频流 TE-14）
+  // IF-10 投屏重放（按任务描述、程序与运行记录重放，不传视频流 TE-14，严格遵守 SV-11 仅限教师）
   // ============================================================================
-  app.get('/api/v1/sessions/:sessionId/replay', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
+  app.get('/api/v1/sessions/:sessionId/replay', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
     const { sessionId } = req.params as { sessionId: string };
     const q = req.query as { seat_no?: string; run_id?: string; unit_id?: string };
     const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;
@@ -673,9 +689,9 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
   });
 
   // ============================================================================
-  // PRD V2.0 TE-20：1 键 45 机同屏大屏展演看板 API（/#/showcase）
+  // PRD V2.0 TE-20：1 键 45 机同屏大屏展演看板 API（/#/showcase，严格遵守 SV-11 仅限教师查看学生姓名与程序）
   // ============================================================================
-  app.get('/api/v1/showcase/live', { preHandler: requireRole(['teacher', 'admin']) }, async () => {
+  app.get('/api/v1/showcase/live', { preHandler: requireRole(['teacher']) }, async () => {
     const cfg = db.getConfig();
     const evalLic = db.evaluateCurrentLicense();
     const ses = db.db

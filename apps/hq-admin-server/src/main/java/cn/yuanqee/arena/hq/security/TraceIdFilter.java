@@ -116,14 +116,14 @@ public class TraceIdFilter extends OncePerRequestFilter {
         try {
             filterChain.doFilter(request, response);
         } finally {
-            String uri = request.getRequestURI();
-            if (uri != null && uri.contains("/api/v1/")) {
+            String apiPath = RequestPathSupport.extractApiV1Path(request);
+            if (apiPath != null) {
                 long costMs = Math.max(0, System.currentTimeMillis() - startMs);
                 int status = response.getStatus();
-                boolean isMonitorPoll = uri.endsWith("/api/v1/monitor/snapshot");
-                recordTraffic(request.getMethod(), uri, status, costMs, traceId, isMonitorPoll);
+                boolean isMonitorPoll = apiPath.equals("/api/v1/monitor/snapshot");
+                recordTraffic(request.getMethod(), apiPath, status, costMs, traceId, isMonitorPoll);
                 if (!isMonitorPoll) {
-                    log.info("HTTP {} {} -> {} ({}ms)", request.getMethod(), uri, status, costMs);
+                    log.info("HTTP {} {} -> {} ({}ms)", request.getMethod(), apiPath, status, costMs);
                 }
             }
             if (!managedByOtel) {

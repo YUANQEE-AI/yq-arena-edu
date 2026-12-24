@@ -52,15 +52,13 @@ public class AdminAuthService {
     }
 
     public Map<String, Object> health() {
-        Map<String, Object> redisTel = redisMiddleware.getTelemetry();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("ok", true);
         m.put("service", "yq-hq-admin-server");
         m.put("framework", "Spring Boot 3.4 / Spring Security 6 / Java 21 / Gradle / Flyway / Encrypted PostgreSQL / Redis 7");
         m.put("version", version);
         m.put("demo_mode", seedDemo);
-        m.put("redis_connected", redisTel.get("connected"));
-        m.put("redis_version", redisTel.get("redis_version"));
+        m.put("redis_connected", redisMiddleware.checkHealthPing());
         m.put("timestamp", Instant.now().toString());
         return m;
     }
@@ -121,27 +119,37 @@ public class AdminAuthService {
             }
         }
 
-        user.setFailedAttempts(0);
-        user.setLockedUntil(null);
-        user.setUpdatedAt(auditChainService.nowIso());
-        adminRepo.save(user);
+        // Atomic targeted SQL UPDATE: never overwrites active/role/passwordHash/mfaSecret/tokenVersion with a stale pre-PBKDF2 entity.
+        int updated = adminRepo.recordLoginSuccess(user.getUid(), auditChainService.nowIso());
+        if (updated == 0) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
+        }
+        HqAdminUser freshUser = adminRepo.findById(user.getUid())
+                .filter(HqAdminUser::isActive)
+                .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误"));
         redisMiddleware.clearLoginFailures(usernameHash);
 
-        HqRole role = HqRole.fromCode(user.getRole());
-        String accessToken = cryptoService.issueToken(user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
-        String refreshToken = cryptoService.issueRefreshToken(user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
-        redisMiddleware.registerSessionPair(accessToken, refreshToken, user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
-        auditChainService.logAudit(null, "总部平台", user.getUsername(), role.code(), "login",
-                "登录总部多单位授权管理后台（角色：" + role.label() + (user.isMfaEnabled() ? "，MFA 已核验" : "") + "）");
+        HqRole role = HqRole.fromCode(freshUser.getRole());
+        String accessToken = cryptoService.issueToken(
+                freshUser.getUid(), freshUser.getUsername(), freshUser.getDisplayName(), role.code(), freshUser.getTokenVersion()
+        );
+        String refreshToken = cryptoService.issueRefreshToken(
+                freshUser.getUid(), freshUser.getUsername(), freshUser.getDisplayName(), role.code(), freshUser.getTokenVersion()
+        );
+        redisMiddleware.registerSessionPair(
+                accessToken, refreshToken, freshUser.getUid(), freshUser.getUsername(), freshUser.getDisplayName(), role.code()
+        );
+        auditChainService.logAudit(null, "总部平台", freshUser.getUsername(), role.code(), "login",
+                "登录总部多单位授权管理后台（角色：" + role.label() + (freshUser.isMfaEnabled() ? "，MFA 已核验" : "") + "）");
 
         Map<String, Object> userMap = new LinkedHashMap<>();
-        userMap.put("uid", user.getUid());
-        userMap.put("username", user.getUsername());
-        userMap.put("display_name", user.getDisplayName());
+        userMap.put("uid", freshUser.getUid());
+        userMap.put("username", freshUser.getUsername());
+        userMap.put("display_name", freshUser.getDisplayName());
         userMap.put("role", role.code());
         userMap.put("role_label", role.label());
-        userMap.put("mfa_enabled", user.isMfaEnabled());
-        userMap.put("must_change_password", user.isMustChangePassword());
+        userMap.put("mfa_enabled", freshUser.isMfaEnabled());
+        userMap.put("must_change_password", freshUser.isMustChangePassword());
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
@@ -153,13 +161,12 @@ public class AdminAuthService {
     }
 
     private void recordAuthFailure(HqAdminUser user, String usernameHash, String username, String action, String detailPrefix) {
-        int fails = user.getFailedAttempts() + 1;
-        user.setFailedAttempts(fails);
-        if (fails >= 5) {
-            user.setLockedUntil(Instant.now().plusSeconds(300).toString());
-        }
-        user.setUpdatedAt(auditChainService.nowIso());
-        adminRepo.save(user);
+        String now = auditChainService.nowIso();
+        String lockUntil = Instant.now().plusSeconds(300).toString();
+        adminRepo.incrementLoginFailure(user.getUid(), lockUntil, now);
+        int fails = adminRepo.findById(user.getUid())
+                .map(HqAdminUser::getFailedAttempts)
+                .orElse(user.getFailedAttempts() + 1);
         redisMiddleware.recordLoginFailure(usernameHash);
         auditChainService.logAudit(null, "总部平台", username, user.getRole(), action, detailPrefix + "（第 " + fails + " 次）");
     }
@@ -176,13 +183,17 @@ public class AdminAuthService {
                 .filter(HqAdminUser::isActive)
                 .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "账号已被停用，请重新登录"));
 
-        if (isTokenRevokedByWatermark(claims, user)) {
+        if (isTokenRevokedByVersionOrWatermark(claims, user)) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "刷新令牌已因安全变更失效，请重新登录");
         }
 
         HqRole role = HqRole.fromCode(user.getRole());
-        String nextAccess = cryptoService.issueToken(user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
-        String nextRefresh = cryptoService.issueRefreshToken(user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
+        String nextAccess = cryptoService.issueToken(
+                user.getUid(), user.getUsername(), user.getDisplayName(), role.code(), user.getTokenVersion()
+        );
+        String nextRefresh = cryptoService.issueRefreshToken(
+                user.getUid(), user.getUsername(), user.getDisplayName(), role.code(), user.getTokenVersion()
+        );
         redisMiddleware.registerSessionPair(nextAccess, nextRefresh, user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
 
         Map<String, Object> userMap = new LinkedHashMap<>();
@@ -211,15 +222,16 @@ public class AdminAuthService {
 
     @Transactional
     public Map<String, Object> logoutAll(CryptoService.TokenClaims c) {
-        HqAdminUser user = adminRepo.findById(c.uid())
+        HqAdminUser user = adminRepo.findByUidForUpdate(c.uid())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
         String now = auditChainService.nowIso();
+        user.setTokenVersion(user.getTokenVersion() + 1L);
         user.setTokensInvalidBefore(now);
         user.setUpdatedAt(now);
         adminRepo.save(user);
         redisMiddleware.revokeAllUserSessions(user.getUid());
         auditChainService.logAudit(null, "总部平台", user.getUsername(), user.getRole(),
-                "logout_all", "主动注销当前账号全部在线终端会话并推进令牌撤销水位");
+                "logout_all", "主动注销当前账号全部在线终端会话并推进令牌版本水位");
         return Map.of("ok", true, "message", "已注销当前账号的全部在线会话，请重新登录");
     }
 
@@ -260,7 +272,7 @@ public class AdminAuthService {
 
     @Transactional
     public Map<String, Object> enableMfa(CryptoService.TokenClaims c, MfaEnableRequest body) {
-        HqAdminUser user = adminRepo.findById(c.uid())
+        HqAdminUser user = adminRepo.findByUidForUpdate(c.uid())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
         if (user.isMfaEnabled()) {
             throw new BusinessException(ErrorCode.CONFLICT, "当前账号已启用双因素认证，如需更换密钥请先关闭现有 MFA");
@@ -303,7 +315,7 @@ public class AdminAuthService {
 
     @Transactional
     public Map<String, Object> disableMfa(CryptoService.TokenClaims c, MfaDisableRequest body) {
-        HqAdminUser user = adminRepo.findById(c.uid())
+        HqAdminUser user = adminRepo.findByUidForUpdate(c.uid())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
         if (!cryptoService.verifyPassword(body.password(), user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "当前登录密码不正确");
@@ -330,7 +342,12 @@ public class AdminAuthService {
 
     @Transactional
     public Map<String, Object> changePassword(CryptoService.TokenClaims c, ChangePasswordRequest body) {
-        HqAdminUser user = adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", c.username()))
+        if (body.newPassword().equals(body.oldPassword())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "新密码不能与当前密码相同");
+        }
+        enforcePasswordMinLength(body.newPassword(), "新密码");
+
+        HqAdminUser user = adminRepo.findByUidForUpdate(c.uid())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
         if (!cryptoService.verifyPassword(body.oldPassword(), user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "当前密码不正确");
@@ -338,6 +355,7 @@ public class AdminAuthService {
         String now = auditChainService.nowIso();
         user.setPasswordHash(cryptoService.hashPassword(body.newPassword()));
         user.setMustChangePassword(false);
+        user.setTokenVersion(user.getTokenVersion() + 1L);
         user.setTokensInvalidBefore(now);
         user.setUpdatedAt(now);
         adminRepo.save(user);
@@ -371,6 +389,7 @@ public class AdminAuthService {
         if (!HqRole.isValidCode(body.role())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "无效角色，仅支持 super_admin / license_manager / ops_operator / auditor");
         }
+        enforcePasswordMinLength(body.password(), "初始密码");
         String username = body.username().trim();
         if (adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username)).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "管理员账号已存在：" + username);
@@ -395,31 +414,45 @@ public class AdminAuthService {
 
     @Transactional
     public Map<String, Object> updateAdminUser(String uid, UpdateAdminUserRequest body, CryptoService.TokenClaims actor) {
-        HqAdminUser u = adminRepo.findById(uid)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "管理员账号不存在"));
         if (actor.uid().equals(uid) && Boolean.FALSE.equals(body.active())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "不可停用当前登录的超级管理员账号");
         }
-        String currentRole = HqRole.normalizeCode(u.getRole());
-        String nextRole = currentRole;
+        String requestedNextRole = null;
         if (body.role() != null && !body.role().isBlank()) {
             if (!HqRole.isValidCode(body.role())) {
                 throw new BusinessException(ErrorCode.BAD_REQUEST, "无效角色类型");
             }
-            nextRole = HqRole.normalizeCode(body.role());
-            if (actor.uid().equals(uid) && !HqRole.SUPER_ADMIN.code().equals(nextRole)) {
+            requestedNextRole = HqRole.normalizeCode(body.role());
+            if (actor.uid().equals(uid) && !HqRole.SUPER_ADMIN.code().equals(requestedNextRole)) {
                 throw new BusinessException(ErrorCode.BAD_REQUEST, "不可降级当前登录的超级管理员自身角色");
             }
         }
+        if (body.resetPassword() != null && !body.resetPassword().isBlank()) {
+            enforcePasswordMinLength(body.resetPassword(), "重置密码");
+        }
+
+        // Acquire locks in deterministic uid ASC order BEFORE hydrating target into Hibernate L1 cache
+        // so concurrent super_admin demotions/deactivations can never deadlock or overwrite stale fields.
+        boolean mayReduceSuperAdmins = Boolean.FALSE.equals(body.active())
+                || (requestedNextRole != null && !HqRole.SUPER_ADMIN.code().equals(requestedNextRole));
+        List<HqAdminUser> activeSupers = mayReduceSuperAdmins
+                ? adminRepo.findActiveByRoleForUpdate(HqRole.SUPER_ADMIN.code())
+                : List.of();
+
+        HqAdminUser u = activeSupers.stream()
+                .filter(candidate -> uid.equals(candidate.getUid()))
+                .findFirst()
+                .orElseGet(() -> adminRepo.findByUidForUpdate(uid)
+                        .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "管理员账号不存在")));
+
+        String currentRole = HqRole.normalizeCode(u.getRole());
+        String nextRole = requestedNextRole != null ? requestedNextRole : currentRole;
         boolean nextActive = body.active() != null ? body.active() : u.isActive();
         boolean losingSuperAdmin = u.isActive()
                 && HqRole.SUPER_ADMIN.code().equals(currentRole)
                 && (!nextActive || !HqRole.SUPER_ADMIN.code().equals(nextRole));
-        if (losingSuperAdmin) {
-            List<HqAdminUser> activeSupers = adminRepo.findActiveByRoleForUpdate(HqRole.SUPER_ADMIN.code());
-            if (activeSupers.size() <= 1) {
-                throw new BusinessException(ErrorCode.BAD_REQUEST, "系统至少需要保留一名启用状态的超级管理员，禁止停用或降级最后一位超级管理员");
-            }
+        if (losingSuperAdmin && activeSupers.size() <= 1) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "系统至少需要保留一名启用状态的超级管理员，禁止停用或降级最后一位超级管理员");
         }
 
         boolean shouldRevokeSessions = false;
@@ -437,14 +470,12 @@ public class AdminAuthService {
             }
         }
         if (body.resetPassword() != null && !body.resetPassword().isBlank()) {
-            if (body.resetPassword().length() < 6 || body.resetPassword().length() > 128) {
-                throw new BusinessException(ErrorCode.BAD_REQUEST, "重置密码长度须为 6-128 位");
-            }
             u.setPasswordHash(cryptoService.hashPassword(body.resetPassword()));
             shouldRevokeSessions = true;
         }
         String now = auditChainService.nowIso();
         if (shouldRevokeSessions) {
+            u.setTokenVersion(u.getTokenVersion() + 1L);
             u.setTokensInvalidBefore(now);
         }
         u.setUpdatedAt(now);
@@ -457,7 +488,18 @@ public class AdminAuthService {
         return Map.of("ok", true);
     }
 
-    private static boolean isTokenRevokedByWatermark(CryptoService.TokenClaims claims, HqAdminUser user) {
+    private void enforcePasswordMinLength(String password, String fieldLabel) {
+        int minLen = seedDemo ? 6 : 12;
+        if (password == null || password.length() < minLen || password.length() > 128) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    fieldLabel + "长度须为 " + minLen + "-128 位" + (seedDemo ? "" : "（生产环境强口令要求）"));
+        }
+    }
+
+    private static boolean isTokenRevokedByVersionOrWatermark(CryptoService.TokenClaims claims, HqAdminUser user) {
+        if (claims.tokenVersion() != null) {
+            return claims.tokenVersion().longValue() != user.getTokenVersion();
+        }
         String cutoffRaw = user.getTokensInvalidBefore();
         if (cutoffRaw == null || cutoffRaw.isBlank()) {
             return false;

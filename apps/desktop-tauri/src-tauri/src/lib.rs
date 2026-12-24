@@ -16,7 +16,7 @@ use std::net::UdpSocket;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use system_guard::{SystemGuardController, SystemGuardStatus};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
@@ -123,8 +123,7 @@ impl DesktopState {
         let mut cmd = Command::new(&self.exec_path);
         cmd.arg("--watchdog-mode")
             .arg(format!("--monitor-pid={}", std::process::id()))
-            .arg(format!("--lock-file={}", lock_file.to_string_lossy()))
-            .arg(format!("--client-exec={}", self.exec_path));
+            .arg(format!("--lock-file={}", lock_file.to_string_lossy()));
         if !self.configured_server_url.is_empty() {
             cmd.arg(format!("--client-arg=--server-url={}", self.configured_server_url));
         }
@@ -162,7 +161,9 @@ impl DesktopState {
                 let _ = win.set_minimizable(true);
             }
         }
-        self.system_guard.set_state(classroom, input, black, &msg);
+        if let Err(err) = self.system_guard.set_state(classroom, input, black, &msg) {
+            eprintln!("warning: system_guard.set_state failed: {err}");
+        }
         watchdog::write_watchdog_lock_file(&self.lock_file_path(), any_hard_lock, false);
         if any_hard_lock {
             self.ensure_watchdog();
@@ -497,12 +498,26 @@ fn is_safe_reveal_path(
         .any(|p| p == canon_candidate)
 }
 
+fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
+    let raw = p.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
 #[tauri::command]
 fn yq_reveal_in_folder(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
     path: String,
 ) -> Value {
+    if state.locks.lock().unwrap().any_lock_active() {
+        return json!({ "ok": false, "blocked": true, "message": "课堂锁定期间不允许打开系统文件夹" });
+    }
     let raw = path.trim();
     if raw.is_empty() {
         return json!({ "ok": false, "message": "路径为空" });
@@ -533,11 +548,12 @@ fn yq_reveal_in_folder(
     #[cfg(windows)]
     let ok = {
         use std::os::windows::process::CommandExt;
+        let display_target = strip_windows_verbatim_prefix(&target);
         let mut cmd = Command::new("explorer.exe");
         if target.is_file() {
-            cmd.raw_arg(format!("/select,\"{}\"", target.to_string_lossy()));
+            cmd.raw_arg(format!("/select,\"{}\"", display_target.to_string_lossy()));
         } else {
-            cmd.arg(&target);
+            cmd.arg(&display_target);
         }
         cmd.spawn().is_ok()
     };
@@ -680,6 +696,7 @@ pub fn run(args: Vec<String>) {
 
     let app_handle_holder: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
     let state_holder: Arc<Mutex<Option<Arc<DesktopState>>>> = Arc::new(Mutex::new(None));
+    let guard_state_weak: Arc<Mutex<Weak<DesktopState>>> = Arc::new(Mutex::new(Weak::new()));
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -692,6 +709,7 @@ pub fn run(args: Vec<String>) {
         .setup({
             let app_holder = app_handle_holder.clone();
             let st_holder = state_holder.clone();
+            let st_weak_holder = guard_state_weak.clone();
             move |app| {
                 let handle = app.handle().clone();
                 *app_holder.lock().unwrap() = Some(handle.clone());
@@ -705,19 +723,23 @@ pub fn run(args: Vec<String>) {
 
                 let resource_dir = app.path().resource_dir().ok();
                 let guard_app = handle.clone();
-                let guard_st_holder = st_holder.clone();
+                let guard_weak = st_weak_holder.clone();
                 let system_guard = Arc::new(SystemGuardController::new(
                     resource_dir.as_ref(),
                     Arc::new(move |ev: Value| {
                         if ev.get("event").and_then(|v| v.as_str()) == Some("emergency_unlock") {
-                            if let Some(st) = guard_st_holder.lock().unwrap().as_ref() {
-                                {
+                            let st_opt = guard_weak.lock().unwrap().upgrade();
+                            if let Some(st) = st_opt {
+                                let quitting = {
                                     let mut lf = st.locks.lock().unwrap();
                                     lf.classroom_locked = false;
                                     lf.black_screen_active = false;
                                     lf.input_locked_active = false;
+                                    lf.is_quitting
+                                };
+                                if !quitting {
+                                    st.sync_all_layers(&guard_app);
                                 }
-                                st.sync_all_layers(&guard_app);
                             }
                             let _ = guard_app.emit("yq:classroom-lock-changed", false);
                         }
@@ -759,9 +781,17 @@ pub fn run(args: Vec<String>) {
                     locks: Mutex::new(LockFlags::default()),
                     recent_downloads: Mutex::new(HashSet::new()),
                 });
-                // Reset any stale classroom-watchdog-state.json left by a prior crash on startup
-                watchdog::write_watchdog_lock_file(&desktop_state.lock_file_path(), false, false);
+                // P1-12: Preserve classroom lockdown when relaunched by watchdog in Student edition
+                let reengage_watchdog_lock = edition == DesktopEdition::Student && watchdog_relaunched;
+                if reengage_watchdog_lock {
+                    desktop_state.locks.lock().unwrap().classroom_locked = true;
+                    watchdog::write_watchdog_lock_file(&desktop_state.lock_file_path(), true, false);
+                } else {
+                    // Reset any stale classroom-watchdog-state.json left by a prior crash on startup
+                    watchdog::write_watchdog_lock_file(&desktop_state.lock_file_path(), false, false);
+                }
 
+                *st_weak_holder.lock().unwrap() = Arc::downgrade(&desktop_state);
                 *st_holder.lock().unwrap() = Some(desktop_state.clone());
                 app.manage(desktop_state.clone());
 
@@ -811,6 +841,9 @@ pub fn run(args: Vec<String>) {
                     .initialization_script(&init_js)
                     .on_new_window(move |target_url, features| {
                         let locked = popup_state.locks.lock().unwrap().any_lock_active();
+                        if locked && popup_state.edition == DesktopEdition::Student {
+                            return NewWindowResponse::Deny;
+                        }
                         let allow_external = popup_state.edition == DesktopEdition::Teacher && !locked;
                         match classify_new_window_url(
                             &target_url,
@@ -832,6 +865,7 @@ pub fn run(args: Vec<String>) {
                                 .min_inner_size(760.0, 540.0)
                                 .decorations(true)
                                 .window_features(features)
+                                .on_new_window(|_, _| NewWindowResponse::Deny)
                                 .on_document_title_changed(|w, title| {
                                     if !title.trim().is_empty() {
                                         let _ = w.set_title(&title);
@@ -941,6 +975,10 @@ pub fn run(args: Vec<String>) {
                     _ => {}
                 });
 
+                if reengage_watchdog_lock {
+                    desktop_state.sync_all_layers(&handle);
+                }
+
                 Ok(())
             }
         })
@@ -973,7 +1011,8 @@ pub fn run(args: Vec<String>) {
     let exit_st = state_holder.clone();
     app.run(move |_handle, event| {
         if let RunEvent::Exit = event {
-            if let Some(st) = exit_st.lock().unwrap().as_ref() {
+            let st_opt = exit_st.lock().unwrap().take();
+            if let Some(st) = st_opt {
                 {
                     let mut lf = st.locks.lock().unwrap();
                     lf.is_quitting = true;
@@ -991,10 +1030,29 @@ pub fn run(args: Vec<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_new_window_url, is_safe_reveal_path, NewWindowAction};
+    use super::{
+        classify_new_window_url, is_safe_reveal_path, strip_windows_verbatim_prefix,
+        NewWindowAction,
+    };
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use tauri::Url;
+
+    #[test]
+    fn strip_windows_verbatim_prefix_handles_local_and_unc() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\Lab\Downloads\kit.zip")),
+            PathBuf::from(r"C:\Users\Lab\Downloads\kit.zip")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\kit.zip")),
+            PathBuf::from(r"\\server\share\kit.zip")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"C:\Users\Lab\Downloads\kit.zip")),
+            PathBuf::from(r"C:\Users\Lab\Downloads\kit.zip")
+        );
+    }
 
     #[test]
     fn new_window_classification_handles_showcase_print_and_external_links() {

@@ -6,17 +6,14 @@ import {
   FileArchive,
   HardDrive,
   Headphones,
-  Key,
+  Info,
   RefreshCw,
   Search,
-  Trash2,
-  Upload,
   UserX,
   Wifi,
 } from 'lucide-react';
 import { MAX_STUDENT_SEATS } from '@yq-edu/shared';
 import { StatusPill } from '../../components/AppChrome';
-import { ConfirmDialog, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import { apiRequest, downloadApiFile } from '../../api/client';
 import { useI18n } from '../../i18n';
 
@@ -82,7 +79,6 @@ export const TeacherLabOpsTab: React.FC<{
     });
   };
   const [subTab, setSubTab] = useState<LabOpsSubTab>('seats');
-  const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null>(null);
 
   // 1. 机位与认座
   const [seats, setSeats] = useState<SeatRow[]>([]);
@@ -95,23 +91,17 @@ export const TeacherLabOpsTab: React.FC<{
   const [editSeatIp, setEditSeatIp] = useState('192.168.10.101');
   const [editSeatMac, setEditSeatMac] = useState('');
 
-  // 2. 按学生清理数据
+  // 2. 按学生检索（只读视图，永久删除操作统一归口学校管理端）
   const [studentQuery, setStudentQuery] = useState('');
   const [studentList, setStudentList] = useState<StudentSearchRow[]>([]);
 
-  // 3. 备份与恢复
+  // 3. 备份状态只读巡检
   const [backups, setBackups] = useState<BackupRow[]>([]);
-  const [restoreKeyHex, setRestoreKeyHex] = useState('');
-  const restoreFileRef = useRef<HTMLInputElement | null>(null);
 
-  // 4. 诊断与远程协助
+  // 4. 诊断与远程协助状态
   const [metrics, setMetrics] = useState<Record<string, unknown> | null>(null);
   const [remoteEnabled, setRemoteEnabled] = useState(false);
   const [remoteExpiresAt, setRemoteExpiresAt] = useState<string | null>(null);
-  const [remotePurpose, setRemotePurpose] = useState(() =>
-    tx('经学校同意的课堂设备排障', 'Manutenção autorizada pela escola', 'School-authorized lab troubleshooting', '經學校同意的課堂設備排障'),
-  );
-  const [remoteHours, setRemoteHours] = useState(2);
   const [auditLogs, setAuditLogs] = useState<AuditRow[]>([]);
   const [remoteLogs, setRemoteLogs] = useState<RemoteLogRow[]>([]);
 
@@ -151,9 +141,9 @@ export const TeacherLabOpsTab: React.FC<{
 
   const subTabs: Array<{ id: LabOpsSubTab; label: string; Icon: React.ElementType }> = [
     { id: 'seats', label: tx('机位与认座', 'Postos e Lugares', 'Seats & Binding', '機位與認座'), Icon: Cpu },
-    { id: 'data', label: tx('按学生清理数据', 'Limpeza por Aluno', 'Student Data Erasure', '按學生清理數據'), Icon: UserX },
-    { id: 'backup', label: tx('本校备份与恢复', 'Cópias e Restauro', 'Backup & Restore', '本校備份與恢復'), Icon: HardDrive },
-    { id: 'diagnostics', label: tx('诊断与远程协助', 'Diagnóstico e Suporte', 'Diagnostics & Support', '診斷與遠端協助'), Icon: Activity },
+    { id: 'data', label: tx('学生档案检索', 'Pesquisa de Alunos', 'Student Lookup', '學生檔案檢索'), Icon: UserX },
+    { id: 'backup', label: tx('本校备份状态', 'Estado das Cópias', 'Backup Status', '本校備份狀態'), Icon: HardDrive },
+    { id: 'diagnostics', label: tx('诊断与运维日志', 'Diagnóstico e Registos', 'Diagnostics & Logs', '診斷與維運日誌'), Icon: Activity },
   ];
 
   return (
@@ -210,17 +200,26 @@ export const TeacherLabOpsTab: React.FC<{
                 <button
                   type="button"
                   onClick={async () => {
-                    await apiRequest('/api/v1/admin/lab-claim-mode', {
-                      method: 'POST',
-                      role: 'teacher',
-                      body: { enabled: !labClaimMode },
-                    });
-                    await loadAll();
-                    onNotify(
-                      labClaimMode
-                        ? tx('已关闭机房认座模式', 'Modo de reivindicação desativado', 'Seat claim mode disabled', '已關閉機房認座模式')
-                        : tx('已开启机房认座模式', 'Modo de reivindicação ativado', 'Seat claim mode enabled', '已開啟機房認座模式'),
-                    );
+                    try {
+                      await apiRequest('/api/v1/admin/lab-claim-mode', {
+                        method: 'POST',
+                        role: 'teacher',
+                        body: { enabled: !labClaimMode },
+                      });
+                      await loadAll();
+                      onNotify(
+                        labClaimMode
+                          ? tx('已关闭机房认座模式', 'Modo de reivindicação desativado', 'Seat claim mode disabled', '已關閉機房認座模式')
+                          : tx('已开启机房认座模式', 'Modo de reivindicação ativado', 'Seat claim mode enabled', '已開啟機房認座模式'),
+                      );
+                    } catch (err) {
+                      onNotify(
+                        err instanceof Error
+                          ? err.message
+                          : tx('切换认座模式失败', 'Falha ao alternar modo de reivindicação', 'Failed to toggle seat claim mode', '切換認座模式失敗'),
+                        'warn',
+                      );
+                    }
                   }}
                   className={labClaimMode ? 'yq-btn-secondary' : 'yq-btn-primary'}
                 >
@@ -425,19 +424,36 @@ export const TeacherLabOpsTab: React.FC<{
         </div>
       )}
 
-      {/* ================= 2. 按学生清理数据 ================= */}
+      {/* ================= 2. 学生档案检索（永久删除仅限学校管理端） ================= */}
       {subTab === 'data' && (
         <div className="yq-panel space-y-4 p-5">
           <div>
-            <h2 className="text-base font-black text-[#0F172A]">{tx('按学生清理数据', 'Eliminação de Dados por Aluno', 'Erase Data by Student', '按學生清理數據')}</h2>
+            <h2 className="text-base font-black text-[#0F172A]">
+              {tx('学生档案只读检索', 'Pesquisa de Alunos (Só Leitura)', 'Student Records Lookup (Read-Only)', '學生檔案唯讀檢索')}
+            </h2>
             <p className="mt-1 text-xs text-[#475569]">
               {tx(
-                '按学号检索并彻底删除学生作品、运行记录与学习档案（不可恢复）',
-                'Pesquise por n.º de aluno e elimine definitivamente trabalhos, execuções e portefólio (irreversível)',
-                'Search by student ID to permanently delete student works, run history, and portfolio (irreversible)',
-                '按學號檢索並徹底刪除學生作品、執行記錄與學習檔案（不可恢復）',
+                '按学号、姓名或班级核对校内学生花名册分布。',
+                'Consulte os alunos registados na escola por n.º de aluno, nome ou turma.',
+                'Search enrolled campus students by student ID, name, or class.',
+                '按學號、姓名或班級核對校內學生花名冊分佈。',
               )}
             </p>
+          </div>
+
+          <div className="flex items-start gap-2.5 rounded-xl border border-[#C5D6F5] bg-[#EAEFFA]/60 px-4 py-3 text-xs text-[#0E3386]">
+            <Info className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="leading-relaxed">
+              <strong className="font-extrabold">
+                {tx('安全权限说明：', 'Nota de Permissões: ', 'Permission Notice: ', '安全權限說明：')}
+              </strong>
+              {tx(
+                '彻底删除学生数据属于高危不可逆运维操作，请由学校管理员前往「学校管理端（/admin）→ 数据与删除」执行并留存审计记录。',
+                'A eliminação definitiva de dados de alunos é uma operação restrita. Peça ao administrador escolar para aceder ao Portal de Administração (/admin → Dados e Eliminação).',
+                'Permanently erasing student data is an admin-only operation. Please use the School Admin Portal (/admin → Data & Erasure) with an administrator account.',
+                '徹底刪除學生數據屬於高危不可逆維運操作，請由學校管理員前往「學校管理端（/admin）→ 數據與刪除」執行並留存稽核記錄。',
+              )}
+            </div>
           </div>
 
           <div className="flex gap-2">
@@ -463,7 +479,6 @@ export const TeacherLabOpsTab: React.FC<{
                   <th scope="col" className="px-4 py-2.5">{tx('姓名', 'Nome', 'Name', '姓名')}</th>
                   <th scope="col" className="px-4 py-2.5">{tx('所属班级', 'Turma', 'Class', '所屬班級')}</th>
                   <th scope="col" className="px-4 py-2.5">{tx('学期', 'Semestre', 'Semester', '學期')}</th>
-                  <th scope="col" className="px-4 py-2.5 text-right">{tx('操作', 'Ação', 'Action', '操作')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] bg-white">
@@ -473,59 +488,6 @@ export const TeacherLabOpsTab: React.FC<{
                     <td className="px-4 py-2.5 font-bold text-[#0F172A]">{st.name}</td>
                     <td className="px-4 py-2.5 text-xs text-[#475569]">{tDyn(st.class_name)}</td>
                     <td className="px-4 py-2.5 text-xs text-[#64748B]">{tDyn(st.semester)}</td>
-                    <td className="px-4 py-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfirmState({
-                            title: tx(
-                              `彻底删除「${st.name} (${st.student_no})」的全部数据？`,
-                              `Eliminar definitivamente todos os dados de "${st.name} (${st.student_no})"?`,
-                              `Permanently delete all data for "${st.name} (${st.student_no})"?`,
-                              `徹底刪除「${st.name} (${st.student_no})」的全部數據？`,
-                            ),
-                            description: tx(
-                              '删除后不可撤销，该学生在本校服务器中的所有作品、运行轨迹与学习档案将被永久清空。',
-                              'Ação irreversível: todos os trabalhos, trajetórias e portefólio deste aluno neste servidor serão apagados permanentemente.',
-                              'This cannot be undone. All works, run logs, and portfolio records for this student on this server will be permanently erased.',
-                              '刪除後不可復原，該學生在本校伺服器中的所有作品、執行軌跡與學習檔案將被永久清空。',
-                            ),
-                            confirmLabel: tx('确认彻底删除', 'Confirmar Eliminação', 'Permanently Delete', '確認徹底刪除'),
-                            tone: 'danger',
-                            onConfirm: async () => {
-                              try {
-                                await apiRequest(`/api/v1/admin/students/${encodeURIComponent(st.student_no)}`, {
-                                  method: 'DELETE',
-                                  role: 'teacher',
-                                });
-                                setConfirmState(null);
-                                await loadAll();
-                                onNotify(
-                                  tx(
-                                    `已彻底删除 ${st.name}（${st.student_no}）的全部校内数据`,
-                                    `Todos os dados de ${st.name} (${st.student_no}) foram eliminados`,
-                                    `Permanently deleted all data for ${st.name} (${st.student_no})`,
-                                    `已徹底刪除 ${st.name}（${st.student_no}）的全部校內數據`,
-                                  ),
-                                );
-                              } catch (err) {
-                                setConfirmState(null);
-                                onNotify(
-                                  err instanceof Error
-                                    ? err.message
-                                    : tx('仅管理员可执行此操作', 'Apenas o administrador pode executar esta ação', 'Admin privileges required for this action', '僅管理員可執行此操作'),
-                                  'warn',
-                                );
-                              }
-                            },
-                          })
-                        }
-                        className="yq-btn-danger yq-btn-sm"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        {tx('彻底删除', 'Eliminar', 'Delete Permanently', '徹底刪除')}
-                      </button>
-                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -534,137 +496,68 @@ export const TeacherLabOpsTab: React.FC<{
         </div>
       )}
 
-      {/* ================= 3. 本校数据加密备份与恢复 ================= */}
+      {/* ================= 3. 本校数据加密备份状态（创建/下载/密钥导出/恢复归口学校管理端） ================= */}
       {subTab === 'backup' && (
         <div className="space-y-4">
-          <div className="yq-panel flex flex-wrap items-center justify-between gap-3 p-5">
+          <div className="yq-panel space-y-3 p-5">
             <div>
               <h2 className="text-base font-black text-[#0F172A]">
-                {tx('本校数据加密备份（滚动保留 30 天）', 'Cópias de Segurança Encriptadas (retenção de 30 dias)', 'Encrypted Campus Backups (30-Day Rolling)', '本校數據加密備份（滾動保留 30 天）')}
+                {tx('本校数据加密备份状态（滚动保留 30 天）', 'Estado das Cópias Encriptadas (30 dias)', 'Encrypted Campus Backup Status (30-Day Rolling)', '本校數據加密備份狀態（滾動保留 30 天）')}
               </h2>
               <p className="mt-1 text-xs text-[#475569]">
                 {tx(
-                  '备份文件采用高强度加密保护，导出至 U 盘或校内网盘保存；更换电脑恢复时需配套主密钥文件。',
-                  'Os ficheiros de cópia são encriptados e podem ser guardados em pen USB ou rede escolar; o restauro noutro computador requer a chave mestra.',
-                  'Backup files use strong encryption for storage on USB drives or campus network shares; restoring on another server requires the master key file.',
-                  '備份檔案採用高強度加密保護，匯出至 USB 隨身碟或校內網盤儲存；更換電腦恢復時需配套主金鑰檔案。',
+                  '系统每日自动加密备份全校教学数据并滚动保留 30 天，教师端可在此核查近期自动备份是否正常。',
+                  'O servidor efetua cópias de segurança encriptadas diárias com retenção de 30 dias. Pode verificar aqui o estado das cópias.',
+                  'The server automatically creates encrypted daily backups with 30-day retention. Review recent backup health below.',
+                  '系統每日自動加密備份全校教學數據並滾動保留 30 天，教師端可在此核查近期自動備份是否正常。',
                 )}
               </p>
             </div>
-            <div className="yq-btn-group">
-              <button
-                type="button"
-                onClick={async () => {
-                  await apiRequest('/api/v1/admin/backups', { method: 'POST', role: 'teacher', body: {} });
-                  await loadAll();
-                  onNotify(tx('已成功创建本校最新加密备份', 'Cópia de segurança encriptada criada com sucesso', 'Encrypted backup created successfully', '已成功建立本校最新加密備份'));
-                }}
-                className="yq-btn-primary"
-              >
-                <HardDrive className="h-4 w-4" />
-                {tx('立即创建加密备份', 'Criar Cópia Agora', 'Create Backup Now', '立即建立加密備份')}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDownload('/api/v1/admin/master-key/export', 'master-key.txt')}
-                className="yq-btn-secondary cursor-pointer"
-              >
-                <Key className="h-4 w-4 text-[#0E3386]" />
-                {tx('导出加密主密钥', 'Exportar Chave Mestra', 'Export Master Key', '匯出加密主金鑰')}
-              </button>
+            <div className="flex items-start gap-2.5 rounded-xl border border-[#C5D6F5] bg-[#EAEFFA]/60 px-4 py-3 text-xs text-[#0E3386]">
+              <Info className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="leading-relaxed">
+                <strong className="font-extrabold">
+                  {tx('管理员专属运维操作：', 'Operação Exclusiva de Administrador: ', 'Admin-Only Operations: ', '管理員專屬維運操作：')}
+                </strong>
+                {tx(
+                  '手动备份、导出 U 盘、导出加密主密钥以及从 .yqbak 恢复全校数据库均由学校管理员统一管控，请前往「学校管理端（/admin）→ 备份与恢复」执行。',
+                  'Criar cópias manuais, transferir para USB, exportar a chave mestra e restaurar ficheiros .yqbak são operações exclusivas do administrador no Portal de Administração (/admin → Cópias e Restauro).',
+                  'Manual backups, USB downloads, master key exports, and .yqbak database restores require an administrator account in the School Admin Portal (/admin → Backup & Restore).',
+                  '手動備份、匯出隨身碟、匯出加密主金鑰以及從 .yqbak 恢復全校資料庫均由學校管理員統一管控，請前往「學校管理端（/admin）→ 備份與恢復」執行。',
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-12">
-            <div className="yq-panel overflow-hidden lg:col-span-7">
-              <div className="border-b border-[#E2E8F0] px-5 py-3 text-sm font-black text-[#0F172A]">
-                {tx(`历史备份清单（${backups.length} 份）`, `Histórico de Cópias (${backups.length})`, `Backup History (${backups.length})`, `歷史備份清單（${backups.length} 份）`)}
-              </div>
-              <div className="divide-y divide-[#E2E8F0]">
-                {backups.map((b) => (
-                  <div key={b.backup_id} className="flex items-center justify-between gap-3 px-5 py-3 text-xs">
-                    <div>
-                      <div className="font-mono font-bold text-[#0F172A]">{b.filename}</div>
-                      <div className="mt-0.5 text-[#64748B]">
-                        {b.created_at.slice(0, 19).replace('T', ' ')} · {(b.size_bytes / 1024).toFixed(1)} KB · {b.kind}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDownload(`/api/v1/admin/backups/${encodeURIComponent(b.filename)}/download`, b.filename)}
-                      className="yq-btn-secondary yq-btn-sm cursor-pointer"
-                    >
-                      <Download className="h-3.5 w-3.5 text-[#0E3386]" />
-                      {tx('导出 U 盘', 'Transferir', 'Download', '匯出隨身碟')}
-                    </button>
-                  </div>
-                ))}
-                {backups.length === 0 && (
-                  <div className="p-8 text-center text-sm text-[#64748B]">
-                    {tx('暂无加密备份', 'Sem cópias de segurança', 'No encrypted backups yet', '暫無加密備份')}
-                  </div>
-                )}
-              </div>
+          <div className="yq-panel overflow-hidden">
+            <div className="border-b border-[#E2E8F0] px-5 py-3 text-sm font-black text-[#0F172A]">
+              {tx(`历史备份清单（只读 · ${backups.length} 份）`, `Histórico de Cópias (Só Leitura · ${backups.length})`, `Backup History (Read-Only · ${backups.length})`, `歷史備份清單（唯讀 · ${backups.length} 份）`)}
             </div>
-
-            <div className="yq-panel space-y-3 p-5 lg:col-span-5">
-              <h2 className="text-sm font-black text-[#0F172A]">
-                {tx('从加密备份恢复本校数据', 'Restaurar Dados a Partir de Cópia Encriptada', 'Restore Campus Data from Backup', '從加密備份恢復本校數據')}
-              </h2>
-              <p className="text-xs text-[#475569]">
-                {tx(
-                  '本机恢复留空主密钥即可；如为跨机器迁移恢复，请粘贴之前导出的 64 位主密钥。',
-                  'Deixe a chave vazia para restauro no mesmo servidor; para migração para outro equipamento, cole a chave mestra de 64 caracteres.',
-                  'Leave the master key blank for same-machine restore; paste the 64-char exported master key when migrating to another computer.',
-                  '本機恢復留空主金鑰即可；如為跨機器遷移恢復，請貼上之前匯出的 64 位主金鑰。',
-                )}
-              </p>
-              <input
-                value={restoreKeyHex}
-                onChange={(e) => setRestoreKeyHex(e.target.value)}
-                placeholder={tx('可选：跨机恢复主密钥 Hex', 'Opcional: Chave Mestra Hex (migração)', 'Optional: Master Key Hex (cross-machine)', '選填：跨機恢復主金鑰 Hex')}
-                className="w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 font-mono text-xs outline-none"
-              />
-              <input
-                ref={restoreFileRef}
-                type="file"
-                accept=".yqbak"
-                className="hidden"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  const fd = new FormData();
-                  fd.append('file', file);
-                  if (restoreKeyHex.trim()) fd.append('master_key_hex', restoreKeyHex.trim());
-                  try {
-                    await apiRequest('/api/v1/admin/backups/restore', {
-                      method: 'POST',
-                      role: 'teacher',
-                      body: fd,
-                      isFormData: true,
-                    });
-                    await loadAll();
-                    onNotify(tx('已从加密备份成功恢复本校数据', 'Dados restaurados com sucesso a partir da cópia encriptada', 'Campus data restored from encrypted backup', '已從加密備份成功恢復本校數據'));
-                  } catch (err) {
-                    onNotify(err instanceof Error ? err.message : tx('恢复失败', 'Falha no restauro', 'Restore failed', '恢復失敗'), 'warn');
-                  }
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => restoreFileRef.current?.click()}
-                className="yq-btn-secondary w-full"
-              >
-                <Upload className="h-4 w-4" />
-                {tx('选择 .yqbak 文件并恢复', 'Selecionar Ficheiro .yqbak e Restaurar', 'Select .yqbak File & Restore', '選擇 .yqbak 檔案並恢復')}
-              </button>
+            <div className="divide-y divide-[#E2E8F0]">
+              {backups.map((b) => (
+                <div key={b.backup_id} className="flex items-center justify-between gap-3 px-5 py-3 text-xs">
+                  <div>
+                    <div className="font-mono font-bold text-[#0F172A]">{b.filename}</div>
+                    <div className="mt-0.5 text-[#64748B]">
+                      {b.created_at.slice(0, 19).replace('T', ' ')} · {(b.size_bytes / 1024).toFixed(1)} KB · {b.kind}
+                    </div>
+                  </div>
+                  <StatusPill tone="green">
+                    {tx('已加密归档', 'Encriptado', 'Encrypted', '已加密歸檔')}
+                  </StatusPill>
+                </div>
+              ))}
+              {backups.length === 0 && (
+                <div className="p-8 text-center text-sm text-[#64748B]">
+                  {tx('暂无加密备份', 'Sem cópias de segurança', 'No encrypted backups yet', '暫無加密備份')}
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* ================= 4. 诊断导出与远程协助开关 ================= */}
+      {/* ================= 4. 诊断导出与远程协助状态 ================= */}
       {subTab === 'diagnostics' && (
         <div className="space-y-4">
           <div className="grid gap-4 lg:grid-cols-2">
@@ -715,7 +608,7 @@ export const TeacherLabOpsTab: React.FC<{
                 <div className="flex items-center justify-between">
                   <h2 className="flex items-center gap-2 text-base font-black text-[#0F172A]">
                     <Headphones className="h-4.5 w-4.5 text-[#0E3386]" />
-                    {tx('临时远程协助通道', 'Acesso Temporário de Suporte Remoto', 'Temporary Remote Support', '臨時遠端協助通道')}
+                    {tx('临时远程协助状态', 'Estado do Suporte Remoto', 'Remote Support Status', '臨時遠端協助狀態')}
                   </h2>
                   <StatusPill tone={remoteEnabled ? 'orange' : 'neutral'}>
                     {remoteEnabled ? tx('临时开启中', 'Ativo Temporariamente', 'Temporarily Active', '臨時開啟中') : tx('默认关闭', 'Desativado por Predefinição', 'Off by Default', '預設關閉')}
@@ -729,55 +622,17 @@ export const TeacherLabOpsTab: React.FC<{
                     </span>
                   )}
                 </p>
-                <div className="flex gap-2">
-                  <input
-                    value={remotePurpose}
-                    onChange={(e) => setRemotePurpose(e.target.value)}
-                    className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs outline-none"
-                    placeholder={tx('填写开启事由', 'Motivo da ativação', 'Reason for enabling', '填寫開啟事由')}
-                  />
-                  <select
-                    value={remoteHours}
-                    onChange={(e) => setRemoteHours(Number(e.target.value))}
-                    className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 text-xs font-bold outline-none"
-                  >
-                    <option value={1}>{tx('1 小时', '1 hora', '1 hour', '1 小時')}</option>
-                    <option value={2}>{tx('2 小时', '2 horas', '2 hours', '2 小時')}</option>
-                    <option value={4}>{tx('4 小时', '4 horas', '4 hours', '4 小時')}</option>
-                    <option value={8}>{tx('8 小时', '8 horas', '8 hours', '8 小時')}</option>
-                  </select>
+                <div className="flex items-start gap-2 rounded-xl border border-[#C5D6F5] bg-[#EAEFFA]/60 px-3.5 py-2.5 text-xs text-[#0E3386]">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="leading-relaxed">
+                    {tx(
+                      '开启或关闭临时远程协助通道属于管理员专属安全操作，如需协助排障请前往「学校管理端（/admin）→ 日志与诊断」操作。',
+                      'Ativar ou desativar o suporte remoto é exclusivo do administrador. Aceda ao Portal de Administração (/admin → Registos e Diagnóstico).',
+                      'Enabling or disabling remote support is restricted to school administrators in the School Admin Portal (/admin → Logs & Diagnostics).',
+                      '開啟或關閉臨時遠端協助通道屬於管理員專屬安全操作，如需協助排障請前往「學校管理端（/admin）→ 日誌與診斷」操作。',
+                    )}
+                  </span>
                 </div>
-              </div>
-              <div className="mt-4">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await apiRequest('/api/v1/admin/remote-support', {
-                        method: 'POST',
-                        role: 'teacher',
-                        body: {
-                          enabled: !remoteEnabled,
-                          duration_hours: remoteHours,
-                          purpose: remotePurpose,
-                        },
-                      });
-                      await loadAll();
-                      onNotify(
-                        remoteEnabled
-                          ? tx('已关闭临时远程协助通道', 'Suporte remoto desativado', 'Remote support disabled', '已關閉臨時遠端協助通道')
-                          : tx(`已临时开启远程协助 ${remoteHours} 小时`, `Suporte remoto ativado por ${remoteHours} hora(s)`, `Remote support enabled for ${remoteHours} hour(s)`, `已臨時開啟遠端協助 ${remoteHours} 小時`),
-                      );
-                    } catch (err) {
-                      onNotify(err instanceof Error ? err.message : tx('操作失败', 'Operação falhada', 'Operation failed', '操作失敗'), 'warn');
-                    }
-                  }}
-                  className={remoteEnabled ? 'yq-btn-danger' : 'yq-btn-secondary'}
-                >
-                  {remoteEnabled
-                    ? tx('立即关闭远程协助', 'Desativar Suporte Agora', 'Disable Remote Support', '立即關閉遠端協助')
-                    : tx('经学校同意临时开启', 'Ativar com Autorização Escolar', 'Enable with School Approval', '經學校同意臨時開啟')}
-                </button>
               </div>
             </div>
           </div>
@@ -808,16 +663,6 @@ export const TeacherLabOpsTab: React.FC<{
           </div>
         </div>
       )}
-
-      <ConfirmDialog
-        open={Boolean(confirmState)}
-        title={confirmState?.title ?? ''}
-        description={confirmState?.description ?? ''}
-        confirmLabel={confirmState?.confirmLabel}
-        tone={confirmState?.tone}
-        onConfirm={() => confirmState?.onConfirm()}
-        onCancel={() => setConfirmState(null)}
-      />
     </div>
   );
 };

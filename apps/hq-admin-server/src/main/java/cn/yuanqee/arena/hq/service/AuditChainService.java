@@ -24,6 +24,8 @@ import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 /**
@@ -34,6 +36,8 @@ import java.util.*;
 public class AuditChainService {
 
     private static final String AUDIT_GENESIS_HASH = "0000000000000000000000000000000000000000000000000000000000000000";
+    private static final DateTimeFormatter ISO_MILLIS_UTC =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSX").withZone(ZoneOffset.UTC);
     public static final int DEFAULT_EXPORT_MAX_ROWS = 50_000;
 
     private final AuditLogRepository auditRepo;
@@ -59,7 +63,7 @@ public class AuditChainService {
     }
 
     public String nowIso() {
-        return Instant.now().toString();
+        return ISO_MILLIS_UTC.format(Instant.now());
     }
 
     @Transactional

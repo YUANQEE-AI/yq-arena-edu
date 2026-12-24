@@ -5,13 +5,17 @@ import com.zaxxer.hikari.HikariPoolMXBean;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Holds references to the primary and optional read-replica HikariCP pools
- * and exposes lock-free routing counters and pool telemetry for monitoring.
+ * Holds references to the primary and optional read-replica HikariCP pools,
+ * tracks replica health for automatic primary fallback, and exposes lock-free routing counters.
  */
 public class DataSourceTopologyHolder {
+
+    private static final long REPLICA_RECOVERY_COOLDOWN_MS = 15_000L;
 
     private final HikariDataSource primaryDataSource;
     private final HikariDataSource replicaDataSource;
@@ -19,6 +23,9 @@ public class DataSourceTopologyHolder {
     private final String replicaEndpointMasked;
     private final LongAdder routedPrimaryCount = new LongAdder();
     private final LongAdder routedReplicaCount = new LongAdder();
+    private final LongAdder replicaFallbackCount = new LongAdder();
+    private final AtomicBoolean replicaHealthy = new AtomicBoolean(true);
+    private final AtomicLong replicaUnhealthySinceMs = new AtomicLong(0L);
 
     public DataSourceTopologyHolder(
             HikariDataSource primaryDataSource,
@@ -29,6 +36,7 @@ public class DataSourceTopologyHolder {
         this.replicaDataSource = replicaDataSource;
         this.replicaEnabled = replicaDataSource != null;
         this.replicaEndpointMasked = replicaEndpointMasked;
+        this.replicaHealthy.set(this.replicaEnabled);
     }
 
     public HikariDataSource getPrimaryDataSource() {
@@ -41,6 +49,48 @@ public class DataSourceTopologyHolder {
 
     public boolean isReplicaEnabled() {
         return replicaEnabled;
+    }
+
+    public boolean isReplicaHealthy() {
+        return replicaEnabled && replicaHealthy.get();
+    }
+
+    /**
+     * Returns true if read-only routing should attempt the replica pool (either currently healthy
+     * or the recovery cooldown has elapsed for a half-open probe).
+     */
+    public boolean shouldAttemptReplica() {
+        if (!replicaEnabled) {
+            return false;
+        }
+        if (replicaHealthy.get()) {
+            return true;
+        }
+        long unhealthySince = replicaUnhealthySinceMs.get();
+        return unhealthySince <= 0L || (System.currentTimeMillis() - unhealthySince) >= REPLICA_RECOVERY_COOLDOWN_MS;
+    }
+
+    public void markReplicaHealthy() {
+        if (replicaEnabled) {
+            replicaHealthy.set(true);
+            replicaUnhealthySinceMs.set(0L);
+        }
+    }
+
+    public void markReplicaUnhealthy() {
+        if (replicaEnabled) {
+            replicaHealthy.set(false);
+            replicaUnhealthySinceMs.set(System.currentTimeMillis());
+            replicaFallbackCount.increment();
+        }
+    }
+
+    public void recordReplicaFallback() {
+        replicaFallbackCount.increment();
+    }
+
+    public long getReplicaFallbackTotal() {
+        return replicaFallbackCount.sum();
     }
 
     public String getReplicaEndpointMasked() {
@@ -87,8 +137,10 @@ public class DataSourceTopologyHolder {
         m.put("enabled", replicaEnabled);
         m.put("mode", replicaEnabled ? "PRIMARY_REPLICA_ROUTING" : "SINGLE_PRIMARY");
         m.put("replica_endpoint", replicaEnabled ? replicaEndpointMasked : null);
+        m.put("replica_healthy", isReplicaHealthy());
         m.put("routed_primary_total", getRoutedPrimaryTotal());
         m.put("routed_replica_total", getRoutedReplicaTotal());
+        m.put("replica_fallback_total", getReplicaFallbackTotal());
         if (replicaEnabled) {
             m.put("replica_hikari", extractHikariMetrics(replicaDataSource));
         }

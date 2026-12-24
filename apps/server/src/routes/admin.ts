@@ -58,8 +58,8 @@ import {
   validateLabPolicyServerUrl,
   type GradeExportRow,
 } from '../exports.js';
-import { isSafeBackupFilename } from '../db/backup.js';
-import { apiError, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
+import { BackupRestoreInProgressError, isSafeBackupFilename } from '../db/backup.js';
+import { apiError, getRequestClientIp, normalizeClientIp, type ServerContext, type WsClient } from '../context.js';
 import { DEFAULT_OFFICIAL_HQ_API_URL, validateHqApiUrl } from '../cloud-control.js';
 
 const TelemetryPayloadSchema = z
@@ -97,6 +97,35 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     buildUnitContextForSession,
     buildDiscoveryPayload,
   } = ctx;
+
+  // P3：遥测上报每 IP 滑动窗口限流（60 秒 60 次）与表行上限保护（默认 50,000 行）
+  const telemetryRateLimits = new Map<string, { count: number; windowStart: number }>();
+  const TELEMETRY_WINDOW_MS = 60_000;
+  const TELEMETRY_MAX_PER_WINDOW = 60;
+  const TELEMETRY_MAX_TRACKED_IPS = 2048;
+
+  const checkTelemetryRateLimit = (ip: string, nowMs = Date.now()): boolean => {
+    for (const [k, v] of telemetryRateLimits.entries()) {
+      if (nowMs - v.windowStart >= TELEMETRY_WINDOW_MS) {
+        telemetryRateLimits.delete(k);
+      }
+    }
+    const existing = telemetryRateLimits.get(ip);
+    if (!existing || nowMs - existing.windowStart >= TELEMETRY_WINDOW_MS) {
+      while (telemetryRateLimits.size >= TELEMETRY_MAX_TRACKED_IPS) {
+        const oldest = telemetryRateLimits.keys().next().value;
+        if (oldest === undefined) break;
+        telemetryRateLimits.delete(oldest);
+      }
+      telemetryRateLimits.set(ip, { count: 1, windowStart: nowMs });
+      return true;
+    }
+    if (existing.count >= TELEMETRY_MAX_PER_WINDOW) {
+      return false;
+    }
+    existing.count += 1;
+    return true;
+  };
 
   // ============================================================================
   // IF-16 授权文件、课程包与更新包离线导入（含 SV-15 升级前备份与自动回滚）
@@ -171,6 +200,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       clear_secret?: boolean;
       sync_now?: boolean;
     };
+    const currentSummary = ctx.cloudControl.getConfigSummary();
     let normalizedUrl: string | null | undefined = undefined;
     if (body.hq_api_url !== undefined) {
       if (body.hq_api_url === null || String(body.hq_api_url).trim() === '') {
@@ -181,6 +211,16 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
           return reply.code(400).send({ ok: false, message: checked.message });
         }
         normalizedUrl = checked.url;
+      }
+    }
+    // P0-3：总部远程锁机（cloud_locked=1）期间，严禁篡改 hq_api_url 或关闭云同步以绕过 E410
+    if (ctx.cloudControl.getState().locked) {
+      const changingUrl = normalizedUrl !== undefined && normalizedUrl !== currentSummary.hq_api_url;
+      const disablingSync = body.hq_sync_enabled === false;
+      if (changingUrl || disablingSync) {
+        return apiError(reply, 403, 'E410', 'staff', undefined, {
+          detail: '当前处于总部远程锁定状态，锁定期间禁止修改总部地址或关闭联网同步',
+        });
       }
     }
     db.updateCloudConfig({
@@ -348,6 +388,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       db.db
         .prepare("UPDATE users SET active = ?, token_version = token_version + ?, updated_at = ? WHERE uid = ? AND role = 'teacher'")
         .run(body.active ? 1 : 0, body.active ? 0 : 1, now, uid);
+      if (!body.active) {
+        ctx.closeSocketsForUser(uid, 'Account disabled');
+      }
     }
     if (body.reset_password) {
       if (body.reset_password.length < 6) return reply.code(400).send({ ok: false, message: '密码至少 6 位' });
@@ -356,6 +399,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
           "UPDATE users SET password_hash = ?, token_version = token_version + 1, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE uid = ? AND role = 'teacher'",
         )
         .run(hashPassword(body.reset_password), now, uid);
+      ctx.closeSocketsForUser(uid, 'Password reset by admin');
     }
     db.logAudit(req.authUser!.username, 'admin', 'update_teacher', `更新教师账号 ${uid}`);
     return { ok: true };
@@ -456,8 +500,14 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     const prefix = (body.ip_prefix ?? '192.168.10.').trim();
     const startHost = Number(body.start_host ?? 101);
     const count = Number(body.count ?? db.getSeatCapacity());
-    if (!/^(\d{1,3}\.){3}$/.test(prefix)) {
-      return reply.code(400).send({ ok: false, message: '网段前缀格式应如 192.168.10.' });
+    const prefixMatch = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.$/.exec(prefix);
+    if (
+      !prefixMatch ||
+      Number(prefixMatch[1]) > 255 ||
+      Number(prefixMatch[2]) > 255 ||
+      Number(prefixMatch[3]) > 255
+    ) {
+      return reply.code(400).send({ ok: false, message: '网段前缀格式应如 192.168.10.（每段需为 0–255）' });
     }
     if (!Number.isInteger(startHost) || startHost < 1 || startHost > 250 || !Number.isInteger(count) || count < 1 || count > MAX_STUDENT_SEATS || startHost + count - 1 > 254) {
       return reply.code(400).send({ ok: false, message: `起始主机号与座位数量超出 IPv4 网段范围（最多 ${MAX_STUDENT_SEATS} 席）` });
@@ -472,16 +522,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
          binding_source = 'ip',
          last_seen_at = excluded.last_seen_at`,
     );
-    db.db.exec('BEGIN');
-    try {
+    db.writeTransaction(() => {
       for (let i = 1; i <= count; i++) {
         upsert.run(i, `${prefix}${startHost + i - 1}`, `${String(i).padStart(2, '0')} 号机位`, now, clientVer);
       }
-      db.db.exec('COMMIT');
-    } catch (err) {
-      db.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     db.logAudit(req.authUser!.username, req.authUser!.role, 'batch_ip_seats', `一键按固定 IP 段生成 1–${count} 号机位（${prefix}${startHost}~${startHost + count - 1}）`);
     return { ok: true, count, range: `${prefix}${startHost} ~ ${prefix}${startHost + count - 1}` };
   });
@@ -520,22 +565,21 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       }
     }
     const clientVer = db.getConfig().client_version;
-    db.db.exec('BEGIN');
     try {
-      for (const it of items) {
-        const sno = Number(it.seat_no);
-        const mac = it.mac_address !== undefined ? String(it.mac_address ?? '').trim().toUpperCase() : null;
-        const ip = it.ip_address !== undefined ? String(it.ip_address ?? '').trim() : null;
-        const source = ip ? 'ip' : mac ? 'mac' : 'browser';
-        const explicitLabel = it.label !== undefined ? String(it.label).trim() : null;
-        upsert.run(sno, mac || null, ip || null, source, explicitLabel ?? `${String(sno).padStart(2, '0')} 号机位`, now, clientVer, explicitLabel);
-        if (body.clear_browser_token) {
-          db.db.prepare('UPDATE seat_registry SET device_token = NULL WHERE seat_no = ?').run(sno);
+      db.writeTransaction(() => {
+        for (const it of items) {
+          const sno = Number(it.seat_no);
+          const mac = it.mac_address !== undefined ? String(it.mac_address ?? '').trim().toUpperCase() : null;
+          const ip = it.ip_address !== undefined ? String(it.ip_address ?? '').trim() : null;
+          const source = ip ? 'ip' : mac ? 'mac' : 'browser';
+          const explicitLabel = it.label !== undefined ? String(it.label).trim() : null;
+          upsert.run(sno, mac || null, ip || null, source, explicitLabel ?? `${String(sno).padStart(2, '0')} 号机位`, now, clientVer, explicitLabel);
+          if (body.clear_browser_token) {
+            db.db.prepare('UPDATE seat_registry SET device_token = NULL WHERE seat_no = ?').run(sno);
+          }
         }
-      }
-      db.db.exec('COMMIT');
+      });
     } catch {
-      db.db.exec('ROLLBACK');
       return reply.code(409).send({ ok: false, message: '网卡地址或 IP 已被其他机位登记' });
     }
     db.logAudit(req.authUser!.username, req.authUser!.role, 'update_seat_registry', `更新 ${items.length} 条机位 IP/MAC 登记`);
@@ -632,10 +676,19 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       if (!blob) return reply.code(400).send({ ok: false, message: '请提供 .yqbak 加密备份文件' });
       db.restoreFromEncryptedBackup(blob, keyHex);
       ctx.clearAllRuntimeState();
+      ctx.closeAllSockets('Database restored');
+      ctx.cloudControl.reloadFromDb();
       db.logAudit(req.authUser!.username, req.authUser!.role, 'restore_backup', '从加密备份成功恢复数据库');
       return { ok: true, message: '数据库已成功恢复' };
     } catch (err) {
-      return reply.code(400).send({ ok: false, message: `恢复失败：${err instanceof Error ? err.message : '密钥或文件无效'}` });
+      if (err instanceof BackupRestoreInProgressError) {
+        return reply.code(409).send({ ok: false, code: err.code, message: err.message });
+      }
+      const msg = err instanceof Error ? err.message : '密钥或文件无效';
+      if (msg.includes('E408')) {
+        return apiError(reply, 403, 'E408', 'staff', undefined, { detail: msg });
+      }
+      return reply.code(400).send({ ok: false, message: `恢复失败：${msg}` });
     }
   });
 
@@ -768,16 +821,30 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return { ok: true, students: list };
   });
 
-  // 遥测上报（崩溃/加载/帧率，严格限制负载大小与字段白名单）
+  // 遥测上报（崩溃/加载/帧率，严格限制负载大小、字段白名单、每 IP 速率限制与表行数上限）
   app.post('/api/v1/telemetry', { bodyLimit: 4096 }, async (req, reply) => {
+    const clientIp = getRequestClientIp(req) || 'unknown';
+    if (!checkTelemetryRateLimit(clientIp)) {
+      return reply.code(429).send({ ok: false, message: '遥测上报频率过高，请稍后再试' });
+    }
     const parsed = TelemetryPayloadSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ ok: false, message: '遥测数据格式无效或超出长度限制' });
     }
     const { seat_no, event_type, value_num, detail } = parsed.data;
-    db.db
-      .prepare('INSERT INTO telemetry_events (seat_no, event_type, value_num, detail, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(seat_no ?? null, event_type, value_num ?? null, detail ?? null, new Date().toISOString());
+    const rawCap = Number(process.env.YQ_MAX_TELEMETRY_ROWS ?? 50_000);
+    const maxRows = Number.isInteger(rawCap) && rawCap >= 10 ? rawCap : 50_000;
+    db.writeTransaction(() => {
+      db.db
+        .prepare('INSERT INTO telemetry_events (seat_no, event_type, value_num, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(seat_no ?? null, event_type, value_num ?? null, detail ?? null, new Date().toISOString());
+      const cutoffRow = db.db
+        .prepare('SELECT id FROM telemetry_events ORDER BY id DESC LIMIT 1 OFFSET ?')
+        .get(maxRows - 1) as { id: number } | undefined;
+      if (cutoffRow) {
+        db.db.prepare('DELETE FROM telemetry_events WHERE id < ?').run(cutoffRow.id);
+      }
+    });
     return { ok: true };
   });
 

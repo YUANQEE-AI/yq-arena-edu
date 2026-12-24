@@ -174,18 +174,8 @@ export const AdminPortal: React.FC<{
     if (patch.hasValidLicense !== undefined) setHasValidLicense(patch.hasValidLicense);
   }, []);
 
-  const triggerDownload = (url: string, filename?: string) => {
-    const a = document.createElement('a');
-    a.href = url;
-    if (filename) a.download = filename;
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  };
-
   const handleAuthExpired = useCallback((err: unknown): boolean => {
-    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+    if (err instanceof ApiError && (err.status === 401 || (err.status === 403 && err.code === 'E107'))) {
       setAuthToken('admin', null);
       setAuthed(false);
       setStatus(null);
@@ -581,7 +571,6 @@ export const AdminPortal: React.FC<{
                 handleImportVoucher={handleImportVoucher}
                 handleImportPackOrUpdate={handleImportPackOrUpdate}
                 handleToggleRemoteSupport={handleToggleRemoteSupport}
-                triggerDownload={triggerDownload}
                 flash={flash}
               />
             )}
@@ -617,7 +606,6 @@ export const AdminPortal: React.FC<{
                 setConfirmState={setConfirmState}
                 refreshAll={refreshAll}
                 handleAuthExpired={handleAuthExpired}
-                triggerDownload={triggerDownload}
                 flash={flash}
               />
             )}
@@ -653,7 +641,6 @@ export const AdminPortal: React.FC<{
                 setAuthed={setAuthed}
                 setStatus={setStatus}
                 setLoginErr={setLoginErr}
-                triggerDownload={triggerDownload}
                 flash={flash}
               />
             )}

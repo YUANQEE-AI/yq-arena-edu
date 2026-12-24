@@ -834,13 +834,16 @@ class HqAdminApplicationTests {
                 .path("application_id").asText();
         assertThat(appId).startsWith("APP-");
 
-        // 3. Re-submitting while pending is idempotent and updates the same applicationId
+        // 3. Re-submitting while pending does NOT allow unauthenticated overwrite (returns already_pending=true + PII-stripped status)
         MvcResult reapplyRes = mockMvc.perform(post("/api/v1/online/license-apply")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(applyBody.replace("\"requested_seats\": 45", "\"requested_seats\": 60")))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.already_pending").value(true))
                 .andExpect(jsonPath("$.application_id").value(appId))
-                .andExpect(jsonPath("$.application.requested_seats").value(60))
+                .andExpect(jsonPath("$.application.requested_seats").value(45))
+                .andExpect(jsonPath("$.application.contact_name").doesNotExist())
+                .andExpect(jsonPath("$.application.contact_phone").doesNotExist())
                 .andReturn();
         assertThat(reapplyRes.getResponse().getStatus()).isEqualTo(200);
 
@@ -895,7 +898,7 @@ class HqAdminApplicationTests {
         String issuedLicId = approveJson.path("license").path("license_id").asText();
         String appDeviceSecret = approveJson.path("device_secret").asText();
 
-        // 6. Status endpoint now shows approved + registered + active license AND strips PII
+        // 6. Status endpoint now shows approved + registered + active license, includes non-PII review_note, and strips PII
         mockMvc.perform(get("/api/v1/online/license-apply/status")
                         .param("server_serial", serial))
                 .andExpect(status().isOk())
@@ -903,13 +906,14 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.registered").value(true))
                 .andExpect(jsonPath("$.has_active_license").value(true))
                 .andExpect(jsonPath("$.issued_license_id").value(issuedLicId))
-                .andExpect(jsonPath("$.review_note").doesNotExist())
+                .andExpect(jsonPath("$.review_note").isNotEmpty())
+                .andExpect(jsonPath("$.application.review_note").isNotEmpty())
                 .andExpect(jsonPath("$.application.contact_name").doesNotExist())
                 .andExpect(jsonPath("$.application.contact_phone").doesNotExist())
                 .andExpect(jsonPath("$.application.reviewed_by").doesNotExist())
                 .andExpect(jsonPath("$.application.org_id").doesNotExist());
 
-        // 7. School node heartbeat pulls PUSH_LICENSE + signed_license_json + current_signed_license_json
+        // 7. School node heartbeat pulls PUSH_LICENSE + signed_license_json + signed cloud_policy + current_signed_license_json
         MvcResult initialHeartbeat = mockMvc.perform(post("/api/v1/online/heartbeat")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -924,18 +928,24 @@ class HqAdminApplicationTests {
                 .andExpect(jsonPath("$.ok").value(true))
                 .andExpect(jsonPath("$.registered").value(true))
                 .andExpect(jsonPath("$.hq_public_key_pem").isNotEmpty())
+                .andExpect(jsonPath("$.cloud_policy.server_serial").value(serial))
+                .andExpect(jsonPath("$.cloud_policy_sig").isNotEmpty())
                 .andExpect(jsonPath("$.pending_commands[0].command_type").value("PUSH_LICENSE"))
                 .andExpect(jsonPath("$.pending_commands[0].payload.signed_license_json").isNotEmpty())
                 .andExpect(jsonPath("$.current_signed_license_json").isNotEmpty())
                 .andReturn();
         JsonNode initial = objectMapper.readTree(initialHeartbeat.getResponse().getContentAsString());
+        assertThat(cryptoService.verifyCanonical(initial.path("cloud_policy"), initial.path("cloud_policy_sig").asText())).isTrue();
         String initialSignature = objectMapper.readTree(initial.path("current_signed_license_json").asText())
                 .path("signature").asText();
         String commandId = initial.path("pending_commands").get(0).path("command_id").asText();
         String ackPath = "/api/v1/online/commands/" + commandId + "/ack";
         String ackBody = objectMapper.writeValueAsString(Map.of("server_serial", serial, "status", "acked"));
-        // Unsigned ACK must be rejected when device_secret is configured
+        // Even in hybrid mode, a forged/invalid HMAC signature header MUST be rejected
         mockMvc.perform(post(ackPath)
+                        .header("X-YQ-Timestamp", String.valueOf(Instant.now().getEpochSecond()))
+                        .header("X-YQ-Nonce", "nonce-bad-sig-123456")
+                        .header("X-YQ-Signature", "deadbeef-invalid-sig")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(ackBody))
                 .andExpect(status().isUnauthorized())
@@ -1589,5 +1599,309 @@ class HqAdminApplicationTests {
         } finally {
             Files.deleteIfExists(tmpXlsx);
         }
+    }
+
+    @Test
+    void wave4SecurityConcurrencyHybridAndResilienceHardeningWork() throws Exception {
+        String superToken = login("admin", "admin123").path("token").asText();
+
+        // 1. P0-2: Percent-encoded URI MUST NOT bypass RateLimitFilter (still classified as Tier.AUTH)
+        mockMvc.perform(post(java.net.URI.create("/%61pi/v1/auth/login"))
+                        .header("X-Real-IP", "10.99.4.11")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"admin\",\"password\":\"admin123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Rate-Limit-Policy", "auth;limit=50;w=60"));
+
+        mockMvc.perform(post(java.net.URI.create("/api/v1/auth/%6cogin"))
+                        .header("X-Real-IP", "10.99.4.12")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"admin\",\"password\":\"admin123\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Rate-Limit-Policy", "auth;limit=50;w=60"));
+
+        // 2. P1-9: /api/v1/health returns lightweight status without redis_version amplification
+        mockMvc.perform(get("/api/v1/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.redis_connected").isBoolean())
+                .andExpect(jsonPath("$.redis_version").doesNotExist());
+
+        // 3. P2-11: /api/v1/vault/status exposes openapi_public boolean
+        mockMvc.perform(get("/api/v1/vault/status").header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.openapi_public").value(false));
+
+        // 4. P1-1 & P0-3: Hybrid org unsigned ACK succeeds (prevents infinite re-delivery loop),
+        //    strict_hmac org unsigned ACK fails with 401, signed cloud_policy verifies when locked & unlocked,
+        //    and SYNC_TEACHERS is NOT delivered with empty payload on unsigned heartbeat.
+        MvcResult hybridOrgRes = mockMvc.perform(post("/api/v1/orgs")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "school_name": "波次4兼容模式测试校",
+                                  "region": "广东省珠海市",
+                                  "venue_name": "云控教室",
+                                  "server_serial": "YQSRV-W4-HYB-01",
+                                  "device_auth_mode": "hybrid"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode hybJson = objectMapper.readTree(hybridOrgRes.getResponse().getContentAsString());
+        String hybOrgId = hybJson.path("organization").path("org_id").asText();
+        String hybSecret = hybJson.path("device_secret").asText();
+
+        // Dispatch SET_LOCKDOWN + SYNC_TEACHERS (via teacher creation)
+        MvcResult lockCmdRes = mockMvc.perform(post("/api/v1/control/commands")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"org_id\":\"" + hybOrgId + "\",\"command_type\":\"SET_LOCKDOWN\",\"payload\":{\"reason\":\"波次4合规锁机测试\"}}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String lockCmdId = objectMapper.readTree(lockCmdRes.getResponse().getContentAsString())
+                .path("commands").get(0).path("command_id").asText();
+
+        mockMvc.perform(post("/api/v1/teachers")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "org_id": "%s",
+                                  "username": "w4_sync_t",
+                                  "display_name": "波次4教师",
+                                  "password": "TeacherPass#2026"
+                                }
+                                """.formatted(hybOrgId)))
+                .andExpect(status().isOk());
+
+        // Release lockdown so signed_teacher_roster gate is strictly HMAC-dependent, and verify SET_LOCKDOWN ACK first
+        MvcResult hbLocked = mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-W4-HYB-01\",\"client_version\":\"3.0.0\",\"online_seats\":5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cloud_policy.server_serial").value("YQSRV-W4-HYB-01"))
+                .andExpect(jsonPath("$.cloud_policy.locked").value(true))
+                .andExpect(jsonPath("$.cloud_policy.lock_reason").value("波次4合规锁机测试"))
+                .andExpect(jsonPath("$.cloud_policy_sig").isNotEmpty())
+                .andReturn();
+        JsonNode hbLockedJson = objectMapper.readTree(hbLocked.getResponse().getContentAsString());
+        assertThat(cryptoService.verifyCanonical(hbLockedJson.path("cloud_policy"), hbLockedJson.path("cloud_policy_sig").asText())).isTrue();
+        // SYNC_TEACHERS must NOT appear in unsigned pending_commands
+        for (JsonNode c : hbLockedJson.path("pending_commands")) {
+            assertThat(c.path("command_type").asText()).isNotEqualTo("SYNC_TEACHERS");
+        }
+
+        // Unsigned ACK on hybrid org MUST succeed (200, device_auth_verified=false)
+        mockMvc.perform(post("/api/v1/online/commands/" + lockCmdId + "/ack")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-W4-HYB-01\",\"status\":\"acked\",\"message\":\"已锁机\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true))
+                .andExpect(jsonPath("$.status").value("acked"))
+                .andExpect(jsonPath("$.device_auth_verified").value(false));
+
+        // Release lockdown and confirm unsigned heartbeat still holds back SYNC_TEACHERS as 'pending'
+        MvcResult relRes = mockMvc.perform(post("/api/v1/control/commands")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"org_id\":\"" + hybOrgId + "\",\"command_type\":\"RELEASE_LOCKDOWN\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String relCmdId = objectMapper.readTree(relRes.getResponse().getContentAsString())
+                .path("commands").get(0).path("command_id").asText();
+
+        MvcResult hbUnlockedUnsigned = mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-W4-HYB-01\",\"client_version\":\"3.0.0\",\"online_seats\":5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.roster_requires_hmac").value(true))
+                .andExpect(jsonPath("$.signed_teacher_roster").doesNotExist())
+                .andReturn();
+        JsonNode hbUnlockedJson = objectMapper.readTree(hbUnlockedUnsigned.getResponse().getContentAsString());
+        for (JsonNode c : hbUnlockedJson.path("pending_commands")) {
+            assertThat(c.path("command_type").asText()).isNotEqualTo("SYNC_TEACHERS");
+        }
+        String syncCmdStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM hq_control_commands WHERE org_id = ? AND command_type = 'SYNC_TEACHERS' LIMIT 1",
+                String.class, hybOrgId
+        );
+        assertThat(syncCmdStatus).isEqualTo("pending");
+
+        // Now send HMAC-signed heartbeat -> SYNC_TEACHERS is delivered WITH signed_teacher_roster
+        String tsHyb = String.valueOf(Instant.now().getEpochSecond());
+        String nonceHyb = "nonce-w4-hyb-" + UUID.randomUUID().toString().substring(0, 8);
+        String sigHyb = encryptionEngine.signDeviceHmac(hybSecret,
+                "POST\n/api/v1/online/heartbeat\n" + tsHyb + "\n" + nonceHyb + "\nYQSRV-W4-HYB-01");
+        MvcResult hbSigned = mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .header("X-YQ-Timestamp", tsHyb)
+                        .header("X-YQ-Nonce", nonceHyb)
+                        .header("X-YQ-Signature", sigHyb)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-W4-HYB-01\",\"client_version\":\"3.0.0\",\"online_seats\":5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.device_auth_verified").value(true))
+                .andExpect(jsonPath("$.signed_teacher_roster.signature").isNotEmpty())
+                .andReturn();
+        JsonNode hbSignedJson = objectMapper.readTree(hbSigned.getResponse().getContentAsString());
+        boolean sawSyncCmdWithRoster = false;
+        for (JsonNode c : hbSignedJson.path("pending_commands")) {
+            if ("SYNC_TEACHERS".equals(c.path("command_type").asText())
+                    && !c.path("payload").path("signed_teacher_roster").path("signature").asText().isEmpty()) {
+                sawSyncCmdWithRoster = true;
+            }
+        }
+        assertThat(sawSyncCmdWithRoster).isTrue();
+        // Cleanly ack release command
+        mockMvc.perform(post("/api/v1/online/commands/" + relCmdId + "/ack")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-W4-HYB-01\",\"status\":\"acked\"}"))
+                .andExpect(status().isOk());
+
+        // 5. Strict_hmac org unsigned ACK MUST still fail with 401 AND raw HTTP body SHA-256 works (P2-2)
+        MvcResult strictOrgRes = mockMvc.perform(post("/api/v1/orgs")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "school_name": "波次4强签名测试校",
+                                  "region": "广东省珠海市",
+                                  "venue_name": "强签名机房",
+                                  "server_serial": "YQSRV-W4-STR-02",
+                                  "device_auth_mode": "strict_hmac"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode strJson = objectMapper.readTree(strictOrgRes.getResponse().getContentAsString());
+        String strOrgId = strJson.path("organization").path("org_id").asText();
+        String strSecret = strJson.path("device_secret").asText();
+
+        MvcResult strCmdRes = mockMvc.perform(post("/api/v1/control/commands")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"org_id\":\"" + strOrgId + "\",\"command_type\":\"FORCE_HEARTBEAT\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String strCmdId = objectMapper.readTree(strCmdRes.getResponse().getContentAsString())
+                .path("commands").get(0).path("command_id").asText();
+
+        mockMvc.perform(post("/api/v1/online/commands/" + strCmdId + "/ack")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"YQSRV-W4-STR-02\",\"status\":\"acked\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("DEVICE_AUTH_FAILED"));
+
+        // Raw HTTP body bytes (non-canonical whitespace + reversed key order) SHA-256 passes X-YQ-Body-SHA256!
+        String rawAckBody = "{  \"status\" : \"acked\" ,  \"server_serial\" : \"YQSRV-W4-STR-02\" , \"message\" : \"raw-sha-ok\" }";
+        String rawBodySha = DbEncryptionEngine.sha256Hex(rawAckBody.getBytes(StandardCharsets.UTF_8));
+        String tsRaw = String.valueOf(Instant.now().getEpochSecond());
+        String nonceRaw = "nonce-raw-sha-" + UUID.randomUUID().toString().substring(0, 8);
+        String ackPathStr = "/api/v1/online/commands/" + strCmdId + "/ack";
+        String sigRaw = encryptionEngine.signDeviceHmac(strSecret,
+                "POST\n" + ackPathStr + "\n" + tsRaw + "\n" + nonceRaw + "\nYQSRV-W4-STR-02\n" + rawBodySha);
+        mockMvc.perform(post(ackPathStr)
+                        .header("X-YQ-Timestamp", tsRaw)
+                        .header("X-YQ-Nonce", nonceRaw)
+                        .header("X-YQ-Body-SHA256", rawBodySha)
+                        .header("X-YQ-Signature", sigRaw)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(rawAckBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.device_auth_verified").value(true));
+
+        // 6. P1-10 & P2-3: Same-password change rejected (400), monotonic token_version survives clock skew,
+        //    and 5 concurrent failed logins lock account cleanly without lost updates.
+        String w4User = "w4_auth_" + UUID.randomUUID().toString().substring(0, 6);
+        MvcResult createW4Res = mockMvc.perform(post("/api/v1/admin-users")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + w4User + "\",\"display_name\":\"波次4认证测试\",\"role\":\"ops_operator\",\"password\":\"Wave4Init#2026\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String w4Uid = objectMapper.readTree(createW4Res.getResponse().getContentAsString()).path("uid").asText();
+        String w4Token = login(w4User, "Wave4Init#2026").path("token").asText();
+
+        // Reject identical new_password == old_password
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header("Authorization", "Bearer " + w4Token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"old_password\":\"Wave4Init#2026\",\"new_password\":\"Wave4Init#2026\"}"))
+                .andExpect(status().isBadRequest());
+
+        // logout-all increments monotonic token_version; even if tokens_invalid_before is cleared, old token stays revoked!
+        mockMvc.perform(post("/api/v1/auth/logout-all").header("Authorization", "Bearer " + w4Token))
+                .andExpect(status().isOk());
+        Long tvAfterLogoutAll = jdbcTemplate.queryForObject(
+                "SELECT token_version FROM hq_admin_users WHERE uid = ?", Long.class, w4Uid);
+        assertThat(tvAfterLogoutAll).isEqualTo(1L);
+        jdbcTemplate.update("UPDATE hq_admin_users SET tokens_invalid_before = NULL WHERE uid = ?", w4Uid);
+        mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + w4Token))
+                .andExpect(status().isUnauthorized());
+
+        // 5 concurrent wrong-password attempts atomically reach failed_attempts=5 and trigger 423 ACCOUNT_LOCKED
+        int badAttempts = 5;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(badAttempts);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Integer>> futures = new ArrayList<>();
+            for (int i = 0; i < badAttempts; i++) {
+                final int idx = i;
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return mockMvc.perform(post("/api/v1/auth/login")
+                                    .header("X-Real-IP", "10.99.4." + (50 + idx))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"username\":\"" + w4User + "\",\"password\":\"WrongPassword#999\"}"))
+                            .andReturn().getResponse().getStatus();
+                }));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<Integer> f : futures) {
+                assertThat(f.get()).isIn(401, 423);
+            }
+        }
+        Integer failedCount = jdbcTemplate.queryForObject(
+                "SELECT failed_attempts FROM hq_admin_users WHERE uid = ?", Integer.class, w4Uid);
+        assertThat(failedCount).isGreaterThanOrEqualTo(5);
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .header("X-Real-IP", "10.99.4.99")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + w4User + "\",\"password\":\"Wave4Init#2026\"}"))
+                .andExpect(status().isLocked())
+                .andExpect(jsonPath("$.code").value("ACCOUNT_LOCKED"));
+
+        // 7. P2-8: Rejected license application returns non-PII review_note while stripping reviewed_by
+        String rejSerial = "YQSRV-W4-REJ-01";
+        MvcResult rejApply = mockMvc.perform(post("/api/v1/online/license-apply")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"server_serial\":\"" + rejSerial + "\",\"school_name\":\"待驳回测试校\",\"contact_name\":\"隐私联系人\",\"contact_phone\":\"13800001111\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.application.contact_name").doesNotExist())
+                .andReturn();
+        String rejAppId = objectMapper.readTree(rejApply.getResponse().getContentAsString()).path("application_id").asText();
+        mockMvc.perform(post("/api/v1/license-applications/" + rejAppId + "/reject")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"review_note\":\"请核对设备序列号与采购合同编号\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/online/license-apply/status").param("server_serial", rejSerial))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("rejected"))
+                .andExpect(jsonPath("$.review_note").value("请核对设备序列号与采购合同编号"))
+                .andExpect(jsonPath("$.application.review_note").value("请核对设备序列号与采购合同编号"))
+                .andExpect(jsonPath("$.application.reviewed_by").doesNotExist())
+                .andExpect(jsonPath("$.application.contact_name").doesNotExist());
+
+        // 8. P3-1: MissingServletRequestParameterException returns 400 BAD_REQUEST (not 500)
+        mockMvc.perform(get("/api/v1/online/license-apply/status"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+
+        // 9. P3-3: AuditChainService.nowIso() always formats fixed 3-digit UTC milliseconds
+        assertThat(auditChainService.nowIso()).matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z");
     }
 }

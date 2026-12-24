@@ -181,128 +181,133 @@ async fn export_grades(State(state): State<AppState>, headers: HeaderMap, Query(
         Ok(u) => u,
         Err(r) => return r,
     };
-    let Some(class_id) = q.class_id.as_deref().filter(|s| !s.is_empty()) else {
+    let Some(class_id) = q.class_id.as_deref().filter(|s| !s.is_empty()).map(str::to_string) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少 class_id" }))).into_response();
     };
-    let cls: Option<(String, i64)> = state.db.with_conn(|c| {
-        c.query_row("SELECT name, is_batch FROM classes WHERE class_id = ?1", params![class_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .ok()
-            .flatten()
-    });
-    let Some((cls_name, is_batch)) = cls else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "班级不存在" }))).into_response();
-    };
-
-    let mut rows = Vec::new();
-    if is_batch != 0 {
-        let sids: Vec<String> = state.db.with_conn(|c| {
-            c.prepare("SELECT session_id FROM sessions WHERE class_id = ?1")
-                .and_then(|mut s| s.query_map(params![class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
-                .unwrap_or_default()
+    let fmt = q.format.as_deref().unwrap_or("xlsx").to_string();
+    let db = state.db.clone();
+    let cid_for_work = class_id.clone();
+    let fmt_for_work = fmt.clone();
+    let built = tokio::task::spawn_blocking(move || -> Result<Option<(usize, Vec<u8>)>, String> {
+        let cls: Option<(String, i64)> = db.with_conn(|c| {
+            c.query_row("SELECT name, is_batch FROM classes WHERE class_id = ?1", params![&cid_for_work], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+                .ok()
+                .flatten()
         });
-        for sid in sids {
-            type BatchRunRow = (i64, String, i64, Option<f64>, Option<f64>);
-            let rr: Vec<BatchRunRow> = state.db.with_conn(|c| {
-                c.prepare("SELECT seat_no, unit_id, COUNT(*), MIN(CASE WHEN outcome = 'completed' THEN duration_s END), MAX(auto_score) FROM run_records WHERE session_id = ?1 GROUP BY seat_no, unit_id")
-                    .and_then(|mut s| s.query_map(params![&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|x| x.flatten().collect()))
+        let Some((cls_name, is_batch)) = cls else {
+            return Ok(None);
+        };
+        let mut rows = Vec::new();
+        if is_batch != 0 {
+            let sids: Vec<String> = db.with_conn(|c| {
+                c.prepare("SELECT session_id FROM sessions WHERE class_id = ?1")
+                    .and_then(|mut s| s.query_map(params![&cid_for_work], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
                     .unwrap_or_default()
             });
-            for (sno, uid, cnt, best_d, best_s) in rr {
-                let ut = get_unit_bundle(&uid).and_then(|b| b.pointer("/task/title").and_then(|v| v.as_str())).unwrap_or(&uid).to_string();
-                rows.push(GradeExportRow {
-                    student_no: format!("SEAT-{sno:02}"),
-                    name: format!("研学 {sno:02} 号"),
-                    class_name: cls_name.clone(),
-                    unit_id: uid,
-                    unit_title: ut,
-                    run_count: cnt,
-                    help_count: 0,
-                    best_outcome: Some(if best_d.is_some() { "completed" } else { "incomplete" }.to_string()),
-                    best_duration_s: best_d,
-                    auto_score_ref: best_s,
-                    teacher_grade: None,
-                    teacher_comment: "研学批次临时记录".to_string(),
+            for sid in sids {
+                type BatchRunRow = (i64, String, i64, Option<f64>, Option<f64>);
+                let rr: Vec<BatchRunRow> = db.with_conn(|c| {
+                    c.prepare("SELECT seat_no, unit_id, COUNT(*), MIN(CASE WHEN outcome = 'completed' THEN duration_s END), MAX(auto_score) FROM run_records WHERE session_id = ?1 GROUP BY seat_no, unit_id")
+                        .and_then(|mut s| s.query_map(params![&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|x| x.flatten().collect()))
+                        .unwrap_or_default()
                 });
+                for (sno, uid, cnt, best_d, best_s) in rr {
+                    let ut = get_unit_bundle(&uid).and_then(|b| b.pointer("/task/title").and_then(|v| v.as_str())).unwrap_or(&uid).to_string();
+                    rows.push(GradeExportRow {
+                        student_no: format!("SEAT-{sno:02}"),
+                        name: format!("研学 {sno:02} 号"),
+                        class_name: cls_name.clone(),
+                        unit_id: uid,
+                        unit_title: ut,
+                        run_count: cnt,
+                        help_count: 0,
+                        best_outcome: Some(if best_d.is_some() { "completed" } else { "incomplete" }.to_string()),
+                        best_duration_s: best_d,
+                        auto_score_ref: best_s,
+                        teacher_grade: None,
+                        teacher_comment: "研学批次临时记录".to_string(),
+                    });
+                }
             }
-        }
-    } else {
-        let studs: Vec<String> = state.db.with_conn(|c| {
-            c.prepare("SELECT student_no FROM students WHERE class_id = ?1 ORDER BY student_no ASC")
-                .and_then(|mut s| s.query_map(params![class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
-                .unwrap_or_default()
-        });
-        for st in studs {
-            let Some(pf) = state.db.build_student_portfolio(&st) else { continue };
-            let units = pf["units"].as_array().cloned().unwrap_or_default();
-            if units.is_empty() {
-                rows.push(GradeExportRow {
-                    student_no: pf["student_no"].as_str().unwrap_or("").to_string(),
-                    name: pf["name"].as_str().unwrap_or("").to_string(),
-                    class_name: pf["class_name"].as_str().unwrap_or("").to_string(),
-                    unit_id: "-".to_string(),
-                    unit_title: "暂无运行记录".to_string(),
-                    run_count: 0,
-                    help_count: pf["total_helps"].as_i64().unwrap_or(0),
-                    best_outcome: None,
-                    best_duration_s: None,
-                    auto_score_ref: None,
-                    teacher_grade: None,
-                    teacher_comment: String::new(),
-                });
-            } else {
-                for u in units {
+        } else {
+            let studs: Vec<String> = db.with_conn(|c| {
+                c.prepare("SELECT student_no FROM students WHERE class_id = ?1 ORDER BY student_no ASC")
+                    .and_then(|mut s| s.query_map(params![&cid_for_work], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
+                    .unwrap_or_default()
+            });
+            for st in studs {
+                let Some(pf) = db.build_student_portfolio(&st) else { continue };
+                let units = pf["units"].as_array().cloned().unwrap_or_default();
+                if units.is_empty() {
                     rows.push(GradeExportRow {
                         student_no: pf["student_no"].as_str().unwrap_or("").to_string(),
                         name: pf["name"].as_str().unwrap_or("").to_string(),
                         class_name: pf["class_name"].as_str().unwrap_or("").to_string(),
-                        unit_id: u["unit_id"].as_str().unwrap_or("").to_string(),
-                        unit_title: u["title"].as_str().unwrap_or("").to_string(),
-                        run_count: u["run_count"].as_i64().unwrap_or(0),
-                        help_count: u["help_count"].as_i64().unwrap_or(0),
-                        best_outcome: u["best_outcome"].as_str().map(|s| s.to_string()),
-                        best_duration_s: u["best_duration_s"].as_f64(),
-                        auto_score_ref: u["auto_score_ref"].as_f64(),
-                        teacher_grade: u["teacher_grade"].as_str().map(|s| s.to_string()),
-                        teacher_comment: u["comment"].as_str().unwrap_or("").to_string(),
+                        unit_id: "-".to_string(),
+                        unit_title: "暂无运行记录".to_string(),
+                        run_count: 0,
+                        help_count: pf["total_helps"].as_i64().unwrap_or(0),
+                        best_outcome: None,
+                        best_duration_s: None,
+                        auto_score_ref: None,
+                        teacher_grade: None,
+                        teacher_comment: String::new(),
                     });
+                } else {
+                    for u in units {
+                        rows.push(GradeExportRow {
+                            student_no: pf["student_no"].as_str().unwrap_or("").to_string(),
+                            name: pf["name"].as_str().unwrap_or("").to_string(),
+                            class_name: pf["class_name"].as_str().unwrap_or("").to_string(),
+                            unit_id: u["unit_id"].as_str().unwrap_or("").to_string(),
+                            unit_title: u["title"].as_str().unwrap_or("").to_string(),
+                            run_count: u["run_count"].as_i64().unwrap_or(0),
+                            help_count: u["help_count"].as_i64().unwrap_or(0),
+                            best_outcome: u["best_outcome"].as_str().map(|s| s.to_string()),
+                            best_duration_s: u["best_duration_s"].as_f64(),
+                            auto_score_ref: u["auto_score_ref"].as_f64(),
+                            teacher_grade: u["teacher_grade"].as_str().map(|s| s.to_string()),
+                            teacher_comment: u["comment"].as_str().unwrap_or("").to_string(),
+                        });
+                    }
                 }
             }
         }
-    }
-
-    let fmt = q.format.as_deref().unwrap_or("xlsx").to_string();
-    let row_count = rows.len();
-    state.db.log_audit(&user.username, "teacher", "export_grades", &format!("导出成绩 {fmt}（共 {row_count} 行，仅限校内使用）"));
-    if fmt == "csv" {
-        let csv_bytes = match tokio::task::spawn_blocking(move || build_grades_csv(&rows)).await {
-            Ok(b) => b,
-            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e.to_string() }))).into_response(),
+        let row_count = rows.len();
+        let bytes = if fmt_for_work == "csv" {
+            build_grades_csv(&rows)
+        } else {
+            build_grades_xlsx(&cls_name, &rows)?
         };
-        let mut h = HeaderMap::new();
-        h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
-        h.insert(
-            header::CONTENT_DISPOSITION,
-            content_disposition_attachment(&format!("grades_{class_id}.csv")),
-        );
-        return (h, csv_bytes).into_response();
-    }
-    let xlsx_res = tokio::task::spawn_blocking(move || build_grades_xlsx(&cls_name, &rows))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r);
-    match xlsx_res {
-        Ok(buf) => {
+        Ok(Some((row_count, bytes)))
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+
+    match built {
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "班级不存在" }))).into_response(),
+        Ok(Some((row_count, bytes))) => {
+            state.db.log_audit(&user.username, "teacher", "export_grades", &format!("导出成绩 {fmt}（共 {row_count} 行，仅限校内使用）"));
             let mut h = HeaderMap::new();
-            h.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-            );
-            h.insert(
-                header::CONTENT_DISPOSITION,
-                content_disposition_attachment(&format!("grades_{class_id}.xlsx")),
-            );
-            (h, buf).into_response()
+            if fmt == "csv" {
+                h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+                h.insert(
+                    header::CONTENT_DISPOSITION,
+                    content_disposition_attachment(&format!("grades_{class_id}.csv")),
+                );
+            } else {
+                h.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+                );
+                h.insert(
+                    header::CONTENT_DISPOSITION,
+                    content_disposition_attachment(&format!("grades_{class_id}.xlsx")),
+                );
+            }
+            (h, bytes).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e }))).into_response(),
     }
@@ -350,17 +355,27 @@ async fn license_status(State(state): State<AppState>, headers: HeaderMap, Query
             .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().filter_map(|j| serde_json::from_str(&j).ok()).collect()))
             .unwrap_or_default()
     });
-    let mut sample_packages = Vec::new();
-    if !state.db.production_mode && state.db.sample_dir.exists() {
-        if let Ok(rd) = fs::read_dir(&state.db.sample_dir) {
-            for ent in rd.flatten() {
-                if let Some(name) = ent.file_name().to_str() {
-                    sample_packages.push(name.to_string());
+    let sample_packages = if !state.db.production_mode {
+        let sample_dir = state.db.sample_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut list = Vec::new();
+            if sample_dir.exists() {
+                if let Ok(rd) = fs::read_dir(&sample_dir) {
+                    for ent in rd.flatten() {
+                        if let Some(name) = ent.file_name().to_str() {
+                            list.push(name.to_string());
+                        }
+                    }
+                    list.sort();
                 }
             }
-            sample_packages.sort();
-        }
-    }
+            list
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let remote_active = cfg.remote_support_enabled
         && cfg
             .remote_support_expires_at
@@ -477,9 +492,15 @@ async fn import_voucher(State(state): State<AppState>, headers: HeaderMap, req: 
             if state.db.production_mode {
                 return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "message": "正式商业版请上传元企科技签发的离线点卡充值包文件" }))).into_response();
             }
-            let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let full = state.db.sample_dir.join(safe);
-            match fs::read_to_string(&full).ok().and_then(|s| serde_json::from_str(&s).ok()) {
+            let safe = std::path::Path::new(fname).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            let full = state.db.sample_dir.join(&safe);
+            let loaded_opt = tokio::task::spawn_blocking(move || {
+                fs::read_to_string(&full).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            })
+            .await
+            .ok()
+            .flatten();
+            match loaded_opt {
                 Some(loaded) => loaded,
                 None => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "示例点卡文件不存在" }))).into_response(),
             }
@@ -572,82 +593,91 @@ async fn export_certificates(State(state): State<AppState>, headers: HeaderMap, 
         Ok(u) => u,
         Err(r) => return r,
     };
-    let Some(class_id) = q.class_id.as_deref().filter(|s| !s.is_empty()) else {
+    let Some(class_id) = q.class_id.as_deref().filter(|s| !s.is_empty()).map(str::to_string) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少 class_id" }))).into_response();
     };
-    let cls: Option<(String, i64)> = state.db.with_conn(|c| {
-        c.query_row("SELECT name, is_batch FROM classes WHERE class_id = ?1", params![class_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .ok()
-            .flatten()
-    });
-    let Some((cls_name, is_batch)) = cls else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "班级或研学批次不存在" }))).into_response();
-    };
-    let cfg = state.db.get_config();
-    let mut unit_titles = BTreeSet::new();
-    let mut recipients = Vec::new();
-    if is_batch != 0 {
-        let sids: Vec<String> = state.db.with_conn(|c| {
-            c.prepare("SELECT session_id FROM sessions WHERE class_id = ?1")
-                .and_then(|mut s| s.query_map(params![class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
-                .unwrap_or_default()
+    let db = state.db.clone();
+    let built = tokio::task::spawn_blocking(move || -> Option<(String, usize, String)> {
+        let cls: Option<(String, i64)> = db.with_conn(|c| {
+            c.query_row("SELECT name, is_batch FROM classes WHERE class_id = ?1", params![&class_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+                .ok()
+                .flatten()
         });
-        for sid in sids {
-            let rr: Vec<(i64, String, i64, Option<f64>)> = state.db.with_conn(|c| {
-                c.prepare("SELECT seat_no, unit_id, SUM(CASE WHEN outcome = 'completed' THEN 1 ELSE 0 END), MIN(CASE WHEN outcome = 'completed' THEN duration_s END) FROM run_records WHERE session_id = ?1 GROUP BY seat_no")
-                    .and_then(|mut s| s.query_map(params![&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map(|x| x.flatten().collect()))
+        let (cls_name, is_batch) = cls?;
+        let cfg = db.get_config();
+        let mut unit_titles = BTreeSet::new();
+        let mut recipients = Vec::new();
+        if is_batch != 0 {
+            let sids: Vec<String> = db.with_conn(|c| {
+                c.prepare("SELECT session_id FROM sessions WHERE class_id = ?1")
+                    .and_then(|mut s| s.query_map(params![&class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
                     .unwrap_or_default()
             });
-            for (sno, uid, done_cnt, best_d) in rr {
-                if let Some(t) = get_unit_bundle(&uid).and_then(|b| b.pointer("/task/title").and_then(|v| v.as_str())) {
-                    unit_titles.insert(t.to_string());
+            for sid in sids {
+                let rr: Vec<(i64, String, i64, Option<f64>)> = db.with_conn(|c| {
+                    c.prepare("SELECT seat_no, unit_id, SUM(CASE WHEN outcome = 'completed' THEN 1 ELSE 0 END), MIN(CASE WHEN outcome = 'completed' THEN duration_s END) FROM run_records WHERE session_id = ?1 GROUP BY seat_no")
+                        .and_then(|mut s| s.query_map(params![&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map(|x| x.flatten().collect()))
+                        .unwrap_or_default()
+                });
+                for (sno, uid, done_cnt, best_d) in rr {
+                    if let Some(t) = get_unit_bundle(&uid).and_then(|b| b.pointer("/task/title").and_then(|v| v.as_str())) {
+                        unit_titles.insert(t.to_string());
+                    }
+                    recipients.push(json!({
+                        "display_name": format!("实践学员 {sno:02} 号"),
+                        "student_no": format!("SEAT-{sno:02}"),
+                        "completed_count": done_cnt.max(1),
+                        "best_duration_s": best_d,
+                    }));
+                }
+            }
+            if recipients.is_empty() {
+                recipients.push(json!({ "display_name": "实践体验学员 01 号", "student_no": "SEAT-01", "completed_count": 1, "best_duration_s": null }));
+            }
+        } else {
+            let studs: Vec<String> = db.with_conn(|c| {
+                c.prepare("SELECT student_no FROM students WHERE class_id = ?1 ORDER BY student_no ASC")
+                    .and_then(|mut s| s.query_map(params![&class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
+                    .unwrap_or_default()
+            });
+            for st in studs {
+                let Some(pf) = db.build_student_portfolio(&st) else { continue };
+                let mut best_d: Option<f64> = None;
+                if let Some(arr) = pf["units"].as_array() {
+                    for u in arr {
+                        if let Some(t) = u["title"].as_str() { unit_titles.insert(t.to_string()); }
+                        if let Some(d) = u["best_duration_s"].as_f64() {
+                            best_d = Some(best_d.map_or(d, |cur| cur.min(d)));
+                        }
+                    }
                 }
                 recipients.push(json!({
-                    "display_name": format!("实践学员 {sno:02} 号"),
-                    "student_no": format!("SEAT-{sno:02}"),
-                    "completed_count": done_cnt.max(1),
+                    "display_name": pf["name"],
+                    "student_no": pf["student_no"],
+                    "completed_count": pf["completed_units"],
                     "best_duration_s": best_d,
                 }));
             }
         }
-        if recipients.is_empty() {
-            recipients.push(json!({ "display_name": "实践体验学员 01 号", "student_no": "SEAT-01", "completed_count": 1, "best_duration_s": null }));
-        }
-    } else {
-        let studs: Vec<String> = state.db.with_conn(|c| {
-            c.prepare("SELECT student_no FROM students WHERE class_id = ?1 ORDER BY student_no ASC")
-                .and_then(|mut s| s.query_map(params![class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
-                .unwrap_or_default()
-        });
-        for st in studs {
-            let Some(pf) = state.db.build_student_portfolio(&st) else { continue };
-            let mut best_d: Option<f64> = None;
-            if let Some(arr) = pf["units"].as_array() {
-                for u in arr {
-                    if let Some(t) = u["title"].as_str() { unit_titles.insert(t.to_string()); }
-                    if let Some(d) = u["best_duration_s"].as_f64() {
-                        best_d = Some(best_d.map_or(d, |cur| cur.min(d)));
-                    }
-                }
-            }
-            recipients.push(json!({
-                "display_name": pf["name"],
-                "student_no": pf["student_no"],
-                "completed_count": pf["completed_units"],
-                "best_duration_s": best_d,
-            }));
-        }
-    }
-    state.db.log_audit(&user.username, "teacher", "export_certificates", &format!("批量导出实践结业证书（{cls_name}，共 {} 份）", recipients.len()));
-    let titles_vec: Vec<String> = unit_titles.into_iter().collect();
-    let html = build_certificates_html(
-        &cfg.school_name,
-        &cls_name,
-        &titles_vec,
-        &Utc::now().format("%Y-%m-%d").to_string(),
-        &recipients,
-    );
+        let titles_vec: Vec<String> = unit_titles.into_iter().collect();
+        let html = build_certificates_html(
+            &cfg.school_name,
+            &cls_name,
+            &titles_vec,
+            &Utc::now().format("%Y-%m-%d").to_string(),
+            &recipients,
+        );
+        Some((cls_name, recipients.len(), html))
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let Some((cls_name, count, html)) = built else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "班级或研学批次不存在" }))).into_response();
+    };
+    state.db.log_audit(&user.username, "teacher", "export_certificates", &format!("批量导出实践结业证书（{cls_name}，共 {count} 份）"));
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
 }
 
@@ -663,13 +693,14 @@ async fn download_sample(
     if state.db.production_mode {
         return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "message": "正式商业版不提供内置测试体验包" }))).into_response();
     }
-    let safe = std::path::Path::new(&filename).file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let full = state.db.sample_dir.join(safe);
-    let Ok(bytes) = fs::read(&full) else {
+    let safe = std::path::Path::new(&filename).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    let full = state.db.sample_dir.join(&safe);
+    let read_res = tokio::task::spawn_blocking(move || fs::read(&full)).await;
+    let Ok(Ok(bytes)) = read_res else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "示例文件不存在" }))).into_response();
     };
     let mut h = HeaderMap::new();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
-    h.insert(header::CONTENT_DISPOSITION, content_disposition_attachment(safe));
+    h.insert(header::CONTENT_DISPOSITION, content_disposition_attachment(&safe));
     (h, bytes).into_response()
 }
