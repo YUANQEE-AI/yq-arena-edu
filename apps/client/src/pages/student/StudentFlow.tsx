@@ -619,6 +619,7 @@ export const StudentFlow: React.FC<{
   };
 
   // 纯浏览器无 MAC 三层渐进认座（固定内网 IP -> 浏览器持久化 device_token -> 兼容可选 MAC -> 4位班级码+45格选座兜底）
+  const lastIdentifyMacRef = useRef<string | undefined>(undefined);
   const refreshIdentify = useCallback(async (mac: string, manualOverride = false) => {
     if (isPreview) return;
     setStartError(null);
@@ -628,6 +629,7 @@ export const StudentFlow: React.FC<{
       const useMac = demoMode
         ? (manualOverride ? mac : realMac || mac) || '00:1A:2B:07:01:07'
         : realMac || undefined;
+      lastIdentifyMacRef.current = useMac;
       const deviceToken = getBrowserDeviceToken();
       const resp = await apiRequest<SeatIdentifyResp & { ok: boolean }>('/api/v1/seats/identify', {
         method: 'POST',
@@ -800,12 +802,16 @@ export const StudentFlow: React.FC<{
     setCodeConflictSeat(null);
     try {
       const savedToken = sessionStorage.getItem(`yq_claim_${opts.seatNo}`) ?? undefined;
+      const deviceToken = getBrowserDeviceToken();
+      const macAddress = lastIdentifyMacRef.current;
       const resp = await apiRequest<JoinResponse>('/api/v1/student/join', {
         method: 'POST',
         body: {
           seat_no: opts.seatNo,
           class_code: opts.classCode,
           claim_token: savedToken,
+          device_token: deviceToken || undefined,
+          ...(macAddress ? { mac_address: macAddress } : {}),
           client_version: APP_VERSION,
           client_id: getClientId(),
           force_reclaim: opts.forceReclaim ?? !opts.classCode,
