@@ -34,16 +34,33 @@ public interface HqAdminUserRepository extends JpaRepository<HqAdminUser, String
                 u.lockedUntil = NULL,
                 u.updatedAt = :now,
                 u.version = u.version + 1
-            WHERE u.uid = :uid AND u.active = TRUE
+            WHERE u.uid = :uid
+              AND u.active = TRUE
+              AND u.passwordHash = :expectedPasswordHash
+              AND u.mfaEnabled = :expectedMfaEnabled
+              AND u.tokenVersion = :expectedTokenVersion
             """)
-    int recordLoginSuccess(@Param("uid") String uid, @Param("now") String now);
+    int recordLoginSuccess(
+            @Param("uid") String uid,
+            @Param("expectedPasswordHash") String expectedPasswordHash,
+            @Param("expectedMfaEnabled") boolean expectedMfaEnabled,
+            @Param("expectedTokenVersion") long expectedTokenVersion,
+            @Param("now") String now
+    );
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
     @Query("""
             UPDATE HqAdminUser u
-            SET u.failedAttempts = u.failedAttempts + 1,
-                u.lockedUntil = CASE WHEN u.failedAttempts + 1 >= 5 THEN :lockUntil ELSE u.lockedUntil END,
+            SET u.failedAttempts = CASE
+                    WHEN u.lockedUntil IS NOT NULL AND u.lockedUntil < :now THEN 1
+                    ELSE u.failedAttempts + 1
+                END,
+                u.lockedUntil = CASE
+                    WHEN u.lockedUntil IS NOT NULL AND u.lockedUntil < :now THEN NULL
+                    WHEN u.failedAttempts + 1 >= 5 THEN :lockUntil
+                    ELSE u.lockedUntil
+                END,
                 u.updatedAt = :now,
                 u.version = u.version + 1
             WHERE u.uid = :uid

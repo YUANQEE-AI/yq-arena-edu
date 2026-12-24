@@ -58,6 +58,75 @@ export interface PythonCodeLine {
   blockId?: string;
 }
 
+/**
+ * Pre-scan the program tree for variables consumed by `change_var` or `var_gt_1`
+ * that are not unconditionally initialized by a top-level `set_var` beforehand.
+ * Hoisting `var = 0` once at top-level prevents branches/loops from overwriting
+ * values assigned inside conditional branches or resetting counters every iteration.
+ */
+function collectVarsNeedingTopLevelInit(blocks: BlockNode[]): string[] {
+  const unconditionallyDeclared = new Set<string>();
+  const needsInitOrder: string[] = [];
+  const needsInitSet = new Set<string>();
+
+  const markNeedsInit = (varName: string) => {
+    if (!unconditionallyDeclared.has(varName) && !needsInitSet.has(varName)) {
+      needsInitSet.add(varName);
+      needsInitOrder.push(varName);
+    }
+  };
+
+  const scan = (nodes: BlockNode[], inConditionalOrLoop: boolean, depth: number) => {
+    if (depth > 8) return;
+    for (const node of nodes) {
+      const p = node.params ?? {};
+      const str = (key: string, fallback: string): string =>
+        typeof p[key] === 'string' ? (p[key] as string) : fallback;
+
+      switch (node.type) {
+        case 'set_var': {
+          const vn = pyIdent(str('var_name', 'count'));
+          if (!inConditionalOrLoop) {
+            unconditionallyDeclared.add(vn);
+          }
+          break;
+        }
+        case 'change_var': {
+          const vn = pyIdent(str('var_name', 'count'));
+          markNeedsInit(vn);
+          break;
+        }
+        case 'repeat': {
+          scan(node.children ?? [], true, depth + 1);
+          break;
+        }
+        case 'if_do': {
+          const condName = str('condition', 'obstacle_within');
+          if (condName === 'var_gt_1') {
+            markNeedsInit('count');
+          }
+          scan(node.children ?? [], true, depth + 1);
+          break;
+        }
+        case 'if_else': {
+          const condName = str('condition', 'color_is_red');
+          if (condName === 'var_gt_1') {
+            markNeedsInit('count');
+          }
+          scan(node.children ?? [], true, depth + 1);
+          scan(node.elseChildren ?? [], true, depth + 1);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  };
+
+  scan(blocks, false, 0);
+  return needsInitOrder;
+}
+
 function emitBlockLines(
   node: BlockNode,
   indent: string,
@@ -294,6 +363,11 @@ export function programToPythonLines(
     hasObjectVar: false,
     declaredVars: new Set<string>(),
   };
+  const hoistedVars = collectVarsNeedingTopLevelInit(program.blocks);
+  for (const vn of hoistedVars) {
+    state.declaredVars.add(vn);
+    lines.push({ line: `${vn} = 0` });
+  }
   for (const b of program.blocks) {
     lines.push(...emitBlockLines(b, '', globalParams, state, 0));
   }

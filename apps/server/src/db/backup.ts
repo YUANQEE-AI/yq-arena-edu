@@ -250,7 +250,6 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
   if (restoringDbPaths.has(dbKey)) {
     throw new BackupRestoreInProgressError();
   }
-  restoringDbPaths.add(dbKey);
 
   const stagingPath = path.join(
     host.backupDir,
@@ -261,8 +260,37 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
     `.pre_restore_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.sqlite`,
   );
 
+  // P3-3：紧邻 try 之前写入恢复锁集合，确保任何前置构造异常都不会导致锁泄露
+  restoringDbPaths.add(dbKey);
   try {
     const cfg = host.getConfig();
+    // P0-3：在恢复前读取并快照全部安全/云控关键字段，锁定状态下拒绝通过旧备份绕过 E410
+    const preSec = host.db
+      .prepare(
+        `SELECT cloud_locked, cloud_lock_reason, cloud_last_signed_policy_at,
+                hq_public_key_pem, hq_api_url, hq_sync_enabled,
+                meter_security_locked, meter_security_reason
+         FROM server_config WHERE id = 1`,
+      )
+      .get() as {
+      cloud_locked: number | null;
+      cloud_lock_reason: string | null;
+      cloud_last_signed_policy_at: string | null;
+      hq_public_key_pem: string | null;
+      hq_api_url: string | null;
+      hq_sync_enabled: number | null;
+      meter_security_locked: number | null;
+      meter_security_reason: string | null;
+    };
+    if (Boolean(preSec.cloud_locked)) {
+      throw new Error('E410: 当前处于总部远程锁定状态，锁定期间禁止执行加密备份恢复');
+    }
+    if (Boolean(preSec.meter_security_locked)) {
+      throw new Error(
+        `E408: ${preSec.meter_security_reason || '计次账本或时钟校验异常已锁定'}，禁止通过备份恢复清除安全锁定`,
+      );
+    }
+
     const useKey = (keyHex ?? cfg.master_key_hex).trim();
     const plain = decryptBuffer(blob, useKey);
     // 校验 SQLite 文件头
@@ -316,6 +344,10 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
     }
 
     const localSerial = cfg.server_serial;
+    // P1-15：在触碰/重签 .meter_guard.json 之前快照原哨兵文件字节，若后续校验失败触发回滚则一并还原
+    const hadPreGuardFile = fs.existsSync(host.meterGuardPath);
+    const preGuardBytes = hadPreGuardFile ? fs.readFileSync(host.meterGuardPath) : null;
+
     // 2. P2-4：使用原子 VACUUM INTO 创建恢复前安全快照，避免 wal_checkpoint(TRUNCATE) busy 静默丢数据
     const escapedPreRestore = preRestore.replaceAll("'", "''");
     host.db.exec(`VACUUM INTO '${escapedPreRestore}';`);
@@ -340,9 +372,57 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
         host.db.prepare('UPDATE server_config SET server_serial = ? WHERE id = 1').run(localSerial);
       }
 
-      // 恢复后平滑补齐字段，确保外键约束开启，保持单调时钟永不倒退
+      // 恢复后平滑补齐字段，确保外键约束开启，保持单调时钟与安全云控状态永不倒退
       host.initSchema();
       host.db.exec('PRAGMA foreign_keys = ON;');
+
+      // P0-3：强制单调保留恢复前更高安全水位，绝不允许旧备份回退云控锁定、策略水位时间戳或已固定总部公钥
+      const restoredSec = host.db
+        .prepare(
+          `SELECT cloud_locked, cloud_lock_reason, cloud_last_signed_policy_at,
+                  hq_public_key_pem, hq_api_url, hq_sync_enabled,
+                  meter_security_locked, meter_security_reason
+           FROM server_config WHERE id = 1`,
+        )
+        .get() as {
+        cloud_locked: number | null;
+        cloud_lock_reason: string | null;
+        cloud_last_signed_policy_at: string | null;
+        hq_public_key_pem: string | null;
+        hq_api_url: string | null;
+        hq_sync_enabled: number | null;
+        meter_security_locked: number | null;
+        meter_security_reason: string | null;
+      };
+      const finalCloudLocked = preSec.cloud_locked || restoredSec.cloud_locked ? 1 : 0;
+      const finalCloudLockReason = preSec.cloud_locked
+        ? (preSec.cloud_lock_reason ?? restoredSec.cloud_lock_reason)
+        : restoredSec.cloud_lock_reason;
+      const finalMeterLocked = preSec.meter_security_locked || restoredSec.meter_security_locked ? 1 : 0;
+      const finalMeterReason = preSec.meter_security_locked
+        ? (preSec.meter_security_reason ?? restoredSec.meter_security_reason)
+        : restoredSec.meter_security_reason;
+
+      const preSignedMs = preSec.cloud_last_signed_policy_at ? Date.parse(preSec.cloud_last_signed_policy_at) : Number.NaN;
+      const resSignedMs = restoredSec.cloud_last_signed_policy_at
+        ? Date.parse(restoredSec.cloud_last_signed_policy_at)
+        : Number.NaN;
+      let finalLastSignedPolicyAt: string | null = restoredSec.cloud_last_signed_policy_at ?? preSec.cloud_last_signed_policy_at ?? null;
+      if (Number.isFinite(preSignedMs) && (!Number.isFinite(resSignedMs) || preSignedMs >= resSignedMs)) {
+        finalLastSignedPolicyAt = preSec.cloud_last_signed_policy_at;
+      } else if (Number.isFinite(resSignedMs)) {
+        finalLastSignedPolicyAt = restoredSec.cloud_last_signed_policy_at;
+      }
+
+      const prePinnedPub =
+        preSec.hq_public_key_pem && preSec.hq_public_key_pem.includes('BEGIN PUBLIC KEY')
+          ? preSec.hq_public_key_pem.trim()
+          : null;
+      const finalHqPubKey = prePinnedPub ?? restoredSec.hq_public_key_pem ?? null;
+      const preHqUrl = preSec.hq_api_url && preSec.hq_api_url.trim() ? preSec.hq_api_url.trim() : null;
+      const finalHqApiUrl = preHqUrl ?? restoredSec.hq_api_url ?? null;
+      const finalHqSyncEnabled = preSec.hq_sync_enabled || restoredSec.hq_sync_enabled ? 1 : 0;
+
       const nowMs = Date.now();
       const restoredMonoMs = host.getConfig().last_monotonic_ts ? Date.parse(host.getConfig().last_monotonic_ts!) : Number.NaN;
       const highestMonoMs = Math.max(
@@ -352,8 +432,30 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
         Number.isFinite(restoredMonoMs) ? restoredMonoMs : 0,
       );
       host.db
-        .prepare('UPDATE server_config SET last_monotonic_ts = ? WHERE id = 1')
-        .run(new Date(highestMonoMs).toISOString());
+        .prepare(
+          `UPDATE server_config
+           SET last_monotonic_ts = ?,
+               cloud_locked = ?,
+               cloud_lock_reason = ?,
+               cloud_last_signed_policy_at = ?,
+               hq_public_key_pem = ?,
+               hq_api_url = ?,
+               hq_sync_enabled = ?,
+               meter_security_locked = ?,
+               meter_security_reason = ?
+           WHERE id = 1`,
+        )
+        .run(
+          new Date(highestMonoMs).toISOString(),
+          finalCloudLocked,
+          finalCloudLockReason,
+          finalLastSignedPolicyAt,
+          finalHqPubKey,
+          finalHqApiUrl,
+          finalHqSyncEnabled,
+          finalMeterLocked,
+          finalMeterReason,
+        );
 
       // 若合法换密钥恢复（例如无计次历史换机恢复）且已有哨兵文件，则使用新主密钥同步重签哨兵
       if (keyChanged && fs.existsSync(host.meterGuardPath)) {
@@ -376,6 +478,20 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
       if (fs.existsSync(preRestore)) {
         fs.copyFileSync(preRestore, host.dbPath);
         fs.unlinkSync(preRestore);
+      }
+      // P1-15：同步还原恢复前 .meter_guard.json，杜绝失败回滚后现网主密钥与哨兵失配永久 E408
+      if (hadPreGuardFile && preGuardBytes !== null) {
+        try {
+          fs.writeFileSync(host.meterGuardPath, preGuardBytes, { mode: 0o600 });
+        } catch {
+          // ignore
+        }
+      } else if (!hadPreGuardFile && fs.existsSync(host.meterGuardPath)) {
+        try {
+          fs.unlinkSync(host.meterGuardPath);
+        } catch {
+          // ignore
+        }
       }
       host.db = new DatabaseSync(host.dbPath);
       host.db.exec(`

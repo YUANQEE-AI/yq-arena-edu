@@ -339,7 +339,29 @@ async fn p0_4_and_p0_5_harden_seats_identify_and_student_join_and_p0_6_fail_clos
         assert_eq!(r.json::<Value>().await.unwrap()["code"], "E102");
     }
 
-    // P0-6: Conflict-help notification (active: true + conflict_alert: true) works once without claim_token, then 429 within 30s
+    // P2-12: Unauthenticated conflict_alert on an UNCLAIMED seat must fail-closed with 403 E102
+    let ch_unclaimed = client
+        .post(format!("{base}/api/v1/student/help"))
+        .json(&json!({ "session_id": &session_id, "seat_no": 5, "active": true, "conflict_alert": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ch_unclaimed.status(), 403);
+    assert_eq!(ch_unclaimed.json::<Value>().await.unwrap()["code"], "E102");
+
+    // P0-5: Registered PC via server-issued device_token CAN join without class_code
+    let ok_join = client
+        .post(format!("{base}/api/v1/student/join"))
+        .json(&json!({ "seat_no": 5, "device_token": &server_device_token }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_join.status(), 200);
+    let join_body: Value = ok_join.json().await.unwrap();
+    let claim_tok = join_body["claim_token"].as_str().unwrap().to_string();
+    let unit_id = join_body["task"]["unit_id"].as_str().unwrap().to_string();
+
+    // P0-6 & P2-12: Once seat 5 has an active claim, conflict_alert works once without claim_token, then 429 within 30s
     let ch1 = client
         .post(format!("{base}/api/v1/student/help"))
         .json(&json!({ "session_id": &session_id, "seat_no": 5, "active": true, "conflict_alert": true }))
@@ -354,18 +376,6 @@ async fn p0_4_and_p0_5_harden_seats_identify_and_student_join_and_p0_6_fail_clos
         .await
         .unwrap();
     assert_eq!(ch2.status(), 429);
-
-    // P0-5: Registered PC via server-issued device_token CAN join without class_code
-    let ok_join = client
-        .post(format!("{base}/api/v1/student/join"))
-        .json(&json!({ "seat_no": 5, "device_token": &server_device_token }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(ok_join.status(), 200);
-    let join_body: Value = ok_join.json().await.unwrap();
-    let claim_tok = join_body["claim_token"].as_str().unwrap().to_string();
-    let unit_id = join_body["task"]["unit_id"].as_str().unwrap().to_string();
 
     // P0-6: Claim persists in SQLite across server restart!
     let persisted_count: i64 = srv.db.with_conn(|c| {
@@ -574,7 +584,7 @@ async fn p0_7_and_p1_13_ws_origin_class_code_redaction_agent_restrictions_and_pr
         .unwrap();
     assert_eq!(revoked_call.status(), 401);
 
-    // P1-13 SV-11: Admin forbidden on /sessions/:id/replay (403) and stripped of student names/programs on /showcase/live
+    // P1-3 & P1-13 SV-11: Admin strictly forbidden (403) on BOTH /sessions/:id/replay AND /showcase/live
     let admin_replay = client
         .get(format!("{base}/api/v1/sessions/{session_id}/replay?seat_no=4"))
         .bearer_auth(&admin_tok)
@@ -583,19 +593,13 @@ async fn p0_7_and_p1_13_ws_origin_class_code_redaction_agent_restrictions_and_pr
         .unwrap();
     assert_eq!(admin_replay.status(), 403);
 
-    let admin_showcase: Value = client
+    let admin_showcase = client
         .get(format!("{base}/api/v1/showcase/live"))
         .bearer_auth(&admin_tok)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(admin_showcase["ok"], true);
-    for s in admin_showcase["seats"].as_array().unwrap() {
-        assert!(s["student_nos"].as_array().unwrap().is_empty());
-    }
+    assert_eq!(admin_showcase.status(), 403);
 
     srv.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
@@ -990,7 +994,7 @@ async fn p2_backup_filename_random_suffix_auto_protection_and_meter_guard_anti_r
     // Restoring the older pre-voucher backup MUST be rejected because watermark would roll back (E408)
     let rollback_res = srv.db.restore_from_encrypted_backup(&before_bytes, None);
     assert!(rollback_res.is_err(), "rolling back meter watermark via old backup must fail");
-    assert!(rollback_res.unwrap_err().contains("E408"));
+    assert!(rollback_res.unwrap_err().to_string().contains("E408"));
 
     // Restoring a post-voucher backup succeeds cleanly
     let after_bak = srv.db.create_encrypted_backup("manual").unwrap();

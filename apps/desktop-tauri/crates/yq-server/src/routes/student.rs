@@ -723,7 +723,7 @@ async fn student_quiz(
     let Some(session_id) = body.get("session_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少课堂、座位或单元标识" }))).into_response();
     };
-    let Some(seat_no) = body.get("seat_no").and_then(|v| v.as_i64()).filter(|n| *n > 0) else {
+    let Some(seat_no) = body.get("seat_no").and_then(|v| v.as_i64()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少课堂、座位或单元标识" }))).into_response();
     };
     let seat_capacity = state.db.get_seat_capacity();
@@ -733,15 +733,17 @@ async fn student_quiz(
     let Some(unit_id) = body.get("unit_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "缺少课堂、座位或单元标识" }))).into_response();
     };
-    let exists: bool = state.db.with_conn(|c| {
-        c.query_row("SELECT 1 FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get::<_, i64>(0))
+    let ses_status: Option<String> = state.db.with_conn(|c| {
+        c.query_row("SELECT status FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get(0))
             .optional()
             .ok()
             .flatten()
-            .is_some()
     });
-    if !exists {
+    let Some(ses_status) = ses_status else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
+    };
+    if ses_status != "active" {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "当前课堂已结束" }))).into_response();
     }
     if let Err(resp) = state.verify_student_claim(session_id, seat_no, extract_claim_token(&headers, &body)) {
         return resp;
@@ -823,8 +825,13 @@ async fn student_help(
     let Some((uidx, ses_status)) = ses else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
     };
+    if ses_status != "active" {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "当前课堂已结束" }))).into_response();
+    }
     let provided_tok = extract_claim_token(&headers, &body);
-    let allow_conflict_alert = active && conflict_alert && ses_status == "active";
+    // P2-12: Require an active claim on (session_id, seat_no) before permitting unauthenticated conflict_alert
+    let has_active_claim = state.get_seat_claim_token(session_id, seat_no).is_some();
+    let allow_conflict_alert = active && conflict_alert && has_active_claim;
     if allow_conflict_alert {
         if state.verify_student_claim(session_id, seat_no, provided_tok).is_err() {
             let client_ip = extract_client_ip(&headers, addr.as_ref());

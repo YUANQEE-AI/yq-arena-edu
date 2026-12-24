@@ -172,9 +172,9 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                                 inputConfig: {
                                   label: '设置新密码（至少 6 位）',
                                   type: 'password',
-                                  defaultValue: 'teacher123',
+                                  defaultValue: '',
                                   minLength: 6,
-                                  placeholder: '请输入新密码',
+                                  placeholder: '请输入至少 6 位新密码',
                                 },
                                 onConfirm: async (np) => {
                                   if (!np) return;

@@ -45,7 +45,7 @@ fn monotonic_max_ts(prev: Option<&str>, candidate: &str) -> String {
     candidate.to_string()
 }
 
-fn read_config_in_conn(conn: &Connection) -> rusqlite::Result<ServerConfigRow> {
+pub(crate) fn read_config_in_conn(conn: &Connection) -> rusqlite::Result<ServerConfigRow> {
     conn.query_row(
         r#"SELECT server_serial, school_name, venue_name, network_address, setup_completed,
                   server_version, runtime_version, client_version, curriculum_version_label,
@@ -83,6 +83,20 @@ fn read_config_in_conn(conn: &Connection) -> rusqlite::Result<ServerConfigRow> {
             })
         },
     )
+}
+
+fn evaluate_license_in_conn(conn: &Connection, now: DateTime<Utc>) -> crate::crypto::LicenseEvaluation {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let lic: Option<Value> = raw.and_then(|s| serde_json::from_str(&s).ok());
+    crate::crypto::evaluate_license_status(lic.as_ref().and_then(|v| v.get("payload")), now)
 }
 
 fn persist_meter_security_lock_in_tx(tx: &Connection, reason: &str) {
@@ -344,18 +358,26 @@ impl ArenaDb {
             "UPDATE server_config SET last_monotonic_ts = ?1 WHERE id = 1",
             params![&next_mono],
         );
-        Ok((cfg_updated, v_count > 0 || max_ledger_id > 0))
+        let eval_lic = evaluate_license_in_conn(tx, now);
+        let should_write_guard = v_count > 0
+            || max_ledger_id > 0
+            || eval_lic.meter_enabled
+            || matches!(eval_lic.license_type.as_str(), "subscription" | "demo");
+        Ok((cfg_updated, should_write_guard))
     }
 
-    pub fn check_and_touch_monotonic_clock(&self, now: DateTime<Utc>) -> Result<(), (&'static str, String)> {
-        let conn = self.conn.lock().unwrap();
-        let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)
+    pub(crate) fn check_and_touch_monotonic_clock_in_conn(
+        &self,
+        conn: &Connection,
+        now: DateTime<Utc>,
+    ) -> Result<(), (&'static str, String)> {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
             .map_err(|e| ("E408", format!("无法开启计量安全事务：{e}")))?;
         match self.check_and_touch_monotonic_clock_in_tx(&tx, now) {
-            Ok((cfg_updated, has_ledger)) => {
+            Ok((cfg_updated, should_write_guard)) => {
                 let _ = tx.commit();
-                if has_ledger {
-                    self.write_meter_guard_file_locked(&conn, &cfg_updated);
+                if should_write_guard {
+                    self.write_meter_guard_file_locked(conn, &cfg_updated);
                 }
                 Ok(())
             }
@@ -365,6 +387,11 @@ impl ArenaDb {
                 Err(err)
             }
         }
+    }
+
+    pub fn check_and_touch_monotonic_clock(&self, now: DateTime<Utc>) -> Result<(), (&'static str, String)> {
+        let conn = self.conn.lock().unwrap();
+        self.check_and_touch_monotonic_clock_in_conn(&conn, now)
     }
 
     #[allow(clippy::too_many_arguments)]

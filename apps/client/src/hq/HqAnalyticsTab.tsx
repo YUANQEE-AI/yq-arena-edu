@@ -21,6 +21,7 @@ import type { HqAnalyticsOrgQueryResp, HqAnalyticsSummaryResp } from './hq-types
 interface HqAnalyticsTabProps {
   active: boolean;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
+  onAuthErr?: (err: unknown) => boolean;
 }
 
 const DEFAULT_FILTERS = {
@@ -38,7 +39,7 @@ const DEFAULT_FILTERS = {
   sortDir: 'desc' as 'asc' | 'desc',
 };
 
-export const HqAnalyticsTab: React.FC<HqAnalyticsTabProps> = ({ active, onNotify }) => {
+export const HqAnalyticsTab: React.FC<HqAnalyticsTabProps> = ({ active, onNotify, onAuthErr }) => {
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -82,12 +83,14 @@ export const HqAnalyticsTab: React.FC<HqAnalyticsTabProps> = ({ active, onNotify
         setSummary(sumRes);
         setOrgTable(tableRes);
       } catch (err) {
-        onNotify(err instanceof Error ? err.message : '加载运营统计报表失败', 'warn');
+        if (!onAuthErr?.(err)) {
+          onNotify(err instanceof Error ? err.message : '加载运营统计报表失败', 'warn');
+        }
       } finally {
         setLoading(false);
       }
     },
-    [buildPayload, onNotify],
+    [buildPayload, onNotify, onAuthErr],
   );
 
   useEffect(() => {
@@ -143,7 +146,11 @@ export const HqAnalyticsTab: React.FC<HqAnalyticsTabProps> = ({ active, onNotify
           </button>
           <button
             type="button"
-            onClick={() => void downloadHqFile(`/analytics/export?${exportQueryString}`, 'yq_arena_analytics.csv').catch((err) => onNotify(err instanceof Error ? err.message : '导出失败', 'warn'))}
+            onClick={() =>
+              void downloadHqFile(`/analytics/export?${exportQueryString}`, 'yq_arena_analytics.csv').catch((err) => {
+                if (!onAuthErr?.(err)) onNotify(err instanceof Error ? err.message : '导出失败', 'warn');
+              })
+            }
             className="yq-btn-secondary"
           >
             <Download className="h-4 w-4" />
@@ -151,7 +158,11 @@ export const HqAnalyticsTab: React.FC<HqAnalyticsTabProps> = ({ active, onNotify
           </button>
           <button
             type="button"
-            onClick={() => void downloadHqFile(`/analytics/export-xlsx?${exportQueryString}`, 'yq_arena_analytics.xlsx').catch((err) => onNotify(err instanceof Error ? err.message : '导出失败', 'warn'))}
+            onClick={() =>
+              void downloadHqFile(`/analytics/export-xlsx?${exportQueryString}`, 'yq_arena_analytics.xlsx').catch((err) => {
+                if (!onAuthErr?.(err)) onNotify(err instanceof Error ? err.message : '导出失败', 'warn');
+              })
+            }
             className="yq-btn-primary"
           >
             <FileSpreadsheet className="h-4 w-4" />

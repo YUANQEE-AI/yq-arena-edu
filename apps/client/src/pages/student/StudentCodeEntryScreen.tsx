@@ -251,7 +251,9 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                     {demoQuickLogin?.enabled && demoQuickLogin.student_class_code && (
                       <button
                         type="button"
+                        disabled={lockCountdown > 0}
                         onClick={() => {
+                          if (lockCountdown > 0) return;
                           setClassCodeInput(demoQuickLogin.student_class_code!);
                           void joinSeat({
                             seatNo: pickedSeat || demoQuickLogin.student_seat_no,
@@ -259,7 +261,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                             forceReclaim: true,
                           });
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[#EA5B18] px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-[#D44D0F] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#EA5B18] px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-[#D44D0F] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                       >
                         <Rocket className="h-3.5 w-3.5" />
                         {tx(`直接进入 ${seatLabel} 号座`, `Entrar no Lugar ${seatLabel}`, `Enter Seat ${seatLabel}`, `直接進入 ${seatLabel} 號座`)}

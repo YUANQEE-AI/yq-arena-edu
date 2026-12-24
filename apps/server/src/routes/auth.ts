@@ -184,7 +184,11 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       return reply.code(400).send({ ok: false, message: '新密码至少 6 位' });
     }
     if (!verifyPassword(body.old_password, String(u.password_hash))) {
-      return apiError(reply, 401, 'E107', 'staff');
+      return reply.code(400).send({
+        ok: false,
+        code: 'INVALID_CURRENT_PASSWORD',
+        message: '当前密码不正确',
+      });
     }
     const nextTv = Number(u.token_version ?? 1) + 1;
     db.db
@@ -262,6 +266,15 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
         'setup_wizard_failed',
         fails >= 5 ? '设置向导连续输错 5 次锁定 5 分钟' : `设置向导密码错误（第 ${fails} 次）`,
       );
+      if (cfg.setup_completed && !lockAt) {
+        return reply.code(400).send({
+          ok: false,
+          code: 'INVALID_CURRENT_PASSWORD',
+          message: '当前管理员密码不正确',
+          locked: false,
+          remaining_attempts: Math.max(0, 5 - fails),
+        });
+      }
       return apiError(reply, lockAt ? 423 : 401, 'E107', 'staff', undefined, {
         locked: Boolean(lockAt),
         remaining_attempts: Math.max(0, 5 - fails),

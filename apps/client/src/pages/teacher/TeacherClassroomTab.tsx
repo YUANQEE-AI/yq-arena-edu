@@ -211,29 +211,60 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const token = getAuthToken('teacher');
+                        const desktop = isDesktopClient();
+                        const pendingWin = !desktop ? window.open('', '_blank') : null;
+                        let ticket: string | null = null;
                         if (token) {
                           try {
-                            localStorage.setItem(
-                              SHOWCASE_HANDOFF_KEY,
-                              JSON.stringify({ token, expires_at: Date.now() + 60_000 }),
+                            const r = await apiRequest<{ ok?: boolean; ticket?: string; expires_in?: number }>(
+                              '/api/v1/showcase/handoff',
+                              { method: 'POST', role: 'teacher' },
                             );
-                          } catch {
-                            // ignore storage quota errors
+                            if (r.ok && r.ticket) {
+                              ticket = r.ticket;
+                            }
+                          } catch (err) {
+                            if (handleTeacherAuthErr(err)) {
+                              pendingWin?.close();
+                              return;
+                            }
+                            // Graceful fallback to same-origin storage handoff if endpoint unavailable
                           }
-                          try {
-                            sessionStorage.setItem(SHOWCASE_TOKEN_KEY, token);
-                          } catch {
-                            // ignore storage errors
+                          if (!ticket) {
+                            try {
+                              localStorage.setItem(
+                                SHOWCASE_HANDOFF_KEY,
+                                JSON.stringify({ token, expires_at: Date.now() + 60_000 }),
+                              );
+                            } catch {
+                              // ignore storage quota errors
+                            }
+                            try {
+                              sessionStorage.setItem(SHOWCASE_TOKEN_KEY, token);
+                            } catch {
+                              // ignore storage errors
+                            }
                           }
                         }
-                        const desktopBase = isDesktopClient() ? getServerBaseUrl() : '';
+                        const desktopBase = desktop ? getServerBaseUrl() : '';
                         const url = new URL(desktopBase ? `${desktopBase}/showcase` : window.location.href);
                         if (!desktopBase && url.protocol !== 'file:') url.pathname = '/showcase';
                         url.search = '';
-                        url.hash = '/showcase';
-                        window.open(url.href, '_blank', 'noopener');
+                        url.hash = ticket
+                          ? `/showcase?ticket=${encodeURIComponent(ticket)}`
+                          : '/showcase';
+                        if (pendingWin && !pendingWin.closed) {
+                          try {
+                            pendingWin.opener = null;
+                          } catch {
+                            // ignore read-only opener
+                          }
+                          pendingWin.location.replace(url.href);
+                        } else {
+                          window.open(url.href, '_blank', 'noopener');
+                        }
                       }}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0C1316] px-3.5 text-sm font-bold text-white shadow-xs ring-1 ring-[#EA5B18]/60 transition hover:bg-[#EA5B18] cursor-pointer"
                       title={tx('打开教室大屏展演模式', 'Abrir modo de ecrã de exposição da sala', 'Open classroom big-screen showcase mode', '開啟教室大屏展演模式')}

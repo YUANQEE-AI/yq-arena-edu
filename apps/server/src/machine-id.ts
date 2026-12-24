@@ -61,13 +61,24 @@ function readMacHardwareUuid(): string | null {
   }
 }
 
-function readOrCreatePersistedSeed(dataDir: string): string | null {
+function readExistingPersistedSeed(dataDir: string): string | null {
   const seedFile = path.join(dataDir, '.machine_seed');
   try {
     if (fs.existsSync(seedFile)) {
       const existing = fs.readFileSync(seedFile, 'utf8').trim();
       if (existing.length >= 16) return `seed:${existing}`;
     }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function readOrCreatePersistedSeed(dataDir: string): string | null {
+  const existing = readExistingPersistedSeed(dataDir);
+  if (existing) return existing;
+  const seedFile = path.join(dataDir, '.machine_seed');
+  try {
     fs.mkdirSync(dataDir, { recursive: true });
     const generated = crypto.randomBytes(16).toString('hex');
     fs.writeFileSync(seedFile, generated, { encoding: 'utf8', mode: 0o600 });
@@ -77,12 +88,24 @@ function readOrCreatePersistedSeed(dataDir: string): string | null {
   }
 }
 
+export function isRunningInContainer(): boolean {
+  return (
+    fs.existsSync('/.dockerenv') ||
+    fs.existsSync('/run/.containerenv') ||
+    Boolean(process.env.KUBERNETES_SERVICE_HOST)
+  );
+}
+
 export function getFallbackHardwareFingerprint(
   dataDir: string,
-  inDocker: boolean = fs.existsSync('/.dockerenv'),
+  inContainer: boolean = isRunningInContainer(),
 ): string {
-  // P2-5：Docker 容器无 /etc/machine-id 时，优先使用挂载持久化卷中的 .machine_seed，避免重建容器后 eth0 MAC/主机名变化导致序列号漂移
-  if (inDocker) {
+  // P2-15：只要持久化卷中已有 .machine_seed，一律优先复用，杜绝跨容器运行时（Docker/Podman/K8s）重建漂移
+  const existingSeed = readExistingPersistedSeed(dataDir);
+  if (existingSeed) return existingSeed;
+
+  // P2-5 / P2-15：Docker / Podman / Kubernetes 容器环境优先持久化 .machine_seed
+  if (inContainer) {
     const persistedSeed = readOrCreatePersistedSeed(dataDir);
     if (persistedSeed) return persistedSeed;
   }
@@ -110,6 +133,16 @@ export function getMachineServerSerial(dataDir: string, productionMode = false):
   if (!productionMode) {
     const override = process.env.YQ_SERVER_SERIAL?.trim();
     if (override) return override;
+  }
+
+  // 容器环境（Docker / Podman / K8s）优先依赖挂载持久化卷的 .machine_seed，避免临时 /etc/machine-id 漂移
+  if (isRunningInContainer()) {
+    return deriveServerSerial(getFallbackHardwareFingerprint(dataDir, true));
+  }
+
+  const existingSeed = readExistingPersistedSeed(dataDir);
+  if (existingSeed) {
+    return deriveServerSerial(existingSeed);
   }
 
   let hwId: string | null = null;

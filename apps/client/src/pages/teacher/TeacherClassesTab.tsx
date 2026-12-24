@@ -234,7 +234,7 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                       ).catch((err) => {
                         if (!ctx.handleTeacherAuthErr(err)) {
                           ctx.notify(
-                            err instanceof Error ? err.message : tx('下载失败', 'Falha ao transferir', 'Download failed'),
+                            err instanceof Error ? err.message : tx('下载失败', 'Falha ao transferir', 'Download failed', '下載失敗'),
                             'warn',
                           );
                         }

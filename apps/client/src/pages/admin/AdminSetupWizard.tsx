@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { AppTopBar } from '../../components/AppChrome';
 import { ChinaRegionSelect } from '../../components/ChinaRegionSelect';
-import { apiRequest, isDesktopClient, setAuthToken } from '../../api/client';
+import { ApiError, apiRequest, isDesktopClient, setAuthToken } from '../../api/client';
 import type { AdminBanner } from './admin-types';
 import { SetupWizardLicenseStep } from './SetupWizardLicenseStep';
 import { SetupWizardCompleteStep } from './SetupWizardCompleteStep';
@@ -145,7 +145,10 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
 
   useEffect(() => {
     setLocalDoneSetup(setupCompleted);
-  }, [setupCompleted]);
+    if (setupCompleted && authed) {
+      setWizOtp('');
+    }
+  }, [setupCompleted, authed, setWizOtp]);
 
   useEffect(() => {
     if (initialStep) setStep(initialStep);
@@ -218,7 +221,10 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
         flash('学校与机房建档修改已保存生效！', 'ok');
         setStep(3);
       } catch (err) {
-        if (!onAuthExpired(err)) {
+        const isWrongPassword =
+          err instanceof ApiError &&
+          (err.code === 'INVALID_CURRENT_PASSWORD' || err.status === 400);
+        if (isWrongPassword || !onAuthExpired(err)) {
           flash(err instanceof Error ? err.message : '保存机房配置失败，请检查当前管理员密码是否正确', 'err');
         }
       } finally {
@@ -252,11 +258,17 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
         venue: wizVenue.trim(),
         net: wizNet.trim(),
       };
+      setWizOtp('');
+      setWizNewPass('');
+      setConfirmPass('');
       onSetupStateChange?.({ setupCompleted: true });
       flash('机房基础建档已完成，一次性初始密码文件已自动销毁。请在第 3 步填写序列号申请授权！', 'ok');
       setStep(3);
     } catch (err) {
-      if (!onAuthExpired(err)) {
+      const isWrongPassword =
+        err instanceof ApiError &&
+        (err.code === 'INVALID_CURRENT_PASSWORD' || err.status === 400);
+      if (isWrongPassword || !authed || !onAuthExpired(err)) {
         flash(err instanceof Error ? err.message : '保存初始化配置失败，请检查初始密码是否正确', 'err');
       }
     } finally {
@@ -648,14 +660,18 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setStep(1)}
-                      className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl px-4 py-2.5 text-xs font-semibold cursor-pointer"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                      上一步
-                    </button>
+                    {!localDoneSetup ? (
+                      <button
+                        type="button"
+                        onClick={() => setStep(1)}
+                        className="yq-btn-secondary inline-flex items-center gap-1 rounded-xl px-4 py-2.5 text-xs font-semibold cursor-pointer"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        上一步
+                      </button>
+                    ) : (
+                      <div />
+                    )}
                     <button
                       type="button"
                       disabled={savingSetup || !wizSchool.trim() || !wizVenue.trim()}

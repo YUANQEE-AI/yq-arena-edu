@@ -648,6 +648,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   });
 
   app.post('/api/v1/admin/backups/restore', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+    // P0-3：总部远程锁机（E410）期间禁止通过恢复旧备份清除 cloud_locked=1
+    if (ctx.cloudControl.getState().locked) {
+      return apiError(reply, 403, 'E410', 'staff', undefined, {
+        detail: '当前处于总部远程锁定状态，锁定期间禁止执行加密备份恢复',
+      });
+    }
     try {
       let blob: Buffer | null = null;
       let keyHex: string | undefined;
@@ -685,6 +691,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
         return reply.code(409).send({ ok: false, code: err.code, message: err.message });
       }
       const msg = err instanceof Error ? err.message : '密钥或文件无效';
+      if (msg.includes('E410')) {
+        return apiError(reply, 403, 'E410', 'staff', undefined, { detail: msg });
+      }
       if (msg.includes('E408')) {
         return apiError(reply, 403, 'E408', 'staff', undefined, { detail: msg });
       }

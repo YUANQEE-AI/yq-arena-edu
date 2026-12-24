@@ -116,10 +116,17 @@ async fn resource_unit(
         .require_role(&headers, q.token.as_deref(), &["teacher", "admin"])
         .is_ok();
     if !is_staff {
-        // Redact quiz answers & explanations from task.meta.lesson for unauthenticated callers
+        // Redact quiz & predict_prompt answers & explanations from task.meta.lesson for unauthenticated callers
         if let Some(lesson_obj) = task.pointer_mut("/meta/lesson").and_then(|v| v.as_object_mut()) {
             lesson_obj.remove("answer_index");
             lesson_obj.remove("explanation");
+            if let Some(pp_obj) = lesson_obj
+                .get_mut("predict_prompt")
+                .and_then(|v| v.as_object_mut())
+            {
+                pp_obj.remove("answer_index");
+                pp_obj.remove("explanation");
+            }
             if let Some(quiz_arr) = lesson_obj.get_mut("quiz").and_then(|v| v.as_array_mut()) {
                 for q_item in quiz_arr {
                     if let Some(qm) = q_item.as_object_mut() {

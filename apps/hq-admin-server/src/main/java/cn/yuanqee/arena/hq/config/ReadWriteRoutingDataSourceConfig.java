@@ -14,15 +14,34 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.datasource.AbstractDataSource;
+import org.springframework.jdbc.datasource.ConnectionProxy;
 import org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy;
 import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import javax.sql.DataSource;
+import java.io.EOFException;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.sql.CallableStatement;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLRecoverableException;
+import java.sql.SQLTransientConnectionException;
+import java.sql.Statement;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Primary/Read-Replica DataSource routing configuration with automatic failover to PRIMARY.
@@ -83,6 +102,8 @@ public class ReadWriteRoutingDataSourceConfig {
         replica.setMaximumPoolSize(Math.max(1, replicaMaxPoolSize));
         replica.setMinimumIdle(Math.max(0, Math.min(replicaMinIdle, Math.max(1, replicaMaxPoolSize))));
         replica.setConnectionTimeout(3_000L);
+        replica.setValidationTimeout(2_000L);
+        replica.setKeepaliveTime(30_000L);
         replica.setIdleTimeout(300_000L);
         replica.setMaxLifetime(1_200_000L);
         replica.setLeakDetectionThreshold(15_000L);
@@ -103,7 +124,8 @@ public class ReadWriteRoutingDataSourceConfig {
                         && !DataSourceRoutingContext.isForcePrimary()
                         && TransactionSynchronizationManager.isCurrentTransactionReadOnly()) {
                     if (topology.shouldAttemptReplica()) {
-                        topology.recordRoute(DataSourceRoutingContext.Role.REPLICA);
+                        // Do NOT increment routedReplicaCount yet: FallbackReplicaDataSource records
+                        // REPLICA only after replica.getConnection() actually succeeds (prevents double-counting on fallback).
                         return DataSourceRoutingContext.Role.REPLICA;
                     }
                     topology.recordReplicaFallback();
@@ -129,8 +151,12 @@ public class ReadWriteRoutingDataSourceConfig {
     }
 
     /**
-     * Wraps the read-replica DataSource so that any connection acquisition failure (e.g. replica down or restarting)
-     * marks the replica unhealthy for a short cooldown window and transparently falls back to PRIMARY.
+     * Wraps the read-replica DataSource so that:
+     *  1. Connection acquisition failures mark the replica unhealthy and transparently fall back to PRIMARY.
+     *  2. Routed-replica telemetry is incremented ONLY upon successful replica checkout (zero double-counting).
+     *  3. Checked-out replica Connections are wrapped to detect mid-query network/disconnect SQL errors
+     *     (SQLTransientConnectionException / SQLNonTransientConnectionException / SQLState 08* / 57P01-03)
+     *     and immediately trip markReplicaUnhealthy().
      */
     public static final class FallbackReplicaDataSource extends AbstractDataSource {
         private final DataSource replica;
@@ -148,7 +174,8 @@ public class ReadWriteRoutingDataSourceConfig {
             try {
                 Connection conn = replica.getConnection();
                 topology.markReplicaHealthy();
-                return conn;
+                topology.recordRoute(DataSourceRoutingContext.Role.REPLICA);
+                return wrapReplicaConnection(conn, topology);
             } catch (SQLException | RuntimeException ex) {
                 topology.markReplicaUnhealthy();
                 log.warn("Read replica unavailable, transparently falling back to PRIMARY: {}", ex.getMessage());
@@ -162,13 +189,138 @@ public class ReadWriteRoutingDataSourceConfig {
             try {
                 Connection conn = replica.getConnection(username, password);
                 topology.markReplicaHealthy();
-                return conn;
+                topology.recordRoute(DataSourceRoutingContext.Role.REPLICA);
+                return wrapReplicaConnection(conn, topology);
             } catch (SQLException | RuntimeException ex) {
                 topology.markReplicaUnhealthy();
                 log.warn("Read replica unavailable, transparently falling back to PRIMARY: {}", ex.getMessage());
                 topology.recordRoute(DataSourceRoutingContext.Role.PRIMARY);
                 return primary.getConnection(username, password);
             }
+        }
+
+        static Connection wrapReplicaConnection(Connection rawConn, DataSourceTopologyHolder topology) {
+            if (rawConn == null) {
+                return null;
+            }
+            AtomicBoolean markedUnhealthy = new AtomicBoolean(false);
+            ClassLoader cl = FallbackReplicaDataSource.class.getClassLoader();
+            return (Connection) Proxy.newProxyInstance(
+                    cl,
+                    new Class<?>[]{Connection.class, ConnectionProxy.class},
+                    new ReplicaFailoverInvocationHandler(rawConn, topology, markedUnhealthy, cl)
+            );
+        }
+
+        static boolean isConnectionFailure(Throwable t) {
+            Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            Throwable cur = t;
+            while (cur != null && visited.add(cur)) {
+                if (cur instanceof SQLTransientConnectionException
+                        || cur instanceof SQLNonTransientConnectionException
+                        || cur instanceof SQLRecoverableException) {
+                    return true;
+                }
+                if (cur instanceof SQLException sqlEx) {
+                    String state = sqlEx.getSQLState();
+                    if (state != null && (state.startsWith("08")
+                            || "57P01".equals(state)
+                            || "57P02".equals(state)
+                            || "57P03".equals(state))) {
+                        return true;
+                    }
+                    SQLException next = sqlEx.getNextException();
+                    if (next != null && next != cur && isConnectionFailure(next)) {
+                        return true;
+                    }
+                }
+                if (cur instanceof SocketException
+                        || cur instanceof SocketTimeoutException
+                        || cur instanceof EOFException) {
+                    return true;
+                }
+                cur = cur.getCause();
+            }
+            return false;
+        }
+    }
+
+    private static final class ReplicaFailoverInvocationHandler implements InvocationHandler {
+        private final Object target;
+        private final DataSourceTopologyHolder topology;
+        private final AtomicBoolean markedUnhealthy;
+        private final ClassLoader classLoader;
+
+        private ReplicaFailoverInvocationHandler(
+                Object target,
+                DataSourceTopologyHolder topology,
+                AtomicBoolean markedUnhealthy,
+                ClassLoader classLoader
+        ) {
+            this.target = target;
+            this.topology = topology;
+            this.markedUnhealthy = markedUnhealthy;
+            this.classLoader = classLoader;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            String name = method.getName();
+            int paramCount = method.getParameterCount();
+            if ("equals".equals(name) && paramCount == 1) {
+                return proxy == args[0];
+            }
+            if ("hashCode".equals(name) && paramCount == 0) {
+                return System.identityHashCode(proxy);
+            }
+            if ("toString".equals(name) && paramCount == 0) {
+                return "ReplicaMonitoredProxy(" + target + ")";
+            }
+            if ("getTargetConnection".equals(name) && paramCount == 0 && target instanceof Connection) {
+                return target;
+            }
+            if ("unwrap".equals(name) && paramCount == 1 && args[0] instanceof Class<?> iface && iface.isInstance(proxy)) {
+                return iface.cast(proxy);
+            }
+            if ("isWrapperFor".equals(name) && paramCount == 1 && args[0] instanceof Class<?> iface && iface.isInstance(proxy)) {
+                return true;
+            }
+            try {
+                Object result = method.invoke(target, args);
+                if (result == null) {
+                    return null;
+                }
+                if (target instanceof Connection) {
+                    if (result instanceof CallableStatement) {
+                        return wrapChild(result, CallableStatement.class);
+                    }
+                    if (result instanceof PreparedStatement) {
+                        return wrapChild(result, PreparedStatement.class);
+                    }
+                    if (result instanceof Statement) {
+                        return wrapChild(result, Statement.class);
+                    }
+                } else if (target instanceof Statement && result instanceof ResultSet) {
+                    return wrapChild(result, ResultSet.class);
+                }
+                return result;
+            } catch (InvocationTargetException ite) {
+                Throwable cause = ite.getTargetException();
+                if (FallbackReplicaDataSource.isConnectionFailure(cause)
+                        && markedUnhealthy.compareAndSet(false, true)) {
+                    topology.markReplicaUnhealthy();
+                    log.warn("Read replica mid-query connection failure detected; marking replica unhealthy: {}", cause.getMessage());
+                }
+                throw cause;
+            }
+        }
+
+        private Object wrapChild(Object child, Class<?> iface) {
+            return Proxy.newProxyInstance(
+                    classLoader,
+                    new Class<?>[]{iface},
+                    new ReplicaFailoverInvocationHandler(child, topology, markedUnhealthy, classLoader)
+            );
         }
     }
 

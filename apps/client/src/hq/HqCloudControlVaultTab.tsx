@@ -59,8 +59,9 @@ export const HqCloudControlVaultTab: React.FC<{
   vaultData: HqVaultStatusResp | null;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, tone?: 'ok' | 'warn' | 'info') => void;
+  onAuthErr?: (err: unknown) => boolean;
   onRotateDeviceSecret?: (node: HqControlNode) => void;
-}> = ({ tab, controlData, vaultData, onRefresh, onNotify, onRotateDeviceSecret }) => {
+}> = ({ tab, controlData, vaultData, onRefresh, onNotify, onAuthErr, onRotateDeviceSecret }) => {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [announceTarget, setAnnounceTarget] = useState<string>('ALL');
   const [announceText, setAnnounceText] = useState('');
@@ -84,7 +85,9 @@ export const HqCloudControlVaultTab: React.FC<{
       await onRefresh();
       onNotify(res.message || '云端控制指令已下发');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '指令下发失败', 'warn');
+      if (!onAuthErr?.(err)) {
+        onNotify(err instanceof Error ? err.message : '指令下发失败', 'warn');
+      }
     } finally {
       setBusyKey(null);
     }
@@ -97,7 +100,9 @@ export const HqCloudControlVaultTab: React.FC<{
       await onRefresh();
       onNotify('已撤销待执行指令');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : '撤销失败', 'warn');
+      if (!onAuthErr?.(err)) {
+        onNotify(err instanceof Error ? err.message : '撤销失败', 'warn');
+      }
     } finally {
       setBusyKey(null);
     }
@@ -473,7 +478,9 @@ export const HqCloudControlVaultTab: React.FC<{
                   await onRefresh();
                   onNotify(res.message || '在线全库重加密已完成');
                 } catch (err) {
-                  onNotify(err instanceof Error ? err.message : '重加密失败（仅超级管理员可执行）', 'warn');
+                  if (!onAuthErr?.(err)) {
+                    onNotify(err instanceof Error ? err.message : '重加密失败（仅超级管理员可执行）', 'warn');
+                  }
                 } finally {
                   setBusyKey(null);
                 }
@@ -493,7 +500,9 @@ export const HqCloudControlVaultTab: React.FC<{
                   await onRefresh();
                   onNotify('已清空 Redis 大盘业务缓存');
                 } catch (err) {
-                  onNotify(err instanceof Error ? err.message : '清缓存失败', 'warn');
+                  if (!onAuthErr?.(err)) {
+                    onNotify(err instanceof Error ? err.message : '清缓存失败', 'warn');
+                  }
                 } finally {
                   setBusyKey(null);
                 }
@@ -679,9 +688,11 @@ export const HqCloudControlVaultTab: React.FC<{
                           <button
                             type="button"
                             onClick={() =>
-                              void downloadHqFile(`/vault/files/${f.file_id}/download`, f.file_name).catch((err) =>
-                                onNotify(err instanceof Error ? err.message : '解密下载失败', 'warn'),
-                              )
+                              void downloadHqFile(`/vault/files/${f.file_id}/download`, f.file_name).catch((err) => {
+                                if (!onAuthErr?.(err)) {
+                                  onNotify(err instanceof Error ? err.message : '解密下载失败', 'warn');
+                                }
+                              })
                             }
                             className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1"
                           >

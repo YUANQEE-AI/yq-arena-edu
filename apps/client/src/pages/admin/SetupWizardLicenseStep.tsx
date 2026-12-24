@@ -249,7 +249,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
     }
     setSubmitting(true);
     try {
-      const r = await apiRequest<{ application_id?: string; message?: string }>(
+      const r = await apiRequest<{ application_id?: string; message?: string; already_pending?: boolean }>(
         '/api/v1/admin/license/apply-online',
         {
           method: 'POST',
@@ -269,12 +269,21 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
           },
         },
       );
-      flash(r.message || `已提交序列号许可申请（${r.application_id ?? ''}），正在自动监听总部审批结果`, 'ok');
+      if (r.already_pending) {
+        flash(
+          r.message || '已有待总部审核的申请，暂不支持覆盖修改，请等待审核或驳回后重提',
+          'warn',
+        );
+      } else {
+        flash(r.message || `已提交序列号许可申请（${r.application_id ?? ''}），正在自动监听总部审批结果`, 'ok');
+      }
       setApplyInfo({ status: 'pending', application_id: r.application_id });
       setAutoPoll(true);
       await checkStatus({ manual: false, pullIfApproved: true });
     } catch (err) {
-      flash(err instanceof Error ? err.message : '提交序列号许可申请失败', 'err');
+      if (!onAuthExpired(err)) {
+        flash(err instanceof Error ? err.message : '提交序列号许可申请失败', 'err');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -649,7 +658,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
             <div className="flex flex-wrap gap-2 pt-0.5">
               <button
                 type="button"
-                disabled={submitting || checking || !serialMatched}
+                disabled={submitting || checking || !serialMatched || applyInfo?.status === 'pending'}
                 onClick={() => void handleSubmitApplication()}
                 className="yq-btn-primary flex-1 min-w-[200px] inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
@@ -657,7 +666,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
                 {submitting
                   ? '正在提交申请…'
                   : applyInfo?.status === 'pending'
-                    ? '更新并重提序列号申请'
+                    ? '已有待审核申请（等待总部审批）'
                     : '提交序列号许可申请至总管理后台'}
               </button>
               <button

@@ -244,11 +244,29 @@ pub(super) async fn import_pack(State(state): State<AppState>, headers: HeaderMa
             }
         };
         let db_for_bak = state.db.clone();
-        let pre_bak = tokio::task::spawn_blocking(move || db_for_bak.create_encrypted_backup("pre_upgrade"))
+        let pre_bak = match tokio::task::spawn_blocking(move || db_for_bak.create_encrypted_backup("pre_upgrade"))
             .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or(json!({}));
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+        {
+            Ok(v) => v,
+            Err(err) => {
+                state.db.log_audit(
+                    &user.username,
+                    "admin",
+                    "import_update_failed",
+                    &format!("升级前自动加密备份失败，已中止更新包导入：{err}"),
+                );
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "ok": false,
+                        "message": format!("升级前自动加密备份失败，已中止更新包导入：{err}"),
+                    })),
+                )
+                    .into_response();
+            }
+        };
         let bak_name = pre_bak["filename"].as_str().unwrap_or("").to_string();
         let prev_ver = cfg.server_version.clone();
         let prev_cv = cfg.client_version.clone();

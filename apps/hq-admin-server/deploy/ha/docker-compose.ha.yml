@@ -150,6 +150,8 @@ services:
     image: redis:7-alpine
     container_name: yq-hq-redis-master
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command:
       - redis-server
       - --appendonly
@@ -177,6 +179,8 @@ services:
     image: redis:7-alpine
     container_name: yq-hq-redis-replica
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command:
       - redis-server
       - --replicaof
@@ -194,15 +198,24 @@ services:
       - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
     volumes:
       - redis_replica_ha:/data
+    environment:
+      REDISCLI_AUTH: ${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}
     depends_on:
       redis-master:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     mem_limit: 768m
 
   redis-sentinel-1: &redis-sentinel-common
     image: redis:7-alpine
     container_name: yq-hq-redis-sentinel-1
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       YQ_REDIS_PASSWORD: ${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}
     volumes:
@@ -225,12 +238,13 @@ services:
           printf 'sentinel auth-pass yqmaster "%s"\n' "$$ESC_PW" >> /data/sentinel.conf
           chmod 600 /data/sentinel.conf
         fi
-        exec redis-sentinel /data/sentinel.conf
+        chown -R redis:redis /data
+        exec su-exec redis redis-sentinel /data/sentinel.conf
     depends_on:
       redis-master:
         condition: service_healthy
       redis-replica:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "redis-cli", "-p", "26379", "ping"]
       interval: 5s

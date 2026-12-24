@@ -55,6 +55,8 @@ export interface SpeakOptions {
   delayMs?: number;
   onStart?: () => void;
   onEnd?: () => void;
+  /** 当本机未安装匹配当前语言的离线系统语音包且无可用预录音频时回调，供界面提示而非静默无响应 */
+  onUnavailable?: () => void;
 }
 
 const TTS_BASE = `${import.meta.env.BASE_URL}audio/tts`;
@@ -528,14 +530,11 @@ async function speakViaSystemVoice(
   locale: Locale,
   onStart: () => void,
   onDone: () => void,
+  onUnavailable?: () => void,
 ): Promise<void> {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    onStart();
-    safetyTimer = Number(
-      globalThis.setTimeout(() => {
-        if (token === playToken) onDone();
-      }, Math.min(2400, Math.max(800, text.length * 130))),
-    );
+    onUnavailable?.();
+    onDone();
     return;
   }
 
@@ -551,6 +550,7 @@ async function speakViaSystemVoice(
 
     // NF-06 strict offline compliance: never leave utter.voice unset (which silently falls back to cloud TTS)
     if (!chosen || chosen.localService !== true) {
+      onUnavailable?.();
       onDone();
       return;
     }
@@ -654,7 +654,7 @@ export function speakOffline(text: string, options?: SpeakOptions): void {
         const playlist = resolvePrerecordedPlaylist(clean, manifest, voiceId);
         if (playlist && playlist.length > 0) {
           playAudioSequence(playlist, token, rate, notifyStart, notifyEnd, () => {
-            void speakViaSystemVoice(clean, token, rate, sysUri, locale, notifyStart, notifyEnd);
+            void speakViaSystemVoice(clean, token, rate, sysUri, locale, notifyStart, notifyEnd, options?.onUnavailable);
           });
           return;
         }
@@ -662,7 +662,7 @@ export function speakOffline(text: string, options?: SpeakOptions): void {
     }
 
     // 3) 优选本地离线系统人声（自动匹配 zh-CN / zh-TW / pt-PT / en-US）
-    await speakViaSystemVoice(clean, token, rate, sysUri, locale, notifyStart, notifyEnd);
+    await speakViaSystemVoice(clean, token, rate, sysUri, locale, notifyStart, notifyEnd, options?.onUnavailable);
   };
 
   if (options?.delayMs && options.delayMs > 0) {

@@ -154,6 +154,15 @@ impl ArenaDb {
 
         // Ensure master_key / token_secret exist even for migrated DBs
         let _ = generate_master_key_hex();
+
+        // P2-11: Run startup monotonic clock & guard-file check for subscription / demo / metered licenses
+        let startup_eval = db.evaluate_current_license();
+        if startup_eval.meter_enabled
+            || matches!(startup_eval.license_type.as_str(), "subscription" | "demo")
+            || db.meter_guard_path.exists()
+        {
+            let _ = db.check_and_touch_monotonic_clock(chrono::Utc::now());
+        }
         Ok(db)
     }
 

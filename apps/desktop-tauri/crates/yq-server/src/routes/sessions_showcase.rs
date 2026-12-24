@@ -1,8 +1,11 @@
 use crate::catalog::{catalog, get_scene_definition, get_unit_bundle};
+use crate::crypto::verify_auth_token;
 use crate::db::classroom::read_session_plan;
-use crate::state::{api_error, AppState};
+use crate::state::{
+    api_error, AppState, ShowcaseHandoffEntry, MAX_SHOWCASE_HANDOFFS, SHOWCASE_HANDOFF_TTL_MS,
+};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -22,6 +25,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/sessions/:session_id/works/:seat_no/return", post(return_work))
         .route("/api/v1/sessions/:session_id/replay", get(get_replay))
         .route("/api/v1/showcase/live", get(showcase_live))
+        .route("/api/v1/showcase/handoff", post(create_showcase_handoff))
+        .route("/api/v1/showcase/handoff/exchange", post(exchange_showcase_handoff))
 }
 
 #[derive(Deserialize)]
@@ -726,11 +731,10 @@ async fn get_replay(
 }
 
 async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {
-    let user = match state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    let redact_student_pii = user.role != "teacher";
+    // P1-3 (SV-11): Showcase live view carries student PII & programs; restrict strictly to teacher
+    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
+        return r;
+    }
     let cfg = state.db.get_config();
     let eval_lic = state.db.evaluate_current_license();
     let cap = state.db.get_seat_capacity();
@@ -829,58 +833,22 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(
                     let sno: i64 = r.get(1)?;
                     let pj: String = r.get(5)?;
                     let prj: String = r.get(6)?;
-                    if redact_student_pii {
-                        Ok(json!({
-                            "run_id": r.get::<_, String>(0)?,
-                            "seat_no": sno,
-                            "display_names": [format!("{sno:02} 号座")],
-                            "duration_s": r.get::<_, f64>(2)?,
-                            "auto_score": r.get::<_, f64>(3)?,
-                            "started_at": r.get::<_, String>(4)?,
-                            "seed": r.get::<_, i64>(7)?,
-                        }))
-                    } else {
-                        Ok(json!({
-                            "run_id": r.get::<_, String>(0)?,
-                            "seat_no": sno,
-                            "display_names": seat_names.get(&sno).cloned().unwrap_or_else(|| json!([format!("{sno:02} 号座")])),
-                            "duration_s": r.get::<_, f64>(2)?,
-                            "auto_score": r.get::<_, f64>(3)?,
-                            "started_at": r.get::<_, String>(4)?,
-                            "program": serde_json::from_str::<Value>(&pj).unwrap_or(json!([])),
-                            "params": serde_json::from_str::<Value>(&prj).unwrap_or(json!({})),
-                            "seed": r.get::<_, i64>(7)?,
-                        }))
-                    }
+                    Ok(json!({
+                        "run_id": r.get::<_, String>(0)?,
+                        "seat_no": sno,
+                        "display_names": seat_names.get(&sno).cloned().unwrap_or_else(|| json!([format!("{sno:02} 号座")])),
+                        "duration_s": r.get::<_, f64>(2)?,
+                        "auto_score": r.get::<_, f64>(3)?,
+                        "started_at": r.get::<_, String>(4)?,
+                        "program": serde_json::from_str::<Value>(&pj).unwrap_or(json!([])),
+                        "params": serde_json::from_str::<Value>(&prj).unwrap_or(json!({})),
+                        "seed": r.get::<_, i64>(7)?,
+                    }))
                 })
                 .map(|rows| rows.flatten().collect())
             })
             .unwrap_or_default()
     });
-
-    let sanitized_seats: Vec<Value> = if redact_student_pii {
-        seats
-            .into_iter()
-            .map(|mut s| {
-                if let Some(m) = s.as_object_mut() {
-                    let sno = m.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let had_names = m
-                        .get("display_names")
-                        .and_then(|v| v.as_array())
-                        .is_some_and(|a| !a.is_empty());
-                    m.insert(
-                        "display_names".to_string(),
-                        if had_names { json!([format!("{sno:02} 号座")]) } else { json!([]) },
-                    );
-                    m.insert("student_nos".to_string(), json!([]));
-                    m.insert("absent_nos".to_string(), json!([]));
-                }
-                s
-            })
-            .collect()
-    } else {
-        seats
-    };
 
     Json(json!({
         "ok": true,
@@ -904,7 +872,7 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(
         },
         "task": task,
         "scene": scene,
-        "seats": sanitized_seats,
+        "seats": seats,
         "kpis": {
             "online_count": online_count,
             "active_count": active_count,
@@ -919,4 +887,125 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(
         "featured_runs": featured_runs,
     }))
     .into_response()
+}
+
+/// P1-7: Generates a single-use, 60-second showcase handoff ticket so Tauri desktop
+/// (`tauri.localhost` -> `127.0.0.1:8780`) can open the projection screen without relying on
+/// shared `localStorage` or putting bearer JWTs in the URL.
+async fn create_showcase_handoff(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match state.require_role(&headers, None, &["teacher"]) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let raw_token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    if raw_token.is_empty() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "code": "E107", "message": "请先登录" })),
+        )
+            .into_response();
+    }
+    let mut rnd = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut rnd);
+    let ticket = hex::encode(rnd);
+    let now_ms = Utc::now().timestamp_millis();
+    {
+        let mut t = state.trackers.lock().unwrap();
+        t.showcase_handoffs.retain(|_, v| v.expires_at_ms > now_ms);
+        while t.showcase_handoffs.len() >= MAX_SHOWCASE_HANDOFFS {
+            let oldest = t
+                .showcase_handoffs
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at_ms)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    t.showcase_handoffs.remove(&k);
+                }
+                None => break,
+            }
+        }
+        t.showcase_handoffs.insert(
+            ticket.clone(),
+            ShowcaseHandoffEntry {
+                token: raw_token.to_string(),
+                uid: user.uid,
+                expires_at_ms: now_ms + SHOWCASE_HANDOFF_TTL_MS,
+            },
+        );
+    }
+    Json(json!({
+        "ok": true,
+        "ticket": ticket,
+        "expires_in": SHOWCASE_HANDOFF_TTL_MS / 1000,
+    }))
+    .into_response()
+}
+
+/// P1-7: Public single-use exchange endpoint for showcase handoff tickets.
+async fn exchange_showcase_handoff(
+    State(state): State<AppState>,
+    Json(body): Json<Value>,
+) -> Response {
+    let invalid_resp = || {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "ok": false,
+                "code": "E107",
+                "message": "投屏票据无效或已过期，请从教师端重新打开大屏",
+            })),
+        )
+            .into_response()
+    };
+    let ticket = body
+        .get("ticket")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+    if ticket.is_empty() {
+        return invalid_resp();
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    let entry = {
+        let mut t = state.trackers.lock().unwrap();
+        t.showcase_handoffs.retain(|_, v| v.expires_at_ms > now_ms);
+        t.showcase_handoffs.remove(ticket)
+    };
+    let Some(handoff) = entry else {
+        return invalid_resp();
+    };
+    if handoff.expires_at_ms <= now_ms {
+        return invalid_resp();
+    }
+    let secret = state.db.get_config().token_secret_hex;
+    let Some(user) = verify_auth_token(&handoff.token, &secret) else {
+        return invalid_resp();
+    };
+    if user.role != "teacher" || user.uid != handoff.uid {
+        return invalid_resp();
+    }
+    let row: Option<(i64, i64)> = state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT active, COALESCE(token_version, 1) FROM users WHERE uid = ?1 AND role = 'teacher'",
+            params![&user.uid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    });
+    match row {
+        Some((1, db_tv)) if db_tv == user.tv => {
+            Json(json!({ "ok": true, "token": handoff.token })).into_response()
+        }
+        _ => invalid_resp(),
+    }
 }

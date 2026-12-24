@@ -1,12 +1,12 @@
 use crate::crypto::verify_auth_token;
 use crate::db::{FocusState, GuardState};
 use crate::state::{
-    extract_client_ip, normalize_client_ip, AppState, WsClientEntry, WsOutMsg,
-    WS_CLIENT_CHANNEL_CAPACITY,
+    extract_client_ip, is_trusted_proxy_peer, is_trusted_proxy_peer_with_config,
+    normalize_client_ip, AppState, WsClientEntry, WsOutMsg, WS_CLIENT_CHANNEL_CAPACITY,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
@@ -16,8 +16,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use subtle::ConstantTimeEq;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
+use url::Url;
 
 #[derive(Debug, Deserialize)]
 struct WsQuery {
@@ -32,6 +34,95 @@ struct WsQuery {
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/ws", get(ws_handler))
+}
+
+/// P0-1: Checks whether a browser WebSocket `Origin` header is strictly same-origin with the
+/// request's effective `Host` (`X-Forwarded-Host` is consulted ONLY when `YQ_TRUST_PROXY=1` and
+/// the peer socket IP is inside `YQ_TRUSTED_PROXIES`).
+pub fn is_same_origin_ws_with_config(
+    origin: &HeaderValue,
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+    trust_proxy: bool,
+    trusted_proxies_csv: Option<&str>,
+) -> bool {
+    let Ok(raw_origin) = origin.to_str() else {
+        return false;
+    };
+    let trimmed_origin = raw_origin.trim();
+    if trimmed_origin.is_empty() {
+        return false;
+    }
+    let Ok(origin_url) = Url::parse(trimmed_origin) else {
+        return false;
+    };
+    if !matches!(origin_url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(origin_host) = origin_url.host_str() else {
+        return false;
+    };
+
+    let trusted_proxy =
+        is_trusted_proxy_peer_with_config(peer_addr, trust_proxy, trusted_proxies_csv);
+    let raw_host = if trusted_proxy {
+        headers
+            .get("x-forwarded-host")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').map(str::trim).find(|seg| !seg.is_empty()))
+            .or_else(|| {
+                headers
+                    .get(header::HOST)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    } else {
+        headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let Some(effective_host) = raw_host else {
+        return false;
+    };
+    if effective_host.contains('/')
+        || effective_host.contains('@')
+        || effective_host.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Ok(host_url) = Url::parse(&format!("{}://{effective_host}", origin_url.scheme())) else {
+        return false;
+    };
+    if !host_url.username().is_empty()
+        || host_url.password().is_some()
+        || host_url.path() != "/"
+        || host_url.query().is_some()
+        || host_url.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(req_host) = host_url.host_str() else {
+        return false;
+    };
+    origin_host.eq_ignore_ascii_case(req_host)
+        && origin_url.port_or_known_default() == host_url.port_or_known_default()
+}
+
+pub fn is_same_origin_ws(
+    origin: &HeaderValue,
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+) -> bool {
+    let trusted = is_trusted_proxy_peer(peer_addr);
+    let proxies_env = if trusted {
+        std::env::var("YQ_TRUSTED_PROXIES").ok()
+    } else {
+        None
+    };
+    is_same_origin_ws_with_config(origin, headers, peer_addr, trusted, proxies_env.as_deref())
 }
 
 /// Fail-closed check: returns true ONLY when a persisted/active claim exists for
@@ -65,9 +156,14 @@ async fn ws_handler(
     addr: Option<ConnectInfo<SocketAddr>>,
     Query(q): Query<WsQuery>,
 ) -> impl IntoResponse {
-    // P0-7: Validate Origin header against CORS allowlist on WebSocket upgrade to prevent CSWSH
+    // P0-1 / P0-7: Allow WebSocket upgrade when Origin is absent/empty, matches effective Host
+    // (same-origin), or matches the CORS allowlist. Reject cross-site origins with 403.
     if let Some(origin) = headers.get(header::ORIGIN) {
-        if !crate::is_allowed_cors_origin(origin) {
+        let is_empty = origin.to_str().is_ok_and(|s| s.trim().is_empty());
+        if !is_empty
+            && !is_same_origin_ws(origin, &headers, addr.as_ref().map(|c| c.0))
+            && !crate::is_allowed_cors_origin(origin)
+        {
             return StatusCode::FORBIDDEN.into_response();
         }
     }
@@ -107,8 +203,9 @@ async fn ws_handler(
                 .ok()
                 .flatten()
             });
+            // P1-3 (SV-11): Showcase live dashboard carries student PII & programs; restrict strictly to teacher
             let ok_role = if role == "showcase" {
-                u.role == "teacher" || u.role == "admin"
+                u.role == "teacher"
             } else {
                 u.role == role
             };
@@ -128,22 +225,42 @@ async fn ws_handler(
     }
 
     let seat_capacity = state.db.get_seat_capacity();
+    let mac_address = q.mac.map(|m| m.trim().to_uppercase());
+    let mut resolved_seat_no = q.seat_no;
+    let mut resolved_session_id = q
+        .session_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut resolved_claim_token = q
+        .claim_token
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut agent_pinned_seat: Option<i64> = None;
+
     if role == "student" {
-        if let Some(sno) = q.seat_no {
+        if let Some(sno) = resolved_seat_no {
             if sno < 1 || sno > seat_capacity {
                 return ws.on_upgrade(reject_with_close_1008).into_response();
             }
-            if let Some(ref sid) = q.session_id {
-                if !check_claim_match(&state, sid, sno, q.claim_token.as_deref()) {
-                    return ws.on_upgrade(reject_with_close_1008).into_response();
+            match resolved_session_id.as_deref() {
+                Some(sid) => {
+                    if !check_claim_match(&state, sid, sno, resolved_claim_token.as_deref()) {
+                        return ws.on_upgrade(reject_with_close_1008).into_response();
+                    }
+                }
+                None => {
+                    // P2-6: Unauthenticated waiting student without session_id + valid claim_token
+                    // must NOT bind a seat_no.
+                    resolved_seat_no = None;
+                    resolved_claim_token = None;
                 }
             }
+        } else if resolved_session_id.is_some() {
+            // session_id without valid seat_no + claim_token cannot subscribe to classroom events
+            resolved_session_id = None;
+            resolved_claim_token = None;
         }
     }
-
-    let mac_address = q.mac.map(|m| m.trim().to_uppercase());
-    let mut resolved_seat_no = q.seat_no;
-    let mut agent_pinned_seat: Option<i64> = None;
 
     if role == "agent" {
         let peer_ip = normalize_client_ip(Some(&extract_client_ip(&headers, addr.as_ref())));
@@ -205,8 +322,8 @@ async fn ws_handler(
             auth_tv,
             resolved_seat_no,
             agent_pinned_seat,
-            q.session_id,
-            q.claim_token.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            resolved_session_id,
+            resolved_claim_token,
             q.client_version,
             mac_address,
         )
@@ -230,6 +347,8 @@ async fn handle_socket(
 ) {
     let (mut sender, mut receiver) = socket.split();
     let (tx, mut rx) = mpsc::channel::<WsOutMsg>(WS_CLIENT_CHANNEL_CAPACITY);
+    let force_close = Arc::new(Notify::new());
+    let force_close_send = force_close.clone();
     let (closed_tx, mut closed_rx) = oneshot::channel::<()>();
 
     let ws_id = {
@@ -241,6 +360,7 @@ async fn handle_socket(
             WsClientEntry {
                 id,
                 tx: tx.clone(),
+                force_close: force_close.clone(),
                 role: role.clone(),
                 uid,
                 token_version,
@@ -268,22 +388,40 @@ async fn handle_socket(
     }
 
     let send_task = tokio::spawn(async move {
-        while let Some(out) = rx.recv().await {
-            match out {
-                WsOutMsg::Text(text) => {
-                    if sender.send(Message::Text(text)).await.is_err() {
-                        break;
-                    }
-                }
-                WsOutMsg::Close(code, reason) => {
+        loop {
+            tokio::select! {
+                biased;
+                _ = force_close_send.notified() => {
                     let _ = sender
                         .send(Message::Close(Some(CloseFrame {
-                            code,
-                            reason: Cow::Borrowed(reason),
+                            code: 1008,
+                            reason: Cow::Borrowed("Unauthorized"),
                         })))
                         .await;
                     let _ = sender.close().await;
                     break;
+                }
+                maybe_out = rx.recv() => {
+                    let Some(out) = maybe_out else {
+                        break;
+                    };
+                    match out {
+                        WsOutMsg::Text(text) => {
+                            if sender.send(Message::Text(text)).await.is_err() {
+                                break;
+                            }
+                        }
+                        WsOutMsg::Close(code, reason) => {
+                            let _ = sender
+                                .send(Message::Close(Some(CloseFrame {
+                                    code,
+                                    reason: Cow::Borrowed(reason),
+                                })))
+                                .await;
+                            let _ = sender.close().await;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -329,7 +467,8 @@ async fn handle_socket(
                 let next_sid = msg
                     .get("session_id")
                     .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
                     .or(cur_sid);
                 let next_tok = msg
                     .get("claim_token")
@@ -338,27 +477,31 @@ async fn handle_socket(
                     .filter(|s| !s.is_empty())
                     .or(cur_tok);
 
-                let authorized = match (next_sid.as_deref(), next_sno) {
+                // P2-6: Require BOTH session_id and valid claim_token to bind a seat_no;
+                // never bind seat_no without an authenticated session claim.
+                let (eff_sid, eff_sno, eff_tok) = match (next_sid.as_deref(), next_sno) {
                     (Some(sid), Some(sno)) => {
-                        sno >= 1 && sno <= cap && check_claim_match(&state, sid, sno, next_tok.as_deref())
+                        if sno < 1 || sno > cap || !check_claim_match(&state, sid, sno, next_tok.as_deref()) {
+                            force_close_unauthorized = true;
+                            break;
+                        }
+                        (Some(sid.to_string()), Some(sno), next_tok)
                     }
-                    (None, Some(sno)) => sno >= 1 && sno <= cap,
-                    _ => true,
+                    (Some(_), None) => {
+                        force_close_unauthorized = true;
+                        break;
+                    }
+                    (None, _) => (None, None, None),
                 };
-
-                if !authorized {
-                    force_close_unauthorized = true;
-                    break;
-                }
 
                 let notify_sid = {
                     let mut t = state.trackers.lock().unwrap();
                     let mut guard_update = None;
                     let mut sid_opt = None;
                     if let Some(entry) = t.ws_clients.get_mut(&ws_id) {
-                        entry.seat_no = next_sno;
-                        entry.session_id = next_sid;
-                        entry.claim_token = next_tok;
+                        entry.seat_no = eff_sno;
+                        entry.session_id = eff_sid;
+                        entry.claim_token = eff_tok;
                         if let Some(cv) = msg.get("client_version").and_then(|v| v.as_str()) {
                             entry.client_version = Some(cv.to_string());
                         }
@@ -560,7 +703,7 @@ async fn handle_socket(
     }
 
     if force_close_unauthorized {
-        let _ = tx.send(WsOutMsg::Close(1008, "Unauthorized")).await;
+        force_close.notify_one();
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), send_task).await;
     } else {
         drop(tx);

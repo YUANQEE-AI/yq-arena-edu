@@ -686,7 +686,14 @@ export function openPrintableStudentReport(
   .snap { width:100%; max-height:240px; object-fit:cover; border-radius:8px; border:1px solid #E2E8F0; }
   pre { background:#141E2A; color:#A7F3D0; padding:12px 14px; border-radius:10px; font-size:11.5px; line-height:1.5; overflow:hidden; white-space:pre-wrap; }
   .foot { margin-top:16px; text-align:center; color:#64748B; font-size:11px; }
+  .print-bar { display:flex; justify-content:flex-end; padding:12px 16px 0; }
+  .print-btn { background:#0E3386; color:#fff; border:none; border-radius:10px; padding:8px 18px; font-size:13px; font-weight:700; cursor:pointer; }
+  .print-btn:hover { background:#0B286B; }
+  @media print { .no-print { display:none !important; } }
 </style></head><body>
+  <div class="print-bar no-print">
+    <button type="button" class="print-btn no-print">${escapeHtml(tx('打印 / 另存为 PDF', 'Imprimir / Guardar PDF', 'Print / Save as PDF', '列印 / 另存為 PDF'))}</button>
+  </div>
   <div class="hero">
     <div>
       <div style="font-size:12px;opacity:.85;">${escapeHtml(schoolName)}</div>
@@ -731,7 +738,10 @@ export function openPrintableStudentReport(
   } catch {
     // ignore DOM binding errors
   }
-  window.setTimeout(() => {
+  let printed = false;
+  const triggerPrint = () => {
+    if (printed) return;
+    printed = true;
     try {
       if (!win.closed) {
         win.focus();
@@ -740,7 +750,34 @@ export function openPrintableStudentReport(
     } catch {
       // ignore print errors
     }
-  }, 180);
+  };
+  const schedulePrintAfterImages = () => {
+    try {
+      const imgs = Array.from(win.document.images || []);
+      const pending = imgs.filter((img) => !img.complete);
+      if (pending.length === 0) {
+        window.setTimeout(triggerPrint, 80);
+        return;
+      }
+      let remaining = pending.length;
+      const onImgSettled = () => {
+        remaining -= 1;
+        if (remaining <= 0) triggerPrint();
+      };
+      for (const img of pending) {
+        img.addEventListener('load', onImgSettled, { once: true });
+        img.addEventListener('error', onImgSettled, { once: true });
+      }
+    } catch {
+      // fallback timer below
+    }
+  };
+  if (win.document.readyState === 'complete') {
+    schedulePrintAfterImages();
+  } else {
+    win.addEventListener('load', schedulePrintAfterImages, { once: true });
+  }
+  window.setTimeout(triggerPrint, 600);
   try {
     win.opener = null;
   } catch {

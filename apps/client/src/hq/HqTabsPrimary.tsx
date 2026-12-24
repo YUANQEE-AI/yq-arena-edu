@@ -84,6 +84,7 @@ export interface HqPrimaryTabsProps {
   onOpenIssueVoucher: (orgId?: string) => void;
   onRotateDeviceSecret: (org: HqOrganization) => void;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
+  onAuthErr?: (err: unknown) => boolean;
 }
 
 export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
@@ -117,6 +118,7 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
   onOpenIssueVoucher,
   onRotateDeviceSecret,
   onNotify,
+  onAuthErr,
 }) => {
   if (tab === 'overview' && overview) {
     const k = overview.kpis;
@@ -812,7 +814,11 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
                               void downloadHqFile(
                                 `/licenses/${lic.license_id}/download`,
                                 `${lic.license_id}_${lic.server_serial}.json`,
-                              ).catch((err) => onNotify(err instanceof Error ? err.message : '下载签名授权文件失败', 'warn'))
+                              ).catch((err) => {
+                                if (!onAuthErr?.(err)) {
+                                  onNotify(err instanceof Error ? err.message : '下载签名授权文件失败', 'warn');
+                                }
+                              })
                             }
                             className="yq-btn-secondary yq-btn-sm"
                             title="下载数字签名离线授权凭证"

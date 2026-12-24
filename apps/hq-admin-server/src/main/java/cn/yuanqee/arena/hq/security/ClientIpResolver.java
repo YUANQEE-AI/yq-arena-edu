@@ -98,7 +98,7 @@ public class ClientIpResolver {
         }
         if (!isTrustedProxy(remoteAddr)) {
             // Direct untrusted client: ignore X-Real-IP / X-Forwarded-For to prevent rate-limit spoofing
-            return remoteAddr;
+            return canonicalizeOrOriginal(remoteAddr);
         }
 
         // Behind a trusted reverse proxy: walk X-Forwarded-For right-to-left across all header lines,
@@ -113,14 +113,15 @@ public class ClientIpResolver {
 
         // Fallback to X-Real-IP (e.g., single-hop Nginx proxy_set_header X-Real-IP $remote_addr without XFF)
         String realIp = normalizeIp(req.getHeader("X-Real-IP"));
-        if (!realIp.isEmpty() && parseIpBytes(realIp) != null) {
-            return realIp;
+        byte[] realIpBytes = !realIp.isEmpty() ? parseIpBytes(realIp) : null;
+        if (realIpBytes != null) {
+            return formatCanonicalIp(realIpBytes);
         }
 
         if (!xffHops.isEmpty()) {
             return xffHops.get(0);
         }
-        return remoteAddr;
+        return canonicalizeOrOriginal(remoteAddr);
     }
 
     public boolean isTrustedProxy(String ip) {
@@ -165,8 +166,9 @@ public class ClientIpResolver {
                 if (val == null || val.isBlank()) continue;
                 for (String rawHop : val.split(",")) {
                     String hop = normalizeIp(rawHop);
-                    if (!hop.isEmpty() && parseIpBytes(hop) != null) {
-                        hops.add(hop);
+                    byte[] parsed = !hop.isEmpty() ? parseIpBytes(hop) : null;
+                    if (parsed != null) {
+                        hops.add(formatCanonicalIp(parsed));
                     }
                 }
             }
@@ -175,8 +177,9 @@ public class ClientIpResolver {
             if (single != null && !single.isBlank()) {
                 for (String rawHop : single.split(",")) {
                     String hop = normalizeIp(rawHop);
-                    if (!hop.isEmpty() && parseIpBytes(hop) != null) {
-                        hops.add(hop);
+                    byte[] parsed = !hop.isEmpty() ? parseIpBytes(hop) : null;
+                    if (parsed != null) {
+                        hops.add(formatCanonicalIp(parsed));
                     }
                 }
             }
@@ -318,13 +321,78 @@ public class ClientIpResolver {
             if (tok.isEmpty() || tok.length() > 4) return null;
             int val = 0;
             for (int j = 0; j < tok.length(); j++) {
-                int digit = Character.digit(tok.charAt(j), 16);
+                int digit = asciiHexValue(tok.charAt(j));
                 if (digit < 0) return null;
                 val = (val << 4) | digit;
             }
             groups[i] = val;
         }
         return groups;
+    }
+
+    private static int asciiHexValue(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+
+    private static String canonicalizeOrOriginal(String ip) {
+        byte[] parsed = parseIpBytes(ip);
+        return parsed != null ? formatCanonicalIp(parsed) : ip;
+    }
+
+    static String formatCanonicalIp(byte[] addrBytes) {
+        if (addrBytes == null) return "";
+        if (addrBytes.length == 4) {
+            return formatIpv4(addrBytes);
+        }
+        if (addrBytes.length != 16) return "";
+        byte[] unwrapped = unwrapIpv4Mapped(addrBytes);
+        if (unwrapped != null) {
+            return formatIpv4(unwrapped);
+        }
+        int[] hextets = new int[8];
+        for (int i = 0; i < 8; i++) {
+            hextets[i] = ((addrBytes[i * 2] & 0xFF) << 8) | (addrBytes[i * 2 + 1] & 0xFF);
+        }
+        // RFC 5952 canonical IPv6 compression: compress the longest run of >= 2 zero hextets (leftmost on tie)
+        int bestStart = -1;
+        int bestLen = 0;
+        int curStart = -1;
+        int curLen = 0;
+        for (int i = 0; i < 8; i++) {
+            if (hextets[i] == 0) {
+                if (curStart < 0) curStart = i;
+                curLen++;
+                if (curLen > bestLen) {
+                    bestStart = curStart;
+                    bestLen = curLen;
+                }
+            } else {
+                curStart = -1;
+                curLen = 0;
+            }
+        }
+        if (bestLen < 2) {
+            bestStart = -1;
+            bestLen = 0;
+        }
+        StringBuilder sb = new StringBuilder(39);
+        int i = 0;
+        while (i < 8) {
+            if (i == bestStart) {
+                sb.append("::");
+                i += bestLen;
+            } else {
+                if (i > 0 && i != bestStart + bestLen) {
+                    sb.append(':');
+                }
+                sb.append(Integer.toHexString(hextets[i]));
+                i++;
+            }
+        }
+        return sb.toString();
     }
 
     private static ByteBuffer canonicalExactKey(byte[] bytes) {

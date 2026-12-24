@@ -36,7 +36,7 @@ COPY packages/sim-engine/package.json packages/sim-engine/
 COPY packages/curriculum/package.json packages/curriculum/
 COPY apps/server/package.json apps/server/
 
-RUN bun install --frozen-lockfile --production --linker=hoisted --filter "@yq-edu/server"
+RUN bun install --frozen-lockfile --production --linker=hoisted --filter "@yq-edu/server..."
 
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app

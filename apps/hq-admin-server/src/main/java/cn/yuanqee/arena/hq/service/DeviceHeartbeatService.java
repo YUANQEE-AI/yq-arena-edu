@@ -372,9 +372,12 @@ public class DeviceHeartbeatService {
         }
         String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
         Organization org = orgRepo.findById(cmd.getOrgId()).orElse(null);
+        if (org == null) {
+            return Map.of("ok", false, "command_id", cmd.getCommandId(), "message", "控制指令所属单位不存在，拒绝回执");
+        }
         // Respect org.deviceAuthMode: strict_hmac enforces HMAC on /ack, while hybrid verifies HMAC whenever
         // a signature header is provided without trapping unsigned hybrid school nodes in a 401 re-delivery loop.
-        boolean hmacVerified = org != null && verifyDeviceAuth(org, serialHash, authHeaders, false, true);
+        boolean hmacVerified = verifyDeviceAuth(org, serialHash, authHeaders, false, true);
 
         if ("cancelled".equalsIgnoreCase(cmd.getStatus())) {
             return Map.of("ok", false, "command_id", cmd.getCommandId(), "status", cmd.getStatus(), "message", "该控制指令已被总部撤销，拒绝回执");
@@ -398,11 +401,9 @@ public class DeviceHeartbeatService {
         cmd.setAckMessage(message != null && !message.isBlank() ? message.trim() : "校端已执行完成");
         commandRepo.save(cmd);
 
-        if (org != null) {
-            org.setLastControlSyncAt(now);
-            org.setUpdatedAt(now);
-            orgRepo.save(org);
-        }
+        org.setLastControlSyncAt(now);
+        org.setUpdatedAt(now);
+        orgRepo.save(org);
 
         auditChainService.logAudit(cmd.getOrgId(), cmd.getSchoolName(), "school_node", "system", "cloud_control_ack",
                 "校端回执指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + " → " + normStatus

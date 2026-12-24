@@ -525,6 +525,7 @@ export const BlocklyEditor = React.memo(
       if (!restoredFromState) {
         programToWorkspace(ws, latestProgramRef.current, allowedSet, globalParams);
       }
+      prevGlobalParamsJsonRef.current = JSON.stringify(globalParams);
       ws.clearUndo();
       suppressChangeRef.current = false;
       onUndoRef.current?.(false, false);
@@ -595,13 +596,16 @@ export const BlocklyEditor = React.memo(
       return () => cancelAnimationFrame(id);
     }, [drawerOpen]);
 
-    // 快捷键支持（高年级/教师 Ctrl/Cmd+Z 撤销、Shift+Z / Ctrl+Y 重做；锁屏或只读时立即阻断）
+    // 快捷键支持（高年级/教师 Ctrl/Cmd+Z 撤销、Shift+Z / Ctrl+Y 重做；锁屏、只读、AltGr 或弹窗打开时立即阻断）
     useEffect(() => {
       if (readOnly) return;
       const onKey = (e: KeyboardEvent) => {
         if (readOnlyRef.current) return;
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (e.altKey) return;
+        if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
         const lower = e.key.toLowerCase();
         if ((e.metaKey || e.ctrlKey) && (lower === 'z' || lower === 'y')) {
           const ws = wsRef.current;

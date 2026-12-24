@@ -5,8 +5,8 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import websocket from '@fastify/websocket';
 import staticPlugin from '@fastify/static';
-import { createServerContext, isAllowedCorsOrigin } from './context.js';
-export { isAllowedCorsOrigin };
+import { createServerContext, isAllowedCorsOrigin, isSameOriginWs } from './context.js';
+export { isAllowedCorsOrigin, isSameOriginWs };
 import { ArenaDatabase } from './db.js';
 import { registerWsRoutes } from './routes/ws.js';
 import { registerDiscoverySeatRoutes } from './routes/discovery-seats.js';
@@ -53,10 +53,11 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     serverSerial: opts.serverSerial,
     backupDir: opts.backupDir,
   });
+  const trustProxyConfig = resolveTrustProxyConfig();
   const app = Fastify({
     logger: opts.logger ?? false,
     bodyLimit: 32 * 1024 * 1024,
-    trustProxy: resolveTrustProxyConfig(),
+    trustProxy: trustProxyConfig,
   });
 
   await app.register(cors, {
@@ -79,7 +80,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     return payload;
   });
 
-  const ctx = createServerContext(db);
+  const ctx = createServerContext(db, { trustProxyEnabled: Boolean(trustProxyConfig) });
 
   // 校端联网时定期向 Spring Boot 总部云控中心拉取策略与待执行指令（支持后台配置动态生效，纯离线模式自动静默跳过）
   let cloudSyncTimer: ReturnType<typeof setInterval> | null = null;

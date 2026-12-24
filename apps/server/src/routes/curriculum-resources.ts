@@ -111,6 +111,13 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
     if (evalLic.license_type === 'demo' && evalLic.expired) {
       return apiError(reply, 403, 'E405', 'staff');
     }
+    // P2-14：对演示/年租（及计次）授权执行单调时钟防回拨校验
+    if (evalLic.license_type === 'demo' || evalLic.license_type === 'subscription' || evalLic.meter_enabled) {
+      const integrity = db.checkAndTouchMonotonicClock();
+      if (!integrity.ok) {
+        return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
+      }
+    }
     if (!(evalLic.license_type === 'demo' && !evalLic.expired)) {
       const authPacks = db.getAuthorizedPackIds();
       if (!authPacks.has(bundle.task.pack_id)) {

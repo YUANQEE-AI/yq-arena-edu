@@ -12,6 +12,7 @@ import {
   assertPublicResolvedHost,
   buildDeviceAuthHeaders,
   getAllowedHqHosts,
+  hqHttpTransport,
   isAllowedOfficialHqHost,
   isPrivateOrLoopbackHost,
   validateHqApiUrl,
@@ -315,12 +316,17 @@ describe('Wave 4 Security Hardening, Cross-Layer Contracts & Deployment Hygiene'
 
     let nextHqResponse: Record<string, unknown> = {};
     let lastFetchRedirectMode: string | undefined;
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    let lastPinnedAddresses: Array<{ address: string; family: number }> | undefined;
+    const fetchSpy = vi.spyOn(hqHttpTransport, 'request').mockImplementation(async (_url, init) => {
       lastFetchRedirectMode = init?.redirect;
-      return new Response(JSON.stringify(nextHqResponse), {
+      lastPinnedAddresses = init?.pinnedAddresses;
+      const text = JSON.stringify(nextHqResponse);
+      return {
+        ok: true,
         status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+        text,
+        json: () => JSON.parse(text),
+      };
     });
 
     try {
@@ -347,6 +353,7 @@ describe('Wave 4 Security Hardening, Cross-Layer Contracts & Deployment Hygiene'
       });
       expect(sync1.statusCode).toBe(200);
       expect(lastFetchRedirectMode).toBe('error');
+      expect(lastPinnedAddresses).toEqual([{ address: '203.0.113.20', family: 4 }]);
       expect(prodSrv.db.getPinnedHqPublicKeyPem()).toBe(hqKeys.publicKeyPem.trim());
 
       // Step 2: Lockdown at T2
@@ -1205,7 +1212,7 @@ describe('Wave 4 Security Hardening, Cross-Layer Contracts & Deployment Hygiene'
     const dockerfile = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
     const prodDepsStage = dockerfile.split('AS prod-deps')[1]?.split('FROM node:')[0] ?? '';
     expect(prodDepsStage).not.toContain('apps/client/package.json');
-    expect(prodDepsStage).toContain('--filter "@yq-edu/server"');
+    expect(prodDepsStage).toContain('--filter "@yq-edu/server..."');
 
     // 6. P1-18 Windows deploy script Unicode ScheduledTaskAction & XML quoting/escaping
     const applyPs1 = fs.readFileSync(path.join(ROOT, 'deploy/windows/apply-lab-policy.ps1'), 'utf8');

@@ -7,11 +7,13 @@ use crate::db::{CommandAck, PersistedCloudPolicy};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use rand::RngCore;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy as RedirectPolicy;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::error::Error as StdError;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -269,6 +271,74 @@ pub fn verify_signed_cloud_policy(
     Ok(synced_at.to_string())
 }
 
+/// P2-8: Custom DNS resolver plugged into a shared `reqwest::Client` so HTTP/2 & TLS connection
+/// pooling and multi-A / dual-stack failover are preserved while blocking DNS rebinding to
+/// loopback/private/reserved IPs in production mode.
+pub struct PublicIpValidatingResolver {
+    production_mode: bool,
+}
+
+impl PublicIpValidatingResolver {
+    pub fn new(production_mode: bool) -> Self {
+        Self { production_mode }
+    }
+
+    pub async fn resolve_host_validated(
+        host: &str,
+        enforce_public: bool,
+    ) -> Result<Vec<SocketAddr>, String> {
+        let lookup = tokio::time::timeout(
+            Duration::from_secs(4),
+            tokio::net::lookup_host((host, 0)),
+        )
+        .await
+        .map_err(|_| "解析总部服务器域名超时".to_string())?
+        .map_err(|_| "无法解析总部服务器域名".to_string())?;
+        let addrs: Vec<SocketAddr> = lookup.collect();
+        if addrs.is_empty() {
+            return Err("总部服务器域名未解析到任何可用地址".to_string());
+        }
+        if enforce_public {
+            for addr in &addrs {
+                if is_restricted_ip(addr.ip()) {
+                    return Err(format!(
+                        "正式商业版已拦截指向回环或内网保留 IP 的 DNS 解析结果（{}）",
+                        addr.ip()
+                    ));
+                }
+            }
+        }
+        Ok(addrs)
+    }
+}
+
+impl Resolve for PublicIpValidatingResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        let enforce_public = self.production_mode
+            && std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() != Ok("1");
+        Box::pin(async move {
+            let addrs = Self::resolve_host_validated(&host, enforce_public)
+                .await
+                .map_err(|msg| -> Box<dyn StdError + Send + Sync> { msg.into() })?;
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+fn extract_dns_policy_rejection(err: &reqwest::Error) -> Option<String> {
+    let mut cur: Option<&(dyn StdError + 'static)> = Some(err);
+    while let Some(e) = cur {
+        let msg = e.to_string();
+        if msg.contains("正式商业版已拦截") {
+            return Some(msg);
+        }
+        cur = e.source();
+    }
+    None
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloudPolicyState {
     pub hq_connected: bool,
@@ -278,6 +348,8 @@ pub struct CloudPolicyState {
     pub announcement: Option<String>,
     pub synced_at: Option<String>,
     pub last_command_ack: Option<CommandAck>,
+    #[serde(default)]
+    pub roster_requires_hmac: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -323,10 +395,13 @@ impl CloudControlClient {
             announcement: p.announcement,
             synced_at: p.synced_at,
             last_command_ack: p.last_command_ack,
+            roster_requires_hmac: false,
         };
+        let resolver = Arc::new(PublicIpValidatingResolver::new(db.production_mode));
         let client = Client::builder()
             .redirect(RedirectPolicy::none())
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .dns_resolver(resolver)
             .build()
             .unwrap_or_else(|_| Client::new());
         Self {
@@ -358,6 +433,7 @@ impl CloudControlClient {
             st.announcement = p.announcement;
             st.synced_at = p.synced_at;
             st.last_command_ack = p.last_command_ack;
+            st.roster_requires_hmac = false;
         }
         *self.last_signed_policy_at.lock().unwrap() = p.last_signed_policy_at;
         *self.login_sync_cooldown_until.lock().unwrap() = None;
@@ -406,44 +482,6 @@ impl CloudControlClient {
             last_signed_policy_at: last_signed,
             last_command_ack: s.last_command_ack.clone(),
         });
-    }
-
-    async fn build_client_for_hq_url(&self, hq_base: &str, timeout: Duration) -> Result<Client, String> {
-        let allow_insecure = std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1");
-        if !self.db.production_mode || allow_insecure {
-            return Ok(self.client.clone());
-        }
-        let parsed = Url::parse(hq_base).map_err(|_| "总部地址格式无效".to_string())?;
-        let host_str = parsed
-            .host_str()
-            .ok_or_else(|| "总部地址缺少有效主机名".to_string())?;
-        let port = parsed.port_or_known_default().unwrap_or(443);
-        let lookup = tokio::time::timeout(
-            timeout.min(Duration::from_secs(4)),
-            tokio::net::lookup_host((host_str, port)),
-        )
-        .await
-        .map_err(|_| "解析总部服务器域名超时".to_string())?
-        .map_err(|_| "无法解析总部服务器域名".to_string())?;
-        let addrs: Vec<SocketAddr> = lookup.collect();
-        if addrs.is_empty() {
-            return Err("总部服务器域名未解析到任何可用地址".to_string());
-        }
-        for addr in &addrs {
-            if is_restricted_ip(addr.ip()) {
-                return Err(format!(
-                    "正式商业版已拦截指向回环或内网保留 IP 的 DNS 解析结果（{}）",
-                    addr.ip()
-                ));
-            }
-        }
-        let validated_addr = addrs[0];
-        Client::builder()
-            .redirect(RedirectPolicy::none())
-            .timeout(timeout)
-            .resolve(host_str, validated_addr)
-            .build()
-            .map_err(|e| format!("初始化安全连接客户端失败：{e}"))
     }
 
     pub fn build_signed_headers(
@@ -521,7 +559,6 @@ impl CloudControlClient {
             return Err("未配置总部地址".to_string());
         }
         let timeout = Duration::from_secs(6);
-        let client = self.build_client_for_hq_url(&hq_base, timeout).await?;
         let cfg = self.db.get_config();
         let body_str = serde_json::to_string(&json!({
             "server_serial": cfg.server_serial,
@@ -531,7 +568,8 @@ impl CloudControlClient {
             "detail": detail,
         }))
         .unwrap_or_else(|_| "{}".to_string());
-        let mut req = client
+        let mut req = self
+            .client
             .post(format!("{hq_base}/online/meter-consume"))
             .timeout(timeout);
         for (k, v) in Self::build_signed_headers(
@@ -547,7 +585,9 @@ impl CloudControlClient {
             .body(body_str)
             .send()
             .await
-            .map_err(|e| format!("上报计次核销失败：{e}"))?;
+            .map_err(|e| {
+                extract_dns_policy_rejection(&e).unwrap_or_else(|| format!("上报计次核销失败：{e}"))
+            })?;
         resp.json::<Value>()
             .await
             .map_err(|e| format!("解析计次核销响应失败：{e}"))
@@ -708,35 +748,6 @@ impl CloudControlClient {
                 "hq_data": null,
             });
         }
-        let http_client = match self.build_client_for_hq_url(&hq_base, timeout).await {
-            Ok(c) => c,
-            Err(reason) => {
-                let snapshot = {
-                    let mut st = self.state.lock().unwrap();
-                    st.hq_connected = false;
-                    st.clone()
-                };
-                self.db.log_audit(
-                    "hq_cloud",
-                    "system",
-                    "cloud_sync_dns_rejected",
-                    &format!("已拦截不安全的总部连接：{reason}"),
-                );
-                return json!({
-                    "ok": true,
-                    "hq_connected": false,
-                    "registered": snapshot.registered,
-                    "synced_at": now_fallback,
-                    "message": reason,
-                    "executed_commands": executed,
-                    "license_updated": false,
-                    "teachers_changed": 0,
-                    "cloud_policy": snapshot,
-                    "hq_data": null,
-                });
-            }
-        };
-
         let installed_signature = self.db.get_current_license()
             .and_then(|license| license["signature"].as_str().map(str::to_string))
             .unwrap_or_default();
@@ -756,7 +767,8 @@ impl CloudControlClient {
         }))
         .unwrap_or_else(|_| "{}".to_string());
 
-        let mut req = http_client
+        let mut req = self
+            .client
             .post(format!("{hq_base}/online/heartbeat"))
             .timeout(timeout);
         for (k, v) in Self::build_signed_headers(
@@ -771,24 +783,47 @@ impl CloudControlClient {
 
         let resp_res = req.body(hb_body_str).send().await;
 
-        let Ok(resp) = resp_res else {
-            let snapshot = {
-                let mut st = self.state.lock().unwrap();
-                st.hq_connected = false;
-                st.clone()
-            };
-            return json!({
-                "ok": true,
-                "hq_connected": false,
-                "registered": snapshot.registered,
-                "synced_at": now_fallback,
-                "message": "暂未连接到总部授权中心，当前继续沿用本机缓存授权",
-                "executed_commands": executed,
-                "license_updated": false,
-                "teachers_changed": 0,
-                "cloud_policy": snapshot,
-                "hq_data": null,
-            });
+        let resp = match resp_res {
+            Ok(r) => r,
+            Err(err) => {
+                let snapshot = {
+                    let mut st = self.state.lock().unwrap();
+                    st.hq_connected = false;
+                    st.clone()
+                };
+                if let Some(reason) = extract_dns_policy_rejection(&err) {
+                    self.db.log_audit(
+                        "hq_cloud",
+                        "system",
+                        "cloud_sync_dns_rejected",
+                        &format!("已拦截不安全的总部连接：{reason}"),
+                    );
+                    return json!({
+                        "ok": true,
+                        "hq_connected": false,
+                        "registered": snapshot.registered,
+                        "synced_at": now_fallback,
+                        "message": reason,
+                        "executed_commands": executed,
+                        "license_updated": false,
+                        "teachers_changed": 0,
+                        "cloud_policy": snapshot,
+                        "hq_data": null,
+                    });
+                }
+                return json!({
+                    "ok": true,
+                    "hq_connected": false,
+                    "registered": snapshot.registered,
+                    "synced_at": now_fallback,
+                    "message": "暂未连接到总部授权中心，当前继续沿用本机缓存授权",
+                    "executed_commands": executed,
+                    "license_updated": false,
+                    "teachers_changed": 0,
+                    "cloud_policy": snapshot,
+                    "hq_data": null,
+                });
+            }
         };
 
         let status_ok = resp.status().is_success();
@@ -922,7 +957,7 @@ impl CloudControlClient {
         });
         let signed_policy_valid = verified_policy_synced_at.is_some();
         if let Some(ref next_signed_ts) = verified_policy_synced_at {
-            *self.last_signed_policy_at.lock().unwrap() = Some(next_signed_ts.clone());
+            self.advance_last_signed_policy_at(next_signed_ts);
         }
         let signed_policy_allows_unlock = signed_policy_valid
             && policy_val
@@ -930,18 +965,29 @@ impl CloudControlClient {
                 == Some(false);
 
         let mut rejected_unsigned_unlock = false;
-        let policy_synced_at_str = policy_val
-            .and_then(|p| p.get("synced_at").and_then(|v| v.as_str()))
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
         let incoming_locked = policy_val
             .and_then(|p| p.get("locked").and_then(|v| v.as_bool()))
             .or_else(|| data.get("org_suspended").and_then(|v| v.as_bool()))
             .unwrap_or(false);
+        let has_signed_roster = data
+            .get("signed_teacher_roster")
+            .is_some_and(|v| !v.is_null());
+        let device_auth_verified = data
+            .get("device_auth_verified")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let roster_requires_hmac = if has_signed_roster || device_auth_verified {
+            false
+        } else {
+            data.get("roster_requires_hmac")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
         {
             let mut st = self.state.lock().unwrap();
             st.hq_connected = true;
             st.registered = true;
+            st.roster_requires_hmac = roster_requires_hmac;
             if st.locked && !incoming_locked && enforce_signed_unlock && !signed_policy_allows_unlock {
                 // Keep lockdown engaged when unlock policy lacks valid Ed25519 signature, serial match, or monotonic timestamp
                 rejected_unsigned_unlock = true;
@@ -961,10 +1007,10 @@ impl CloudControlClient {
                 .map(|s| s.to_string());
             st.synced_at = Some(synced_at.clone());
         }
-        if incoming_locked {
-            if let Some(ts) = policy_synced_at_str {
-                self.advance_last_signed_policy_at(ts);
-            }
+        // P2-7: Never trust an untrusted/unsigned response's synced_at to poison last_signed_policy_at;
+        // advance at most to local Utc::now() when locking without a verified Ed25519 policy signature.
+        if incoming_locked && !signed_policy_valid {
+            self.advance_last_signed_policy_at(&now_fallback);
         }
         if rejected_unsigned_unlock {
             self.db.log_audit(
@@ -1004,8 +1050,12 @@ impl CloudControlClient {
                         st.locked = true;
                         st.lock_reason = Some(reason.clone());
                     }
-                    let hq_lock_ts = policy_synced_at_str.unwrap_or(synced_at.as_str());
-                    self.advance_last_signed_policy_at(hq_lock_ts);
+                    // P2-7: Only use verified signed policy timestamp (already applied above);
+                    // otherwise advance at most to local Utc::now().
+                    if !signed_policy_valid {
+                        let local_now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                        self.advance_last_signed_policy_at(&local_now);
+                    }
                     ack_msg = format!("校端已立即生效远程锁定：{reason}");
                 }
                 "RELEASE_LOCKDOWN" => {
@@ -1129,6 +1179,7 @@ impl CloudControlClient {
                                     }
                                     teachers_changed += changed;
                                     teachers_synced_by_cmd = true;
+                                    self.state.lock().unwrap().roster_requires_hmac = false;
                                     ack_msg = format!("校端已同步总部教师账号（共 {total} 位，变更 {changed} 位）");
                                 }
                             }
@@ -1142,7 +1193,7 @@ impl CloudControlClient {
             }
 
             self.ack_remote_command(
-                &http_client,
+                &self.client,
                 RemoteCommandAck {
                     hq_base: &hq_base,
                     server_serial: &cfg.server_serial,
@@ -1371,16 +1422,8 @@ impl CloudControlClient {
 
         let url = format!("{hq_base}/online/license-apply");
         let timeout = Duration::from_secs(8);
-        let http_client = match self.build_client_for_hq_url(&hq_base, timeout).await {
-            Ok(c) => c,
-            Err(reason) => {
-                return (
-                    axum::http::StatusCode::BAD_REQUEST,
-                    json!({ "ok": false, "message": reason }),
-                );
-            }
-        };
-        let resp_res = http_client
+        let resp_res = self
+            .client
             .post(&url)
             .timeout(timeout)
             .json(&payload)
@@ -1390,6 +1433,12 @@ impl CloudControlClient {
         let resp = match resp_res {
             Ok(r) => r,
             Err(err) => {
+                if let Some(reason) = extract_dns_policy_rejection(&err) {
+                    return (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        json!({ "ok": false, "message": reason }),
+                    );
+                }
                 return (
                     axum::http::StatusCode::BAD_GATEWAY,
                     json!({ "ok": false, "message": format!("无法连接总管理后台（{hq_base}）：{err}") }),
@@ -1436,22 +1485,8 @@ impl CloudControlClient {
         let encoded_serial = url_encode_segment(&cfg.server_serial);
         let url = format!("{hq_base}/online/license-apply/status?server_serial={encoded_serial}");
         let timeout = Duration::from_secs(6);
-        let http_client = match self.build_client_for_hq_url(&hq_base, timeout).await {
-            Ok(c) => c,
-            Err(reason) => {
-                return (
-                    axum::http::StatusCode::OK,
-                    json!({
-                        "ok": true,
-                        "hq_reachable": false,
-                        "server_serial": cfg.server_serial,
-                        "status": "unknown",
-                        "message": reason,
-                    }),
-                );
-            }
-        };
-        let resp_res = http_client
+        let resp_res = self
+            .client
             .get(&url)
             .timeout(timeout)
             .send()
@@ -1459,7 +1494,9 @@ impl CloudControlClient {
 
         let resp = match resp_res {
             Ok(r) => r,
-            Err(_) => {
+            Err(err) => {
+                let msg = extract_dns_policy_rejection(&err)
+                    .unwrap_or_else(|| "暂未连接到总管理后台，请确认网络或地址配置".to_string());
                 return (
                     axum::http::StatusCode::OK,
                     json!({
@@ -1467,7 +1504,7 @@ impl CloudControlClient {
                         "hq_reachable": false,
                         "server_serial": cfg.server_serial,
                         "status": "unknown",
-                        "message": "暂未连接到总管理后台，请确认网络或地址配置",
+                        "message": msg,
                     }),
                 );
             }

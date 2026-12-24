@@ -1,7 +1,7 @@
 import React from 'react';
 import type { Program, SeatDashboardItem, TaskDescription } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
-import { getAuthToken } from '../../api/client';
+import { apiRequest, getAuthToken } from '../../api/client';
 
 export interface FeaturedRun {
   run_id: string;
@@ -89,17 +89,90 @@ export const SHOWCASE_TOKEN_KEY = 'yq_showcase_token';
 export const SHOWCASE_HANDOFF_KEY = 'yq_showcase_token_handoff';
 export const AUTO_ROTATE_MS = 14000;
 
-export function extractShowcaseToken(): string | null {
+const pendingTicketExchanges = new Map<string, Promise<string | null>>();
+let capturedInitialTicket: string | null = null;
+
+/**
+ * Extract any one-time `ticket` parameter from URL search or hash and immediately strip
+ * it from the address bar via `history.replaceState`. Caches the captured ticket at module
+ * scope so React 19 StrictMode double-init never loses it after the first URL strip.
+ */
+export function consumeShowcaseHandoffTicketFromUrl(): string | null {
+  let ticket: string | null = null;
   try {
-    // Strip any legacy query fragment from URL without reading JWTs out of the URL
-    const hash = window.location.hash || '';
+    const url = new URL(window.location.href);
+    let mutated = false;
+    const searchTicket = url.searchParams.get('ticket');
+    if (searchTicket) {
+      ticket = searchTicket.trim() || null;
+      url.searchParams.delete('ticket');
+      mutated = true;
+    }
+    const hash = url.hash || '';
     const qIdx = hash.indexOf('?');
     if (qIdx >= 0) {
-      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#/showcase`);
+      const hashBase = hash.slice(0, qIdx) || '#/showcase';
+      const hashParams = new URLSearchParams(hash.slice(qIdx + 1));
+      const hashTicket = hashParams.get('ticket');
+      if (!ticket && hashTicket) {
+        ticket = hashTicket.trim() || null;
+      }
+      // Strip any query params from the showcase hash fragment (including legacy fragments)
+      url.hash = hashBase;
+      mutated = true;
+    }
+    if (mutated) {
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
     }
   } catch {
-    // ignore
+    // ignore URL / history errors
   }
+  if (ticket) {
+    capturedInitialTicket = ticket;
+    return ticket;
+  }
+  return capturedInitialTicket;
+}
+
+/**
+ * Exchange a one-time showcase handoff ticket for a showcase bearer token.
+ * Deduplicated per ticket via a module-level Map so React 19 StrictMode double-mount
+ * shares the single POST exchange cleanly without double-consuming the one-time ticket.
+ */
+export function exchangeShowcaseHandoffTicket(ticket: string): Promise<string | null> {
+  const clean = ticket.trim();
+  if (!clean) return Promise.resolve(null);
+  const existing = pendingTicketExchanges.get(clean);
+  if (existing) return existing;
+  const req = apiRequest<{ ok?: boolean; token?: string }>('/api/v1/showcase/handoff/exchange', {
+    method: 'POST',
+    body: { ticket: clean },
+    allowWhenSimOffline: true,
+  })
+    .then((res) => {
+      if (res.ok && res.token) {
+        try {
+          sessionStorage.setItem(SHOWCASE_TOKEN_KEY, res.token);
+        } catch {
+          // ignore storage errors
+        }
+        return res.token;
+      }
+      return null;
+    })
+    .catch(() => null);
+  pendingTicketExchanges.set(clean, req);
+  return req;
+}
+
+export function clearShowcaseHandoffCache(): void {
+  capturedInitialTicket = null;
+  pendingTicketExchanges.clear();
+}
+
+export function extractShowcaseToken(): string | null {
+  // Capture and strip any URL query/ticket before reading local/session storage
+  consumeShowcaseHandoffTicketFromUrl();
   try {
     const rawHandoff = localStorage.getItem(SHOWCASE_HANDOFF_KEY);
     if (rawHandoff) {

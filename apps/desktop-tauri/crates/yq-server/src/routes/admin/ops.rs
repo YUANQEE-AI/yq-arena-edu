@@ -1,9 +1,12 @@
 use super::{AdminQ, START_TIME};
-use crate::db::backup::is_valid_backup_filename;
+use crate::db::backup::{is_valid_backup_filename, BackupRestoreError};
 use crate::exports::build_diagnostic_zip;
-use crate::state::{api_error, content_disposition_attachment, AppState};
+use crate::state::{
+    api_error, content_disposition_attachment, extract_client_ip, AppState, TelemetryRateWindow,
+    MAX_TELEMETRY_RATE_ENTRIES, TELEMETRY_RATE_MAX_PER_WINDOW, TELEMETRY_RATE_WINDOW_MS,
+};
 use axum::body::Bytes;
-use axum::extract::{Multipart, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -13,6 +16,7 @@ use chrono::{Duration, Utc};
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::fs;
+use std::net::SocketAddr;
 
 pub(super) async fn list_backups(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
     if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
@@ -108,6 +112,19 @@ pub(super) async fn restore_backup(State(state): State<AppState>, headers: Heade
         Ok(u) => u,
         Err(r) => return r,
     };
+    // P0-3: Reject backup restore with 403 E410 while HQ cloud lockdown is active
+    let cloud = state.cloud_control.get_state();
+    if cloud.locked {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "code": "E410",
+                "message": cloud.lock_reason.unwrap_or_else(|| "当前节点处于总部远程锁定状态，禁止执行备份恢复".to_string()),
+            })),
+        )
+            .into_response();
+    }
     let ctype = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
     let mut blob: Option<Vec<u8>> = None;
     let mut key_hex: Option<String> = None;
@@ -160,10 +177,42 @@ pub(super) async fn restore_backup(State(state): State<AppState>, headers: Heade
         db.restore_from_encrypted_backup(&data, key_hex.as_deref())
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| BackupRestoreError::Invalid(e.to_string()))
     .and_then(|r| r);
-    if let Err(e) = restore_res {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": format!("恢复失败：{e}") }))).into_response();
+    match restore_res {
+        Ok(()) => {}
+        Err(BackupRestoreError::InProgress) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "ok": false,
+                    "code": "RESTORE_IN_PROGRESS",
+                    "message": "正在执行加密备份恢复，请勿并发重复操作",
+                })),
+            )
+                .into_response();
+        }
+        Err(BackupRestoreError::CloudLocked(msg)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "code": "E410", "message": msg })),
+            )
+                .into_response();
+        }
+        Err(BackupRestoreError::SecurityViolation(msg)) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "code": "E408", "message": msg })),
+            )
+                .into_response();
+        }
+        Err(BackupRestoreError::Invalid(msg)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "message": format!("恢复失败：{msg}") })),
+            )
+                .into_response();
+        }
     }
     state.disconnect_all_ws();
     state.clear_all_trackers();
@@ -353,7 +402,14 @@ pub(super) async fn get_metrics(State(state): State<AppState>, headers: HeaderMa
         Ok(u) => u,
         Err(r) => return r,
     };
-    let data = state.db.compute_anonymized_metrics();
+    let db = state.db.clone();
+    let Ok(data) = tokio::task::spawn_blocking(move || db.compute_anonymized_metrics()).await else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": "指标计算失败" })),
+        )
+            .into_response();
+    };
     if q.download.as_deref() == Some("1") {
         state.db.log_audit(&user.username, &user.role, "export_metrics", "导出脱敏运行与教学指标 JSON");
         let mut h = HeaderMap::new();
@@ -375,7 +431,17 @@ pub(super) async fn delete_student(
     if let Err(r) = state.require_role(&headers, None, &["admin"]) {
         return r;
     }
-    let (deleted, r_runs, r_works, r_evals, r_helps) = state.db.delete_student_completely(student_no.trim());
+    let db = state.db.clone();
+    let st_no = student_no.trim().to_string();
+    let Ok((deleted, r_runs, r_works, r_evals, r_helps)) =
+        tokio::task::spawn_blocking(move || db.delete_student_completely(&st_no)).await
+    else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": "删除学生数据失败" })),
+        )
+            .into_response();
+    };
     if !deleted {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "未找到该学号对应的学生记录" }))).into_response();
     }
@@ -419,7 +485,68 @@ pub(super) async fn search_students(State(state): State<AppState>, headers: Head
 
 const MAX_TELEMETRY_ROWS: i64 = 10_000;
 
-pub(super) async fn post_telemetry(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
+pub(super) async fn post_telemetry(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    addr: Option<ConnectInfo<SocketAddr>>,
+    Json(body): Json<Value>,
+) -> Response {
+    // P2-12: Bounded per-IP rate limit (60 req / 60s, max 2048 IPs)
+    {
+        let client_ip = extract_client_ip(&headers, addr.as_ref());
+        let rate_key = if client_ip.is_empty() {
+            "unknown".to_string()
+        } else {
+            client_ip
+        };
+        let now_ms = Utc::now().timestamp_millis();
+        let mut t = state.trackers.lock().unwrap();
+        t.telemetry_rate_limits
+            .retain(|_, w| now_ms.saturating_sub(w.window_start_ms) < TELEMETRY_RATE_WINDOW_MS);
+        if !t.telemetry_rate_limits.contains_key(&rate_key) {
+            while t.telemetry_rate_limits.len() >= MAX_TELEMETRY_RATE_ENTRIES {
+                let oldest = t
+                    .telemetry_rate_limits
+                    .iter()
+                    .min_by_key(|(_, w)| w.window_start_ms)
+                    .map(|(k, _)| k.clone());
+                match oldest {
+                    Some(k) => {
+                        t.telemetry_rate_limits.remove(&k);
+                    }
+                    None => break,
+                }
+            }
+        }
+        let entry = t
+            .telemetry_rate_limits
+            .entry(rate_key)
+            .or_insert(TelemetryRateWindow {
+                count: 0,
+                window_start_ms: now_ms,
+            });
+        if now_ms.saturating_sub(entry.window_start_ms) >= TELEMETRY_RATE_WINDOW_MS {
+            entry.count = 0;
+            entry.window_start_ms = now_ms;
+        }
+        if entry.count >= TELEMETRY_RATE_MAX_PER_WINDOW {
+            let remaining_ms =
+                TELEMETRY_RATE_WINDOW_MS - now_ms.saturating_sub(entry.window_start_ms);
+            let retry_s = ((remaining_ms as f64) / 1000.0).ceil().max(1.0) as i64;
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "ok": false,
+                    "code": "E106",
+                    "message": format!("遥测上报过于频繁，请 {retry_s} 秒后再试"),
+                    "retry_after_s": retry_s,
+                })),
+            )
+                .into_response();
+        }
+        entry.count += 1;
+    }
+
     let Some(obj) = body.as_object() else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "无效的遥测载荷" }))).into_response();
     };

@@ -5,13 +5,16 @@ import cn.yuanqee.arena.hq.entity.AsyncOutboxEvent;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.repository.AsyncOutboxRepository;
+import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
+import cn.yuanqee.arena.hq.security.OnlineDeviceBodyCachingFilter;
 import cn.yuanqee.arena.hq.security.TotpService;
 import cn.yuanqee.arena.hq.service.AlertDispatchService;
 import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.LicenseVoucherService;
+import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -32,12 +35,16 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -89,6 +96,12 @@ class HqAdminApplicationTests {
 
     @Autowired
     private AlertDispatchService alertDispatchService;
+
+    @Autowired
+    private HqAdminUserRepository adminUserRepository;
+
+    @Autowired
+    private RedisMiddlewareService redisMiddlewareService;
 
     private JsonNode login(String username, String password) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
@@ -1903,5 +1916,129 @@ class HqAdminApplicationTests {
 
         // 9. P3-3: AuditChainService.nowIso() always formats fixed 3-digit UTC milliseconds
         assertThat(auditChainService.nowIso()).matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z");
+    }
+
+    @Test
+    void wave5SecurityAuthLockoutVersionlessTokenAndOpenApiHardeningWork() throws Exception {
+        String superToken = login("admin", "admin123").path("token").asText();
+
+        // 1. P2-4: OpenAPI summary on /api/v1/online/license-apply accurately reflects read-only pending detection
+        MvcResult openApiRes = mockMvc.perform(get("/v3/api-docs")
+                        .header("Authorization", "Bearer " + superToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode openApi = objectMapper.readTree(openApiRes.getResponse().getContentAsString());
+        String applySummary = openApi.path("paths").path("/api/v1/online/license-apply").path("post").path("summary").asText();
+        assertThat(applySummary).contains("若已有待审核申请则返回当前进度，不覆盖待审记录");
+
+        // 2. P1-1: recordLoginSuccess DB query rejects stale passwordHash / mfaEnabled / tokenVersion
+        String w5User = "w5_guard_" + UUID.randomUUID().toString().substring(0, 6);
+        MvcResult createRes = mockMvc.perform(post("/api/v1/admin-users")
+                        .header("Authorization", "Bearer " + superToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + w5User + "\",\"display_name\":\"Wave5安全测试\",\"role\":\"ops_operator\",\"password\":\"Wave5Init#2026\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String w5Uid = objectMapper.readTree(createRes.getResponse().getContentAsString()).path("uid").asText();
+        try {
+            var w5Entity = adminUserRepository.findById(w5Uid).orElseThrow();
+            String nowIso = auditChainService.nowIso();
+
+            assertThat(adminUserRepository.recordLoginSuccess(w5Uid, "wrong_hash", false, 0L, nowIso)).isZero();
+            assertThat(adminUserRepository.recordLoginSuccess(w5Uid, w5Entity.getPasswordHash(), true, 0L, nowIso)).isZero();
+            assertThat(adminUserRepository.recordLoginSuccess(w5Uid, w5Entity.getPasswordHash(), false, 99L, nowIso)).isZero();
+            assertThat(adminUserRepository.recordLoginSuccess(w5Uid, w5Entity.getPasswordHash(), false, 0L, nowIso)).isEqualTo(1);
+
+            // 3. P2-2: Pre-V9 legacy versionless access & refresh tokens (no 'tv' claim) rejected once token_version > 0
+            //    even if wall-clock tokens_invalid_before is behind token iat due to clock skew
+            String initialAccess = login(w5User, "Wave5Init#2026").path("token").asText();
+            mockMvc.perform(post("/api/v1/auth/logout-all").header("Authorization", "Bearer " + initialAccess))
+                    .andExpect(status().isOk());
+            jdbcTemplate.update("UPDATE hq_admin_users SET tokens_invalid_before = ? WHERE uid = ?",
+                    Instant.now().minusSeconds(3600).toString(), w5Uid);
+
+            String legacyAccess = forgeLegacyVersionlessToken(w5Uid, w5User, "Wave5安全测试", "ops_operator", "access");
+            String legacyRefresh = forgeLegacyVersionlessToken(w5Uid, w5User, "Wave5安全测试", "ops_operator", "refresh");
+            redisMiddlewareService.registerSessionPair(legacyAccess, legacyRefresh, w5Uid, w5User, "Wave5安全测试", "ops_operator");
+
+            mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + legacyAccess))
+                    .andExpect(status().isUnauthorized());
+            mockMvc.perform(post("/api/v1/auth/refresh")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"refresh_token\":\"" + legacyRefresh + "\"}"))
+                    .andExpect(status().isUnauthorized());
+
+            // 4. P3: Expired locked_until resets failed_attempts to 1 (instead of immediately re-locking on a single typo)
+            String expiredLock = Instant.now().minusSeconds(15).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
+            jdbcTemplate.update("UPDATE hq_admin_users SET failed_attempts = 5, locked_until = ? WHERE uid = ?", expiredLock, w5Uid);
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .header("X-Real-IP", "10.99.5.10")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"username\":\"" + w5User + "\",\"password\":\"SingleTypo#999\"}"))
+                    .andExpect(status().isUnauthorized());
+            Map<String, Object> afterExpiredTypo = jdbcTemplate.queryForMap(
+                    "SELECT failed_attempts, locked_until FROM hq_admin_users WHERE uid = ?", w5Uid);
+            assertThat(((Number) afterExpiredTypo.get("failed_attempts")).intValue()).isEqualTo(1);
+            assertThat(afterExpiredTypo.get("locked_until")).isNull();
+
+            // 5. P3: updateAdminUser(reset_password) clears failed_attempts & locked_until so locked user can log in immediately
+            for (int i = 0; i < 4; i++) {
+                mockMvc.perform(post("/api/v1/auth/login")
+                                .header("X-Real-IP", "10.99.5." + (20 + i))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"username\":\"" + w5User + "\",\"password\":\"WrongLock#" + i + "\"}"))
+                        .andExpect(status().isUnauthorized());
+            }
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .header("X-Real-IP", "10.99.5.30")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"username\":\"" + w5User + "\",\"password\":\"Wave5Init#2026\"}"))
+                    .andExpect(status().isLocked())
+                    .andExpect(jsonPath("$.code").value("ACCOUNT_LOCKED"));
+
+            mockMvc.perform(patch("/api/v1/admin-users/" + w5Uid)
+                            .header("Authorization", "Bearer " + superToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reset_password\":\"Wave5Reset#2026\"}"))
+                    .andExpect(status().isOk());
+
+            Map<String, Object> afterReset = jdbcTemplate.queryForMap(
+                    "SELECT failed_attempts, locked_until FROM hq_admin_users WHERE uid = ?", w5Uid);
+            assertThat(((Number) afterReset.get("failed_attempts")).intValue()).isZero();
+            assertThat(afterReset.get("locked_until")).isNull();
+            assertThat(login(w5User, "Wave5Reset#2026").path("ok").asBoolean()).isTrue();
+        } finally {
+            adminUserRepository.deleteById(w5Uid);
+        }
+
+        // 6. P3: OnlineDeviceBodyCachingFilter rejects oversized payload (> 1 MiB) with 413 PAYLOAD_TOO_LARGE
+        byte[] oversizedBody = new byte[OnlineDeviceBodyCachingFilter.MAX_BODY_BYTES + 1];
+        mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(oversizedBody))
+                .andExpect(status().isPayloadTooLarge())
+                .andExpect(jsonPath("$.code").value("PAYLOAD_TOO_LARGE"));
+    }
+
+    private String forgeLegacyVersionlessToken(String uid, String username, String displayName, String role, String type) throws Exception {
+        Instant now = Instant.now().plusSeconds(60);
+        Map<String, Object> claims = new LinkedHashMap<>();
+        claims.put("uid", uid);
+        claims.put("username", username);
+        claims.put("display_name", displayName);
+        claims.put("role", role);
+        // Intentionally omit 'tv' to emulate a pre-V9 legacy versionless token
+        claims.put("type", type);
+        claims.put("jti", UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        claims.put("iat", now.getEpochSecond());
+        claims.put("iat_iso", now.toString());
+        claims.put("exp", now.plusSeconds(3600).getEpochSecond());
+        String payloadB64 = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(objectMapper.writeValueAsBytes(claims));
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(encryptionEngine.getTokenHmacKeyBytes(), "HmacSHA256"));
+        String sigB64 = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(mac.doFinal(payloadB64.getBytes(StandardCharsets.UTF_8)));
+        return payloadB64 + "." + sigB64;
     }
 }

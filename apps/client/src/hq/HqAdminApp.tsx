@@ -27,7 +27,7 @@ import { AppTopBar } from '../components/AppChrome';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../components/ConfirmModal';
 import { DesktopOnlyGate } from '../components/DesktopOnlyGate';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from '../utils/device-guard';
-import { getHqRefreshToken, getHqStoredUser, getHqToken, HqApiError, hqRequest, setHqSession, type HqStoredUser } from './hq-api';
+import { getHqRefreshToken, getHqStoredUser, getHqToken, HqApiError, hqRequest, setHqSession, updateHqStoredUser, type HqStoredUser } from './hq-api';
 const HqTabsPrimary = React.lazy(() =>
   import('./HqTabsPrimary').then((m) => ({ default: m.HqTabsPrimary })),
 );
@@ -192,13 +192,24 @@ export const HqAdminApp: React.FC = () => {
     window.setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 3600);
   }, []);
 
+  const clearSensitivePasswordState = useCallback(() => {
+    setLoginPass('');
+    setLoginTotp('');
+    setShowPass(false);
+    setMfaChallenge(false);
+    setForcedOldPwd('');
+    setForcedNewPwd('');
+    setForcedConfirmPwd('');
+    setForcedShowPass(false);
+    setForcedPwdErr(null);
+  }, []);
+
   const handleAuthErr = useCallback((err: unknown): boolean => {
     if (err instanceof HqApiError && err.code === 'PASSWORD_CHANGE_REQUIRED') {
       setMustChangePassword(true);
       setAdminUser((prev) => {
         const next = { ...prev, must_change_password: true };
-        const tok = getHqToken();
-        if (tok) setHqSession(tok, next);
+        updateHqStoredUser(next);
         return next;
       });
       return true;
@@ -207,28 +218,23 @@ export const HqAdminApp: React.FC = () => {
       setHqSession(null);
       setMustChangePassword(false);
       setAuthed(false);
+      clearSensitivePasswordState();
       setLoginNotice(null);
       setLoginErr('登录状态已过期，请重新登录总部管理后台');
       return true;
     }
     return false;
-  }, []);
+  }, [clearSensitivePasswordState]);
 
   const handlePasswordChangeCompleted = useCallback(() => {
     setHqSession(null);
     setMustChangePassword(false);
     setAuthed(false);
     setPasswordModal(null);
-    setForcedOldPwd('');
-    setForcedNewPwd('');
-    setForcedConfirmPwd('');
-    setForcedPwdErr(null);
-    setLoginPass('');
-    setLoginTotp('');
-    setMfaChallenge(false);
+    clearSensitivePasswordState();
     setLoginErr(null);
     setLoginNotice('管理员密码修改成功！全部旧会话已安全注销，请使用新密码重新登录。');
-  }, []);
+  }, [clearSensitivePasswordState]);
 
   const refreshAll = useCallback(async (opts?: { silent?: boolean }) => {
     if (mustChangePassword) return;
@@ -309,8 +315,10 @@ export const HqAdminApp: React.FC = () => {
       setAdminUser(resp.user);
       const mustChange = Boolean(resp.user?.must_change_password);
       setMustChangePassword(mustChange);
+      setLoginPass('');
+      setShowPass(false);
       if (mustChange) {
-        setForcedOldPwd(loginPass);
+        setForcedOldPwd('');
         setForcedNewPwd('');
         setForcedConfirmPwd('');
         setForcedPwdErr(null);
@@ -359,7 +367,10 @@ export const HqAdminApp: React.FC = () => {
       });
       handlePasswordChangeCompleted();
     } catch (err) {
-      if (!handleAuthErr(err)) {
+      const isWrongPassword =
+        err instanceof HqApiError &&
+        (err.code === 'INVALID_CURRENT_PASSWORD' || err.status === 400);
+      if (isWrongPassword || !handleAuthErr(err)) {
         setForcedPwdErr(err instanceof Error ? err.message : '修改密码失败，请检查输入后重试');
       }
     } finally {
@@ -450,6 +461,7 @@ export const HqAdminApp: React.FC = () => {
                 }
                 setHqSession(null);
                 setMustChangePassword(false);
+                clearSensitivePasswordState();
                 setAuthed(false);
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
@@ -626,6 +638,7 @@ export const HqAdminApp: React.FC = () => {
                 try {
                   const me = await hqRequest<{ user: HqStoredUser }>('/auth/me');
                   setAdminUser(me.user);
+                  updateHqStoredUser(me.user);
                   if (me.user.must_change_password) {
                     setMustChangePassword(true);
                     return;
@@ -687,6 +700,8 @@ export const HqAdminApp: React.FC = () => {
                   // Clear local session regardless of transient network errors
                 }
                 setHqSession(null);
+                setMustChangePassword(false);
+                clearSensitivePasswordState();
                 setAuthed(false);
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
@@ -793,10 +808,17 @@ export const HqAdminApp: React.FC = () => {
                   confirmLabel: next === 'suspended' ? '确认暂停' : '确认恢复',
                   tone: next === 'suspended' ? 'danger' : 'primary',
                   onConfirm: async () => {
-                    await hqRequest(`/orgs/${org.org_id}/status`, { method: 'PATCH', body: { status: next } });
-                    setConfirmState(null);
-                    await refreshAll();
-                    notify(`已${next === 'suspended' ? '暂停' : '恢复'}「${org.school_name}」服务`);
+                    try {
+                      await hqRequest(`/orgs/${org.org_id}/status`, { method: 'PATCH', body: { status: next } });
+                      setConfirmState(null);
+                      await refreshAll();
+                      notify(`已${next === 'suspended' ? '暂停' : '恢复'}「${org.school_name}」服务`);
+                    } catch (err) {
+                      setConfirmState(null);
+                      if (!handleAuthErr(err)) {
+                        notify(err instanceof Error ? err.message : '操作失败', 'warn');
+                      }
+                    }
                   },
                 });
               }}
@@ -836,20 +858,33 @@ export const HqAdminApp: React.FC = () => {
                   confirmLabel: '确认吊销',
                   tone: 'danger',
                   onConfirm: async () => {
-                    await hqRequest(`/licenses/${lic.license_id}/revoke`, {
-                      method: 'POST',
-                      body: { reason: '总部管理员手动吊销' },
-                    });
-                    setConfirmState(null);
-                    await refreshAll();
-                    notify(`已吊销授权 ${lic.license_id}`, 'warn');
+                    try {
+                      await hqRequest(`/licenses/${lic.license_id}/revoke`, {
+                        method: 'POST',
+                        body: { reason: '总部管理员手动吊销' },
+                      });
+                      setConfirmState(null);
+                      await refreshAll();
+                      notify(`已吊销授权 ${lic.license_id}`, 'warn');
+                    } catch (err) {
+                      setConfirmState(null);
+                      if (!handleAuthErr(err)) {
+                        notify(err instanceof Error ? err.message : '吊销授权失败', 'warn');
+                      }
+                    }
                   },
                 })
               }
               onRestoreLicense={async (lic) => {
-                await hqRequest(`/licenses/${lic.license_id}/restore`, { method: 'POST' });
-                await refreshAll();
-                notify(`已恢复授权 ${lic.license_id}`);
+                try {
+                  await hqRequest(`/licenses/${lic.license_id}/restore`, { method: 'POST' });
+                  await refreshAll();
+                  notify(`已恢复授权 ${lic.license_id}`);
+                } catch (err) {
+                  if (!handleAuthErr(err)) {
+                    notify(err instanceof Error ? err.message : '恢复授权失败', 'warn');
+                  }
+                }
               }}
               onApproveApplication={(app) =>
                 setConfirmState({
@@ -914,7 +949,10 @@ export const HqAdminApp: React.FC = () => {
                       await refreshAll();
                       notify(`已驳回申请 ${app.application_id}`, 'warn');
                     } catch (err) {
-                      notify(err instanceof Error ? err.message : '驳回失败', 'warn');
+                      setConfirmState(null);
+                      if (!handleAuthErr(err)) {
+                        notify(err instanceof Error ? err.message : '驳回失败', 'warn');
+                      }
                     }
                   },
                 })
@@ -933,6 +971,7 @@ export const HqAdminApp: React.FC = () => {
               }
               onRotateDeviceSecret={(org) => handleRotateDeviceSecret(org)}
               onNotify={notify}
+              onAuthErr={handleAuthErr}
             />
             )}
 
@@ -975,7 +1014,9 @@ export const HqAdminApp: React.FC = () => {
                   await refreshAll();
                   notify(`已${t.active ? '停用' : '启用'}教师账号 ${t.username}`);
                 } catch (err) {
-                  notify(err instanceof Error ? err.message : '操作失败', 'warn');
+                  if (!handleAuthErr(err)) {
+                    notify(err instanceof Error ? err.message : '操作失败', 'warn');
+                  }
                 }
               }}
               onResetTeacherPwd={(t) =>
@@ -984,15 +1025,22 @@ export const HqAdminApp: React.FC = () => {
                   description: `所属单位：${t.school_name}（账号 ${t.username}）`,
                   confirmLabel: '确认重置',
                   tone: 'primary',
-                  inputConfig: { label: '新登录密码（至少 6 位）', placeholder: '例如 teacher2026', type: 'password' },
+                  inputConfig: { label: '新登录密码（至少 6 位）', placeholder: '请输入至少 6 位新密码', type: 'password' },
                   onConfirm: async (val) => {
                     if (!val || val.length < 6) {
                       notify('密码至少需要 6 位', 'warn');
                       return;
                     }
-                    await hqRequest(`/teachers/${t.uid}`, { method: 'PATCH', body: { reset_password: val } });
-                    setConfirmState(null);
-                    notify(`已重置教师 ${t.username} 密码`);
+                    try {
+                      await hqRequest(`/teachers/${t.uid}`, { method: 'PATCH', body: { reset_password: val } });
+                      setConfirmState(null);
+                      notify(`已重置教师 ${t.username} 密码`);
+                    } catch (err) {
+                      setConfirmState(null);
+                      if (!handleAuthErr(err)) {
+                        notify(err instanceof Error ? err.message : '重置密码失败', 'warn');
+                      }
+                    }
                   },
                 })
               }
@@ -1003,10 +1051,17 @@ export const HqAdminApp: React.FC = () => {
                   confirmLabel: '确认删除',
                   tone: 'danger',
                   onConfirm: async () => {
-                    await hqRequest(`/teachers/${t.uid}`, { method: 'DELETE' });
-                    setConfirmState(null);
-                    await refreshAll();
-                    notify(`已删除教师账号 ${t.username}`);
+                    try {
+                      await hqRequest(`/teachers/${t.uid}`, { method: 'DELETE' });
+                      setConfirmState(null);
+                      await refreshAll();
+                      notify(`已删除教师账号 ${t.username}`);
+                    } catch (err) {
+                      setConfirmState(null);
+                      if (!handleAuthErr(err)) {
+                        notify(err instanceof Error ? err.message : '删除失败', 'warn');
+                      }
+                    }
                   },
                 })
               }
@@ -1031,6 +1086,7 @@ export const HqAdminApp: React.FC = () => {
               }
               onRefresh={() => void refreshAll()}
               onNotify={notify}
+              onAuthErr={handleAuthErr}
             />
             )}
 
@@ -1041,6 +1097,7 @@ export const HqAdminApp: React.FC = () => {
               vaultData={vaultData}
               onRefresh={refreshAll}
               onNotify={notify}
+              onAuthErr={handleAuthErr}
               onRotateDeviceSecret={(node) => handleRotateDeviceSecret(node)}
             />
             )}
@@ -1050,6 +1107,7 @@ export const HqAdminApp: React.FC = () => {
               active={tab === 'monitor'}
               initialFullscreen={initialMonitorFullscreen}
               onSwitchTab={setTab}
+              onAuthErr={handleAuthErr}
             />
             )}
 
@@ -1057,6 +1115,7 @@ export const HqAdminApp: React.FC = () => {
             <HqAnalyticsTab
               active={tab === 'analytics'}
               onNotify={notify}
+              onAuthErr={handleAuthErr}
             />
             )}
             </Suspense>
@@ -1094,6 +1153,7 @@ export const HqAdminApp: React.FC = () => {
         setAdminUser={setAdminUser}
         refreshAll={refreshAll}
         notify={notify}
+        onAuthErr={handleAuthErr}
       />
       </Suspense>
       )}

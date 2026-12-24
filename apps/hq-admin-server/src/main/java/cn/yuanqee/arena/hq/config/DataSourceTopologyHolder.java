@@ -56,10 +56,14 @@ public class DataSourceTopologyHolder {
     }
 
     /**
-     * Returns true if read-only routing should attempt the replica pool (either currently healthy
-     * or the recovery cooldown has elapsed for a half-open probe).
+     * Returns true if read-only routing should attempt the replica pool (either currently healthy,
+     * or this caller won the single-flight CAS for the half-open recovery probe after cooldown).
      */
     public boolean shouldAttemptReplica() {
+        return shouldAttemptReplicaAt(System.currentTimeMillis());
+    }
+
+    public boolean shouldAttemptReplicaAt(long nowMs) {
         if (!replicaEnabled) {
             return false;
         }
@@ -67,7 +71,13 @@ public class DataSourceTopologyHolder {
             return true;
         }
         long unhealthySince = replicaUnhealthySinceMs.get();
-        return unhealthySince <= 0L || (System.currentTimeMillis() - unhealthySince) >= REPLICA_RECOVERY_COOLDOWN_MS;
+        if (unhealthySince > 0L && (nowMs - unhealthySince) < REPLICA_RECOVERY_COOLDOWN_MS) {
+            return false;
+        }
+        // Single-flight half-open recovery: strictly ONE caller advances the timestamp to probe the replica
+        // while concurrent readers fail over immediately to PRIMARY without a 3s thundering herd.
+        long nextWindowMs = Math.max(1L, nowMs);
+        return replicaUnhealthySinceMs.compareAndSet(unhealthySince, nextWindowMs);
     }
 
     public void markReplicaHealthy() {
@@ -79,8 +89,8 @@ public class DataSourceTopologyHolder {
 
     public void markReplicaUnhealthy() {
         if (replicaEnabled) {
+            replicaUnhealthySinceMs.set(Math.max(1L, System.currentTimeMillis()));
             replicaHealthy.set(false);
-            replicaUnhealthySinceMs.set(System.currentTimeMillis());
             replicaFallbackCount.increment();
         }
     }

@@ -36,6 +36,8 @@ export interface AdminLicenseCloudTabProps {
   setCloudSaving: (v: boolean) => void;
   cloudSyncing: boolean;
   setCloudSyncing: (v: boolean) => void;
+  rosterRequiresHmacHint: boolean;
+  setRosterRequiresHmacHint: (v: boolean) => void;
   licFileRef: React.RefObject<HTMLInputElement | null>;
   voucherFileRef: React.RefObject<HTMLInputElement | null>;
   packFileRef: React.RefObject<HTMLInputElement | null>;
@@ -65,6 +67,8 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
   setCloudSaving,
   cloudSyncing,
   setCloudSyncing,
+  rosterRequiresHmacHint,
+  setRosterRequiresHmacHint,
   licFileRef,
   voucherFileRef,
   packFileRef,
@@ -108,21 +112,26 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
   const [applyTeachers, setApplyTeachers] = useState(5);
   const [applyPacks, setApplyPacks] = useState<string[]>(['base_v2', 'park_expansion', 'secondary_virtual_lab']);
   const [applyNote, setApplyNote] = useState('');
-  const [syncRosterRequiresHmac, setSyncRosterRequiresHmac] = useState<boolean>(false);
+
+  const serverRosterRequiresHmac =
+    typeof cloudCfg?.cloud_policy?.roster_requires_hmac === 'boolean'
+      ? cloudCfg.cloud_policy.roster_requires_hmac
+      : typeof cloudCfg?.roster_requires_hmac === 'boolean'
+        ? cloudCfg.roster_requires_hmac
+        : undefined;
 
   const rosterRequiresHmac = Boolean(
-    cloudCfg?.cloud_policy?.roster_requires_hmac ??
-      cloudCfg?.roster_requires_hmac ??
-      syncRosterRequiresHmac,
+    !cloudCfg?.has_device_secret &&
+      (serverRosterRequiresHmac ?? rosterRequiresHmacHint),
   );
 
   useEffect(() => {
     if (cloudCfg?.has_device_secret) {
-      setSyncRosterRequiresHmac(false);
-    } else if (typeof cloudCfg?.cloud_policy?.roster_requires_hmac === 'boolean') {
-      setSyncRosterRequiresHmac(cloudCfg.cloud_policy.roster_requires_hmac);
+      setRosterRequiresHmacHint(false);
+    } else if (serverRosterRequiresHmac !== undefined) {
+      setRosterRequiresHmacHint(serverRosterRequiresHmac);
     }
-  }, [cloudCfg?.has_device_secret, cloudCfg?.cloud_policy?.roster_requires_hmac]);
+  }, [cloudCfg?.has_device_secret, serverRosterRequiresHmac, setRosterRequiresHmacHint]);
 
   useEffect(() => {
     if (!applySchool && status.school_name && status.school_name !== '未设置学校') {
@@ -161,7 +170,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
             syncRes.cloud_policy?.roster_requires_hmac ??
             syncRes.hq_data?.roster_requires_hmac,
         );
-        if (reqHmac) setSyncRosterRequiresHmac(true);
+        if (reqHmac) setRosterRequiresHmacHint(true);
         await refreshAll();
         if (syncRes.license_updated) {
           window.dispatchEvent(new Event('yq:license-updated'));
@@ -183,7 +192,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
     } finally {
       setApplyStatusLoading(false);
     }
-  }, [flash, handleAuthExpired, lic, refreshAll]);
+  }, [flash, handleAuthExpired, lic, refreshAll, setRosterRequiresHmacHint]);
 
   useEffect(() => {
     void fetchApplyStatus(false);
@@ -606,41 +615,53 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
-                      disabled={applySubmitting}
+                      disabled={applySubmitting || applyInfo?.status === 'pending'}
                       onClick={async () => {
                         setApplySubmitting(true);
                         try {
-                          const r = await apiRequest<{ application_id?: string; message?: string }>(
-                            '/api/v1/admin/license/apply-online',
-                            {
-                              method: 'POST',
-                              role: 'admin',
-                              body: {
-                                school_name: applySchool.trim(),
-                                venue_name: applyVenue.trim(),
-                                region: applyRegion.trim(),
-                                contact_name: applyContactName.trim(),
-                                contact_phone: applyContactPhone.trim(),
-                                requested_license_type: applyLicType,
-                                requested_seats: applySeats,
-                                requested_teachers: applyTeachers,
-                                requested_packs: applyPacks,
-                                note: applyNote.trim(),
-                              },
+                          const r = await apiRequest<{
+                            application_id?: string;
+                            message?: string;
+                            already_pending?: boolean;
+                          }>('/api/v1/admin/license/apply-online', {
+                            method: 'POST',
+                            role: 'admin',
+                            body: {
+                              school_name: applySchool.trim(),
+                              venue_name: applyVenue.trim(),
+                              region: applyRegion.trim(),
+                              contact_name: applyContactName.trim(),
+                              contact_phone: applyContactPhone.trim(),
+                              requested_license_type: applyLicType,
+                              requested_seats: applySeats,
+                              requested_teachers: applyTeachers,
+                              requested_packs: applyPacks,
+                              note: applyNote.trim(),
                             },
-                          );
+                          });
                           await fetchApplyStatus(false);
-                          flash(r.message || `已提交许可申请 ${r.application_id ?? ''}`, 'ok');
+                          if (r.already_pending) {
+                            flash(
+                              r.message || '已有待总部审核的申请，暂不支持覆盖修改，请等待审核或驳回后重提',
+                              'warn',
+                            );
+                          } else {
+                            flash(r.message || `已提交许可申请 ${r.application_id ?? ''}`, 'ok');
+                          }
                         } catch (err) {
                           if (!handleAuthExpired(err)) flash(err instanceof Error ? err.message : '提交申请失败', 'err');
                         } finally {
                           setApplySubmitting(false);
                         }
                       }}
-                      className="yq-btn-primary yq-btn-sm inline-flex items-center gap-1.5 cursor-pointer"
+                      className="yq-btn-primary yq-btn-sm inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <Send className="h-3.5 w-3.5" />
-                      {applySubmitting ? '正在提交…' : '提交序列号许可申请'}
+                      {applySubmitting
+                        ? '正在提交…'
+                        : applyInfo?.status === 'pending'
+                          ? '已有待审核申请（等待总部审批）'
+                          : '提交序列号许可申请'}
                     </button>
                     <button
                       type="button"
@@ -803,6 +824,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                             setCloudSaving(true);
                             try {
                               const r = await apiRequest<{
+                                roster_requires_hmac?: boolean;
                                 cloud_policy?: { roster_requires_hmac?: boolean };
                                 sync_result?: {
                                   hq_connected: boolean;
@@ -824,11 +846,12 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                               });
                               const reqHmac = Boolean(
                                 r.cloud_policy?.roster_requires_hmac ??
+                                  r.roster_requires_hmac ??
                                   r.sync_result?.roster_requires_hmac ??
                                   r.sync_result?.cloud_policy?.roster_requires_hmac ??
                                   r.sync_result?.hq_data?.roster_requires_hmac,
                               );
-                              setSyncRosterRequiresHmac(reqHmac);
+                              setRosterRequiresHmacHint(reqHmac);
                               setCloudSecretInput('');
                               await refreshAll();
                               const msg = r.sync_result?.message ?? '云控配置已保存';
@@ -867,7 +890,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                                   res.cloud_policy?.roster_requires_hmac ??
                                   res.hq_data?.roster_requires_hmac,
                               );
-                              setSyncRosterRequiresHmac(reqHmac);
+                              setRosterRequiresHmacHint(reqHmac);
                               await refreshAll();
                               flash(res.message, res.hq_connected ? 'ok' : 'warn');
                             } catch (err) {

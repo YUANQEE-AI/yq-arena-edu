@@ -113,6 +113,7 @@ import {
   setAuthToken,
   setRuntimeMode,
 } from '../../api/client';
+import { SHOWCASE_HANDOFF_KEY, SHOWCASE_TOKEN_KEY } from '../showcase/showcase-types';
 import type { SecondarySimTrack, VirtualRobotSpec } from '@yq-edu/curriculum';
 import {
   CAT_ORDER,
@@ -411,6 +412,7 @@ function useTeacherPortalState(onGoHome: () => void) {
       setAuthToken('teacher', resp.token);
       sessionStorage.setItem('yq_teacher_name', resp.user.display_name);
       setTeacherName(resp.user.display_name);
+      setLoginPass('');
       setAuthed(true);
     } catch (err) {
       setLoginErr(formatApiError(err, tx('登录失败', 'Falha ao iniciar sessão', 'Sign-in failed', '登入失敗')));
@@ -419,10 +421,32 @@ function useTeacherPortalState(onGoHome: () => void) {
     }
   };
 
+  const clearShowcaseHandoffStorage = useCallback(() => {
+    try {
+      localStorage.removeItem(SHOWCASE_HANDOFF_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      sessionStorage.removeItem(SHOWCASE_TOKEN_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const handleTeacherAuthErr = useCallback((err: unknown): boolean => {
     if (err instanceof ApiError && (err.status === 401 || (err.status === 403 && err.code === 'E107'))) {
       setAuthToken('teacher', null);
+      clearShowcaseHandoffStorage();
       setAuthed(false);
+      setOldPwd('');
+      setNewPwd('');
+      if (demoTeacherCreds) {
+        setLoginUser(demoTeacherCreds.username);
+        setLoginPass(demoTeacherCreds.password);
+      } else {
+        setLoginPass('');
+      }
       setLoginErr(
         tx(
           '登录状态已失效，请重新登录教师账号。',
@@ -434,7 +458,7 @@ function useTeacherPortalState(onGoHome: () => void) {
       return true;
     }
     return false;
-  }, [tx]);
+  }, [clearShowcaseHandoffStorage, demoTeacherCreds, tx]);
 
   const handleTeacherPasswordChanged = useCallback(
     (nextToken?: string) => {
@@ -443,7 +467,10 @@ function useTeacherPortalState(onGoHome: () => void) {
         setWsEpoch((v) => v + 1);
       } else {
         setAuthToken('teacher', null);
+        clearShowcaseHandoffStorage();
         setAuthed(false);
+        setOldPwd('');
+        setNewPwd('');
         setLoginPass('');
         setLoginErr(
           tx(
@@ -455,7 +482,7 @@ function useTeacherPortalState(onGoHome: () => void) {
         );
       }
     },
-    [tx],
+    [clearShowcaseHandoffStorage, tx],
   );
 
   const loadClasses = useCallback(async () => {
@@ -1407,6 +1434,7 @@ function useTeacherPortalState(onGoHome: () => void) {
     setConfirmState,
     toast,
     setToast,
+    clearShowcaseHandoffStorage,
   };
 }
 
@@ -1438,6 +1466,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
     setConfirmState,
     toast,
     setToast,
+    clearShowcaseHandoffStorage,
   } = useTeacherPortalState(onGoHome);
 
   // 全屏学生端预览覆盖层
@@ -1526,10 +1555,15 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               type="button"
               onClick={() => {
                 setAuthToken('teacher', null);
+                clearShowcaseHandoffStorage();
                 setAuthed(false);
+                portalCtx.setOldPwd('');
+                portalCtx.setNewPwd('');
                 if (demoTeacherCreds) {
                   setLoginUser(demoTeacherCreds.username);
                   setLoginPass(demoTeacherCreds.password);
+                } else {
+                  setLoginPass('');
                 }
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
@@ -1672,7 +1706,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
             {tab === 'prep' && <TeacherPrepTab ctx={portalCtx} />}
             {tab === 'classroom' && <TeacherClassroomTab ctx={portalCtx} />}
             {tab === 'portfolio' && <TeacherPortfolioTab ctx={portalCtx} />}
-            {tab === 'lab_ops' && <TeacherLabOpsTab onNotify={portalCtx.notify} />}
+            {tab === 'lab_ops' && <TeacherLabOpsTab onNotify={portalCtx.notify} onAuthErr={portalCtx.handleTeacherAuthErr} />}
             {(tab === 'batch' || tab === 'settings') && <TeacherBatchSettingsTab ctx={portalCtx} />}
           </Suspense>
         </main>

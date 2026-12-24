@@ -762,6 +762,13 @@ export const StudentFlow: React.FC<{
       onMessage: (msg) => {
         const ev = String(msg.event ?? '');
         if (ev === 'session_started' || ev === 'seating_updated' || ev === 'session_ended') {
+          if (ev === 'session_started' || ev === 'session_ended') {
+            try {
+              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+            } catch {
+              // ignore storage errors
+            }
+          }
           void refreshIdentify(simSeatMac, simMacManual);
           if ((ev === 'session_started' || ev === 'session_ended') && !isDesktopClient()) {
             void apiRequest<{
@@ -906,7 +913,8 @@ export const StudentFlow: React.FC<{
             if (
               parsed.claim_token &&
               parsed.seat_no === opts.seatNo &&
-              (!activeSid || parsed.session_id === activeSid)
+              Boolean(activeSid) &&
+              parsed.session_id === activeSid
             ) {
               savedToken = parsed.claim_token;
             }
@@ -1048,12 +1056,17 @@ export const StudentFlow: React.FC<{
         }
       } catch (err) {
         if (latestWorkWriteRef.current !== attempt) return;
-        // 区分业务终态（409 已提交 / 404 课堂已结束 / 403 座位凭据失效或停服）与真实断网，避免误报 E301 或污染离线补传队列
+        // 区分业务终态（409 已提交 / 404 课堂已结束 / 403 E102 座位凭据失效）与临时停服锁定（E410/E405/E406/E408 保留本地草稿待恢复）
         if (err instanceof ApiError && err.status === 403) {
-          await markDraftSynced(key, savedAt).catch(() => {});
-          if (latestWorkWriteRef.current !== attempt) return;
-          attempt.submit = false;
           if (err.code === 'E102') {
+            try {
+              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+            } catch {
+              // ignore storage errors
+            }
+            await markDraftSynced(key, savedAt).catch(() => {});
+            if (latestWorkWriteRef.current !== attempt) return;
+            attempt.submit = false;
             setSavedStatus({ kind: 'seat_reclaimed' });
             showToast(
               txLive(
@@ -1065,7 +1078,12 @@ export const StudentFlow: React.FC<{
               'warn',
             );
           } else {
+            // Preserve local IndexedDB draft on temporary restriction (E410/E405/E406/E408)
+            setWorkStatus('pending_sync');
             setSavedStatus({ kind: 'service_locked' });
+            const unsynced = await getUnsyncedDrafts().catch(() => []);
+            const runs = await getPendingRuns().catch(() => []);
+            setPendingCount(unsynced.length + runs.length);
             showToast(localizeApiErrorLive(err), 'warn');
           }
           return;
@@ -1157,7 +1175,34 @@ export const StudentFlow: React.FC<{
           setSavedStatus({ kind: 'stale' });
         }
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 409 || err.status === 404 || err.status === 400 || err.status === 403)) {
+        if (err instanceof ApiError && err.status === 403) {
+          if (err.code === 'E102') {
+            try {
+              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+            } catch {
+              // ignore storage errors
+            }
+            const current = await markDraftSynced(d.key, d.saved_at).catch(() => false);
+            if (!current) continue;
+            if (latestWorkWriteRef.current?.key === d.key && latestWorkWriteRef.current.savedAt === d.saved_at) {
+              latestWorkWriteRef.current.submit = false;
+            }
+            if (!rejected403Notice) {
+              rejected403Notice = txLive(
+                '部分旧座位离线暂存因凭据失效已跳过，请重新入座确认',
+                'Alguns rascunhos offline antigos foram ignorados porque a sessão do lugar expirou.',
+                'Skipped stale offline drafts whose seat session expired; please rejoin if needed.',
+                '部分舊座位離線暫存因憑證失效已略過，請重新入座確認',
+              );
+            }
+            continue;
+          }
+          // Non-E102 403 (e.g. E410/E405/E406/E408): stop flushing while preserving local IndexedDB drafts
+          setSavedStatus({ kind: 'service_locked' });
+          showToast(localizeApiErrorLive(err), 'warn');
+          return;
+        }
+        if (err instanceof ApiError && (err.status === 409 || err.status === 404 || err.status === 400)) {
           const current = await markDraftSynced(d.key, d.saved_at).catch(() => false);
           if (!current) continue;
           if (latestWorkWriteRef.current?.key === d.key && latestWorkWriteRef.current.savedAt === d.saved_at) {
@@ -1165,17 +1210,6 @@ export const StudentFlow: React.FC<{
           }
           if (err.status === 409 && isActiveDraft(d)) {
             activeSubmission = { draft: d, accepted: false };
-          }
-          if (err.status === 403 && !rejected403Notice) {
-            rejected403Notice =
-              err.code === 'E102'
-                ? txLive(
-                    '部分旧座位离线暂存因凭据失效已跳过，请重新入座确认',
-                    'Alguns rascunhos offline antigos foram ignorados porque a sessão do lugar expirou.',
-                    'Skipped stale offline drafts whose seat session expired; please rejoin if needed.',
-                    '部分舊座位離線暫存因憑證失效已略過，請重新入座確認',
-                  )
-                : localizeApiErrorLive(err);
           }
           continue;
         }
@@ -1195,19 +1229,31 @@ export const StudentFlow: React.FC<{
         await removePendingRun(r.run_id);
         flushed++;
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 404 || err.status === 400 || err.status === 409 || err.status === 403)) {
-          await removePendingRun(r.run_id).catch(() => {});
-          if (err.status === 403 && !rejected403Notice) {
-            rejected403Notice =
-              err.code === 'E102'
-                ? txLive(
-                    '部分旧座位离线运行记录因凭据失效已跳过',
-                    'Alguns registos offline antigos foram ignorados porque a sessão do lugar expirou.',
-                    'Skipped stale offline run logs whose seat session expired.',
-                    '部分舊座位離線執行記錄因憑證失效已略過',
-                  )
-                : localizeApiErrorLive(err);
+        if (err instanceof ApiError && err.status === 403) {
+          if (err.code === 'E102') {
+            try {
+              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+            } catch {
+              // ignore storage errors
+            }
+            await removePendingRun(r.run_id).catch(() => {});
+            if (!rejected403Notice) {
+              rejected403Notice = txLive(
+                '部分旧座位离线运行记录因凭据失效已跳过',
+                'Alguns registos offline antigos foram ignorados porque a sessão do lugar expirou.',
+                'Skipped stale offline run logs whose seat session expired.',
+                '部分舊座位離線執行記錄因憑證失效已略過',
+              );
+            }
+            continue;
           }
+          // Non-E102 403 (e.g. E410/E405/E406/E408): stop flushing while preserving local IndexedDB runs
+          setSavedStatus({ kind: 'service_locked' });
+          showToast(localizeApiErrorLive(err), 'warn');
+          return;
+        }
+        if (err instanceof ApiError && (err.status === 404 || err.status === 400 || err.status === 409)) {
+          await removePendingRun(r.run_id).catch(() => {});
           continue;
         }
         return;
@@ -1506,6 +1552,11 @@ export const StudentFlow: React.FC<{
         } else if (ev === 'session_started') {
           if (sessionEndedRef.current || (msg.session_id && String(msg.session_id) !== curCtx.session_id)) {
             lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
+            try {
+              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+            } catch {
+              // ignore storage errors
+            }
             setSessionEnded(false);
             setClassPaused(false);
             setFocusLocked(false);
@@ -1628,6 +1679,12 @@ export const StudentFlow: React.FC<{
         lockFlagsRef.current.seatLocked = false;
         setFocusLocked(false);
         setSeatLocked(false);
+        const anyLocked =
+          lockFlagsRef.current.classPaused ||
+          lockFlagsRef.current.seatLocked ||
+          lockFlagsRef.current.blackScreen ||
+          lockFlagsRef.current.inputLocked;
+        if (!anyLocked) setIsPausedRun(false);
       }
     });
     const unsubGuard = desktop?.onSystemGuardEvent?.((ev) => {
@@ -1637,6 +1694,12 @@ export const StudentFlow: React.FC<{
         setSeatLocked(false);
         setBlackScreen(false);
         setInputLocked(false);
+        const anyLocked =
+          lockFlagsRef.current.classPaused ||
+          lockFlagsRef.current.seatLocked ||
+          lockFlagsRef.current.blackScreen ||
+          lockFlagsRef.current.inputLocked;
+        if (!anyLocked) setIsPausedRun(false);
         showToast(
           txLive(
             '已通过教师现场应急组合键解除全部系统级锁定',
@@ -1714,11 +1777,12 @@ export const StudentFlow: React.FC<{
     }
   };
 
-  // 举手求助（ST-11 / IF-08，支持座位冲突限流举手并在失败时回滚乐观状态）
+  // 举手求助（ST-11 / IF-08，支持座位冲突限流举手与未入座求助并在失败时回滚乐观状态）
   const toggleHelp = async (opts?: { conflictAlert?: boolean }) => {
     const prev = helpActive;
-    const isConflictAlert = Boolean(opts?.conflictAlert);
-    const next = isConflictAlert ? true : !helpActive;
+    const explicitConflict = Boolean(opts?.conflictAlert);
+    const next = explicitConflict ? true : !helpActive;
+    const isConflictAlert = explicitConflict || (!ctx && next === true);
     setHelpActive(next);
     if (isPreview) {
       showToast(
@@ -1902,8 +1966,40 @@ export const StudentFlow: React.FC<{
         body: { ...newRec, claim_token: ctx.claim_token },
       });
       setRecentRuns(resp.recent_runs);
-    } catch {
+    } catch (err) {
       setRecentRuns((prev) => [...prev, newRec]);
+      if (err instanceof ApiError && err.status === 403) {
+        if (err.code === 'E102') {
+          try {
+            localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+          } catch {
+            // ignore storage errors
+          }
+          setSavedStatus({ kind: 'seat_reclaimed' });
+          showToast(
+            txLive(
+              '当前座位已被接管或凭据已失效，请重新入座后再继续保存',
+              'Este lugar foi assumido ou a sessão expirou. Volta a entrar no lugar para guardar.',
+              'This seat was reclaimed or your session expired. Please rejoin your seat to continue saving.',
+              '目前座位已被接管或憑證已失效，請重新入座後再繼續儲存',
+            ),
+            'warn',
+          );
+        } else {
+          setSavedStatus({ kind: 'service_locked' });
+          showToast(localizeApiErrorLive(err), 'warn');
+        }
+        return;
+      }
+      if (err instanceof ApiError && (err.status === 404 || err.status === 409 || err.status === 400)) {
+        if (err.status === 404) {
+          setSavedStatus({ kind: 'ended' });
+        } else if (err.status === 409) {
+          setSavedStatus({ kind: 'submitted_locked' });
+        }
+        showToast(localizeApiErrorLive(err), 'warn');
+        return;
+      }
       await enqueuePendingRun({
         ...newRec,
         speed_multiplier: speedMult,

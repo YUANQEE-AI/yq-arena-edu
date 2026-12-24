@@ -31,6 +31,7 @@ interface Props {
   active: boolean;
   initialFullscreen?: boolean;
   onSwitchTab: (tab: HqTab) => void;
+  onAuthErr?: (err: unknown) => boolean;
 }
 
 function formatDuration(sec: number): string {
@@ -296,7 +297,7 @@ const ResourceBar: React.FC<ResourceBarProps> = ({ label, detail, pct, dark, ton
   );
 };
 
-export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscreen = false, onSwitchTab }) => {
+export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscreen = false, onSwitchTab, onAuthErr }) => {
   const [snapshot, setSnapshot] = useState<HqMonitorSnapshotResp | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -314,11 +315,12 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
       setSnapshot(data);
       setError(null);
     } catch (err) {
+      if (onAuthErr?.(err)) return;
       setError(err instanceof Error ? err.message : '监控数据拉取失败');
     } finally {
       if (!silent) setLoading(false);
     }
-  }, []);
+  }, [onAuthErr]);
 
   // Real-time digital clock
   useEffect(() => {

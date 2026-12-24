@@ -327,7 +327,15 @@ async fn change_password(
         return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
     };
     if !verify_password_async(old_pw.to_string(), stored_hash).await {
-        return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "code": "INVALID_CURRENT_PASSWORD",
+                "message": "当前密码不正确",
+            })),
+        )
+            .into_response();
     }
     let new_hash = match hash_password_async(new_pw.to_string()).await {
         Ok(h) => h,
@@ -395,7 +403,7 @@ async fn setup_wizard(
         .ok()
         .flatten()
     });
-    let Some((uid, uname, display_name, pw_hash, active, _failed_attempts, locked_until, mut token_version)) = admin_row else {
+    let Some((uid, uname, display_name, pw_hash, active, _failed_attempts, locked_until, _initial_tv)) = admin_row else {
         return api_error(StatusCode::FORBIDDEN, "E107", "staff", &[], None);
     };
     if active == 0 {
@@ -422,6 +430,21 @@ async fn setup_wizard(
             format!("初始化向导管理员密码错误（第 {} 次）", outcome.fails_recorded)
         };
         state.db.log_audit(&uname, "admin", "setup_wizard_failed", &reason);
+        // P1-5: When setup_completed is already true (caller already authenticated via Bearer token),
+        // return 400 INVALID_CURRENT_PASSWORD on wrong current password instead of 401 so clients do not force-logout.
+        if cfg.setup_completed && !outcome.locked {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "code": "INVALID_CURRENT_PASSWORD",
+                    "message": "当前管理员密码不正确",
+                    "locked": false,
+                    "remaining_attempts": outcome.remaining_attempts,
+                })),
+            )
+                .into_response();
+        }
         let mut extra = json!({
             "locked": outcome.locked,
             "remaining_attempts": outcome.remaining_attempts,
@@ -438,12 +461,50 @@ async fn setup_wizard(
         );
     }
 
-    state.db.with_conn(|c| {
-        let _ = c.execute(
+    // P3: Re-check active & locked_until inside BEGIN IMMEDIATE after async scrypt verification
+    let post_verify_check: Result<i64, Option<i64>> = state.db.with_conn(|c| {
+        let now_ms = Utc::now().timestamp_millis();
+        let Ok(tx) = Transaction::new_unchecked(c, TransactionBehavior::Immediate) else {
+            return Err(None);
+        };
+        let row: Option<(i64, Option<String>, i64)> = tx
+            .query_row(
+                "SELECT active, locked_until, COALESCE(token_version, 1) FROM users WHERE uid = ?1 AND role = 'admin'",
+                params![&uid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some((cur_active, cur_locked_until, cur_tv)) = row else {
+            return Err(None);
+        };
+        if cur_active == 0 {
+            return Err(None);
+        }
+        if let Some(retry_s) = remaining_lock_seconds(cur_locked_until.as_deref(), now_ms) {
+            return Err(Some(retry_s));
+        }
+        let _ = tx.execute(
             "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?1",
             params![&uid],
         );
+        let _ = tx.commit();
+        Ok(cur_tv)
     });
+    let mut token_version = match post_verify_check {
+        Ok(cur_tv) => cur_tv,
+        Err(Some(retry_s)) => {
+            return api_error(
+                StatusCode::LOCKED,
+                "E107",
+                "staff",
+                &[],
+                Some(json!({ "locked": true, "remaining_attempts": 0, "retry_after_s": retry_s })),
+            );
+        }
+        Err(None) => return api_error(StatusCode::FORBIDDEN, "E107", "staff", &[], None),
+    };
 
     let school_name = body.get("school_name").and_then(|v| v.as_str()).unwrap_or("").trim();
     let venue_name = body.get("venue_name").and_then(|v| v.as_str()).unwrap_or("").trim();

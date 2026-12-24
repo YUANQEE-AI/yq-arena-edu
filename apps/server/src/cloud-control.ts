@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
+import type { LookupAddress, LookupOptions } from 'node:dns';
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import { canonicalJson } from '@yq-edu/shared';
 import { verifyCanonical, verifySignedLicenseFile, verifySignedTeacherRoster } from './crypto.js';
 import type { ArenaDatabase } from './db.js';
@@ -100,7 +104,9 @@ export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
-    host.endsWith('.internal')
+    host.endsWith('.internal') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home.arpa')
   ) {
     return true;
   }
@@ -128,6 +134,8 @@ export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
     if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
     if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
     if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    if (g[0] === 0x2002) return true; // 2002::/16 6to4 (may embed private IPv4)
+    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 RFC 6666 discard-only
     // NAT64 well-known prefix 64:ff9b::/96 & local-use 64:ff9b:1::/48
     if (g[0] === 0x0064 && g[1] === 0xff9b && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 1)) {
       return true;
@@ -190,19 +198,24 @@ export function validateHqApiUrl(
   return { ok: true, url: parsed.toString().replace(/\/+$/, '') };
 }
 
-export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+export interface ResolvedHostAddress {
+  address: string;
+  family: number;
+}
+
+export type DnsLookupFn = (hostname: string) => Promise<ResolvedHostAddress[]>;
 
 const defaultDnsLookup: DnsLookupFn = (hostname) =>
-  dns.lookup(hostname, { all: true, verbatim: true }) as Promise<Array<{ address: string; family: number }>>;
+  dns.lookup(hostname, { all: true, verbatim: true }) as Promise<ResolvedHostAddress[]>;
 
 export async function assertPublicResolvedHost(
   urlStr: string,
   productionMode: boolean,
   lookupFn: DnsLookupFn = defaultDnsLookup,
-): Promise<{ ok: true } | { ok: false; message: string }> {
+): Promise<{ ok: true; addresses: ResolvedHostAddress[] } | { ok: false; message: string }> {
   const allowInsecure = process.env.YQ_ALLOW_INSECURE_HQ_URL === '1';
   if (!productionMode || allowInsecure) {
-    return { ok: true };
+    return { ok: true, addresses: [] };
   }
   let parsed: URL;
   try {
@@ -214,7 +227,7 @@ export async function assertPublicResolvedHost(
   if (!host || isPrivateOrLoopbackHost(host)) {
     return { ok: false, message: '正式生产模式禁止连接回环、私网或保留地址' };
   }
-  let records: Array<{ address: string; family: number }>;
+  let records: ResolvedHostAddress[];
   try {
     records = await lookupFn(host);
   } catch {
@@ -223,6 +236,7 @@ export async function assertPublicResolvedHost(
   if (!Array.isArray(records) || records.length === 0) {
     return { ok: false, message: `总部总控域名未返回有效 IP 记录：${host}` };
   }
+  const validated: ResolvedHostAddress[] = [];
   for (const rec of records) {
     if (!rec?.address || isPrivateOrLoopbackHost(rec.address)) {
       return {
@@ -230,9 +244,137 @@ export async function assertPublicResolvedHost(
         message: `总部总控域名解析到受限私网或保留地址（${rec?.address ?? 'unknown'}），已触发 SSRF 防护拦截`,
       };
     }
+    validated.push({ address: rec.address, family: rec.family === 6 ? 6 : 4 });
   }
-  return { ok: true };
+  return { ok: true, addresses: validated };
 }
+
+export interface PinnedHttpRequestOptions {
+  method?: 'GET' | 'POST';
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+  redirect?: 'error';
+  pinnedAddresses?: ResolvedHostAddress[];
+}
+
+export interface PinnedHttpResponse {
+  ok: boolean;
+  status: number;
+  text: string;
+  json(): unknown;
+}
+
+const MAX_HQ_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * P1-12：使用已验证的 IP 列表绑定 node:http/node:https 连接（自定义 lookup + TLS SNI servername），
+ * 彻底消除 dns.lookup -> fetch 二次解析导致的 DNS 重绑定 TOCTOU，同时禁止 3xx 重定向跟随。
+ */
+export function pinnedHttpRequest(
+  urlStr: string,
+  opts: PinnedHttpRequestOptions = {},
+): Promise<PinnedHttpResponse> {
+  return new Promise((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      reject(new Error('无效的 HQ 请求地址'));
+      return;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      reject(new Error(`不支持的协议：${parsed.protocol}`));
+      return;
+    }
+
+    const isHttps = parsed.protocol === 'https:';
+    const rawHost = parsed.hostname.replace(/^\[/, '').replace(/\]$/, '');
+    const port = parsed.port ? Number(parsed.port) : isHttps ? 443 : 80;
+    const reqHeaders: Record<string, string> = { ...(opts.headers ?? {}) };
+    const bodyBuf = opts.body !== undefined ? Buffer.from(opts.body, 'utf8') : undefined;
+    if (bodyBuf !== undefined && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-length')) {
+      reqHeaders['Content-Length'] = String(bodyBuf.byteLength);
+    }
+
+    const pinned = opts.pinnedAddresses && opts.pinnedAddresses.length > 0 ? opts.pinnedAddresses : null;
+    const customLookup: http.RequestOptions['lookup'] = pinned
+      ? (
+          _hostname: string,
+          lookupOpts: LookupOptions,
+          callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
+        ) => {
+          const cb = typeof lookupOpts === 'function' ? (lookupOpts as unknown as typeof callback) : callback;
+          const wantAll = typeof lookupOpts === 'object' && lookupOpts !== null && Boolean(lookupOpts.all);
+          if (wantAll) {
+            cb(
+              null,
+              pinned.map((a) => ({ address: a.address, family: a.family })),
+            );
+            return;
+          }
+          const reqFamily = typeof lookupOpts === 'object' && lookupOpts !== null ? lookupOpts.family : undefined;
+          const chosen =
+            (reqFamily === 4 || reqFamily === 6 ? pinned.find((a) => a.family === reqFamily) : undefined) ?? pinned[0];
+          cb(null, chosen.address, chosen.family);
+        }
+      : undefined;
+
+    const reqOpts: https.RequestOptions = {
+      protocol: parsed.protocol,
+      hostname: rawHost,
+      port,
+      path: `${parsed.pathname}${parsed.search}`,
+      method: opts.method ?? 'GET',
+      headers: reqHeaders,
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 6000),
+      ...(customLookup ? { lookup: customLookup } : {}),
+      ...(isHttps && net.isIP(rawHost) === 0 ? { servername: rawHost } : {}),
+    };
+
+    const transport = isHttps ? https : http;
+    const req = transport.request(reqOpts, (res) => {
+      const status = res.statusCode ?? 0;
+      // 严禁自动跟随 3xx 重定向，防止重定向跳转到内网元数据或私网地址
+      if (status >= 300 && status < 400) {
+        res.destroy();
+        reject(new Error(`HQ 请求收到禁止的重定向响应（HTTP ${status}）`));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      res.on('data', (chunk: Buffer | string) => {
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        totalBytes += buf.byteLength;
+        if (totalBytes > MAX_HQ_RESPONSE_BYTES) {
+          res.destroy(new Error('HQ 响应体超出最大长度限制'));
+          return;
+        }
+        chunks.push(buf);
+      });
+      res.on('error', (err) => reject(err));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          text,
+          json: () => JSON.parse(text),
+        });
+      });
+    });
+
+    req.on('error', (err) => reject(err));
+    if (bodyBuf !== undefined) {
+      req.write(bodyBuf);
+    }
+    req.end();
+  });
+}
+
+export const hqHttpTransport = {
+  request: pinnedHttpRequest,
+};
 
 export function buildDeviceAuthHeaders(
   method: string,
@@ -291,6 +433,7 @@ export interface CloudPolicyState {
   lock_reason: string | null;
   announcement: string | null;
   synced_at: string | null;
+  roster_requires_hmac: boolean;
   last_command_ack: {
     command_id: string;
     command_type: string;
@@ -340,11 +483,21 @@ export function createCloudControlClient(
     lock_reason: persisted.lock_reason,
     announcement: persisted.announcement,
     synced_at: persisted.synced_at,
+    roster_requires_hmac: false,
     last_command_ack: persisted.last_command_ack,
   };
   let lastSignedPolicyAt: string | null = persisted.last_signed_policy_at;
   let loginSyncCooldownUntil = 0;
   let inflightLoginSync: Promise<boolean> | null = null;
+
+  const advanceLastSignedPolicyAt = (candidateIso: string) => {
+    const candMs = Date.parse(candidateIso);
+    if (!Number.isFinite(candMs)) return;
+    const curMs = lastSignedPolicyAt ? Date.parse(lastSignedPolicyAt) : Number.NaN;
+    if (!Number.isFinite(curMs) || candMs > curMs) {
+      lastSignedPolicyAt = new Date(candMs).toISOString();
+    }
+  };
 
   const reloadFromDb = () => {
     const fresh = db.getPersistedCloudPolicy();
@@ -354,6 +507,7 @@ export function createCloudControlClient(
     state.lock_reason = fresh.lock_reason;
     state.announcement = fresh.announcement;
     state.synced_at = fresh.synced_at;
+    state.roster_requires_hmac = false;
     state.last_command_ack = fresh.last_command_ack;
     lastSignedPolicyAt = fresh.last_signed_policy_at;
     loginSyncCooldownUntil = 0;
@@ -409,12 +563,13 @@ export function createCloudControlClient(
       if (!dnsCheck.ok) return;
       const apiPath = `/api/v1/online/commands/${encodeURIComponent(commandId)}/ack`;
       const bodyJson = canonicalJson({ server_serial: serverSerial, status, message });
-      await fetch(`${hqBase}/online/commands/${encodeURIComponent(commandId)}/ack`, {
+      await hqHttpTransport.request(`${hqBase}/online/commands/${encodeURIComponent(commandId)}/ack`, {
         method: 'POST',
         headers: buildDeviceAuthHeaders('POST', apiPath, serverSerial, secret, bodyJson),
         body: bodyJson,
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        timeoutMs,
+        pinnedAddresses: dnsCheck.addresses,
       });
     } catch {
       // Ignore transient network errors; next heartbeat will retry if needed
@@ -513,14 +668,15 @@ export function createCloudControlClient(
         silent: Boolean(opts?.silent),
         installed_license_signature: installedSignature,
       });
-      const resp = await fetch(`${hqBase}/online/heartbeat`, {
+      const resp = await hqHttpTransport.request(`${hqBase}/online/heartbeat`, {
         method: 'POST',
         headers: buildDeviceAuthHeaders('POST', '/api/v1/online/heartbeat', cfg.server_serial, conn.device_secret_plain, hbBodyJson),
         body: hbBodyJson,
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        timeoutMs,
+        pinnedAddresses: dnsCheck.addresses,
       });
-      const data = (await resp.json()) as Record<string, unknown>;
+      const data = resp.json() as Record<string, unknown>;
       const now = String(data.synced_at ?? new Date().toISOString());
 
       if (!resp.ok || data.ok === false) {
@@ -599,34 +755,45 @@ export function createCloudControlClient(
       const prevSignedMs = lastSignedPolicyAt ? Date.parse(lastSignedPolicyAt) : Number.NaN;
       const isPolicyTimestampFresh =
         Number.isFinite(policySyncedMs) && (!Number.isFinite(prevSignedMs) || policySyncedMs >= prevSignedMs);
+      // P1-14：严格要求 rawPolicy 包含布尔类型 locked 字段，封堵跨消息类型（如 signed_teacher_roster）Ed25519 签名混淆
       const hasValidPolicySig = Boolean(
         rawPolicy &&
           typeof rawPolicy === 'object' &&
+          typeof policy.locked === 'boolean' &&
           policySig &&
           policySerial === cfg.server_serial.trim().toUpperCase() &&
           isPolicyTimestampFresh &&
           db.getTrustedPublicKeys().some((k) => verifyCanonical(rawPolicy, policySig, k)),
       );
       if (hasValidPolicySig && policySyncedAt) {
-        lastSignedPolicyAt = policySyncedAt;
+        advanceLastSignedPolicyAt(policySyncedAt);
       }
+
+      // P2-17：暴露并维护 roster_requires_hmac 状态（收到 signed_teacher_roster 或 device_auth_verified=true 时立即清零）
+      state.roster_requires_hmac =
+        Boolean(data.signed_teacher_roster) || data.device_auth_verified === true
+          ? false
+          : Boolean(data.roster_requires_hmac);
 
       const incomingLocked = Boolean(policy.locked ?? data.org_suspended);
       state.hq_connected = true;
       state.registered = true;
-      if (state.locked && !incomingLocked && requireSignedUnlock && !hasValidPolicySig) {
+      if (state.locked && !incomingLocked && requireSignedUnlock && !(hasValidPolicySig && policy.locked === false)) {
         db.logAudit(
           'hq_cloud',
           'system',
           'cloud_unlock_rejected',
-          '生产模式拒绝未签名、序列号不符或过期的总部解锁策略（cloud_policy_sig 校验未通过）',
+          '生产模式拒绝未签名、字段缺失、序列号不符或过期的总部解锁策略（cloud_policy_sig 校验未通过）',
         );
       } else {
         state.locked = incomingLocked;
         state.lock_reason = incomingLocked ? (policy.lock_reason ?? state.lock_reason ?? null) : null;
-        if (incomingLocked && policySyncedAt && Number.isFinite(policySyncedMs)) {
-          if (!Number.isFinite(prevSignedMs) || policySyncedMs > prevSignedMs) {
-            lastSignedPolicyAt = policySyncedAt;
+        if (incomingLocked) {
+          // P2-7：未验签锁机响应绝不信任响应内可能伪造的未来 synced_at，最多推进至本机当前时间
+          if (hasValidPolicySig && policySyncedAt) {
+            advanceLastSignedPolicyAt(policySyncedAt);
+          } else {
+            advanceLastSignedPolicyAt(new Date().toISOString());
           }
         }
       }
@@ -650,11 +817,11 @@ export function createCloudControlClient(
           if (cmd.command_type === 'SET_LOCKDOWN') {
             state.locked = true;
             state.lock_reason = String(cmd.payload?.reason ?? '总部已远程暂停本校服务');
-            const hqLockTs = policySyncedAt || (typeof data.synced_at === 'string' ? data.synced_at.trim() : '');
-            const hqLockMs = hqLockTs ? Date.parse(hqLockTs) : Number.NaN;
-            const curSignedMs = lastSignedPolicyAt ? Date.parse(lastSignedPolicyAt) : Number.NaN;
-            if (Number.isFinite(hqLockMs) && (!Number.isFinite(curSignedMs) || hqLockMs > curSignedMs)) {
-              lastSignedPolicyAt = hqLockTs;
+            // P2-7：仅在已验签策略时使用响应时间戳，未验签时仅推进至本机当前时间
+            if (hasValidPolicySig && policySyncedAt) {
+              advanceLastSignedPolicyAt(policySyncedAt);
+            } else {
+              advanceLastSignedPolicyAt(new Date().toISOString());
             }
             ackMsg = `校端已立即生效远程锁定：${state.lock_reason}`;
           } else if (cmd.command_type === 'RELEASE_LOCKDOWN') {
@@ -716,6 +883,7 @@ export function createCloudControlClient(
                 for (const u of revoked) revokedUids.add(u);
                 teachersChanged += changed;
                 teachersSyncedByCmd = true;
+                state.roster_requires_hmac = false;
                 ackMsg = `校端已同步总部教师账号（共 ${total} 位，变更 ${changed} 位）`;
               }
             }
@@ -924,14 +1092,15 @@ export function createCloudControlClient(
       note: pickStr('note', ''),
     };
     try {
-      const resp = await fetch(`${hqBase}/online/license-apply`, {
+      const resp = await hqHttpTransport.request(`${hqBase}/online/license-apply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         redirect: 'error',
-        signal: AbortSignal.timeout(8000),
+        timeoutMs: 8000,
+        pinnedAddresses: dnsCheck.addresses,
       });
-      const data = (await resp.json()) as Record<string, unknown>;
+      const data = resp.json() as Record<string, unknown>;
       if (!resp.ok || data.ok === false) {
         return {
           status: resp.status || 502,
@@ -972,11 +1141,16 @@ export function createCloudControlClient(
       };
     }
     try {
-      const resp = await fetch(`${hqBase}/online/license-apply/status?server_serial=${encodeURIComponent(cfg.server_serial)}`, {
-        redirect: 'error',
-        signal: AbortSignal.timeout(6000),
-      });
-      const data = (await resp.json()) as Record<string, unknown>;
+      const resp = await hqHttpTransport.request(
+        `${hqBase}/online/license-apply/status?server_serial=${encodeURIComponent(cfg.server_serial)}`,
+        {
+          method: 'GET',
+          redirect: 'error',
+          timeoutMs: 6000,
+          pinnedAddresses: dnsCheck.addresses,
+        },
+      );
+      const data = resp.json() as Record<string, unknown>;
       if (!resp.ok) {
         return {
           ok: true,

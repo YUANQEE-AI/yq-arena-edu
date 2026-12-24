@@ -524,7 +524,8 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         break;
       }
       case 'dispatch_unit': {
-        if (db.evaluateCurrentLicense().expired) {
+        const evalLic = db.evaluateCurrentLicense();
+        if (evalLic.expired) {
           return apiError(reply, 403, 'E405', 'staff');
         }
         const cloudPolicy = ctx.cloudControl.getState();
@@ -534,6 +535,12 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
             code: 'E410',
             message: cloudPolicy.lock_reason || '总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实',
           });
+        }
+        if (evalLic.meter_enabled || evalLic.license_type === 'subscription' || evalLic.license_type === 'demo') {
+          const integrity = db.checkAndTouchMonotonicClock();
+          if (!integrity.ok) {
+            return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
+          }
         }
         const { planUnits } = buildUnitContextForSession(ses);
         const targetIdx = body.unit_index !== undefined ? Number(body.unit_index) : Math.min(Number(ses.active_unit_index) + 1, planUnits.length - 1);
@@ -813,6 +820,50 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       },
       featured_runs: featuredRuns,
     };
+  });
+
+  // ============================================================================
+  // P1-7：大屏投屏一次性短期换票接口（支持 Tauri 桌面端跨源打开 /#/showcase 且避免令牌暴露于 URL / localStorage）
+  // ============================================================================
+  app.post('/api/v1/showcase/handoff', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+    const authHeader = req.headers.authorization;
+    const queryToken = (req.query as Record<string, string | undefined>)?.token;
+    const rawBearerToken = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : (queryToken ?? '').trim();
+    if (!rawBearerToken) {
+      return reply.code(401).send({ ok: false, code: 'E107', message: '请先登录' });
+    }
+    const issued = ctx.issueShowcaseHandoffTicket(req.authUser!.uid, rawBearerToken);
+    return { ok: true, ticket: issued.ticket, expires_in: issued.expiresIn };
+  });
+
+  app.post('/api/v1/showcase/handoff/exchange', async (req, reply) => {
+    const body = (req.body ?? {}) as { ticket?: unknown };
+    const ticket = typeof body.ticket === 'string' ? body.ticket.trim() : '';
+    if (!ticket || ticket.length > 128) {
+      return reply.code(401).send({ ok: false, code: 'E107', message: '大屏投屏票据无效或已过期，请从教师端重新打开大屏' });
+    }
+    const entry = ctx.consumeShowcaseHandoffTicket(ticket);
+    if (!entry) {
+      return reply.code(401).send({ ok: false, code: 'E107', message: '大屏投屏票据无效或已过期，请从教师端重新打开大屏' });
+    }
+    const verified = verifyAuthToken(entry.token, db.getConfig().token_secret_hex);
+    if (!verified || verified.role !== 'teacher' || verified.uid !== entry.uid) {
+      return reply.code(401).send({ ok: false, code: 'E107', message: '登录凭据无效或已过期，请重新登录' });
+    }
+    const dbUser = db.db
+      .prepare("SELECT active, token_version FROM users WHERE uid = ? AND role = 'teacher'")
+      .get(verified.uid) as { active: number; token_version: number } | undefined;
+    if (
+      !dbUser ||
+      Number(dbUser.active) !== 1 ||
+      typeof verified.tv !== 'number' ||
+      verified.tv !== Number(dbUser.token_version)
+    ) {
+      return reply.code(401).send({ ok: false, code: 'E107', message: '登录会话已失效，请重新登录' });
+    }
+    return { ok: true, token: entry.token };
   });
 
 }

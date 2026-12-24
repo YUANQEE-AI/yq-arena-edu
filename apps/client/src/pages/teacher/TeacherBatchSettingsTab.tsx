@@ -227,7 +227,7 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                       ).catch((err) => {
                         if (!ctx.handleTeacherAuthErr(err)) {
                           ctx.notify(
-                            err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                            err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed', '匯出失敗'),
                             'warn',
                           );
                         }
@@ -248,7 +248,7 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                       ).catch((err) => {
                         if (!ctx.handleTeacherAuthErr(err)) {
                           ctx.notify(
-                            err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                            err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed', '匯出失敗'),
                             'warn',
                           );
                         }
@@ -447,7 +447,7 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                             ).catch((err) => {
                               if (!ctx.handleTeacherAuthErr(err)) {
                                 ctx.notify(
-                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed', '匯出失敗'),
                                   'warn',
                                 );
                               }
@@ -467,7 +467,7 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                             ).catch((err) => {
                               if (!ctx.handleTeacherAuthErr(err)) {
                                 ctx.notify(
-                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed', '匯出失敗'),
                                   'warn',
                                 );
                               }
@@ -821,7 +821,10 @@ export const TeacherBatchSettingsTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ c
                           handleTeacherPasswordChanged();
                         }
                       } catch (err) {
-                        if (!handleTeacherAuthErr(err)) {
+                        const isWrongPassword =
+                          err instanceof ApiError &&
+                          (err.code === 'INVALID_CURRENT_PASSWORD' || err.status === 400);
+                        if (isWrongPassword || !handleTeacherAuthErr(err)) {
                           notify(err instanceof Error ? err.message : tx('修改失败', 'Falha ao alterar palavra-passe', 'Failed to update password', '修改失敗'), 'warn');
                         }
                       }

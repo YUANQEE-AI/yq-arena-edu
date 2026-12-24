@@ -5,6 +5,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+pub const MAX_WATCHDOG_RELAUNCHES: u32 = 8;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchdogState {
@@ -94,6 +96,12 @@ pub fn is_allowed_watchdog_client_arg(arg: &str) -> bool {
     if arg == "--watchdog-relaunched" || arg == "--autostart" {
         return true;
     }
+    if let Some(cnt) = arg.strip_prefix("--watchdog-relaunch-count=") {
+        return cnt
+            .parse::<u32>()
+            .ok()
+            .is_some_and(|n| n <= MAX_WATCHDOG_RELAUNCHES);
+    }
     if let Some(url) = arg.strip_prefix("--server-url=") {
         let trimmed = url.trim();
         return (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
@@ -116,8 +124,34 @@ pub fn filter_allowed_watchdog_client_args(args: &[String]) -> Vec<String> {
         .collect()
 }
 
+pub fn parse_watchdog_relaunch_count(args: &[String]) -> u32 {
+    let direct = get_cli_arg_value(args, "--watchdog-relaunch-count=")
+        .trim()
+        .parse::<u32>()
+        .ok();
+    let via_client_arg = args
+        .iter()
+        .filter_map(|a| a.strip_prefix("--client-arg=--watchdog-relaunch-count="))
+        .filter_map(|v| v.trim().parse::<u32>().ok())
+        .max();
+    direct.unwrap_or(0).max(via_client_arg.unwrap_or(0))
+}
+
+pub fn build_watchdog_relaunch_args(client_args: &[String], next_count: u32) -> Vec<String> {
+    let mut out: Vec<String> = client_args
+        .iter()
+        .filter(|a| {
+            *a != "--watchdog-relaunched" && !a.starts_with("--watchdog-relaunch-count=")
+        })
+        .cloned()
+        .collect();
+    out.push("--watchdog-relaunched".to_string());
+    out.push(format!("--watchdog-relaunch-count={next_count}"));
+    out
+}
+
 pub fn run_watchdog_mode(args: &[String]) {
-    let mut target_pid: u32 = get_cli_arg_value(args, "--monitor-pid=").parse().unwrap_or(0);
+    let target_pid: u32 = get_cli_arg_value(args, "--monitor-pid=").parse().unwrap_or(0);
     let lock_file = get_cli_arg_value(args, "--lock-file=");
     // P2-6: Always relaunch our own signed executable; ignore any untrusted --client-exec= argument
     let Ok(self_exe) = std::env::current_exe() else {
@@ -127,34 +161,34 @@ pub fn run_watchdog_mode(args: &[String]) {
     if target_pid == 0 || lock_file.is_empty() {
         return;
     }
-    let mut relaunch_count = 0u32;
+    let mut relaunch_count = parse_watchdog_relaunch_count(args);
     loop {
         std::thread::sleep(Duration::from_millis(1500));
         let state = fs::read_to_string(&lock_file)
             .ok()
             .and_then(|s| serde_json::from_str::<WatchdogState>(&s).ok());
         let alive = is_process_alive(target_pid);
-        match evaluate_watchdog_action(alive, state.as_ref(), relaunch_count, 8) {
+        match evaluate_watchdog_action(alive, state.as_ref(), relaunch_count, MAX_WATCHDOG_RELAUNCHES) {
             WatchdogAction::Wait => continue,
             WatchdogAction::Relaunch => {
                 relaunch_count += 1;
                 let mut cmd = Command::new(&self_exe);
-                for a in &client_args {
+                for a in build_watchdog_relaunch_args(&client_args, relaunch_count) {
                     cmd.arg(a);
-                }
-                if !client_args.iter().any(|a| a == "--watchdog-relaunched") {
-                    cmd.arg("--watchdog-relaunched");
                 }
                 cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
                 if let Ok(child) = cmd.spawn() {
-                    target_pid = child.id();
+                    let new_pid = child.id();
                     if let Some(mut st) = state {
-                        st.pid = target_pid;
+                        st.pid = new_pid;
                         st.updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                         if let Ok(j) = serde_json::to_string(&st) {
                             let _ = fs::write(&lock_file, j);
                         }
                     }
+                    // P2-13: Exit cleanly right after spawning the replacement Student process so
+                    // the replacement spawns exactly one tracked watchdog_child (no duplicate watchdog storms).
+                    break;
                 }
             }
             _ => break,
@@ -188,6 +222,9 @@ mod tests {
             "--client-arg=--seat-no=12".to_string(),
             "--client-arg=--cache-dir=D:\\YQArenaCache".to_string(),
             "--client-arg=--watchdog-relaunched".to_string(),
+            "--client-arg=--watchdog-relaunch-count=3".to_string(),
+            "--client-arg=--watchdog-relaunch-count=99".to_string(),
+            "--client-arg=--watchdog-relaunch-count=abc".to_string(),
             "--client-arg=--autostart".to_string(),
             "--client-arg=--client-url=https://evil.example.com".to_string(),
             "--client-arg=--data-dir=C:\\Temp".to_string(),
@@ -204,8 +241,48 @@ mod tests {
                 "--seat-no=12",
                 "--cache-dir=D:\\YQArenaCache",
                 "--watchdog-relaunched",
+                "--watchdog-relaunch-count=3",
                 "--autostart",
             ]
+        );
+    }
+
+    #[test]
+    fn watchdog_relaunch_count_handoff_preserves_cap_and_deduplicates_args() {
+        let args = vec![
+            "app.exe".to_string(),
+            "--watchdog-mode".to_string(),
+            "--watchdog-relaunch-count=4".to_string(),
+        ];
+        assert_eq!(parse_watchdog_relaunch_count(&args), 4);
+        assert_eq!(
+            parse_watchdog_relaunch_count(&["app.exe".to_string(), "--watchdog-relaunch-count=bad".to_string()]),
+            0
+        );
+
+        let client_args = vec![
+            "--server-url=http://192.168.1.10:8780".to_string(),
+            "--watchdog-relaunched".to_string(),
+            "--watchdog-relaunch-count=4".to_string(),
+        ];
+        let next = build_watchdog_relaunch_args(&client_args, 5);
+        assert_eq!(
+            next,
+            vec![
+                "--server-url=http://192.168.1.10:8780",
+                "--watchdog-relaunched",
+                "--watchdog-relaunch-count=5",
+            ]
+        );
+
+        let locked = WatchdogState { pid: 1, locked: true, graceful_quit: false, updated_at: "".into() };
+        assert_eq!(
+            evaluate_watchdog_action(false, Some(&locked), 7, MAX_WATCHDOG_RELAUNCHES),
+            WatchdogAction::Relaunch
+        );
+        assert_eq!(
+            evaluate_watchdog_action(false, Some(&locked), 8, MAX_WATCHDOG_RELAUNCHES),
+            WatchdogAction::ExitLimit
         );
     }
 }

@@ -12,6 +12,8 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
@@ -60,6 +62,7 @@ public class EncryptedFileVaultService {
             byte[] plaintextBytes
     ) {
         String now = Instant.now().toString();
+        String keyVersion = encryptionEngine.getActiveKeyVersion();
         byte[] cipherBlob = encryptionEngine.encryptBytes(plaintextBytes);
         EncryptedDataFile entity = fileRepo.findById(fileId).orElseGet(() -> {
             EncryptedDataFile f = new EncryptedDataFile();
@@ -67,6 +70,12 @@ public class EncryptedFileVaultService {
             f.setCreatedAt(now);
             return f;
         });
+        String oldKey = (BACKEND_S3.equals(entity.getStorageBackend())
+                && entity.getStorageObjectKey() != null
+                && !entity.getStorageObjectKey().isBlank())
+                ? entity.getStorageObjectKey()
+                : null;
+
         entity.setFileCategory(category);
         entity.setOrgId(orgId);
         entity.setRefId(refId);
@@ -76,14 +85,18 @@ public class EncryptedFileVaultService {
         entity.setEncryptedBytes(cipherBlob.length);
         entity.setSha256Hex(DbEncryptionEngine.sha256Hex(plaintextBytes));
         entity.setCipherAlgo("AES-256-GCM");
-        entity.setKeyVersion(encryptionEngine.getActiveKeyVersion());
+        entity.setKeyVersion(keyVersion);
 
+        String newKey = null;
         boolean offloadToS3 = !CATEGORY_SIGNING_KEY.equals(category) && s3BlobStore.isAvailable();
         if (offloadToS3) {
             try {
-                String objectKey = s3BlobStore.putCiphertext(fileId, category, orgId, cipherBlob);
+                String baseKey = stripVersionSuffix(s3BlobStore.buildObjectKey(fileId, category, orgId));
+                String candidateKey = buildVersionedKey(baseKey, keyVersion, oldKey);
+                s3BlobStore.putCiphertextAtKey(candidateKey, cipherBlob);
+                newKey = candidateKey;
                 entity.setStorageBackend(BACKEND_S3);
-                entity.setStorageObjectKey(objectKey);
+                entity.setStorageObjectKey(newKey);
                 entity.setEncryptedBlob(EMPTY_BYTES);
             } catch (Exception e) {
                 if (s3BlobStore.isFallbackToPostgresOnError()) {
@@ -103,7 +116,41 @@ public class EncryptedFileVaultService {
         }
 
         entity.setUpdatedAt(now);
-        return fileRepo.save(entity);
+        final String keyToDeleteOnCommit = (oldKey != null && !oldKey.equals(newKey)) ? oldKey : null;
+        final String keyToDeleteOnRollback = (newKey != null && !newKey.equals(oldKey)) ? newKey : null;
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            if (keyToDeleteOnCommit != null || keyToDeleteOnRollback != null) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        if (keyToDeleteOnCommit != null) {
+                            s3BlobStore.deleteCiphertext(keyToDeleteOnCommit);
+                        }
+                    }
+
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == STATUS_ROLLED_BACK && keyToDeleteOnRollback != null) {
+                            s3BlobStore.deleteCiphertext(keyToDeleteOnRollback);
+                        }
+                    }
+                });
+            }
+            return fileRepo.save(entity);
+        }
+
+        try {
+            EncryptedDataFile saved = fileRepo.save(entity);
+            if (keyToDeleteOnCommit != null) {
+                s3BlobStore.deleteCiphertext(keyToDeleteOnCommit);
+            }
+            return saved;
+        } catch (RuntimeException ex) {
+            if (keyToDeleteOnRollback != null) {
+                s3BlobStore.deleteCiphertext(keyToDeleteOnRollback);
+            }
+            throw ex;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -196,45 +243,57 @@ public class EncryptedFileVaultService {
         final int batchSize = 50;
         for (int start = 0; start < candidateIds.size(); start += batchSize) {
             final List<String> chunk = candidateIds.subList(start, Math.min(start + batchSize, candidateIds.size()));
-            Map<String, Object> batchResult = txTemplate.execute(status -> {
-                int mFiles = 0;
-                long mBytes = 0L;
-                int fFiles = 0;
-                List<String> errs = new ArrayList<>();
-                for (String id : chunk) {
-                    EncryptedDataFile entity = fileRepo.findById(id).orElse(null);
-                    if (entity == null || !BACKEND_POSTGRES.equals(entity.getStorageBackend())
-                            || CATEGORY_SIGNING_KEY.equals(entity.getFileCategory())) {
-                        continue;
-                    }
-                    try {
-                        byte[] cipherBlob = entity.getEncryptedBlob();
-                        if (cipherBlob == null || cipherBlob.length == 0) {
+            List<String> writtenKeysInBatch = new ArrayList<>();
+            Map<String, Object> batchResult;
+            try {
+                batchResult = txTemplate.execute(status -> {
+                    int mFiles = 0;
+                    long mBytes = 0L;
+                    int fFiles = 0;
+                    List<String> errs = new ArrayList<>();
+                    for (String id : chunk) {
+                        EncryptedDataFile entity = fileRepo.findById(id).orElse(null);
+                        if (entity == null || !BACKEND_POSTGRES.equals(entity.getStorageBackend())
+                                || CATEGORY_SIGNING_KEY.equals(entity.getFileCategory())) {
                             continue;
                         }
-                        String objectKey = s3BlobStore.putCiphertext(
-                                entity.getFileId(), entity.getFileCategory(), entity.getOrgId(), cipherBlob
-                        );
-                        entity.setStorageBackend(BACKEND_S3);
-                        entity.setStorageObjectKey(objectKey);
-                        entity.setEncryptedBlob(EMPTY_BYTES);
-                        entity.setUpdatedAt(now);
-                        fileRepo.save(entity);
-                        mFiles++;
-                        mBytes += cipherBlob.length;
-                    } catch (Exception e) {
-                        fFiles++;
-                        errs.add(entity.getFileId() + ": " + e.getMessage());
+                        try {
+                            byte[] cipherBlob = entity.getEncryptedBlob();
+                            if (cipherBlob == null || cipherBlob.length == 0) {
+                                continue;
+                            }
+                            String baseKey = stripVersionSuffix(
+                                    s3BlobStore.buildObjectKey(entity.getFileId(), entity.getFileCategory(), entity.getOrgId())
+                            );
+                            String objectKey = buildVersionedKey(baseKey, entity.getKeyVersion(), null);
+                            s3BlobStore.putCiphertextAtKey(objectKey, cipherBlob);
+                            writtenKeysInBatch.add(objectKey);
+                            entity.setStorageBackend(BACKEND_S3);
+                            entity.setStorageObjectKey(objectKey);
+                            entity.setEncryptedBlob(EMPTY_BYTES);
+                            entity.setUpdatedAt(now);
+                            fileRepo.save(entity);
+                            mFiles++;
+                            mBytes += cipherBlob.length;
+                        } catch (Exception e) {
+                            fFiles++;
+                            errs.add(entity.getFileId() + ": " + e.getMessage());
+                        }
                     }
+                    fileRepo.flush();
+                    Map<String, Object> r = new HashMap<>();
+                    r.put("migratedFiles", mFiles);
+                    r.put("migratedBytes", mBytes);
+                    r.put("failedFiles", fFiles);
+                    r.put("errors", errs);
+                    return r;
+                });
+            } catch (RuntimeException ex) {
+                for (String orphanKey : writtenKeysInBatch) {
+                    s3BlobStore.deleteCiphertext(orphanKey);
                 }
-                fileRepo.flush();
-                Map<String, Object> r = new HashMap<>();
-                r.put("migratedFiles", mFiles);
-                r.put("migratedBytes", mBytes);
-                r.put("failedFiles", fFiles);
-                r.put("errors", errs);
-                return r;
-            });
+                throw ex;
+            }
             if (batchResult != null) {
                 migratedFiles += (int) batchResult.get("migratedFiles");
                 migratedBytes += (long) batchResult.get("migratedBytes");
@@ -342,20 +401,31 @@ public class EncryptedFileVaultService {
         return count;
     }
 
-    static String stripVersionSuffix(String objectKey) {
+    public static String stripVersionSuffix(String objectKey) {
         if (objectKey == null) return "";
-        return objectKey.replaceFirst("\\.v[A-Za-z0-9_-]+(?:\\.[0-9a-f]{8})?$", "");
+        return objectKey.replaceFirst("\\.[vV][A-Za-z0-9_-]+(?:\\.[0-9a-f]{8})?$", "");
     }
 
-    static String buildVersionedKey(String baseKey, String targetVersion, String currentKey) {
+    public static String buildVersionedKey(String baseKey, String targetVersion) {
+        return buildVersionedKey(baseKey, targetVersion, null);
+    }
+
+    public static String buildVersionedKey(String baseKey, String targetVersion, String currentKey) {
         String safeVer = (targetVersion != null && !targetVersion.isBlank())
                 ? targetVersion.trim().replaceAll("[^A-Za-z0-9_-]", "_")
                 : "v1";
-        String verTag = (safeVer.startsWith("v") || safeVer.startsWith("V")) ? safeVer : ("v" + safeVer);
-        String candidate = baseKey + "." + verTag;
-        if (candidate.equals(currentKey)) {
-            candidate = candidate + "." + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String verTag;
+        if (safeVer.startsWith("V")) {
+            verTag = "v" + safeVer.substring(1);
+        } else if (safeVer.startsWith("v")) {
+            verTag = safeVer;
+        } else {
+            verTag = "v" + safeVer;
         }
+        String candidate;
+        do {
+            candidate = baseKey + "." + verTag + "." + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        } while (candidate.equals(currentKey));
         return candidate;
     }
 }

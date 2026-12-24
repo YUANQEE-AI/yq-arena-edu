@@ -291,12 +291,21 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
   });
 
   app.post('/api/v1/student/leave', async (req) => {
-    const body = (req.body ?? {}) as { session_id?: string; seat_no?: number; claim_token?: string };
+    const body = (req.body ?? {}) as { session_id?: string; seat_no?: number; claim_token?: unknown };
+    const rawHeaderToken = req.headers['x-yq-claim-token'];
+    const headerToken = Array.isArray(rawHeaderToken) ? rawHeaderToken[0] : rawHeaderToken;
+    const providedToken = body.claim_token ?? headerToken;
     let graceRefunded = false;
-    if (body.session_id && body.seat_no && body.claim_token) {
+    if (
+      typeof body.session_id === 'string' &&
+      body.session_id.trim() &&
+      body.seat_no &&
+      typeof providedToken === 'string' &&
+      providedToken.trim()
+    ) {
       const seatNo = Number(body.seat_no);
       const ex = ctx.getActiveSeatClaim(body.session_id, seatNo);
-      if (ex && timingSafeStringEqual(ex.claimToken, body.claim_token.trim())) {
+      if (ex && timingSafeStringEqual(ex.claimToken, providedToken.trim())) {
         ctx.deleteSeatClaim(body.session_id, seatNo);
         ctx.closeSocketsForSeat(body.session_id, seatNo, undefined, 'Seat left');
         runningSeatsBySession.get(body.session_id)?.delete(seatNo);
@@ -330,6 +339,10 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     if (evalLic.expired) {
       return apiError(reply, 403, 'E405', 'student');
     }
+    const integrity = db.checkAndTouchMonotonicClock();
+    if (!integrity.ok) {
+      return apiError(reply, 403, 'E408', 'student', undefined, { detail: integrity.reason });
+    }
     const items = ALL_UNITS.map((u) => ({
       unit_id: u.task.unit_id,
       title: u.task.title,
@@ -353,6 +366,10 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     }
     if (evalLic.expired) {
       return apiError(reply, 403, 'E405', 'student');
+    }
+    const integrity = db.checkAndTouchMonotonicClock();
+    if (!integrity.ok) {
+      return apiError(reply, 403, 'E408', 'student', undefined, { detail: integrity.reason });
     }
     const { unitId } = req.params as { unitId: string };
     const bundle = getUnitBundle(unitId);
@@ -643,8 +660,11 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     const providedToken = body.claim_token ?? (req.headers['x-yq-claim-token'] as string | undefined);
     const hasValidClaim = ctx.verifySeatClaimToken(body.session_id, seatNo, providedToken);
     if (!hasValidClaim) {
-      // P1-5：座位冲突（409 E102）时允许学生无 claim_token 发起限流举手求助（仅允许 active=true，严禁取消他人求助）
+      // P1-5 / P2-14：座位冲突（409 E102）时允许学生无 claim_token 发起限流举手求助（仅限已确有占用的座位且 active=true）
       if (body.active === true && body.conflict_alert === true) {
+        if (!ctx.getActiveSeatClaim(body.session_id, seatNo)) {
+          return reply.code(403).send({ ok: false, code: 'E102', message: '该座位当前无人占用，请直接进入课堂' });
+        }
         const clientIp = getRequestClientIp(req) || 'unknown';
         const rl = ctx.checkAndRecordConflictHelpRateLimit(`${clientIp}:${body.session_id}:${seatNo}`);
         if (!rl.allowed) {

@@ -17,43 +17,59 @@ public final class RequestPathSupport {
     /**
      * Returns the decoded, context-path-stripped, normalized path within the application
      * (e.g. "/api/v1/auth/login").
+     * Only strips raw-URI matrix parameters (;...) and runs single percent-decoding when falling back
+     * to req.getRequestURI(); servletPath/pathInfo are already decoded once by the servlet container.
      */
     public static String normalizeApplicationPath(HttpServletRequest req) {
         if (req == null) {
             return "";
         }
         String ctx = req.getContextPath();
-        String path = null;
         String servletPath = req.getServletPath();
         String pathInfo = req.getPathInfo();
+        boolean hasServletPath = servletPath != null && !servletPath.isBlank();
+        boolean hasPathInfo = pathInfo != null && !pathInfo.isBlank();
 
-        if (servletPath != null && !servletPath.isBlank()) {
-            path = (pathInfo != null && !pathInfo.isBlank()) ? servletPath + pathInfo : servletPath;
+        String path;
+        boolean fromRawUri = false;
+        if (hasServletPath || hasPathInfo) {
+            path = (hasServletPath ? servletPath : "") + (hasPathInfo ? pathInfo : "");
         } else {
+            fromRawUri = true;
             String uri = req.getRequestURI();
-            if (uri != null) {
-                path = stripContextPath(uri, ctx);
+            if (uri == null || uri.isEmpty()) {
+                return "";
             }
+            int qIdx = uri.indexOf('?');
+            path = qIdx >= 0 ? uri.substring(0, qIdx) : uri;
         }
-        if (path == null || path.isEmpty()) {
+        if (path.isEmpty()) {
             return "";
         }
 
-        // Decode any remaining percent-encoded octets (e.g. MockHttpServletRequest or non-decoded paths)
-        if (path.indexOf('%') >= 0) {
-            try {
-                path = UriUtils.decode(path, StandardCharsets.UTF_8);
-            } catch (IllegalArgumentException ignored) {
-                // Leave malformed percent sequence intact; container / firewall rejects invalid URIs
+        if (fromRawUri) {
+            // Strip RFC 3986 path/matrix parameters (e.g. /api;v=1/v1/auth/login;jsessionid=xyz) BEFORE decoding
+            // so literal percent-encoded semicolons (%3B) remain intact while raw matrix parameters are removed.
+            if (path.indexOf(';') >= 0) {
+                path = path.replaceAll(";[^/]*", "");
             }
-        }
-
-        // Strip context path again in case context path itself was percent-encoded in raw URI
-        path = stripContextPath(path, ctx);
-
-        // Collapse duplicate slashes (e.g. //api//v1/auth/login -> /api/v1/auth/login)
-        while (path.contains("//")) {
-            path = path.replace("//", "/");
+            // Decode percent-encoded octets ONCE only on raw requestURI (never double-decode servletPath/pathInfo)
+            if (path.indexOf('%') >= 0) {
+                try {
+                    path = UriUtils.decode(path, StandardCharsets.UTF_8);
+                } catch (IllegalArgumentException ignored) {
+                    // Leave malformed percent sequence intact; container / firewall rejects invalid URIs
+                }
+            }
+            while (path.contains("//")) {
+                path = path.replace("//", "/");
+            }
+            path = stripContextPath(path, ctx);
+        } else {
+            // Collapse duplicate slashes (e.g. //api//v1/auth/login -> /api/v1/auth/login)
+            while (path.contains("//")) {
+                path = path.replace("//", "/");
+            }
         }
 
         // Strip trailing slash except for root "/"
@@ -64,29 +80,30 @@ public final class RequestPathSupport {
     }
 
     /**
-     * Extracts the normalized "/api/v1/..." segment from the request, or null if not an API v1 path.
+     * Extracts the normalized "/api/v1/..." path strictly from the application root prefix,
+     * or null if the path does not start with "/api/v1/" (never falls back to substring matching).
      */
     public static String extractApiV1Path(HttpServletRequest req) {
         String path = normalizeApplicationPath(req);
-        if (path.isEmpty()) {
-            return null;
-        }
         if (path.startsWith("/api/v1/")) {
             return path;
         }
-        int idx = path.indexOf("/api/v1/");
-        return idx >= 0 ? path.substring(idx) : null;
+        return null;
     }
 
     private static String stripContextPath(String path, String ctx) {
         if (path == null || ctx == null || ctx.isEmpty() || "/".equals(ctx)) {
             return path;
         }
-        if (path.equals(ctx)) {
+        String normCtx = ctx.endsWith("/") ? ctx.substring(0, ctx.length() - 1) : ctx;
+        if (normCtx.isEmpty()) {
+            return path;
+        }
+        if (path.equals(normCtx)) {
             return "";
         }
-        if (path.startsWith(ctx + "/")) {
-            return path.substring(ctx.length());
+        if (path.startsWith(normCtx + "/")) {
+            return path.substring(normCtx.length());
         }
         return path;
     }

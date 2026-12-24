@@ -14,6 +14,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 /**
@@ -21,6 +23,9 @@ import java.util.*;
  */
 @Service
 public class AdminAuthService {
+
+    private static final DateTimeFormatter ISO_MILLIS_UTC =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSX").withZone(ZoneOffset.UTC);
 
     private final HqAdminUserRepository adminRepo;
     private final CryptoService cryptoService;
@@ -104,6 +109,7 @@ public class AdminAuthService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
         }
 
+        boolean mfaVerified = false;
         if (user.isMfaEnabled() && user.getMfaSecret() != null && !user.getMfaSecret().isBlank()) {
             if (body.totpCode() == null || body.totpCode().isBlank()) {
                 throw new BusinessException(ErrorCode.MFA_REQUIRED, "该账号已启用双因素认证，请输入认证器中的 6 位动态口令");
@@ -117,16 +123,26 @@ public class AdminAuthService {
                 recordAuthFailure(user, usernameHash, username, "mfa_replay", "检测到重复使用同一时间片动态口令");
                 throw new BusinessException(ErrorCode.MFA_REQUIRED, "该动态口令已被使用，请等待认证器刷新下一个 6 位口令");
             }
+            mfaVerified = true;
         }
 
-        // Atomic targeted SQL UPDATE: never overwrites active/role/passwordHash/mfaSecret/tokenVersion with a stale pre-PBKDF2 entity.
-        int updated = adminRepo.recordLoginSuccess(user.getUid(), auditChainService.nowIso());
+        // Atomic guarded SQL UPDATE: reject login if active/passwordHash/mfaEnabled/tokenVersion changed during PBKDF2/TOTP.
+        int updated = adminRepo.recordLoginSuccess(
+                user.getUid(),
+                user.getPasswordHash(),
+                user.isMfaEnabled(),
+                user.getTokenVersion(),
+                auditChainService.nowIso()
+        );
         if (updated == 0) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "账号状态已变更，请重新登录");
         }
         HqAdminUser freshUser = adminRepo.findById(user.getUid())
                 .filter(HqAdminUser::isActive)
-                .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误"));
+                .filter(f -> Objects.equals(f.getPasswordHash(), user.getPasswordHash())
+                        && f.isMfaEnabled() == user.isMfaEnabled()
+                        && f.getTokenVersion() == user.getTokenVersion())
+                .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "账号状态已变更，请重新登录"));
         redisMiddleware.clearLoginFailures(usernameHash);
 
         HqRole role = HqRole.fromCode(freshUser.getRole());
@@ -140,7 +156,7 @@ public class AdminAuthService {
                 accessToken, refreshToken, freshUser.getUid(), freshUser.getUsername(), freshUser.getDisplayName(), role.code()
         );
         auditChainService.logAudit(null, "总部平台", freshUser.getUsername(), role.code(), "login",
-                "登录总部多单位授权管理后台（角色：" + role.label() + (freshUser.isMfaEnabled() ? "，MFA 已核验" : "") + "）");
+                "登录总部多单位授权管理后台（角色：" + role.label() + (mfaVerified ? "，MFA 已核验" : "") + "）");
 
         Map<String, Object> userMap = new LinkedHashMap<>();
         userMap.put("uid", freshUser.getUid());
@@ -162,7 +178,7 @@ public class AdminAuthService {
 
     private void recordAuthFailure(HqAdminUser user, String usernameHash, String username, String action, String detailPrefix) {
         String now = auditChainService.nowIso();
-        String lockUntil = Instant.now().plusSeconds(300).toString();
+        String lockUntil = ISO_MILLIS_UTC.format(Instant.now().plusSeconds(300));
         adminRepo.incrementLoginFailure(user.getUid(), lockUntil, now);
         int fails = adminRepo.findById(user.getUid())
                 .map(HqAdminUser::getFailedAttempts)
@@ -469,9 +485,13 @@ public class AdminAuthService {
                 shouldRevokeSessions = true;
             }
         }
+        boolean passwordReset = false;
         if (body.resetPassword() != null && !body.resetPassword().isBlank()) {
             u.setPasswordHash(cryptoService.hashPassword(body.resetPassword()));
+            u.setFailedAttempts(0);
+            u.setLockedUntil(null);
             shouldRevokeSessions = true;
+            passwordReset = true;
         }
         String now = auditChainService.nowIso();
         if (shouldRevokeSessions) {
@@ -482,6 +502,12 @@ public class AdminAuthService {
         adminRepo.save(u);
         if (shouldRevokeSessions) {
             redisMiddleware.revokeAllUserSessions(u.getUid());
+        }
+        if (passwordReset && u.getUsername() != null && !u.getUsername().isBlank()) {
+            String userHash = cryptoService.blindIndex("admin_user", u.getUsername());
+            if (userHash != null && !userHash.isBlank()) {
+                redisMiddleware.clearLoginFailures(userHash);
+            }
         }
         auditChainService.logAudit(null, "总部平台", actor.username(), actor.role(),
                 "update_admin_user", "更新总部管理员 " + u.getUsername() + "（角色：" + u.getRole() + "，状态：" + (u.isActive() ? "启用" : "停用") + "）");
@@ -499,6 +525,9 @@ public class AdminAuthService {
     private static boolean isTokenRevokedByVersionOrWatermark(CryptoService.TokenClaims claims, HqAdminUser user) {
         if (claims.tokenVersion() != null) {
             return claims.tokenVersion().longValue() != user.getTokenVersion();
+        }
+        if (user.getTokenVersion() > 0L) {
+            return true;
         }
         String cutoffRaw = user.getTokensInvalidBefore();
         if (cutoffRaw == null || cutoffRaw.isBlank()) {

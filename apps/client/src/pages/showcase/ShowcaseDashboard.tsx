@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import {
   apiRequest,
-  isDemoMode,
+  isDesktopClient,
   openClassroomWebSocket,
   setAuthToken,
   setRuntimeMode,
@@ -42,6 +42,9 @@ import { ShowcaseSeatMatrix } from './ShowcaseSeatMatrix';
 import {
   AUTO_ROTATE_MS,
   classifySeatHeat,
+  clearShowcaseHandoffCache,
+  consumeShowcaseHandoffTicketFromUrl,
+  exchangeShowcaseHandoffTicket,
   extractShowcaseToken,
   formatTimeMMSS,
   HEAT_STYLE,
@@ -58,25 +61,64 @@ const SimViewport3D = React.lazy(() =>
 );
 
 export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) => {
-  const [token, setToken] = useState<string | null>(() => extractShowcaseToken());
-  const [loginUser, setLoginUser] = useState(() => (isDemoMode() ? 'teacher' : ''));
-  const [loginPass, setLoginPass] = useState(() => (isDemoMode() ? 'teacher123' : ''));
+  const [handoffTicket] = useState<string | null>(() => consumeShowcaseHandoffTicketFromUrl());
+  const [token, setToken] = useState<string | null>(() => (handoffTicket ? null : extractShowcaseToken()));
+  const [exchangingTicket, setExchangingTicket] = useState<boolean>(() => Boolean(handoffTicket));
+  const [loginUser, setLoginUser] = useState('');
+  const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
   useEffect(() => {
-    if (token) return;
-    void apiRequest<{ runtime_mode?: 'production' | 'demo' }>('/api/v1/discovery', { allowWhenSimOffline: true })
+    if (!handoffTicket) return;
+    let cancelled = false;
+    setExchangingTicket(true);
+    void exchangeShowcaseHandoffTicket(handoffTicket).then((exchangedToken) => {
+      if (cancelled) return;
+      if (exchangedToken) {
+        setToken(exchangedToken);
+      } else {
+        const fallback = extractShowcaseToken();
+        if (fallback) {
+          setToken(fallback);
+        } else {
+          setLoginErr('大屏一次性免密票据已过期或失效，请重新从教师端打开或直接登录。');
+        }
+      }
+      setExchangingTicket(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [handoffTicket]);
+
+  useEffect(() => {
+    if (token || exchangingTicket) return;
+    void apiRequest<{
+      runtime_mode?: 'production' | 'demo';
+      demo_quick_login?: {
+        enabled?: boolean;
+        teacher?: { username?: string; password?: string };
+      };
+    }>('/api/v1/discovery', { allowWhenSimOffline: true })
       .then((d) => {
         const isD = d.runtime_mode === 'demo';
         setRuntimeMode(isD ? 'demo' : 'production');
-        if (isD) {
-          setLoginUser((cur) => cur || 'teacher');
-          setLoginPass((cur) => cur || 'teacher123');
+        if (
+          isD &&
+          !isDesktopClient() &&
+          d.demo_quick_login?.enabled &&
+          d.demo_quick_login.teacher?.username &&
+          d.demo_quick_login.teacher?.password
+        ) {
+          const demoUser = d.demo_quick_login.teacher.username;
+          const demoPass = d.demo_quick_login.teacher.password;
+          setLoginUser((cur) => cur || demoUser);
+          setLoginPass((cur) => cur || demoPass);
         }
       })
       .catch(() => {});
-  }, [token]);
+  }, [token, exchangingTicket]);
 
   const [data, setData] = useState<ShowcaseLiveResponse | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -148,7 +190,9 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       const code = (err as { code?: string })?.code;
       if (status === 401 || (status === 403 && code === 'E107')) {
         sessionStorage.removeItem(SHOWCASE_TOKEN_KEY);
+        clearShowcaseHandoffCache();
         setToken(null);
+        setLoginPass('');
         setLoadError('登录已失效，请重新验证教师或管理员身份。');
       } else {
         setLoadError(err instanceof Error ? err.message : '无法获取大屏实时数据');
@@ -510,6 +554,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       if (res.user.role === 'teacher' || res.user.role === 'admin') {
         setAuthToken(res.user.role, res.token);
       }
+      setLoginPass('');
       setToken(res.token);
     } catch (err) {
       setLoginErr(err instanceof Error ? err.message : '登录失败，请确认教师或管理员账号密码');
@@ -528,6 +573,24 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
   };
 
 
+  const handleExitShowcase = useCallback(() => {
+    clearShowcaseHandoffCache();
+    setLoginPass('');
+    onGoHome();
+  }, [onGoHome]);
+
+  if (exchangingTicket) {
+    return (
+      <main className="yq-showcase-stage flex min-h-screen flex-col items-center justify-center p-6 text-slate-100">
+        <div className="yq-showcase-panel flex flex-col items-center gap-3 rounded-3xl px-10 py-8 text-center">
+          <RefreshCw className="h-8 w-8 animate-spin text-[#EA5B18]" />
+          <div className="text-base font-bold text-white">正在安全连接教室大屏展演…</div>
+          <div className="text-xs text-slate-400">正在核验一次性免密通行票据</div>
+        </div>
+      </main>
+    );
+  }
+
   if (!token) {
     return (
       <ShowcaseLoginGate
@@ -538,7 +601,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
         loginErr={loginErr}
         loggingIn={loggingIn}
         onSubmit={(e) => void handleLogin(e)}
-        onGoHome={onGoHome}
+        onGoHome={handleExitShowcase}
       />
     );
   }
@@ -744,7 +807,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
               </button>
               <button
                 type="button"
-                onClick={onGoHome}
+                onClick={handleExitShowcase}
                 className="rounded-lg border border-white/10 bg-white/[0.04] p-1.5 text-slate-400 transition hover:border-rose-500/60 hover:text-rose-300 cursor-pointer"
                 title="退出大屏"
               >

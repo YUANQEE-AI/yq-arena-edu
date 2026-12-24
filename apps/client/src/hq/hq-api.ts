@@ -44,8 +44,15 @@ export function getHqRefreshToken(): string | null {
 
 let sessionEpoch = 0;
 
-export function setHqSession(token: string | null, user?: HqStoredUser, refreshToken?: string | null) {
-  if (!token) {
+const NO_REFRESH_PATHS = new Set(['/auth/login', '/auth/refresh', '/auth/logout', '/auth/logout-all']);
+
+export function setHqSession(
+  token: string | null,
+  user?: HqStoredUser,
+  refreshToken?: string | null,
+  options?: { fromRefresh?: boolean },
+) {
+  if (!options?.fromRefresh) {
     sessionEpoch += 1;
     inflightRefresh = null;
   }
@@ -62,6 +69,17 @@ export function setHqSession(token: string | null, user?: HqStoredUser, refreshT
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(REFRESH_KEY);
       sessionStorage.removeItem(USER_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** Update stored HQ user metadata in-place without rotating tokens or bumping sessionEpoch. */
+export function updateHqStoredUser(user: HqStoredUser) {
+  try {
+    if (getHqToken()) {
+      sessionStorage.setItem(USER_KEY, JSON.stringify(user));
     }
   } catch {
     // ignore storage quota errors
@@ -101,7 +119,9 @@ async function tryRotateRefreshToken(): Promise<boolean> {
         };
         if (epoch !== sessionEpoch) return false;
         if (data.ok && data.token) {
-          setHqSession(data.token, data.user ?? getHqStoredUser() ?? undefined, data.refresh_token ?? null);
+          setHqSession(data.token, data.user ?? getHqStoredUser() ?? undefined, data.refresh_token ?? null, {
+            fromRefresh: true,
+          });
           return true;
         }
         return false;
@@ -130,6 +150,7 @@ export async function hqRequest<T>(
   } = {},
 ): Promise<T> {
   const { method = 'GET', body, auth = true, _retried = false, priority, timeoutMs } = options;
+  const requestEpoch = sessionEpoch;
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const sentToken = auth ? getHqToken() : null;
@@ -145,14 +166,21 @@ export async function hqRequest<T>(
   }
   const resp = await fetch(`${HQ_API_BASE}${path}`, init);
 
-  // Seamless single-use Refresh Token rotation on 401
-  if (resp.status === 401 && auth && !_retried && path !== '/auth/login' && path !== '/auth/refresh') {
+  // Seamless single-use Refresh Token rotation on 401 (never on auth endpoints; never replay across session changes)
+  const basePath = path.split('?')[0];
+  if (
+    resp.status === 401 &&
+    auth &&
+    !_retried &&
+    !NO_REFRESH_PATHS.has(basePath) &&
+    requestEpoch === sessionEpoch
+  ) {
     const latestToken = getHqToken();
     if (latestToken && latestToken !== sentToken) {
       return hqRequest<T>(path, { ...options, _retried: true });
     }
     const refreshed = await tryRotateRefreshToken();
-    if (refreshed) {
+    if (refreshed && requestEpoch === sessionEpoch) {
       return hqRequest<T>(path, { ...options, _retried: true });
     }
   }
@@ -198,18 +226,19 @@ export async function downloadHqFile(
   fallbackFilename = 'download.bin',
   _retried = false,
 ): Promise<void> {
+  const requestEpoch = sessionEpoch;
   const headers: Record<string, string> = {};
   const sentToken = getHqToken();
   if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
 
   const resp = await fetch(`${HQ_API_BASE}${path}`, { method: 'GET', headers });
-  if (resp.status === 401 && !_retried) {
+  if (resp.status === 401 && !_retried && requestEpoch === sessionEpoch) {
     const latestToken = getHqToken();
     if (latestToken && latestToken !== sentToken) {
       return downloadHqFile(path, fallbackFilename, true);
     }
     const refreshed = await tryRotateRefreshToken();
-    if (refreshed) {
+    if (refreshed && requestEpoch === sessionEpoch) {
       return downloadHqFile(path, fallbackFilename, true);
     }
   }

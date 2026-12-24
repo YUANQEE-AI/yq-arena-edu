@@ -168,7 +168,7 @@ export const TeacherPrepTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => 
                         ).catch((err) => {
                           if (!ctx.handleTeacherAuthErr(err)) {
                             notify(
-                              err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                              err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed', '匯出失敗'),
                               'warn',
                             );
                           }

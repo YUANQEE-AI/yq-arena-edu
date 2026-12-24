@@ -473,7 +473,8 @@ describe('Classroom Controls, WebSocket Auth, Robot Controls & Encryption-at-Res
       headers: { authorization: `Bearer ${teacherToken}` },
       payload: { old_password: 'wrong', new_password: 'newpassword1' },
     });
-    expect(badOld.statusCode).toBe(401);
+    expect(badOld.statusCode).toBe(400);
+    expect(badOld.json().code).toBe('INVALID_CURRENT_PASSWORD');
 
     const shortPwd = await srv.app.inject({
       method: 'POST',

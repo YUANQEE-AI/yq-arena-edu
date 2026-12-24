@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
@@ -372,7 +373,10 @@ public class RedisMiddlewareService {
                             accessHashes.add(m);
                         }
                     }
-                    redis.delete(keys);
+                    // Delete per-key to avoid Redis Cluster CROSSSLOT errors across distinct session hash slots
+                    for (String key : keys) {
+                        redis.delete(key);
+                    }
                     if (!accessHashes.isEmpty()) {
                         redis.opsForZSet().remove(KEY_SESSIONS_ZSET, accessHashes.toArray());
                     }
@@ -386,10 +390,18 @@ public class RedisMiddlewareService {
 
     // ==================== 2. 登录防爆破、心跳限流、防重放 Nonce 与 MFA 挂起密钥 ====================
 
+    private static String loginFailKey(String usernameHash) {
+        return PREFIX_LOGIN_FAIL + "{" + usernameHash + "}";
+    }
+
+    private static String loginLockKey(String usernameHash) {
+        return PREFIX_LOGIN_LOCK + "{" + usernameHash + "}";
+    }
+
     public long getLoginLockRemainingSeconds(String usernameHash) {
         if (!redisEnabled) return 0L;
         try {
-            Long ttl = redisCircuitBreaker.executeSupplier(() -> redis.getExpire(PREFIX_LOGIN_LOCK + usernameHash));
+            Long ttl = redisCircuitBreaker.executeSupplier(() -> redis.getExpire(loginLockKey(usernameHash)));
             return ttl != null && ttl > 0 ? ttl : 0L;
         } catch (Exception e) {
             return 0L;
@@ -400,11 +412,11 @@ public class RedisMiddlewareService {
         if (!redisEnabled) return 0L;
         try {
             return redisCircuitBreaker.executeSupplier(() -> {
-                String failKey = PREFIX_LOGIN_FAIL + usernameHash;
+                String failKey = loginFailKey(usernameHash);
                 Long count = redis.opsForValue().increment(failKey);
                 redis.expire(failKey, LOGIN_FAIL_WINDOW);
                 if (count != null && count >= 5) {
-                    redis.opsForValue().set(PREFIX_LOGIN_LOCK + usernameHash, "1", LOGIN_LOCK_TTL);
+                    redis.opsForValue().set(loginLockKey(usernameHash), "1", LOGIN_LOCK_TTL);
                 }
                 return count != null ? count : 1L;
             });
@@ -417,7 +429,7 @@ public class RedisMiddlewareService {
         if (!redisEnabled) return;
         try {
             redisCircuitBreaker.executeRunnable(() ->
-                    redis.delete(List.of(PREFIX_LOGIN_FAIL + usernameHash, PREFIX_LOGIN_LOCK + usernameHash)));
+                    redis.delete(List.of(loginFailKey(usernameHash), loginLockKey(usernameHash))));
         } catch (Exception ignored) {}
     }
 
@@ -860,7 +872,19 @@ public class RedisMiddlewareService {
         if (lastHealthPingAtMs > 0L && (nowMs - lastHealthPingAtMs) < HEALTH_PING_CACHE_TTL_MS) {
             return lastHealthPingResult;
         }
-        if (!healthPingLock.tryLock()) {
+        boolean locked;
+        if (lastHealthPingAtMs == 0L) {
+            // Cold start: wait briefly for the single in-flight initial ping instead of returning uninitialized false
+            try {
+                locked = healthPingLock.tryLock(2, TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return lastHealthPingResult;
+            }
+        } else {
+            locked = healthPingLock.tryLock();
+        }
+        if (!locked) {
             return lastHealthPingResult;
         }
         try {

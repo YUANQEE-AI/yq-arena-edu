@@ -128,7 +128,7 @@ export interface StudentStartScreenProps {
     student_seat_no: number;
   } | null;
   helpActive: boolean;
-  toggleHelp: () => void;
+  toggleHelp: (opts?: { conflictAlert?: boolean }) => void;
   simSeatMac: string;
   setSimSeatMac: (v: string) => void;
   simMacManual: boolean;
@@ -433,7 +433,7 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
           <button
             type="button"
             onClick={() => {
-              setClassCodeInput('');
+              setClassCodeInput(demoQuickLogin?.enabled && demoQuickLogin.student_class_code ? demoQuickLogin.student_class_code : '');
               setCodeStep(1);
               setCodeError(null);
               setCodeConflictSeat(null);

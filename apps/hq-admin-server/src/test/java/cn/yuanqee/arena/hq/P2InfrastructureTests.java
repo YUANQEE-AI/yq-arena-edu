@@ -17,6 +17,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -32,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -172,6 +175,9 @@ class P2InfrastructureTests {
     @Autowired
     private LicenseApplicationService licenseApplicationService;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     @Test
     void s3VaultOffloadMigrationReEncryptFallbackAndReadWriteRoutingWorkCleanly() {
         // 1. Read/Write DataSource routing routes @Transactional(readOnly=true) to REPLICA and respects force-primary
@@ -198,7 +204,7 @@ class P2InfrastructureTests {
                 "p2-test.yqlic.json", "application/json", licPlain
         );
         assertThat(storedLic.getStorageBackend()).isEqualTo("s3");
-        assertThat(storedLic.getStorageObjectKey()).isNotBlank().endsWith(".enc");
+        assertThat(storedLic.getStorageObjectKey()).isNotBlank().contains(".enc.v1.");
         assertThat(LAST_AUTH_HEADER.get()).startsWith("AWS4-HMAC-SHA256");
 
         Map<String, Object> rawLicRow = jdbcTemplate.queryForMap(
@@ -303,5 +309,47 @@ class P2InfrastructureTests {
         Map<String, Object> statusResp = licenseApplicationService.queryStatusBySerial("YQSRV-NONEXIST-01");
         assertThat(statusResp.get("status")).isEqualTo("none");
         assertThat(topologyHolder.getRoutedPrimaryTotal()).isGreaterThan(primaryBeforeStatus);
+
+        // 8. Wave 5 P2-3: replica HikariCP pool configured with 30s keepalive & 2s validation timeout
+        assertThat(topologyHolder.getReplicaDataSource().getKeepaliveTime()).isEqualTo(30_000L);
+        assertThat(topologyHolder.getReplicaDataSource().getValidationTimeout()).isEqualTo(2_000L);
+
+        // 9. Wave 5 P1-2: Transactional S3 overwrite never corrupts existing object on rollback & deletes old key after commit
+        byte[] origPayload = "{\"version\":\"orig-tx-payload\"}".getBytes(StandardCharsets.UTF_8);
+        EncryptedDataFile initialTxFile = fileVault.storeEncryptedFile(
+                "FILE-P2-TX-SAFE", "license_bundle", "org-p2-tx", "lic-tx-1",
+                "tx-safe.yqlic.json", "application/json", origPayload
+        );
+        String originalTxKey = initialTxFile.getStorageObjectKey();
+        assertThat(MOCK_OBJECTS).containsKey(BUCKET + "/" + originalTxKey);
+
+        TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+        AtomicReference<String> rolledBackKeyRef = new AtomicReference<>();
+        assertThatThrownBy(() -> txTemplate.executeWithoutResult(status -> {
+            EncryptedDataFile updated = fileVault.storeEncryptedFile(
+                    "FILE-P2-TX-SAFE", "license_bundle", "org-p2-tx", "lic-tx-2",
+                    "tx-safe.yqlic.json", "application/json",
+                    "{\"version\":\"uncommitted-overwrite\"}".getBytes(StandardCharsets.UTF_8)
+            );
+            rolledBackKeyRef.set(updated.getStorageObjectKey());
+            throw new IllegalStateException("Simulated downstream DB rollback after S3 write");
+        })).isInstanceOf(IllegalStateException.class);
+
+        assertThat(rolledBackKeyRef.get()).isNotBlank().isNotEqualTo(originalTxKey);
+        assertThat(MOCK_OBJECTS).containsKey(BUCKET + "/" + originalTxKey);
+        assertThat(MOCK_OBJECTS).doesNotContainKey(BUCKET + "/" + rolledBackKeyRef.get());
+        assertThat(fileVault.loadDecryptedBytes("FILE-P2-TX-SAFE")).contains(origPayload);
+
+        // Committed overwrite writes a fresh versioned key and deletes the superseded key in afterCommit()
+        byte[] committedPayload = "{\"version\":\"committed-v2-payload\"}".getBytes(StandardCharsets.UTF_8);
+        EncryptedDataFile committedFile = fileVault.storeEncryptedFile(
+                "FILE-P2-TX-SAFE", "license_bundle", "org-p2-tx", "lic-tx-3",
+                "tx-safe.yqlic.json", "application/json", committedPayload
+        );
+        String committedKey = committedFile.getStorageObjectKey();
+        assertThat(committedKey).isNotEqualTo(originalTxKey);
+        assertThat(MOCK_OBJECTS).containsKey(BUCKET + "/" + committedKey);
+        assertThat(MOCK_OBJECTS).doesNotContainKey(BUCKET + "/" + originalTxKey);
+        assertThat(fileVault.loadDecryptedBytes("FILE-P2-TX-SAFE")).contains(committedPayload);
     }
 }

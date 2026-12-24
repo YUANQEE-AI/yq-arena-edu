@@ -5,6 +5,8 @@ import cn.yuanqee.arena.hq.config.DataSourceTopologyHolder;
 import cn.yuanqee.arena.hq.config.ReadWriteRoutingDataSourceConfig;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.dto.HqDtos;
+import cn.yuanqee.arena.hq.entity.CloudControlCommand;
+import cn.yuanqee.arena.hq.entity.HqAdminUser;
 import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
@@ -17,9 +19,12 @@ import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.repository.SchoolTeacherRepository;
+import cn.yuanqee.arena.hq.security.BearerTokenAuthenticationFilter;
 import cn.yuanqee.arena.hq.security.ClientIpResolver;
+import cn.yuanqee.arena.hq.security.OnlineDeviceBodyCachingFilter;
 import cn.yuanqee.arena.hq.security.RateLimitFilter;
 import cn.yuanqee.arena.hq.security.RateLimitService;
+import cn.yuanqee.arena.hq.security.RequestPathSupport;
 import cn.yuanqee.arena.hq.security.TotpService;
 import cn.yuanqee.arena.hq.security.TraceIdFilter;
 import cn.yuanqee.arena.hq.service.AdminAuthService;
@@ -37,33 +42,55 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletInputStream;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.core.SimpleLock;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -466,5 +493,382 @@ class P0SecurityUnitTests {
                 .isInstanceOf(BusinessException.class)
                 .extracting(e -> ((BusinessException) e).getErrorCode())
                 .isEqualTo(ErrorCode.DEVICE_AUTH_FAILED);
+    }
+
+    @Test
+    void wave5P1LoginToctouGuardRejectsStaleStateAndLogsActualMfaVerification() {
+        HqAdminUserRepository adminRepo = mock(HqAdminUserRepository.class);
+        CryptoService crypto = mock(CryptoService.class);
+        RedisMiddlewareService redis = mock(RedisMiddlewareService.class);
+        TotpService totp = new TotpService();
+        AuditChainService audit = mock(AuditChainService.class);
+
+        HqAdminUser user = new HqAdminUser();
+        user.setUid("hq_toctou_1");
+        user.setUsername("toctou_admin");
+        user.setDisplayName("TOCTOU Admin");
+        user.setRole("ops_operator");
+        user.setPasswordHash("pbkdf2$120000$salt$hashV1");
+        user.setActive(true);
+        user.setMfaEnabled(false);
+        user.setTokenVersion(2L);
+
+        when(crypto.blindIndex("admin_user", "toctou_admin")).thenReturn("hash_toctou");
+        when(crypto.blindIndexCandidates("admin_user", "toctou_admin")).thenReturn(List.of("hash_toctou"));
+        when(redis.getLoginLockRemainingSeconds("hash_toctou")).thenReturn(0L);
+        when(adminRepo.findFirstByUsernameHashIn(List.of("hash_toctou"))).thenReturn(Optional.of(user));
+        when(crypto.verifyPassword("ValidPass#2026", "pbkdf2$120000$salt$hashV1")).thenReturn(true);
+        when(audit.nowIso()).thenReturn("2026-12-24T10:00:00.000Z");
+
+        // Concurrent password/MFA/tokenVersion change causes recordLoginSuccess to update 0 rows -> reject login
+        when(adminRepo.recordLoginSuccess("hq_toctou_1", "pbkdf2$120000$salt$hashV1", false, 2L, "2026-12-24T10:00:00.000Z"))
+                .thenReturn(0);
+
+        AdminAuthService authService = new AdminAuthService(
+                adminRepo, crypto, redis, totp, audit, mock(LocalL1CacheService.class), "3.0.0", false
+        );
+
+        assertThatThrownBy(() -> authService.login(new HqDtos.LoginRequest("toctou_admin", "ValidPass#2026", null)))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("账号状态已变更")
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.UNAUTHORIZED);
+        verify(crypto, never()).issueToken(anyString(), anyString(), anyString(), anyString(), anyLong());
+
+        // When recordLoginSuccess updates 1 row and mfaEnabled=false, audit detail MUST NOT claim "MFA 已核验"
+        when(adminRepo.recordLoginSuccess("hq_toctou_1", "pbkdf2$120000$salt$hashV1", false, 2L, "2026-12-24T10:00:00.000Z"))
+                .thenReturn(1);
+        when(adminRepo.findById("hq_toctou_1")).thenReturn(Optional.of(user));
+        when(crypto.issueToken("hq_toctou_1", "toctou_admin", "TOCTOU Admin", "ops_operator", 2L)).thenReturn("acc-tok");
+        when(crypto.issueRefreshToken("hq_toctou_1", "toctou_admin", "TOCTOU Admin", "ops_operator", 2L)).thenReturn("ref-tok");
+
+        Map<String, Object> loginRes = authService.login(new HqDtos.LoginRequest("toctou_admin", "ValidPass#2026", null));
+        assertThat(loginRes.get("ok")).isEqualTo(true);
+
+        ArgumentCaptor<String> auditDetailCaptor = ArgumentCaptor.forClass(String.class);
+        verify(audit).logAudit(eq(null), eq("总部平台"), eq("toctou_admin"), eq("ops_operator"), eq("login"), auditDetailCaptor.capture());
+        assertThat(auditDetailCaptor.getValue()).doesNotContain("MFA 已核验");
+    }
+
+    @Test
+    void wave5P1VaultVersionSuffixStripsUppercaseAndNormalizesVersionTag() {
+        String base = "hq-vault/license_bundle/org-1/FILE-1.enc";
+        assertThat(EncryptedFileVaultService.stripVersionSuffix(base + ".V2")).isEqualTo(base);
+        assertThat(EncryptedFileVaultService.stripVersionSuffix(base + ".V3.a1b2c3d4")).isEqualTo(base);
+        assertThat(EncryptedFileVaultService.stripVersionSuffix(base + ".v1.deadbeef")).isEqualTo(base);
+
+        // Rotating across uppercase V2 -> V3 -> v4 never stacks suffixes and always normalizes to lowercase v
+        String k1 = EncryptedFileVaultService.buildVersionedKey(base, "V2", null);
+        assertThat(k1).matches("hq-vault/license_bundle/org-1/FILE-1\\.enc\\.v2\\.[0-9a-f]{8}");
+        String k2 = EncryptedFileVaultService.buildVersionedKey(EncryptedFileVaultService.stripVersionSuffix(k1), "V3", k1);
+        assertThat(k2).matches("hq-vault/license_bundle/org-1/FILE-1\\.enc\\.v3\\.[0-9a-f]{8}");
+        String k3 = EncryptedFileVaultService.buildVersionedKey(EncryptedFileVaultService.stripVersionSuffix(k2), "V3", k2);
+        assertThat(k3).isNotEqualTo(k2).matches("hq-vault/license_bundle/org-1/FILE-1\\.enc\\.v3\\.[0-9a-f]{8}");
+    }
+
+    @Test
+    void wave5P2RequestPathSupportBlocksSubstringBypassDoubleDecodeAndMatrixParams() {
+        // 1. Substring /api/v1/ suffix MUST NOT match as an API v1 path
+        MockHttpServletRequest suffixBypass = new MockHttpServletRequest("GET", "/master/anything/api/v1/health");
+        suffixBypass.setContextPath("/master");
+        assertThat(RequestPathSupport.extractApiV1Path(suffixBypass)).isNull();
+
+        MockHttpServletRequest evilOnlineSuffix = new MockHttpServletRequest("POST", "/evil/api/v1/online/heartbeat");
+        assertThat(RequestPathSupport.extractApiV1Path(evilOnlineSuffix)).isNull();
+
+        // 2. Raw-URI matrix params stripped before decoding (cannot bypass RateLimitFilter)
+        MockHttpServletRequest matrixReq = new MockHttpServletRequest("POST", "/api;v=1/v1/auth/login;jsessionid=abc");
+        assertThat(RequestPathSupport.extractApiV1Path(matrixReq)).isEqualTo("/api/v1/auth/login");
+
+        RateLimitFilter filter = new RateLimitFilter(mock(RateLimitService.class), new ClientIpResolver("127.0.0.1"), new ObjectMapper());
+        assertThat(filter.classifyTier(matrixReq)).isEqualTo(RateLimitService.Tier.AUTH);
+        assertThat(filter.classifyTier(suffixBypass)).isNull();
+
+        // 3. Never double-decode servletPath/pathInfo (already decoded once by container)
+        MockHttpServletRequest alreadyDecoded = new MockHttpServletRequest("GET", "/api/v1/files/%252e%252e");
+        alreadyDecoded.setServletPath("/api/v1/files/%2e%2e");
+        assertThat(RequestPathSupport.normalizeApplicationPath(alreadyDecoded)).isEqualTo("/api/v1/files/%2e%2e");
+
+        // Literal decoded semicolon in servletPath is preserved; raw URI percent-encoded %252e decodes only once
+        MockHttpServletRequest decodedSemicolon = new MockHttpServletRequest("GET", "/api/v1/items/a%3Bb");
+        decodedSemicolon.setServletPath("/api/v1/items/a;b");
+        assertThat(RequestPathSupport.normalizeApplicationPath(decodedSemicolon)).isEqualTo("/api/v1/items/a;b");
+
+        MockHttpServletRequest rawSingleDecode = new MockHttpServletRequest("GET", "/api/v1/files/%252e%252e");
+        assertThat(RequestPathSupport.normalizeApplicationPath(rawSingleDecode)).isEqualTo("/api/v1/files/%2e%2e");
+    }
+
+    @Test
+    void wave5P2LegacyVersionlessTokensRejectedOnceTokenVersionPositive() throws Exception {
+        CryptoService crypto = mock(CryptoService.class);
+        RedisMiddlewareService redis = mock(RedisMiddlewareService.class);
+        HqAdminUserRepository adminRepo = mock(HqAdminUserRepository.class);
+
+        HqAdminUser rotatedUser = new HqAdminUser();
+        rotatedUser.setUid("hq_legacy_1");
+        rotatedUser.setUsername("legacy_admin");
+        rotatedUser.setDisplayName("Legacy Admin");
+        rotatedUser.setRole("ops_operator");
+        rotatedUser.setActive(true);
+        rotatedUser.setTokenVersion(1L);
+        // Simulate severe NTP clock skew where tokensInvalidBefore appears EARLIER than token iat
+        rotatedUser.setTokensInvalidBefore(Instant.now().minusSeconds(600).toString());
+
+        CryptoService.TokenClaims legacyClaims = new CryptoService.TokenClaims(
+                "hq_legacy_1", "legacy_admin", "Legacy Admin", "ops_operator",
+                Instant.now().plusSeconds(600), null
+        );
+        when(crypto.verifyToken("legacy-access")).thenReturn(Optional.of(legacyClaims));
+        when(crypto.verifyRefreshToken("legacy-refresh")).thenReturn(Optional.of(legacyClaims));
+        when(redis.isSessionActive("legacy-access")).thenReturn(true);
+        when(redis.consumeRefreshToken("legacy-refresh")).thenReturn(Optional.of(Map.of("uid", "hq_legacy_1", "username", "legacy_admin")));
+        when(adminRepo.findById("hq_legacy_1")).thenReturn(Optional.of(rotatedUser));
+
+        // 1. BearerTokenAuthenticationFilter rejects tv == null when token_version > 0
+        BearerTokenAuthenticationFilter authFilter =
+                new BearerTokenAuthenticationFilter(crypto, redis, adminRepo, new ObjectMapper());
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/auth/me");
+        req.addHeader("Authorization", "Bearer legacy-access");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        SecurityContextHolder.clearContext();
+        try {
+            authFilter.doFilter(req, res, mock(FilterChain.class));
+            assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+
+        // 2. AdminAuthService.refresh() rejects tv == null when token_version > 0
+        AdminAuthService authService = new AdminAuthService(
+                adminRepo, crypto, redis, new TotpService(), mock(AuditChainService.class),
+                mock(LocalL1CacheService.class), "3.0.0", false
+        );
+        assertThatThrownBy(() -> authService.refresh(new HqDtos.RefreshTokenRequest("legacy-refresh")))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(ErrorCode.UNAUTHORIZED);
+    }
+
+    @Test
+    void wave5P2ReplicaSingleFlightRecoveryAccurateTelemetryAndMidQueryFailover() throws Exception {
+        HikariDataSource primary = mock(HikariDataSource.class);
+        HikariDataSource replica = mock(HikariDataSource.class);
+        Connection primaryConn = mock(Connection.class);
+        when(primary.getConnection()).thenReturn(primaryConn);
+
+        DataSourceTopologyHolder topology = new DataSourceTopologyHolder(primary, replica, "jdbc:postgresql://replica/db");
+
+        // 1. Single-flight half-open recovery: after 15s cooldown, strictly ONE of 16 concurrent threads probes replica
+        topology.markReplicaUnhealthy();
+        long probeTime = System.currentTimeMillis() + 16_000L;
+        AtomicInteger probeWinners = new AtomicInteger(0);
+        int threads = 16;
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(threads);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    if (topology.shouldAttemptReplicaAt(probeTime)) {
+                        probeWinners.incrementAndGet();
+                    }
+                    return null;
+                }));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get();
+            }
+        }
+        assertThat(probeWinners.get()).isEqualTo(1);
+
+        // 2. Accurate routing telemetry: failed replica checkout MUST NOT increment routedReplicaTotal
+        when(primaryConn.getAutoCommit()).thenReturn(true);
+        when(primaryConn.getTransactionIsolation()).thenReturn(Connection.TRANSACTION_READ_COMMITTED);
+        DataSourceTopologyHolder freshTopology = new DataSourceTopologyHolder(primary, replica, "jdbc:postgresql://replica/db");
+        when(replica.getConnection()).thenThrow(new SQLException("Replica down", "08001"));
+        ReadWriteRoutingDataSourceConfig config = new ReadWriteRoutingDataSourceConfig();
+        javax.sql.DataSource routingDs = config.dataSource(freshTopology);
+        // Simulate normal post-boot state where LazyConnectionDataSourceProxy cached default JDBC properties
+        ((org.springframework.jdbc.datasource.LazyConnectionDataSourceProxy) routingDs).checkDefaultConnectionProperties();
+        long primaryBeforeFailover = freshTopology.getRoutedPrimaryTotal();
+        long replicaBeforeFailover = freshTopology.getRoutedReplicaTotal();
+        long fallbackBeforeFailover = freshTopology.getReplicaFallbackTotal();
+
+        TransactionSynchronizationManager.setCurrentTransactionReadOnly(true);
+        try {
+            try (Connection c = routingDs.getConnection()) {
+                // LazyConnectionDataSourceProxy defers checkout until first statement / metadata access
+                c.getMetaData();
+            }
+        } finally {
+            TransactionSynchronizationManager.setCurrentTransactionReadOnly(false);
+        }
+        assertThat(freshTopology.getRoutedReplicaTotal() - replicaBeforeFailover).isZero();
+        assertThat(freshTopology.getRoutedPrimaryTotal() - primaryBeforeFailover).isEqualTo(1L);
+        assertThat(freshTopology.getReplicaFallbackTotal() - fallbackBeforeFailover).isEqualTo(1L);
+        assertThat(freshTopology.isReplicaHealthy()).isFalse();
+
+        // 3. Mid-query network break (SQLTransientConnectionException / SQLState 08*) trips markReplicaUnhealthy()
+        //    while non-connection SQL errors (e.g. 42601 syntax error) leave replica healthy
+        HikariDataSource liveReplica = mock(HikariDataSource.class);
+        Connection rawReplicaConn = mock(Connection.class);
+        PreparedStatement syntaxPs = mock(PreparedStatement.class);
+        PreparedStatement brokenPs = mock(PreparedStatement.class);
+        when(liveReplica.getConnection()).thenReturn(rawReplicaConn);
+        when(rawReplicaConn.prepareStatement("SELECT BAD")).thenReturn(syntaxPs);
+        when(rawReplicaConn.prepareStatement("SELECT 1")).thenReturn(brokenPs);
+        when(syntaxPs.executeQuery()).thenThrow(new SQLException("syntax error", "42601"));
+        when(brokenPs.executeQuery()).thenThrow(new SQLTransientConnectionException("link reset", "08006"));
+
+        DataSourceTopologyHolder midQueryTopology = new DataSourceTopologyHolder(primary, liveReplica, "jdbc:postgresql://replica/db");
+        ReadWriteRoutingDataSourceConfig.FallbackReplicaDataSource wrapper =
+                new ReadWriteRoutingDataSourceConfig.FallbackReplicaDataSource(liveReplica, primary, midQueryTopology);
+
+        Connection wrapped = wrapper.getConnection();
+        assertThat(midQueryTopology.getRoutedReplicaTotal()).isEqualTo(1L);
+        assertThat(midQueryTopology.isReplicaHealthy()).isTrue();
+
+        assertThatThrownBy(() -> wrapped.prepareStatement("SELECT BAD").executeQuery())
+                .isInstanceOf(SQLException.class);
+        assertThat(midQueryTopology.isReplicaHealthy()).isTrue();
+
+        assertThatThrownBy(() -> wrapped.prepareStatement("SELECT 1").executeQuery())
+                .isInstanceOf(SQLTransientConnectionException.class);
+        assertThat(midQueryTopology.isReplicaHealthy()).isFalse();
+        assertThat(midQueryTopology.getReplicaFallbackTotal()).isEqualTo(1L);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void wave5P3HardeningIpCanonicalizationRedisClusterColdPingBodyLimitAndOrphanAck() throws Exception {
+        // 1. ClientIpResolver rejects non-ASCII Unicode digits in IPv6 & returns canonical RFC 5952 / IPv4
+        ClientIpResolver ipResolver = new ClientIpResolver("127.0.0.1,::1");
+        assertThat(ipResolver.isTrustedProxy("2001:db8::\u0661")).isFalse();
+        assertThat(ipResolver.isTrustedProxy("2001:db8::\uFF11")).isFalse();
+        assertThat(ipResolver.isTrustedProxy("2001:db8::\uFF21")).isFalse();
+
+        MockHttpServletRequest nonAsciiXff = new MockHttpServletRequest();
+        nonAsciiXff.setRemoteAddr("127.0.0.1");
+        nonAsciiXff.addHeader("X-Forwarded-For", "2001:0DB8:0000:0000:0000:0000:0000:0001, 2001:db8::\u0661");
+        assertThat(ipResolver.resolve(nonAsciiXff)).isEqualTo("2001:db8::1");
+
+        MockHttpServletRequest mappedDirect = new MockHttpServletRequest();
+        mappedDirect.setRemoteAddr("::ffff:198.51.100.42");
+        assertThat(ipResolver.resolve(mappedDirect)).isEqualTo("198.51.100.42");
+
+        MockHttpServletRequest expandedLoopback = new MockHttpServletRequest();
+        expandedLoopback.setRemoteAddr("0:0:0:0:0:0:0:1");
+        assertThat(ipResolver.resolve(expandedLoopback)).isEqualTo("::1");
+
+        // 2. RedisMiddlewareService: hash-tagged login keys, per-key revokeAllUserSessions (zero CROSSSLOT),
+        //    and cold-start concurrent checkHealthPing waits for initial ping without returning false 'false'
+        DbEncryptionEngine engine = new DbEncryptionEngine("w5-redis-unit-key-2026", "", "v1", "");
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        SetOperations<String, String> setOps = mock(SetOperations.class);
+        ZSetOperations<String, String> zsetOps = mock(ZSetOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(redisTemplate.opsForSet()).thenReturn(setOps);
+        when(redisTemplate.opsForZSet()).thenReturn(zsetOps);
+        when(valueOps.increment("yq:hq:ratelimit:login:fail:{uhash1}")).thenReturn(5L);
+        when(setOps.members(anyString())).thenReturn(Set.of("A:acc1", "R:ref1"));
+
+        AtomicInteger pingCount = new AtomicInteger(0);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            pingCount.incrementAndGet();
+            Thread.sleep(50L);
+            return "PONG";
+        });
+
+        ObjectProvider<StringRedisTemplate> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(redisTemplate);
+        RedisMiddlewareService redisSvc = new RedisMiddlewareService(
+                provider, engine, new ObjectMapper(), mock(LocalL1CacheService.class),
+                CircuitBreakerRegistry.ofDefaults(), true, true
+        );
+
+        // Login fail/lock keys share {uhash1} Redis Cluster hash tag
+        redisSvc.recordLoginFailure("uhash1");
+        verify(valueOps).increment("yq:hq:ratelimit:login:fail:{uhash1}");
+        verify(valueOps).set(eq("yq:hq:ratelimit:login:lock:{uhash1}"), eq("1"), any(Duration.class));
+        redisSvc.clearLoginFailures("uhash1");
+        verify(redisTemplate).delete(List.of("yq:hq:ratelimit:login:fail:{uhash1}", "yq:hq:ratelimit:login:lock:{uhash1}"));
+
+        // revokeAllUserSessions deletes per-key (never multi-key delete(Collection) across session slots)
+        redisSvc.revokeAllUserSessions("uid-cluster-1");
+        verify(redisTemplate).delete("yq:hq:session:acc1");
+        verify(redisTemplate).delete("yq:hq:refresh:ref1");
+        verify(redisTemplate, times(1)).delete(any(Collection.class)); // only clearLoginFailures above
+
+        // Cold-start concurrent checkHealthPing: all 8 threads observe true and Redis is pinged once
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            CountDownLatch ready = new CountDownLatch(8);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Boolean>> futures = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return redisSvc.checkHealthPing();
+                }));
+            }
+            ready.await();
+            start.countDown();
+            for (Future<Boolean> f : futures) {
+                assertThat(f.get()).isTrue();
+            }
+        }
+        assertThat(pingCount.get()).isEqualTo(1);
+
+        // 3. OnlineDeviceBodyCachingFilter O(1) fast-rejects Content-Length > MAX_BODY_BYTES before reading stream
+        OnlineDeviceBodyCachingFilter bodyFilter = new OnlineDeviceBodyCachingFilter(new ObjectMapper());
+        MockHttpServletRequest hugeReq = new MockHttpServletRequest("POST", "/api/v1/online/heartbeat") {
+            @Override
+            public long getContentLengthLong() {
+                return OnlineDeviceBodyCachingFilter.MAX_BODY_BYTES + 1L;
+            }
+
+            @Override
+            public ServletInputStream getInputStream() {
+                throw new AssertionError("Stream must NOT be read when Content-Length exceeds MAX_BODY_BYTES");
+            }
+        };
+        MockHttpServletResponse hugeRes = new MockHttpServletResponse();
+        FilterChain chain = mock(FilterChain.class);
+        bodyFilter.doFilter(hugeReq, hugeRes, chain);
+        assertThat(hugeRes.getStatus()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE.value());
+        assertThat(hugeRes.getContentAsString()).contains("PAYLOAD_TOO_LARGE");
+        verify(chain, never()).doFilter(any(), any());
+
+        // 4. DeviceHeartbeatService.acknowledgeCommand fails closed (ok=false) when org == null
+        OrganizationRepository orgRepo = mock(OrganizationRepository.class);
+        CloudControlCommandRepository cmdRepo = mock(CloudControlCommandRepository.class);
+        CryptoService crypto = mock(CryptoService.class);
+        CloudControlCommand orphanCmd = new CloudControlCommand();
+        orphanCmd.setCommandId("CMD-ORPHAN-1");
+        orphanCmd.setOrgId("org_deleted");
+        orphanCmd.setServerSerialHash("serial_hash_orphan");
+        orphanCmd.setStatus("delivered");
+        when(cmdRepo.findByIdForUpdate("CMD-ORPHAN-1")).thenReturn(Optional.of(orphanCmd));
+        when(crypto.blindIndexCandidates("server_serial", "YQSRV-ORPHAN-1")).thenReturn(List.of("serial_hash_orphan"));
+        when(crypto.blindIndex("server_serial", "YQSRV-ORPHAN-1")).thenReturn("serial_hash_orphan");
+        when(orgRepo.findById("org_deleted")).thenReturn(Optional.empty());
+
+        DeviceHeartbeatService hbSvc = new DeviceHeartbeatService(
+                orgRepo, mock(LicenseRecordRepository.class), mock(SchoolTeacherRepository.class),
+                cmdRepo, crypto, engine, mock(RedisMiddlewareService.class), mock(AuditChainService.class),
+                mock(LicenseVoucherService.class), new ObjectMapper(), mock(PlatformTransactionManager.class),
+                120L, true, "", false
+        );
+        Map<String, Object> ackRes = hbSvc.acknowledgeCommand(
+                "CMD-ORPHAN-1", "YQSRV-ORPHAN-1", "acked", "done",
+                new DeviceHeartbeatService.DeviceAuthHeaders("POST", "/api/v1/online/commands/CMD-ORPHAN-1/ack", null, null, null)
+        );
+        assertThat(ackRes.get("ok")).isEqualTo(false);
+        verify(cmdRepo, never()).save(any());
     }
 }

@@ -132,32 +132,40 @@ if ($resolvedClient -like "$env:LOCALAPPDATA*" -and ($targetInfo -or (Test-IsAdm
 
 $userHiveRoot = "HKCU:"
 $tempHiveMountName = $null
+$skipUserPolicies = $false
 
 try {
   if ($targetInfo) {
     $loadedHive = "Registry::HKEY_USERS\$($targetInfo.Sid)"
+    $ntUserDat = if ($targetInfo.ProfilePath) { Join-Path $targetInfo.ProfilePath "NTUSER.DAT" } else { "" }
     if (Test-Path $loadedHive) {
       $userHiveRoot = $loadedHive
-    } elseif ($targetInfo.ProfilePath -and (Test-Path (Join-Path $targetInfo.ProfilePath "NTUSER.DAT"))) {
-      $ntUserDat = Join-Path $targetInfo.ProfilePath "NTUSER.DAT"
+    } elseif ($ntUserDat -and (Test-Path $ntUserDat)) {
       if ($DryRun) {
         Write-Host "[DRY-RUN] 将临时挂载目标用户配置单元 $ntUserDat 到 HKU\YQArenaTargetUser" -ForegroundColor Cyan
         $userHiveRoot = "Registry::HKEY_USERS\YQArenaTargetUser"
       } else {
-        $tempHiveMountName = "HKU\YQArenaTargetUser"
-        & reg.exe load $tempHiveMountName $ntUserDat | Out-Null
+        $mountTarget = "HKU\YQArenaTargetUser"
+        & reg.exe load $mountTarget $ntUserDat | Out-Null
         if ($LASTEXITCODE -ne 0) {
-          throw "挂载用户注册表配置单元失败：$ntUserDat"
+          throw "挂载用户注册表配置单元失败（退出码 $LASTEXITCODE）：$ntUserDat"
         }
+        $tempHiveMountName = $mountTarget
         $userHiveRoot = "Registry::HKEY_USERS\YQArenaTargetUser"
       }
     } else {
-      Write-Warning "目标用户 $($targetInfo.UserName) 尚未生成本地配置文件（NTUSER.DAT），请先用该账号登录一次系统后再执行用户策略。"
+      $missingProfileMsg = "目标用户 $($targetInfo.UserName)（$($targetInfo.Sid)）尚未生成本地配置文件（NTUSER.DAT），严禁回退写入管理员 HKCU。请先用该账号登录一次系统后再执行用户策略。"
+      if ($LockTaskManager -or $DisableWinKeys -or $DisableLockAndSwitch) {
+        throw $missingProfileMsg
+      }
+      Write-Warning "$missingProfileMsg（本次未启用用户级注册表策略，已跳过 HKCU 操作）"
+      $skipUserPolicies = $true
+      $userHiveRoot = $null
     }
   }
 
-  $sysPolPath = "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System"
-  $expPolPath = "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+  $sysPolPath = if ($userHiveRoot) { "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" } else { $null }
+  $expPolPath = if ($userHiveRoot) { "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" } else { $null }
 
   # 1. 备份当前策略状态，便于一键回滚
   $snapshot = @{
@@ -165,9 +173,9 @@ try {
     server_url    = $ServerUrl
     client_exe    = $resolvedClient
     target_user   = $TargetUser
-    task_mgr_hkcu = (Get-ItemProperty -Path $sysPolPath -Name "DisableTaskMgr" -ErrorAction SilentlyContinue).DisableTaskMgr
-    win_keys_hkcu = (Get-ItemProperty -Path $expPolPath -Name "NoWinKeys" -ErrorAction SilentlyContinue).NoWinKeys
-    lock_ws_hkcu  = (Get-ItemProperty -Path $sysPolPath -Name "DisableLockWorkstation" -ErrorAction SilentlyContinue).DisableLockWorkstation
+    task_mgr_hkcu = if (-not $skipUserPolicies -and $sysPolPath) { (Get-ItemProperty -Path $sysPolPath -Name "DisableTaskMgr" -ErrorAction SilentlyContinue).DisableTaskMgr } else { $null }
+    win_keys_hkcu = if (-not $skipUserPolicies -and $expPolPath) { (Get-ItemProperty -Path $expPolPath -Name "NoWinKeys" -ErrorAction SilentlyContinue).NoWinKeys } else { $null }
+    lock_ws_hkcu  = if (-not $skipUserPolicies -and $sysPolPath) { (Get-ItemProperty -Path $sysPolPath -Name "DisableLockWorkstation" -ErrorAction SilentlyContinue).DisableLockWorkstation } else { $null }
   }
 
   if (-not $DryRun) {
@@ -181,18 +189,20 @@ try {
   }
 
   # 2. 禁用任务管理器（防学生 Ctrl+Shift+Esc / Ctrl+Alt+Del 强杀客户端）
-  if ($LockTaskManager) {
+  if ($LockTaskManager -and -not $skipUserPolicies -and $sysPolPath) {
     Set-RegDwordSafe -Path $sysPolPath -Name "DisableTaskMgr" -Value 1
   }
 
   # 3. 禁用 Windows 徽标快捷键（拦截 Win / Win+D / Win+E / Win+R）
-  if ($DisableWinKeys) {
+  if ($DisableWinKeys -and -not $skipUserPolicies -and $expPolPath) {
     Set-RegDwordSafe -Path $expPolPath -Name "NoWinKeys" -Value 1
   }
 
   # 4. 可选：禁用锁屏与快速切换用户（适合考试与专机教室）
   if ($DisableLockAndSwitch) {
-    Set-RegDwordSafe -Path $sysPolPath -Name "DisableLockWorkstation" -Value 1
+    if (-not $skipUserPolicies -and $sysPolPath) {
+      Set-RegDwordSafe -Path $sysPolPath -Name "DisableLockWorkstation" -Value 1
+    }
     Set-RegDwordSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "HideFastUserSwitching" -Value 1
   }
 
@@ -202,7 +212,8 @@ try {
     $cmdArgs = "--autostart --server-url=`"$ServerUrl`"$seatArg"
 
     if ($DryRun) {
-      Write-Host "[DRY-RUN] 将注册计划任务 YQArenaWatchdog，直接启动：$resolvedClient $cmdArgs" -ForegroundColor Cyan
+      $principalDesc = if ($targetInfo) { "用户 $($targetInfo.UserName) (Interactive/Limited)" } else { "用户组 BUILTIN\Users (Limited)" }
+      Write-Host "[DRY-RUN] 将注册计划任务 YQArenaWatchdog（主体：$principalDesc），直接启动：$resolvedClient $cmdArgs" -ForegroundColor Cyan
     } else {
       $action = New-ScheduledTaskAction -Execute $resolvedClient -Argument $cmdArgs
       $trigger = if ($targetInfo) {
@@ -213,10 +224,10 @@ try {
       $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
       if ($targetInfo) {
         $principal = New-ScheduledTaskPrincipal -UserId $targetInfo.UserName -LogonType Interactive -RunLevel Limited
-        Register-ScheduledTask -TaskName "YQArenaWatchdog" -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description "YQ Arena OS 教室终端后台系统守护代理" -Force | Out-Null
       } else {
-        Register-ScheduledTask -TaskName "YQArenaWatchdog" -Action $action -Trigger $trigger -Settings $settings -Description "YQ Arena OS 教室终端后台系统守护代理" -Force | Out-Null
+        $principal = New-ScheduledTaskPrincipal -GroupId "BUILTIN\Users" -RunLevel Limited
       }
+      Register-ScheduledTask -TaskName "YQArenaWatchdog" -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description "YQ Arena OS 教室终端后台系统守护代理" -Force | Out-Null
       Write-Host "[OK] 已注册常驻守护计划任务：YQArenaWatchdog（Unicode 原生路径 + 自动重启保护已启用）" -ForegroundColor Green
     }
   }
@@ -241,9 +252,21 @@ try {
   }
 } finally {
   if ($tempHiveMountName) {
-    [System.GC]::Collect()
-    [System.GC]::WaitForPendingFinalizers()
-    & reg.exe unload $tempHiveMountName | Out-Null
+    $unloaded = $false
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+      [System.GC]::Collect()
+      [System.GC]::WaitForPendingFinalizers()
+      [System.GC]::Collect()
+      & reg.exe unload $tempHiveMountName | Out-Null
+      if ($LASTEXITCODE -eq 0) {
+        $unloaded = $true
+        break
+      }
+      Start-Sleep -Milliseconds 300
+    }
+    if (-not $unloaded) {
+      Write-Host "[ERROR] 卸载临时用户配置单元 $tempHiveMountName 失败（退出码 $LASTEXITCODE）！请关闭占用句柄并手动执行 reg.exe unload $tempHiveMountName，否则目标学生下次登录可能进入临时配置文件。" -ForegroundColor Red
+    }
   }
 }
 

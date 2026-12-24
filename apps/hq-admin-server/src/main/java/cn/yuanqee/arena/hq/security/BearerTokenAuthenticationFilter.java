@@ -105,6 +105,11 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
         if (claims.tokenVersion() != null) {
             return claims.tokenVersion().longValue() != user.getTokenVersion();
         }
+        // Pre-V9 legacy versionless token (tv == null): reject unconditionally once token_version > 0
+        // regardless of wall-clock tokensInvalidBefore NTP skew.
+        if (user.getTokenVersion() > 0L) {
+            return true;
+        }
         String cutoffRaw = user.getTokensInvalidBefore();
         if (cutoffRaw == null || cutoffRaw.isBlank()) {
             return false;

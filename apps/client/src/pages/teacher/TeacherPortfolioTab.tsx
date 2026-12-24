@@ -480,7 +480,7 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             ).catch((err) => {
                               if (!ctx.handleTeacherAuthErr(err)) {
                                 ctx.notify(
-                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed', '匯出失敗'),
                                   'warn',
                                 );
                               }
@@ -501,7 +501,7 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             ).catch((err) => {
                               if (!ctx.handleTeacherAuthErr(err)) {
                                 ctx.notify(
-                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed', '匯出失敗'),
                                   'warn',
                                 );
                               }
@@ -522,7 +522,7 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             ).catch((err) => {
                               if (!ctx.handleTeacherAuthErr(err)) {
                                 ctx.notify(
-                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed'),
+                                  err instanceof Error ? err.message : tx('导出失败', 'Falha ao exportar', 'Export failed', '匯出失敗'),
                                   'warn',
                                 );
                               }

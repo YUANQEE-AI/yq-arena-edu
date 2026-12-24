@@ -42,6 +42,7 @@ Write-Host "正在还原 YQ Arena OS Windows 机房系统策略..." -ForegroundC
 
 $userHiveRoot = "HKCU:"
 $tempHiveMountName = $null
+$skipUserPolicies = $false
 
 try {
   if (-not [string]::IsNullOrWhiteSpace($TargetUser)) {
@@ -58,20 +59,27 @@ try {
           Write-Host "[DRY-RUN] 将临时挂载目标用户配置单元 $ntUserDat 以清理策略" -ForegroundColor Cyan
           $userHiveRoot = "Registry::HKEY_USERS\YQArenaTargetUser"
         } else {
-          $tempHiveMountName = "HKU\YQArenaTargetUser"
-          & reg.exe load $tempHiveMountName $ntUserDat | Out-Null
+          $mountTarget = "HKU\YQArenaTargetUser"
+          & reg.exe load $mountTarget $ntUserDat | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            throw "挂载用户注册表配置单元失败：$ntUserDat"
+            throw "挂载用户注册表配置单元失败（退出码 $LASTEXITCODE）：$ntUserDat"
           }
+          $tempHiveMountName = $mountTarget
           $userHiveRoot = "Registry::HKEY_USERS\YQArenaTargetUser"
         }
+      } else {
+        Write-Warning "目标用户 $TargetUser（$sid）未加载且不存在本地配置文件（NTUSER.DAT），严禁回退修改管理员 HKCU；将仅清理系统级策略与计划任务。"
+        $skipUserPolicies = $true
+        $userHiveRoot = $null
       }
     }
   }
 
-  Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableTaskMgr"
-  Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name "NoWinKeys"
-  Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableLockWorkstation"
+  if (-not $skipUserPolicies -and $userHiveRoot) {
+    Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableTaskMgr"
+    Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name "NoWinKeys"
+    Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableLockWorkstation"
+  }
   Remove-RegValueSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "HideFastUserSwitching"
 
   if ($DryRun) {
@@ -86,9 +94,21 @@ try {
   }
 } finally {
   if ($tempHiveMountName) {
-    [System.GC]::Collect()
-    [System.GC]::WaitForPendingFinalizers()
-    & reg.exe unload $tempHiveMountName | Out-Null
+    $unloaded = $false
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+      [System.GC]::Collect()
+      [System.GC]::WaitForPendingFinalizers()
+      [System.GC]::Collect()
+      & reg.exe unload $tempHiveMountName | Out-Null
+      if ($LASTEXITCODE -eq 0) {
+        $unloaded = $true
+        break
+      }
+      Start-Sleep -Milliseconds 300
+    }
+    if (-not $unloaded) {
+      Write-Host "[ERROR] 卸载临时用户配置单元 $tempHiveMountName 失败（退出码 $LASTEXITCODE）！请关闭占用句柄并手动执行 reg.exe unload $tempHiveMountName，否则目标学生下次登录可能进入临时配置文件。" -ForegroundColor Red
+    }
   }
 }
 

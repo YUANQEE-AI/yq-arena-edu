@@ -75,8 +75,8 @@ export const AdminPortal: React.FC<{
   const [banner, setBanner] = useState<AdminBanner | null>(null);
 
   // 首次设置向导字段（SV-02）
-  const [wizOtp, setWizOtp] = useState(() => (isDemoMode() ? 'YQ-INIT-2027' : ''));
-  const [wizNewPass, setWizNewPass] = useState(() => (isDemoMode() ? 'admin123' : ''));
+  const [wizOtp, setWizOtp] = useState('');
+  const [wizNewPass, setWizNewPass] = useState('');
   const [wizSchool, setWizSchool] = useState(() => (isDemoMode() ? '香洲区暨大未来小学' : ''));
   const [wizVenue, setWizVenue] = useState(() => (isDemoMode() ? '信息科技教室 1' : '信息科技教室 1'));
   const [wizNet, setWizNet] = useState('http://127.0.0.1:8780');
@@ -182,6 +182,7 @@ export const AdminPortal: React.FC<{
   const [cloudSecretInput, setCloudSecretInput] = useState('');
   const [cloudSaving, setCloudSaving] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [rosterRequiresHmacHint, setRosterRequiresHmacHint] = useState(false);
 
   const licFileRef = useRef<HTMLInputElement | null>(null);
   const voucherFileRef = useRef<HTMLInputElement | null>(null);
@@ -202,11 +203,19 @@ export const AdminPortal: React.FC<{
       setAuthToken('admin', null);
       setAuthed(false);
       setStatus(null);
+      setWizOtp('');
+      setWizNewPass('');
+      if (demoAdminCreds) {
+        setUsername(demoAdminCreds.username);
+        setPassword(demoAdminCreds.password);
+      } else {
+        setPassword('');
+      }
       setLoginErr('登录状态已失效或密钥已更新，请重新登录管理员账号。');
       return true;
     }
     return false;
-  }, []);
+  }, [demoAdminCreds]);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -223,6 +232,15 @@ export const AdminPortal: React.FC<{
       ]);
       setStatus(st);
       setCloudCfg(ccResp);
+      if (ccResp.has_device_secret) {
+        setRosterRequiresHmacHint(false);
+      } else {
+        const serverReqHmac =
+          ccResp.cloud_policy?.roster_requires_hmac ?? ccResp.roster_requires_hmac;
+        if (typeof serverReqHmac === 'boolean') {
+          setRosterRequiresHmacHint(serverReqHmac);
+        }
+      }
       setCloudUrlInput(ccResp.hq_api_url || ccResp.default_hq_api_url);
       setCloudSyncEnabled(ccResp.hq_sync_enabled);
       setTeachers(tResp.teachers);
@@ -277,6 +295,7 @@ export const AdminPortal: React.FC<{
         body: { username, password, role: 'admin' },
       });
       setAuthToken('admin', r.token);
+      setPassword('');
       setAuthed(true);
       setSetupCompleted(Boolean(r.setup_completed));
       setHasValidLicense(Boolean(r.has_valid_license));
@@ -494,9 +513,13 @@ export const AdminPortal: React.FC<{
             onClick={() => {
               setAuthToken('admin', null);
               setAuthed(false);
+              setWizOtp('');
+              setWizNewPass('');
               if (demoAdminCreds) {
                 setUsername(demoAdminCreds.username);
                 setPassword(demoAdminCreds.password);
+              } else {
+                setPassword('');
               }
             }}
             className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
@@ -603,6 +626,8 @@ export const AdminPortal: React.FC<{
                 setCloudSaving={setCloudSaving}
                 cloudSyncing={cloudSyncing}
                 setCloudSyncing={setCloudSyncing}
+                rosterRequiresHmacHint={rosterRequiresHmacHint}
+                setRosterRequiresHmacHint={setRosterRequiresHmacHint}
                 licFileRef={licFileRef}
                 voucherFileRef={voucherFileRef}
                 packFileRef={packFileRef}

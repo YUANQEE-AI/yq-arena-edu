@@ -64,22 +64,33 @@ public class OnlineDeviceBodyCachingFilter extends OncePerRequestFilter {
             return;
         }
 
+        // O(1) fast-reject when declared Content-Length already exceeds MAX_BODY_BYTES before reading stream bytes
+        long contentLength = request.getContentLengthLong();
+        if (contentLength > MAX_BODY_BYTES) {
+            writePayloadTooLarge(request, response);
+            return;
+        }
+
         byte[] cached = readBoundedBytes(request.getInputStream(), MAX_BODY_BYTES);
         if (cached == null) {
-            response.setStatus(HttpStatus.PAYLOAD_TOO_LARGE.value());
-            response.setContentType(MediaType.APPLICATION_JSON_VALUE + ";charset=UTF-8");
-            Map<String, Object> body = new LinkedHashMap<>();
-            body.put("ok", false);
-            body.put("code", "PAYLOAD_TOO_LARGE");
-            body.put("message", "校端请求体体积超过上限（1 MiB）");
-            body.put("trace_id", TraceIdFilter.currentTraceId(request));
-            body.put("timestamp", Instant.now().toString());
-            response.getWriter().write(objectMapper.writeValueAsString(body));
+            writePayloadTooLarge(request, response);
             return;
         }
 
         request.setAttribute(ATTR_RAW_BODY_BYTES, cached);
         filterChain.doFilter(new CachedBodyHttpServletRequest(request, cached), response);
+    }
+
+    private void writePayloadTooLarge(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        response.setStatus(HttpStatus.PAYLOAD_TOO_LARGE.value());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE + ";charset=UTF-8");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", false);
+        body.put("code", "PAYLOAD_TOO_LARGE");
+        body.put("message", "校端请求体体积超过上限（1 MiB）");
+        body.put("trace_id", TraceIdFilter.currentTraceId(request));
+        body.put("timestamp", Instant.now().toString());
+        response.getWriter().write(objectMapper.writeValueAsString(body));
     }
 
     private static byte[] readBoundedBytes(InputStream in, int maxBytes) throws IOException {

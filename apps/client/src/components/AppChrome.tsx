@@ -102,9 +102,11 @@ export const SpeakButton: React.FC<{
   size?: 'sm' | 'md';
   className?: string;
 }> = ({ text, label, audioUrl, size = 'md', className = '' }) => {
-  const { t, messages } = useI18n();
+  const { t, tx, messages } = useI18n();
   const [speaking, setSpeaking] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const speakingRef = useRef(false);
+  const unavailableTimerRef = useRef<number | null>(null);
   const resolvedLabel = label ?? messages.student.readAloud;
 
   useEffect(() => {
@@ -114,8 +116,16 @@ export const SpeakButton: React.FC<{
   useEffect(() => {
     return () => {
       if (speakingRef.current) stopSpeaking();
+      if (unavailableTimerRef.current !== null) window.clearTimeout(unavailableTimerRef.current);
     };
   }, []);
+
+  const unavailableLabel = tx(
+    '本机无离线语音包',
+    'Sem voz offline',
+    'No offline voice',
+    '本機無離線語音包',
+  );
 
   return (
     <button
@@ -126,26 +136,38 @@ export const SpeakButton: React.FC<{
           setSpeaking(false);
           return;
         }
+        setUnavailable(false);
         speakOffline(text, {
           audioUrl,
-          onStart: () => setSpeaking(true),
+          onStart: () => {
+            setUnavailable(false);
+            setSpeaking(true);
+          },
           onEnd: () => setSpeaking(false),
+          onUnavailable: () => {
+            setSpeaking(false);
+            setUnavailable(true);
+            if (unavailableTimerRef.current !== null) window.clearTimeout(unavailableTimerRef.current);
+            unavailableTimerRef.current = window.setTimeout(() => setUnavailable(false), 3500);
+          },
         });
       }}
       className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.05)] transition cursor-pointer ${
         speaking
           ? 'border-[#0E3386] bg-[#EAEFFA] text-[#0E3386]'
-          : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#0E3386] hover:bg-[#EAEFFA]/60'
+          : unavailable
+            ? 'border-[#F4C4AC] bg-[#FFF3EC] text-[#9A3412]'
+            : 'border-[#E2E8F0] bg-white text-[#0F172A] hover:border-[#0E3386] hover:bg-[#EAEFFA]/60'
       } ${size === 'sm' ? 'min-h-[38px] px-3 text-sm' : 'min-h-[48px] px-4 text-base'} ${className}`}
       aria-label={speaking ? t('chrome.stopSpeak') : `${resolvedLabel}: ${text}`}
-      title={speaking ? t('chrome.clickStopSpeak') : t('chrome.clickStartSpeak')}
+      title={speaking ? t('chrome.clickStopSpeak') : unavailable ? unavailableLabel : t('chrome.clickStartSpeak')}
     >
       {speaking ? (
         <Square className="h-3.5 w-3.5 fill-current text-[#EA5B18]" />
       ) : (
-        <Volume2 className="h-4 w-4 text-[#0E3386]" />
+        <Volume2 className={`h-4 w-4 ${unavailable ? 'text-[#EA5B18]' : 'text-[#0E3386]'}`} />
       )}
-      <span>{speaking ? t('chrome.readingNow') : resolvedLabel}</span>
+      <span>{speaking ? t('chrome.readingNow') : unavailable ? unavailableLabel : resolvedLabel}</span>
     </button>
   );
 };

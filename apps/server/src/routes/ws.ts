@@ -1,6 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { verifyAuthToken } from '../crypto.js';
-import { getRequestClientIp, isAllowedCorsOrigin, type ServerContext, type WsClient } from '../context.js';
+import {
+  getRequestClientIp,
+  isAllowedCorsOrigin,
+  isSameOriginWs,
+  type ServerContext,
+  type WsClient,
+} from '../context.js';
 
 export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
   const {
@@ -16,9 +22,14 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
   // WebSocket 实时通道（IF-05 课堂事件推送 / IF-08 求助 / IF-09 看板推送）
   // ============================================================================
   app.get('/ws', { websocket: true }, (socket, req) => {
-    // P0-7：WebSocket 升级握手严格校验 Origin，阻断跨站 WebSocket 劫持（CSWSH）
+    // P0-1 / P0-7：WebSocket 升级握手严格校验 Origin，放行同源与白名单来源，阻断跨站 WebSocket 劫持（CSWSH）
     const originHeader = req.headers.origin;
-    if (typeof originHeader === 'string' && originHeader.trim() !== '' && !isAllowedCorsOrigin(originHeader)) {
+    if (
+      typeof originHeader === 'string' &&
+      originHeader.trim() !== '' &&
+      !isSameOriginWs(originHeader, req, ctx.trustProxyEnabled) &&
+      !isAllowedCorsOrigin(originHeader)
+    ) {
       socket.close?.(1008, 'Forbidden Origin');
       return;
     }
@@ -64,9 +75,9 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
     const macAddress = q.mac ? q.mac.trim().toUpperCase() : null;
     let studentClaimToken = q.claim_token ? q.claim_token.trim() : '';
 
-    // P0-6：学生端 WebSocket 只要携带 session_id & seat_no，必须通过 Fail-Closed claim_token 校验
-    if (role === 'student' && sessionId && rawSeatNo !== undefined) {
-      if (!ctx.verifySeatClaimToken(sessionId, rawSeatNo, studentClaimToken)) {
+    // P0-6 / P2-1：学生端 WebSocket 只要携带 session_id 或 seat_no，必须同时提供两者并通过 Fail-Closed claim_token 校验
+    if (role === 'student' && (sessionId || rawSeatNo !== undefined)) {
+      if (!sessionId || rawSeatNo === undefined || !ctx.verifySeatClaimToken(sessionId, rawSeatNo, studentClaimToken)) {
         socket.close?.(1008, 'Unauthorized');
         return;
       }
@@ -179,15 +190,19 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
             return;
           }
           const nextSeatNo = typeof msg.seat_no === 'number' ? msg.seat_no : client.seatNo;
-          const nextSessionId = typeof msg.session_id === 'string' ? msg.session_id : client.sessionId;
+          const nextSessionId =
+            typeof msg.session_id === 'string' && msg.session_id.trim()
+              ? msg.session_id.trim()
+              : client.sessionId;
           const nextClaimToken = typeof msg.claim_token === 'string' ? msg.claim_token.trim() : studentClaimToken;
           const cap = db.getSeatCapacity();
           if (nextSeatNo !== undefined && (!Number.isInteger(nextSeatNo) || nextSeatNo < 1 || nextSeatNo > cap)) {
             socket.close?.(1008, 'Invalid seat_no');
             return;
           }
-          if (nextSessionId && nextSeatNo !== undefined) {
-            if (!ctx.verifySeatClaimToken(nextSessionId, nextSeatNo, nextClaimToken)) {
+          // P2-1：严禁在无有效 session_id + claim_token 时绑定 seat_no 或 session_id
+          if (nextSeatNo !== undefined || nextSessionId) {
+            if (!nextSessionId || nextSeatNo === undefined || !ctx.verifySeatClaimToken(nextSessionId, nextSeatNo, nextClaimToken)) {
               socket.close?.(1008, 'Unauthorized');
               return;
             }
@@ -307,7 +322,17 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
     socket.on('close', () => {
       wsClients.delete(client);
       if (client.role === 'student' && client.sessionId && client.seatNo) {
-        runningSeatsBySession.get(client.sessionId)?.delete(client.seatNo);
+        // P3：避免旧断开的学生 WS 误清空新重连/接管该座位的运行态
+        const hasAnotherLiveOwner = Array.from(wsClients).some(
+          (other) =>
+            other.role === 'student' &&
+            other.sessionId === client.sessionId &&
+            other.seatNo === client.seatNo &&
+            other.socket.readyState === 1,
+        );
+        if (!hasAnotherLiveOwner) {
+          runningSeatsBySession.get(client.sessionId)?.delete(client.seatNo);
+        }
         broadcastDashboard(client.sessionId);
       } else if (client.role === 'agent' && client.seatNo) {
         const act = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1").get() as

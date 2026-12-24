@@ -53,6 +53,20 @@ function isRfc1918Ipv4(host: string): boolean {
   return false;
 }
 
+function isPrivateLanIpv6(host: string): boolean {
+  if (!host.includes(':')) return false;
+  const cleaned = host.split('%')[0].trim().toLowerCase();
+  if (!cleaned) return false;
+  // Reject multiple "::" or invalid characters
+  const dblIdx = cleaned.indexOf('::');
+  if (dblIdx !== -1 && cleaned.indexOf('::', dblIdx + 2) !== -1) return false;
+  const firstSegment = cleaned.split(':')[0];
+  if (!firstSegment || !/^[0-9a-f]{1,4}$/.test(firstSegment)) return false;
+  const firstGroup = parseInt(firstSegment, 16);
+  // fc00::/7 (Unique Local Address) or fe80::/10 (Link-Local)
+  return (firstGroup & 0xfe00) === 0xfc00 || (firstGroup & 0xffc0) === 0xfe80;
+}
+
 export function isAllowedCorsOrigin(origin: string | undefined): boolean {
   if (!origin) return true;
   const normalized = origin.trim().replace(/\/+$/, '');
@@ -86,7 +100,53 @@ export function isAllowedCorsOrigin(origin: string | undefined): boolean {
   ) {
     return true;
   }
-  return isRfc1918Ipv4(host);
+  return isRfc1918Ipv4(host) || isPrivateLanIpv6(host);
+}
+
+export function isSameOriginWs(
+  originHeader: string | undefined,
+  req: { headers: Record<string, string | string[] | undefined> },
+  trustProxyEnabled = false,
+): boolean {
+  if (!originHeader || !originHeader.trim()) return false;
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(originHeader.trim());
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+    return false;
+  }
+  const rawForwardedHost = trustProxyEnabled ? req.headers['x-forwarded-host'] : undefined;
+  const forwardedHostStr = Array.isArray(rawForwardedHost) ? rawForwardedHost[0] : rawForwardedHost;
+  const rawHost = req.headers.host;
+  const hostStr = Array.isArray(rawHost) ? rawHost[0] : rawHost;
+  const effectiveHost =
+    typeof forwardedHostStr === 'string' && forwardedHostStr.trim()
+      ? forwardedHostStr.split(',')[0].trim()
+      : typeof hostStr === 'string'
+        ? hostStr.split(',')[0].trim()
+        : '';
+  if (!effectiveHost || /[\s/@?#\\]/.test(effectiveHost)) {
+    return false;
+  }
+  let parsedHost: URL;
+  try {
+    parsedHost = new URL(`${parsedOrigin.protocol}//${effectiveHost}`);
+  } catch {
+    return false;
+  }
+  if (
+    parsedHost.username ||
+    parsedHost.password ||
+    parsedHost.pathname !== '/' ||
+    parsedHost.search ||
+    parsedHost.hash
+  ) {
+    return false;
+  }
+  return parsedOrigin.host.toLowerCase() === parsedHost.host.toLowerCase();
 }
 
 export function normalizeClientIp(raw: string | undefined | null): string {
@@ -125,9 +185,69 @@ export function apiError(
   });
 }
 
-export function createServerContext(db: ArenaDatabase) {
+export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnabled?: boolean }) {
+  const trustProxyEnabled = Boolean(opts?.trustProxyEnabled);
   // 实时在线连接与状态追踪
   const wsClients = new Set<WsClient>();
+  /** 一次性大屏投屏短期换票存储（P1-7：单次消费、60 秒有效、上限 256 条） */
+  const MAX_SHOWCASE_HANDOFF_TICKETS = 256;
+  const SHOWCASE_HANDOFF_TTL_MS = 60_000;
+  const showcaseHandoffTickets = new Map<string, { token: string; uid: string; expiresAt: number }>();
+
+  const pruneShowcaseHandoffTickets = (nowMs = Date.now()) => {
+    for (const [k, entry] of showcaseHandoffTickets.entries()) {
+      if (entry.expiresAt <= nowMs) {
+        showcaseHandoffTickets.delete(k);
+      }
+    }
+    while (showcaseHandoffTickets.size > MAX_SHOWCASE_HANDOFF_TICKETS) {
+      const oldest = showcaseHandoffTickets.keys().next().value;
+      if (oldest === undefined) break;
+      showcaseHandoffTickets.delete(oldest);
+    }
+  };
+
+  const issueShowcaseHandoffTicket = (
+    uid: string,
+    rawBearerToken: string,
+    nowMs = Date.now(),
+  ): { ticket: string; expiresIn: number } => {
+    pruneShowcaseHandoffTickets(nowMs);
+    while (showcaseHandoffTickets.size >= MAX_SHOWCASE_HANDOFF_TICKETS) {
+      const oldest = showcaseHandoffTickets.keys().next().value;
+      if (oldest === undefined) break;
+      showcaseHandoffTickets.delete(oldest);
+    }
+    const ticket = crypto.randomBytes(32).toString('hex');
+    showcaseHandoffTickets.set(ticket, {
+      token: rawBearerToken,
+      uid,
+      expiresAt: nowMs + SHOWCASE_HANDOFF_TTL_MS,
+    });
+    return { ticket, expiresIn: Math.floor(SHOWCASE_HANDOFF_TTL_MS / 1000) };
+  };
+
+  const consumeShowcaseHandoffTicket = (
+    ticket: string,
+    nowMs = Date.now(),
+  ): { token: string; uid: string } | null => {
+    const clean = ticket.trim();
+    if (!clean) return null;
+    const entry = showcaseHandoffTickets.get(clean);
+    if (!entry) return null;
+    // 原子单次消费：无论是否过期均立即删除
+    showcaseHandoffTickets.delete(clean);
+    if (entry.expiresAt <= nowMs) return null;
+    return { token: entry.token, uid: entry.uid };
+  };
+
+  const clearShowcaseHandoffTicketsForUser = (uid: string) => {
+    for (const [k, entry] of showcaseHandoffTickets.entries()) {
+      if (entry.uid === uid) {
+        showcaseHandoffTickets.delete(k);
+      }
+    }
+  };
   /** seat_no -> { token, clientVersion, lastHeartbeat } */
   const activeSeatClaims = new Map<
     string,
@@ -294,9 +414,11 @@ export function createServerContext(db: ArenaDatabase) {
     guardStateBySession.clear();
     classCodeFailures.clear();
     conflictHelpCooldowns.clear();
+    showcaseHandoffTickets.clear();
   };
 
   const closeSocketsForUser = (uid: string, reason = 'Session revoked') => {
+    clearShowcaseHandoffTicketsForUser(uid);
     for (const c of Array.from(wsClients)) {
       if (c.uid === uid) {
         wsClients.delete(c);
@@ -402,10 +524,17 @@ export function createServerContext(db: ArenaDatabase) {
             unit_index: payload.unit_index,
           }
         : payload;
+    const isLifecycleEvent =
+      safePayload.event === 'session_started' || safePayload.event === 'session_ended';
     const raw = JSON.stringify(safePayload);
     for (const c of Array.from(wsClients)) {
       if (c.role !== 'student') continue;
-      if (c.sessionId && c.sessionId !== sessionId && safePayload.event !== 'session_started') continue;
+      if (!c.sessionId) {
+        // P2-1：无已验证 sessionId 的等待页学生 WS 仅允许接收开课/下课事件，防止窃听课堂与单座指令
+        if (!isLifecycleEvent) continue;
+      } else if (c.sessionId !== sessionId && safePayload.event !== 'session_started') {
+        continue;
+      }
       if (onlySeatNo !== undefined && c.seatNo !== onlySeatNo) continue;
       safeWsSend(c, raw);
     }
@@ -732,6 +861,7 @@ export function createServerContext(db: ArenaDatabase) {
 
   return {
     db,
+    trustProxyEnabled,
     cloudControl,
     wsClients,
     activeSeatClaims,
@@ -742,6 +872,9 @@ export function createServerContext(db: ArenaDatabase) {
     pruneClassCodeFailures,
     checkAndRecordConflictHelpRateLimit,
     pruneExpiredSeatClaims,
+    issueShowcaseHandoffTicket,
+    consumeShowcaseHandoffTicket,
+    clearShowcaseHandoffTicketsForUser,
     setSeatClaim,
     deleteSeatClaim,
     getActiveSeatClaim,

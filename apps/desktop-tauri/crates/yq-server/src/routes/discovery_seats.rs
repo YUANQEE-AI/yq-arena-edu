@@ -302,6 +302,11 @@ async fn seats_claim(
     let mut rnd = [0u8; 24];
     rand::thread_rng().fill_bytes(&mut rnd);
     let token = format!("dev_{}", hex::encode(rnd));
+    let prev_device_token = body
+        .get("device_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let client_ip = extract_client_ip(&headers, addr.as_ref());
     let ip_opt = if !client_ip.is_empty() && client_ip != "127.0.0.1" {
@@ -313,7 +318,12 @@ async fn seats_claim(
 
     let save_res: rusqlite::Result<()> = state.db.with_conn(|c| {
         let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
-        tx.execute("UPDATE seat_registry SET device_token = NULL WHERE device_token = ?1", params![&token])?;
+        if let Some(old_tok) = prev_device_token {
+            tx.execute(
+                "UPDATE seat_registry SET device_token = NULL WHERE device_token = ?1",
+                params![old_tok],
+            )?;
+        }
         tx.execute(
             r#"INSERT INTO seat_registry (seat_no, ip_address, device_token, binding_source, label, last_seen_at, client_version, cache_synced)
                VALUES (?1, ?2, ?3, 'browser', ?4, ?5, ?6, 1)

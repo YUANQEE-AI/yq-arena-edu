@@ -333,13 +333,14 @@ export const SimViewport3D = React.memo(
 
       // Spark.js 3D Gaussian Splatting 体积植被/光效增强层（按需异步动态加载，纯桌面/无植被场景与 compact 缩略视口零下载开销）
       let disposed = false;
+      let contextLost = false;
       let sparkLayer: SparkSceneLayer | null = null;
       let shadowSettleFrames = 3;
       let needsImmediateRender = true;
       if (!compact && renderer.capabilities.isWebGL2 && sceneNeedsSparkLayer(scene, splatUrl)) {
         void import('./spark-layer')
           .then(({ createSparkSceneLayer }) => {
-            if (disposed) return;
+            if (disposed || contextLost) return;
             sparkLayer = createSparkSceneLayer(renderer, threeScene, scene, { splatUrl, compact });
             shadowSettleFrames = 2;
             needsImmediateRender = true;
@@ -805,6 +806,7 @@ export const SimViewport3D = React.memo(
       };
       let resizeRaf = 0;
       const handleResize = () => {
+        if (disposed || contextLost) return;
         const w = Math.max(100, container.clientWidth);
         const h = Math.max(100, container.clientHeight);
         cachedVpW = w;
@@ -887,10 +889,10 @@ export const SimViewport3D = React.memo(
         needsImmediateRender = true;
         labelsDirty = true;
       };
-      let contextLost = false;
       const onContextLost = (ev: Event) => {
         ev.preventDefault();
         contextLost = true;
+        threeApiRef.current = null;
         if (animId) {
           cancelAnimationFrame(animId);
           animId = 0;
@@ -1673,7 +1675,11 @@ export const SimViewport3D = React.memo(
         )}
         <div
           ref={containerRef}
-          className={webglFailed ? 'hidden' : 'h-full w-full cursor-grab active:cursor-grabbing'}
+          className={
+            webglFailed
+              ? 'invisible absolute inset-0 pointer-events-none'
+              : 'h-full w-full cursor-grab active:cursor-grabbing'
+          }
         />
 
         {/* 屏幕投影 Retina 高清 3D 对象铭牌层（与 WebGL 解耦，文字始终清晰不糊） */}

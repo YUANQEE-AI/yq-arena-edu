@@ -1,7 +1,7 @@
 import React from 'react';
 import { AlertTriangle, Copy, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
 import type { HqCoursePack, HqOrganization } from './hq-types';
-import { hqRequest, type HqStoredUser } from './hq-api';
+import { HqApiError, hqRequest, updateHqStoredUser, type HqStoredUser } from './hq-api';
 import { ChinaRegionSelect } from '../components/ChinaRegionSelect';
 
 export interface HqOrgModalState {
@@ -114,6 +114,7 @@ export interface HqModalsProps {
   setAdminUser: React.Dispatch<React.SetStateAction<HqStoredUser>>;
   refreshAll: () => Promise<void>;
   notify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
+  onAuthErr?: (err: unknown) => boolean;
 }
 
 export const HqModals: React.FC<HqModalsProps> = ({
@@ -144,6 +145,7 @@ export const HqModals: React.FC<HqModalsProps> = ({
   setAdminUser,
   refreshAll,
   notify,
+  onAuthErr,
 }) => (
   <>
       {/* ================= 弹窗：新建/编辑合作单位 ================= */}
@@ -258,7 +260,9 @@ export const HqModals: React.FC<HqModalsProps> = ({
                     setOrgModal(null);
                     await refreshAll();
                   } catch (err) {
-                    notify(err instanceof Error ? err.message : '保存失败', 'warn');
+                    if (!onAuthErr?.(err)) {
+                      notify(err instanceof Error ? err.message : '保存失败', 'warn');
+                    }
                   }
                 }}
                 className="yq-btn-primary"
@@ -429,7 +433,9 @@ export const HqModals: React.FC<HqModalsProps> = ({
                     setLicModal(null);
                     await refreshAll();
                   } catch (err) {
-                    notify(err instanceof Error ? err.message : '操作失败', 'warn');
+                    if (!onAuthErr?.(err)) {
+                      notify(err instanceof Error ? err.message : '操作失败', 'warn');
+                    }
                   }
                 }}
                 className="yq-btn-primary"
@@ -504,7 +510,9 @@ export const HqModals: React.FC<HqModalsProps> = ({
                     await refreshAll();
                     notify(`已成功充值 +${voucherModal.points} 点并生成签名点卡`);
                   } catch (err) {
-                    notify(err instanceof Error ? err.message : '签发失败', 'warn');
+                    if (!onAuthErr?.(err)) {
+                      notify(err instanceof Error ? err.message : '签发失败', 'warn');
+                    }
                   }
                 }}
                 className="yq-btn-primary"
@@ -593,7 +601,9 @@ export const HqModals: React.FC<HqModalsProps> = ({
                     await refreshAll();
                     notify(`已创建教师账号 ${teacherModal.username}`);
                   } catch (err) {
-                    notify(err instanceof Error ? err.message : '创建失败', 'warn');
+                    if (!onAuthErr?.(err)) {
+                      notify(err instanceof Error ? err.message : '创建失败', 'warn');
+                    }
                   }
                 }}
                 className="yq-btn-primary"
@@ -664,7 +674,9 @@ export const HqModals: React.FC<HqModalsProps> = ({
                     await refreshAll();
                     notify(r.message);
                   } catch (err) {
-                    notify(err instanceof Error ? err.message : '授权失败', 'warn');
+                    if (!onAuthErr?.(err)) {
+                      notify(err instanceof Error ? err.message : '授权失败', 'warn');
+                    }
                   }
                 }}
                 className="yq-btn-primary"
@@ -761,7 +773,9 @@ export const HqModals: React.FC<HqModalsProps> = ({
                     await refreshAll();
                     notify(`已发布课程包「${newPackModal.name}」`);
                   } catch (err) {
-                    notify(err instanceof Error ? err.message : '发布失败', 'warn');
+                    if (!onAuthErr?.(err)) {
+                      notify(err instanceof Error ? err.message : '发布失败', 'warn');
+                    }
                   }
                 }}
                 className="yq-btn-primary"
@@ -803,7 +817,9 @@ export const HqModals: React.FC<HqModalsProps> = ({
                         const res = await hqRequest<{ secret: string; otpauth_uri: string }>('/auth/mfa/setup', { method: 'POST' });
                         setMfaModal((s) => (s ? { ...s, secret: res.secret, otpauthUri: res.otpauth_uri, busy: false } : s));
                       } catch (err) {
-                        notify(err instanceof Error ? err.message : '初始化密钥失败', 'warn');
+                        if (!onAuthErr?.(err)) {
+                          notify(err instanceof Error ? err.message : '初始化密钥失败', 'warn');
+                        }
                         setMfaModal((s) => (s ? { ...s, busy: false } : s));
                       }
                     }}
@@ -851,11 +867,17 @@ export const HqModals: React.FC<HqModalsProps> = ({
                             method: 'POST',
                             body: { secret: mfaModal.secret, code: mfaModal.code },
                           });
-                          setAdminUser((u) => ({ ...u, mfa_enabled: true }));
+                          setAdminUser((u) => {
+                            const next = { ...u, mfa_enabled: true };
+                            updateHqStoredUser(next);
+                            return next;
+                          });
                           setMfaModal(null);
                           notify('双因素认证已正式开启');
                         } catch (err) {
-                          notify(err instanceof Error ? err.message : '口令核验失败', 'warn');
+                          if (!onAuthErr?.(err)) {
+                            notify(err instanceof Error ? err.message : '口令核验失败', 'warn');
+                          }
                           setMfaModal((s) => (s ? { ...s, busy: false } : s));
                         }
                       }}
@@ -900,11 +922,17 @@ export const HqModals: React.FC<HqModalsProps> = ({
                         method: 'POST',
                         body: { password: mfaModal.password, code: mfaModal.code },
                       });
-                      setAdminUser((u) => ({ ...u, mfa_enabled: false }));
+                      setAdminUser((u) => {
+                        const next = { ...u, mfa_enabled: false };
+                        updateHqStoredUser(next);
+                        return next;
+                      });
                       setMfaModal(null);
                       notify('已关闭当前账号双因素认证', 'info');
                     } catch (err) {
-                      notify(err instanceof Error ? err.message : '关闭失败', 'warn');
+                      if (!onAuthErr?.(err)) {
+                        notify(err instanceof Error ? err.message : '关闭失败', 'warn');
+                      }
                       setMfaModal((s) => (s ? { ...s, busy: false } : s));
                     }
                   }}
@@ -1065,6 +1093,13 @@ export const HqModals: React.FC<HqModalsProps> = ({
                   setPasswordModal(null);
                   onPasswordChanged();
                 } catch (err) {
+                  const isWrongPassword =
+                    err instanceof HqApiError &&
+                    (err.code === 'INVALID_CURRENT_PASSWORD' || err.status === 400);
+                  if (!isWrongPassword && onAuthErr?.(err)) {
+                    setPasswordModal(null);
+                    return;
+                  }
                   setPasswordModal((s) =>
                     s ? { ...s, busy: false, error: err instanceof Error ? err.message : '修改密码失败' } : s,
                   );

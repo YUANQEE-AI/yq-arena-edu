@@ -39,7 +39,7 @@ public class OnlineVerifyController {
     }
 
     @PostMapping("/license-apply")
-    @Operation(summary = "校端凭本机设备序列号在线提交许可申请（幂等更新待审核记录）")
+    @Operation(summary = "校端凭本机设备序列号在线提交许可申请（若已有待审核申请则返回当前进度，不覆盖待审记录）")
     public ResponseEntity<Map<String, Object>> applyLicense(@Valid @RequestBody LicenseApplyRequest body) {
         return ResponseEntity.ok(licenseApplicationService.submitApplication(body));
     }

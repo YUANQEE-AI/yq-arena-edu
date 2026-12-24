@@ -102,7 +102,8 @@ export function registerDiscoverySeatRoutes(app: FastifyInstance, ctx: ServerCon
       });
     }
     db.switchDemoSchool(requested, true);
-    return buildDiscoveryPayload();
+    const staff = ctx.tryAuthenticateStaff(req, ['teacher', 'admin']);
+    return buildDiscoveryPayload({ includeClassCode: Boolean(staff) });
   });
 
   app.get('/api/v1/client/version', async (req) => {

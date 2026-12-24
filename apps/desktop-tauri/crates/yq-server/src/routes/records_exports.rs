@@ -113,9 +113,12 @@ async fn get_portfolio(
     if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
         return r;
     }
-    match state.db.build_student_portfolio(&student_no) {
-        Some(pf) => Json(json!({ "ok": true, "portfolio": pf })).into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "学生不存在" }))).into_response(),
+    let db = state.db.clone();
+    let st_no = student_no.clone();
+    match tokio::task::spawn_blocking(move || db.build_student_portfolio(&st_no)).await {
+        Ok(Some(pf)) => Json(json!({ "ok": true, "portfolio": pf })).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "学生不存在" }))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "加载学习档案失败" }))).into_response(),
     }
 }
 
@@ -323,11 +326,24 @@ async fn export_portfolio(
         Ok(u) => u,
         Err(r) => return r,
     };
-    let Some(pf) = state.db.build_student_portfolio(&student_no) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "学生不存在" }))).into_response();
+    let db = state.db.clone();
+    let st_no = student_no.clone();
+    let html = match tokio::task::spawn_blocking(move || {
+        db.build_student_portfolio(&st_no)
+            .map(|pf| build_portfolio_printable_html(&pf))
+    })
+    .await
+    {
+        Ok(Some(h)) => h,
+        Ok(None) => {
+            return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "学生不存在" }))).into_response();
+        }
+        Err(_) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "导出学习档案失败" }))).into_response();
+        }
     };
     state.db.log_audit(&user.username, "teacher", "export_portfolio", "导出单生可打印学习档案（仅限校内使用）");
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], build_portfolio_printable_html(&pf)).into_response()
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
 }
 
 async fn license_status(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {

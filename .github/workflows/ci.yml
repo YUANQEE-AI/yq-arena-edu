@@ -49,6 +49,14 @@ jobs:
           components: clippy
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
+      - name: Build Win32 system guard & frontend dist for Tauri build script
+        shell: bash
+        run: |
+          bun run desktop:build-guard
+          bun run --filter @yq-edu/shared build
+          bun run --filter @yq-edu/sim-engine build
+          bun run --filter @yq-edu/curriculum build
+          bun run --filter @yq-edu/client build
       - name: Rust Clippy strict gate
         working-directory: apps/desktop-tauri
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -84,6 +92,9 @@ jobs:
             }
             console.log('Runtime image dependency hygiene verified.');
           "
+      - name: Smoke test server app module import in runtime image
+        run: |
+          docker run --rm --entrypoint node yq-arena-os-edu:ci -e "import('./apps/server/dist/app.js').then(() => console.log('SERVER_APP_IMPORT_OK'))"
 
   hq-java-backend:
     name: Java 21 HQ Backend (H2 + Real PostgreSQL 16 + Redis 7)
@@ -111,7 +122,7 @@ jobs:
           --health-interval=5s
           --health-timeout=3s
           --health-retries=10
-        entrypoint: >-
+        command: >-
           redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction
           --requirepass ci_strong_redis_password_2026
     steps:

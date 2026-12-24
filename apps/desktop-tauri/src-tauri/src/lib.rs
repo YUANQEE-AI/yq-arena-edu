@@ -72,6 +72,7 @@ struct LockFlags {
     black_screen_message: String,
     input_locked_active: bool,
     is_quitting: bool,
+    watchdog_relaunch_count: u32,
     watchdog_child: Option<Child>,
 }
 
@@ -119,11 +120,15 @@ impl DesktopState {
         if lf.is_watchdog_running() || !lf.any_lock_active() {
             return;
         }
+        if lf.watchdog_relaunch_count >= watchdog::MAX_WATCHDOG_RELAUNCHES {
+            return;
+        }
         let lock_file = self.lock_file_path();
         let mut cmd = Command::new(&self.exec_path);
         cmd.arg("--watchdog-mode")
             .arg(format!("--monitor-pid={}", std::process::id()))
-            .arg(format!("--lock-file={}", lock_file.to_string_lossy()));
+            .arg(format!("--lock-file={}", lock_file.to_string_lossy()))
+            .arg(format!("--watchdog-relaunch-count={}", lf.watchdog_relaunch_count));
         if !self.configured_server_url.is_empty() {
             cmd.arg(format!("--client-arg=--server-url={}", self.configured_server_url));
         }
@@ -141,8 +146,17 @@ impl DesktopState {
 
     fn sync_all_layers(&self, app: &AppHandle) {
         let (classroom, black, msg, input) = {
-            let lf = self.locks.lock().unwrap();
-            (lf.classroom_locked, lf.black_screen_active, lf.black_screen_message.clone(), lf.input_locked_active)
+            let mut lf = self.locks.lock().unwrap();
+            let res = (
+                lf.classroom_locked,
+                lf.black_screen_active,
+                lf.black_screen_message.clone(),
+                lf.input_locked_active,
+            );
+            if !(res.0 || res.1 || res.3) {
+                lf.watchdog_relaunch_count = 0;
+            }
+            res
         };
         let any_hard_lock = classroom || black || input;
         if let Some(win) = app.get_webview_window("main") {
@@ -688,6 +702,7 @@ pub fn run(args: Vec<String>) {
     let demo_flag = args.iter().any(|a| a == "--demo");
     let launched_at_login = is_launched_at_login(&args);
     let watchdog_relaunched = args.iter().any(|a| a == "--watchdog-relaunched");
+    let watchdog_relaunch_count = watchdog::parse_watchdog_relaunch_count(&args);
     let port: u16 = std::env::var("PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8780);
     let exec_path = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
@@ -781,10 +796,14 @@ pub fn run(args: Vec<String>) {
                     locks: Mutex::new(LockFlags::default()),
                     recent_downloads: Mutex::new(HashSet::new()),
                 });
-                // P1-12: Preserve classroom lockdown when relaunched by watchdog in Student edition
+                // P1-12 & P2-13: Preserve classroom lockdown and relaunch counter when relaunched by watchdog in Student edition
                 let reengage_watchdog_lock = edition == DesktopEdition::Student && watchdog_relaunched;
                 if reengage_watchdog_lock {
-                    desktop_state.locks.lock().unwrap().classroom_locked = true;
+                    {
+                        let mut lf = desktop_state.locks.lock().unwrap();
+                        lf.classroom_locked = true;
+                        lf.watchdog_relaunch_count = watchdog_relaunch_count;
+                    }
                     watchdog::write_watchdog_lock_file(&desktop_state.lock_file_path(), true, false);
                 } else {
                     // Reset any stale classroom-watchdog-state.json left by a prior crash on startup

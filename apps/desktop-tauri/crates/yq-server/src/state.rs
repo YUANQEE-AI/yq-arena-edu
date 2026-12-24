@@ -12,17 +12,23 @@ use axum::Json;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::Notify;
 
 const DASHBOARD_COALESCE_INTERVAL: Duration = Duration::from_millis(100);
 pub const WS_CLIENT_CHANNEL_CAPACITY: usize = 64;
 const MAX_CLASS_CODE_FAILURE_ENTRIES: usize = 2048;
 const CLASS_CODE_STALE_MS: i64 = 5 * 60 * 1000;
+pub const MAX_SHOWCASE_HANDOFFS: usize = 256;
+pub const SHOWCASE_HANDOFF_TTL_MS: i64 = 60_000;
+pub const TELEMETRY_RATE_WINDOW_MS: i64 = 60_000;
+pub const TELEMETRY_RATE_MAX_PER_WINDOW: u32 = 60;
+pub const MAX_TELEMETRY_RATE_ENTRIES: usize = 2048;
 
 #[derive(Debug, Clone)]
 pub struct SeatClaim {
@@ -39,6 +45,19 @@ pub struct ClassCodeFailure {
 }
 
 #[derive(Debug, Clone)]
+pub struct ShowcaseHandoffEntry {
+    pub token: String,
+    pub uid: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TelemetryRateWindow {
+    pub count: u32,
+    pub window_start_ms: i64,
+}
+
+#[derive(Debug, Clone)]
 pub enum WsOutMsg {
     Text(String),
     Close(u16, &'static str),
@@ -48,6 +67,7 @@ pub enum WsOutMsg {
 pub struct WsClientEntry {
     pub id: u64,
     pub tx: Sender<WsOutMsg>,
+    pub force_close: Arc<Notify>,
     pub role: String,
     pub uid: Option<String>,
     pub token_version: Option<i64>,
@@ -61,6 +81,15 @@ pub struct WsClientEntry {
     pub os_guard_active: bool,
 }
 
+impl WsClientEntry {
+    /// Proactively closes this WebSocket with RFC 6455 code 1008 even if the bounded `mpsc` queue
+    /// is completely full (P2-9).
+    pub fn close_unauthorized(&self) {
+        let _ = self.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+        self.force_close.notify_one();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeTrackers {
     pub next_ws_id: u64,
@@ -71,6 +100,8 @@ pub struct RuntimeTrackers {
     pub guard_state_by_session: HashMap<String, HashMap<i64, GuardState>>,
     pub class_code_failures: HashMap<String, ClassCodeFailure>,
     pub conflict_help_last_ms: HashMap<String, i64>,
+    pub showcase_handoffs: HashMap<String, ShowcaseHandoffEntry>,
+    pub telemetry_rate_limits: HashMap<String, TelemetryRateWindow>,
     pub last_dashboard_push: HashMap<String, Instant>,
     pub pending_dashboard_sessions: HashSet<String>,
 }
@@ -86,6 +117,8 @@ impl Default for RuntimeTrackers {
             guard_state_by_session: HashMap::new(),
             class_code_failures: HashMap::new(),
             conflict_help_last_ms: HashMap::new(),
+            showcase_handoffs: HashMap::new(),
+            telemetry_rate_limits: HashMap::new(),
             last_dashboard_push: HashMap::new(),
             pending_dashboard_sessions: HashSet::new(),
         }
@@ -132,13 +165,20 @@ fn broadcast_to_students_with(
 ) {
     let raw = serde_json::to_string(payload).unwrap_or_default();
     let event_name = payload.get("event").and_then(|v| v.as_str()).unwrap_or("");
+    let is_lifecycle_event = matches!(event_name, "session_started" | "session_ended");
     let mut dead = Vec::new();
     let mut t = trackers.lock().unwrap();
     for (id, c) in &t.ws_clients {
         if c.role != "student" {
             continue;
         }
-        if let Some(ref c_sid) = c.session_id {
+        // P2-6: Unauthenticated waiting students (session_id == None) may only receive
+        // session_started / session_ended lifecycle broadcasts, never classroom/seat commands.
+        if !is_lifecycle_event {
+            if c.session_id.as_deref() != Some(session_id) {
+                continue;
+            }
+        } else if let Some(ref c_sid) = c.session_id {
             if c_sid != session_id && event_name != "session_started" {
                 continue;
             }
@@ -440,13 +480,15 @@ impl AppState {
                 let mut to_remove = Vec::new();
                 for (id, c) in &t.ws_clients {
                     if c.uid.as_ref().is_some_and(|u| revoked_uids.iter().any(|r| r == u)) {
-                        let _ = c.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+                        c.close_unauthorized();
                         to_remove.push(*id);
                     }
                 }
                 for id in to_remove {
                     t.ws_clients.remove(&id);
                 }
+                t.showcase_handoffs
+                    .retain(|_, h| !revoked_uids.iter().any(|r| r == &h.uid));
             }),
         );
 
@@ -541,13 +583,14 @@ impl AppState {
                 if except_token_version.is_some() && c.token_version == except_token_version {
                     continue;
                 }
-                let _ = c.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+                c.close_unauthorized();
                 to_remove.push(*id);
             }
         }
         for id in to_remove {
             t.ws_clients.remove(&id);
         }
+        t.showcase_handoffs.retain(|_, h| h.uid != uid);
     }
 
     pub fn disconnect_ws_by_seat_claim(
@@ -571,7 +614,7 @@ impl AppState {
                 if matches_new {
                     continue;
                 }
-                let _ = c.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+                c.close_unauthorized();
                 to_remove.push(*id);
             }
         }
@@ -583,7 +626,7 @@ impl AppState {
     pub fn disconnect_all_ws(&self) {
         let mut t = self.trackers.lock().unwrap();
         for c in t.ws_clients.values() {
-            let _ = c.tx.try_send(WsOutMsg::Close(1008, "Unauthorized"));
+            c.close_unauthorized();
         }
         t.ws_clients.clear();
     }
@@ -626,6 +669,8 @@ impl AppState {
         t.guard_state_by_session.clear();
         t.class_code_failures.clear();
         t.conflict_help_last_ms.clear();
+        t.showcase_handoffs.clear();
+        t.telemetry_rate_limits.clear();
         t.last_dashboard_push.clear();
         t.pending_dashboard_sessions.clear();
     }
@@ -914,6 +959,15 @@ impl AppState {
     }
 
     pub fn build_discovery_payload(&self, include_class_code: bool) -> Value {
+        let autofill = std::env::var("YQ_PUBLIC_DEMO_AUTOFILL").as_deref() == Ok("1");
+        self.build_discovery_payload_with_autofill(include_class_code, autofill)
+    }
+
+    pub(crate) fn build_discovery_payload_with_autofill(
+        &self,
+        include_class_code: bool,
+        public_demo_autofill: bool,
+    ) -> Value {
         let cfg = self.db.get_config();
         let lic = self.db.get_current_license();
         let eval_lic = self.db.evaluate_current_license();
@@ -999,7 +1053,7 @@ impl AppState {
                 "demo_schools".to_string(),
                 json!(crate::catalog::catalog().demo_school_options),
             );
-            if std::env::var("YQ_PUBLIC_DEMO_AUTOFILL").as_deref() == Ok("1") {
+            if public_demo_autofill {
                 let teacher_user = std::env::var("YQ_DEMO_TEACHER_USER")
                     .ok()
                     .map(|s| s.trim().to_string())
@@ -1048,15 +1102,174 @@ pub fn normalize_client_ip(raw: Option<&str>) -> String {
     }
 }
 
+fn canonicalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    }
+}
+
+fn parse_ip_token(raw: &str) -> Option<IpAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Some(canonicalize_ip(ip));
+    }
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        return Some(canonicalize_ip(sa.ip()));
+    }
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Ok(ip) = inner.parse::<IpAddr>() {
+            return Some(canonicalize_ip(ip));
+        }
+    }
+    None
+}
+
+fn parse_trusted_proxy_entries(csv: Option<&str>) -> Vec<(IpAddr, u8)> {
+    let raw = csv.map(str::trim).filter(|s| !s.is_empty());
+    let source = raw.unwrap_or("127.0.0.1,::1");
+    let mut out = Vec::new();
+    for item in source.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((ip_part, prefix_part)) = item.split_once('/') {
+            let Ok(raw_ip) = ip_part.trim().parse::<IpAddr>() else {
+                continue;
+            };
+            let Ok(prefix) = prefix_part.trim().parse::<u8>() else {
+                continue;
+            };
+            match raw_ip {
+                IpAddr::V4(v4) if prefix <= 32 => out.push((IpAddr::V4(v4), prefix)),
+                IpAddr::V6(v6) if prefix <= 128 => {
+                    if let Some(v4) = v6.to_ipv4_mapped() {
+                        if prefix >= 96 {
+                            out.push((IpAddr::V4(v4), prefix - 96));
+                        }
+                    } else {
+                        out.push((IpAddr::V6(v6), prefix));
+                    }
+                }
+                _ => {}
+            }
+        } else if let Some(ip) = parse_ip_token(item) {
+            let max_prefix = match ip {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            out.push((ip, max_prefix));
+        }
+    }
+    if out.is_empty() {
+        out.push((IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 32));
+        out.push((IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), 128));
+    }
+    out
+}
+
+fn ip_matches_trusted(ip: IpAddr, trusted: &[(IpAddr, u8)]) -> bool {
+    let canon = canonicalize_ip(ip);
+    for &(net, prefix) in trusted {
+        match (canon, net) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => {
+                if prefix == 0 {
+                    return true;
+                }
+                let mask = !0u32 << (32 - prefix);
+                if (u32::from(a) & mask) == (u32::from(b) & mask) {
+                    return true;
+                }
+            }
+            (IpAddr::V6(a), IpAddr::V6(b)) => {
+                if prefix == 0 {
+                    return true;
+                }
+                let mask = !0u128 << (128 - prefix);
+                if (u128::from(a) & mask) == (u128::from(b) & mask) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub fn is_trusted_proxy_peer_with_config(
+    peer_addr: Option<SocketAddr>,
+    trust_proxy: bool,
+    trusted_proxies_csv: Option<&str>,
+) -> bool {
+    if !trust_proxy {
+        return false;
+    }
+    let Some(sa) = peer_addr else {
+        return false;
+    };
+    let trusted = parse_trusted_proxy_entries(trusted_proxies_csv);
+    ip_matches_trusted(sa.ip(), &trusted)
+}
+
+pub fn is_trusted_proxy_peer(peer_addr: Option<SocketAddr>) -> bool {
+    let trust_proxy = std::env::var("YQ_TRUST_PROXY").as_deref() == Ok("1");
+    if !trust_proxy {
+        return false;
+    }
+    let proxies_env = std::env::var("YQ_TRUSTED_PROXIES").ok();
+    is_trusted_proxy_peer_with_config(peer_addr, true, proxies_env.as_deref())
+}
+
+pub fn extract_client_ip_with_config(
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+    trust_proxy: bool,
+    trusted_proxies_csv: Option<&str>,
+) -> String {
+    let Some(sa) = peer_addr else {
+        return String::new();
+    };
+    let peer_ip = canonicalize_ip(sa.ip());
+    if trust_proxy {
+        let trusted = parse_trusted_proxy_entries(trusted_proxies_csv);
+        if ip_matches_trusted(peer_ip, &trusted) {
+            if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+                let hops: Vec<&str> = xff.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                let mut last_valid: Option<IpAddr> = None;
+                for hop in hops.iter().rev() {
+                    let Some(hop_ip) = parse_ip_token(hop) else {
+                        break;
+                    };
+                    last_valid = Some(hop_ip);
+                    if !ip_matches_trusted(hop_ip, &trusted) {
+                        return normalize_client_ip(Some(&hop_ip.to_string()));
+                    }
+                }
+                if let Some(ip) = last_valid {
+                    return normalize_client_ip(Some(&ip.to_string()));
+                }
+            }
+        }
+    }
+    normalize_client_ip(Some(&peer_ip.to_string()))
+}
+
 pub fn extract_client_ip(headers: &HeaderMap, addr: Option<&ConnectInfo<SocketAddr>>) -> String {
     let trust_proxy = std::env::var("YQ_TRUST_PROXY").as_deref() == Ok("1");
-    let xff = if trust_proxy {
-        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+    let proxies_env = if trust_proxy {
+        std::env::var("YQ_TRUSTED_PROXIES").ok()
     } else {
         None
     };
-    let peer_ip = addr.map(|c| c.0.ip().to_string());
-    normalize_client_ip(xff.or(peer_ip.as_deref()))
+    extract_client_ip_with_config(
+        headers,
+        addr.map(|c| c.0),
+        trust_proxy,
+        proxies_env.as_deref(),
+    )
 }
 
 fn percent_encode_rfc5987(input: &str) -> String {
@@ -1192,5 +1405,108 @@ mod tests {
         assert!(weak_db.upgrade().is_none(), "ArenaDb leaked via Arc cycle");
         assert!(weak_tr.upgrade().is_none(), "RuntimeTrackers leaked via Arc cycle");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn demo_quick_login_strictly_isolated_in_production_mode() {
+        let tmp_prod = std::env::temp_dir().join(format!("yq-dql-prod-{}", rand::random::<u64>()));
+        let prod_db = Arc::new(
+            ArenaDb::open(ArenaDbOptions {
+                data_dir: tmp_prod.clone(),
+                backup_dir: None,
+                fresh_install: true,
+                production_mode: true,
+                vendor_public_key_pem: None,
+                server_serial: None,
+                default_hq_api_url: None,
+            })
+            .unwrap(),
+        );
+        let prod_state = AppState::new(prod_db);
+        let prod_payload = prod_state.build_discovery_payload_with_autofill(false, true);
+        assert_eq!(prod_payload["runtime_mode"], "production");
+        assert!(
+            prod_payload.get("demo_quick_login").is_none(),
+            "production mode must NEVER expose demo_quick_login even when YQ_PUBLIC_DEMO_AUTOFILL=1"
+        );
+        assert!(
+            prod_payload.get("demo_schools").is_none(),
+            "production mode must NEVER expose demo_schools"
+        );
+        drop(prod_state);
+        let _ = std::fs::remove_dir_all(&tmp_prod);
+
+        let tmp_demo = std::env::temp_dir().join(format!("yq-dql-demo-{}", rand::random::<u64>()));
+        let demo_db = Arc::new(
+            ArenaDb::open(ArenaDbOptions {
+                data_dir: tmp_demo.clone(),
+                backup_dir: None,
+                fresh_install: false,
+                production_mode: false,
+                vendor_public_key_pem: None,
+                server_serial: None,
+                default_hq_api_url: None,
+            })
+            .unwrap(),
+        );
+        let demo_state = AppState::new(demo_db);
+        let demo_off = demo_state.build_discovery_payload_with_autofill(false, false);
+        assert_eq!(demo_off["runtime_mode"], "demo");
+        assert!(demo_off.get("demo_quick_login").is_none());
+
+        let demo_on = demo_state.build_discovery_payload_with_autofill(false, true);
+        assert_eq!(demo_on["demo_quick_login"]["enabled"], true);
+        assert!(demo_on["demo_quick_login"]["teacher"]["username"].is_string());
+        assert!(demo_on["demo_quick_login"]["admin"]["username"].is_string());
+        drop(demo_state);
+        let _ = std::fs::remove_dir_all(&tmp_demo);
+    }
+
+    #[test]
+    fn extract_client_ip_walks_xff_right_to_left_and_enforces_trusted_proxies_cidr() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("192.168.10.5, 203.0.113.7, 10.0.0.5"),
+        );
+
+        // Trust proxy disabled -> always peer IP
+        let loopback: SocketAddr = "127.0.0.1:54321".parse().unwrap();
+        assert_eq!(
+            extract_client_ip_with_config(&h, Some(loopback), false, None),
+            "127.0.0.1"
+        );
+
+        // Untrusted LAN peer cannot spoof XFF even when YQ_TRUST_PROXY=1
+        let untrusted_peer: SocketAddr = "192.168.10.99:54321".parse().unwrap();
+        assert_eq!(
+            extract_client_ip_with_config(&h, Some(untrusted_peer), true, Some("127.0.0.1,::1,10.0.0.0/8")),
+            "192.168.10.99"
+        );
+
+        // Trusted proxy chain (127.0.0.1 -> 10.0.0.5) returns rightmost untrusted hop (203.0.113.7),
+        // ignoring attacker-spoofed leftmost 192.168.10.5!
+        assert_eq!(
+            extract_client_ip_with_config(&h, Some(loopback), true, Some("127.0.0.1,::1,10.0.0.0/8")),
+            "203.0.113.7"
+        );
+
+        // Single trusted proxy (default 127.0.0.1,::1) treats 10.0.0.5 as untrusted client hop
+        assert_eq!(
+            extract_client_ip_with_config(&h, Some(loopback), true, None),
+            "10.0.0.5"
+        );
+
+        // IPv6 CIDR matching
+        let mut h_v6 = HeaderMap::new();
+        h_v6.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("127.0.0.1, 198.51.100.42, fd00::5"),
+        );
+        let proxy_v6: SocketAddr = "[fd00::1]:443".parse().unwrap();
+        assert_eq!(
+            extract_client_ip_with_config(&h_v6, Some(proxy_v6), true, Some("fd00::/8")),
+            "198.51.100.42"
+        );
     }
 }

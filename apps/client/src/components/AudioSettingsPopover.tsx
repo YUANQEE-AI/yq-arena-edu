@@ -34,6 +34,7 @@ export const AudioSettingsPopover: React.FC = () => {
   const [manifest, setManifest] = useState<VoiceManifest | null>(() => getCachedVoiceManifest());
   const [sysVoices, setSysVoices] = useState<RankedSystemVoice[]>(() => getRankedSystemVoices(locale, false));
   const [previewing, setPreviewing] = useState(false);
+  const [voiceUnavailable, setVoiceUnavailable] = useState(false);
   const previewingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
@@ -50,6 +51,7 @@ export const AudioSettingsPopover: React.FC = () => {
   useEffect(() => subscribeAudioPrefs(setPrefs), []);
 
   useEffect(() => {
+    setVoiceUnavailable(false);
     void loadVoiceManifest().then((m) => {
       if (m) setManifest(m);
     });
@@ -114,11 +116,19 @@ export const AudioSettingsPopover: React.FC = () => {
       setPreviewing(false);
       return;
     }
+    setVoiceUnavailable(false);
     speakOffline(t('audio.previewText'), {
       ...override,
       locale,
-      onStart: () => setPreviewing(true),
+      onStart: () => {
+        setVoiceUnavailable(false);
+        setPreviewing(true);
+      },
       onEnd: () => setPreviewing(false),
+      onUnavailable: () => {
+        setPreviewing(false);
+        setVoiceUnavailable(true);
+      },
     });
   };
 
@@ -346,6 +356,15 @@ export const AudioSettingsPopover: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {voiceUnavailable && (
+              <div
+                role="status"
+                className="rounded-xl border border-[#F4C4AC] bg-[#FFF3EC] px-3 py-2 text-[11px] font-semibold text-[#9A3412]"
+              >
+                {t('audio.noSystemVoice')}
+              </div>
+            )}
 
             <div className="yq-btn-group flex items-center gap-1.5 border-t border-[#EEF2F6] pt-3.5">
               <button

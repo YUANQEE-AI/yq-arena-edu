@@ -51,6 +51,7 @@ export interface HqSecondaryTabsProps {
   onOpenNewPack: () => void;
   onRefresh: () => void;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
+  onAuthErr?: (err: unknown) => boolean;
 }
 
 export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
@@ -76,6 +77,7 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
   onOpenNewPack,
   onRefresh,
   onNotify,
+  onAuthErr,
 }) => {
   const [chainResult, setChainResult] = useState<HqAuditChainVerifyResp | null>(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
@@ -85,8 +87,11 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
     try {
       const res = await hqRequest<HqAuditChainVerifyResp>('/audit-logs/verify-chain');
       setChainResult(res);
-    } catch {
+    } catch (err) {
       setChainResult(null);
+      if (!onAuthErr?.(err)) {
+        onNotify(err instanceof Error ? err.message : '校验审计链失败', 'warn');
+      }
     } finally {
       setVerifyingChain(false);
     }
@@ -161,7 +166,11 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
                       void downloadHqFile(
                         `/vouchers/${v.voucherId}/download`,
                         `${v.voucherId}_${v.serverSerial}.yqvoucher.json`,
-                      ).catch((err) => onNotify(err instanceof Error ? err.message : '下载点卡凭证失败', 'warn'))
+                      ).catch((err) => {
+                        if (!onAuthErr?.(err)) {
+                          onNotify(err instanceof Error ? err.message : '下载点卡凭证失败', 'warn');
+                        }
+                      })
                     }
                     className="yq-btn-secondary yq-btn-sm shrink-0"
                   >
@@ -423,9 +432,11 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
             <button
               type="button"
               onClick={() =>
-                void downloadHqFile('/audit-logs/export', 'yq_hq_audit_logs.csv').catch((err) =>
-                  onNotify(err instanceof Error ? err.message : '导出审计日志失败', 'warn'),
-                )
+                void downloadHqFile('/audit-logs/export', 'yq_hq_audit_logs.csv').catch((err) => {
+                  if (!onAuthErr?.(err)) {
+                    onNotify(err instanceof Error ? err.message : '导出审计日志失败', 'warn');
+                  }
+                })
               }
               className="yq-btn-primary"
             >

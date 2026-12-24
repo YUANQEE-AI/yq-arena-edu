@@ -66,16 +66,19 @@ interface RemoteLogRow {
 
 export const TeacherLabOpsTab: React.FC<{
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
-}> = ({ onNotify }) => {
+  onAuthErr?: (err: unknown) => boolean;
+}> = ({ onNotify, onAuthErr }) => {
   const { tx, tDyn } = useI18n();
   const txRef = useRef(tx);
   txRef.current = tx;
   const handleDownload = (path: string, fallbackFilename?: string) => {
     void downloadApiFile(path, 'teacher', fallbackFilename).catch((err) => {
-      onNotify(
-        err instanceof Error ? err.message : tx('下载失败', 'Falha ao transferir', 'Download failed'),
-        'warn',
-      );
+      if (!onAuthErr?.(err)) {
+        onNotify(
+          err instanceof Error ? err.message : tx('下载失败', 'Falha ao transferir', 'Download failed', '下載失敗'),
+          'warn',
+        );
+      }
     });
   };
   const [subTab, setSubTab] = useState<LabOpsSubTab>('seats');
@@ -126,14 +129,16 @@ export const TeacherLabOpsTab: React.FC<{
       setRemoteEnabled(Boolean(licResp.remote_support?.enabled));
       setRemoteExpiresAt(licResp.remote_support?.expires_at ?? null);
     } catch (err) {
-      onNotify(
-        err instanceof Error
-          ? err.message
-          : txRef.current('加载校内机房运维数据失败', 'Falha ao carregar dados de operação da sala', 'Failed to load lab operations data', '載入校內機房維運數據失敗'),
-        'warn',
-      );
+      if (!onAuthErr?.(err)) {
+        onNotify(
+          err instanceof Error
+            ? err.message
+            : txRef.current('加载校内机房运维数据失败', 'Falha ao carregar dados de operação da sala', 'Failed to load lab operations data', '載入校內機房維運數據失敗'),
+          'warn',
+        );
+      }
     }
-  }, [studentQuery, onNotify]);
+  }, [studentQuery, onNotify, onAuthErr]);
 
   useEffect(() => {
     void loadAll();
@@ -213,12 +218,14 @@ export const TeacherLabOpsTab: React.FC<{
                           : tx('已开启机房认座模式', 'Modo de reivindicação ativado', 'Seat claim mode enabled', '已開啟機房認座模式'),
                       );
                     } catch (err) {
-                      onNotify(
-                        err instanceof Error
-                          ? err.message
-                          : tx('切换认座模式失败', 'Falha ao alternar modo de reivindicação', 'Failed to toggle seat claim mode', '切換認座模式失敗'),
-                        'warn',
-                      );
+                      if (!onAuthErr?.(err)) {
+                        onNotify(
+                          err instanceof Error
+                            ? err.message
+                            : tx('切换认座模式失败', 'Falha ao alternar modo de reivindicação', 'Failed to toggle seat claim mode', '切換認座模式失敗'),
+                          'warn',
+                        );
+                      }
                     }
                   }}
                   className={labClaimMode ? 'yq-btn-secondary' : 'yq-btn-primary'}
@@ -311,7 +318,9 @@ export const TeacherLabOpsTab: React.FC<{
                         ),
                       );
                     } catch (err) {
-                      onNotify(err instanceof Error ? err.message : tx('批量映射失败', 'Falha no mapeamento em lote', 'Batch mapping failed', '批次映射失敗'), 'warn');
+                      if (!onAuthErr?.(err)) {
+                        onNotify(err instanceof Error ? err.message : tx('批量映射失败', 'Falha no mapeamento em lote', 'Batch mapping failed', '批次映射失敗'), 'warn');
+                      }
                     }
                   }}
                   className="yq-btn-primary yq-btn-sm"
@@ -375,7 +384,9 @@ export const TeacherLabOpsTab: React.FC<{
                       ),
                     );
                   } catch (err) {
-                    onNotify(err instanceof Error ? err.message : tx('保存失败', 'Falha ao guardar', 'Failed to save', '儲存失敗'), 'warn');
+                    if (!onAuthErr?.(err)) {
+                      onNotify(err instanceof Error ? err.message : tx('保存失败', 'Falha ao guardar', 'Failed to save', '儲存失敗'), 'warn');
+                    }
                   }
                 }}
                 className="yq-btn-primary"
