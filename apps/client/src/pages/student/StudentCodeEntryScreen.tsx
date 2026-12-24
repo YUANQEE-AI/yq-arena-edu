@@ -122,6 +122,11 @@ export interface StudentCodeEntryScreenProps {
   wsConnected: boolean;
   helpActive: boolean;
   toggleHelp: (opts?: { conflictAlert?: boolean }) => void;
+  demoQuickLogin?: {
+    enabled: boolean;
+    student_class_code: string | null;
+    student_seat_no: number;
+  } | null;
   identify: SeatIdentifyResp | null;
   ctx: JoinResponse | null;
   seatCapacity: number;
@@ -146,6 +151,7 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
   wsConnected,
   helpActive,
   toggleHelp,
+  demoQuickLogin,
   identify,
   ctx,
   seatCapacity,
@@ -231,16 +237,42 @@ export const StudentCodeEntryScreen: React.FC<StudentCodeEntryScreenProps> = ({
                       {tx('点老师给的 4 位数字', 'Toca nos 4 dígitos do professor', 'Tap the 4-digit code from your teacher')}
                     </h2>
                     <p className="mt-1 text-sm text-[#64748B]">
-                      {tx('填满 4 位后点右下角继续', 'Depois de 4 dígitos, clica em Seguinte abaixo.', 'After entering 4 digits, click Next below.')}
+                      {demoQuickLogin?.enabled && demoQuickLogin.student_class_code
+                        ? tx(
+                            `在线演示模式已自动填入班级码 ${demoQuickLogin.student_class_code}，可直接点击进入`,
+                            `Modo demo: código ${demoQuickLogin.student_class_code} preenchido automaticamente.`,
+                            `Online demo: class code ${demoQuickLogin.student_class_code} pre-filled automatically.`,
+                            `線上示範模式已自動填入班級碼 ${demoQuickLogin.student_class_code}，可直接點擊進入`,
+                          )
+                        : tx('填满 4 位后点右下角继续', 'Depois de 4 dígitos, clica em Seguinte abaixo.', 'After entering 4 digits, click Next below.')}
                     </p>
                   </div>
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-bold tabular-nums ${
-                      codeReady ? 'bg-[#0F172A] text-white' : 'bg-[#F1F5F9] text-[#64748B]'
-                    }`}
-                  >
-                    {codeReady ? tx('已填好', 'Pronto', 'Ready') : `${classCodeInput.length} / 4`}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {demoQuickLogin?.enabled && demoQuickLogin.student_class_code && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClassCodeInput(demoQuickLogin.student_class_code!);
+                          void joinSeat({
+                            seatNo: pickedSeat || demoQuickLogin.student_seat_no,
+                            classCode: demoQuickLogin.student_class_code!,
+                            forceReclaim: true,
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#EA5B18] px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-[#D44D0F] cursor-pointer"
+                      >
+                        <Rocket className="h-3.5 w-3.5" />
+                        {tx(`直接进入 ${seatLabel} 号座`, `Entrar no Lugar ${seatLabel}`, `Enter Seat ${seatLabel}`, `直接進入 ${seatLabel} 號座`)}
+                      </button>
+                    )}
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold tabular-nums ${
+                        codeReady ? 'bg-[#0F172A] text-white' : 'bg-[#F1F5F9] text-[#64748B]'
+                      }`}
+                    >
+                      {codeReady ? tx('已填好', 'Pronto', 'Ready') : `${classCodeInput.length} / 4`}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="mt-5 flex gap-3">

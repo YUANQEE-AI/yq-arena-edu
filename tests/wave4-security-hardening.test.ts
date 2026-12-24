@@ -1218,4 +1218,44 @@ describe('Wave 4 Security Hardening, Cross-Layer Contracts & Deployment Hygiene'
     const kioskXml = fs.readFileSync(path.join(ROOT, 'deploy/windows/kiosk-shell-launcher.xml'), 'utf8');
     expect(kioskXml).toContain('&quot;__YQ_CLIENT_EXE__&quot;');
   });
+
+  it('Public Demo Autofill: emits demo_quick_login ONLY when YQ_PUBLIC_DEMO_AUTOFILL=1 in demo mode, and NEVER in productionMode or by default', async () => {
+    const prevFlag = process.env.YQ_PUBLIC_DEMO_AUTOFILL;
+    delete process.env.YQ_PUBLIC_DEMO_AUTOFILL;
+    try {
+      // 1. Default demo server without opt-in flag MUST NOT expose demo_quick_login
+      const discOff = (await srv.app.inject({ method: 'GET', url: '/api/v1/discovery' })).json();
+      expect(discOff.demo_quick_login).toBeUndefined();
+
+      // 2. Demo server WITH opt-in flag exposes demo_quick_login for teacher/admin/student
+      process.env.YQ_PUBLIC_DEMO_AUTOFILL = '1';
+      const discOn = (await srv.app.inject({ method: 'GET', url: '/api/v1/discovery' })).json();
+      expect(discOn.demo_quick_login?.enabled).toBe(true);
+      expect(discOn.demo_quick_login?.teacher?.username).toBe('teacher');
+      expect(discOn.demo_quick_login?.teacher?.password).toBe('teacher123');
+      expect(discOn.demo_quick_login?.admin?.username).toBe('admin');
+      expect(discOn.demo_quick_login?.admin?.password).toBe('admin123');
+      expect(discOn.demo_quick_login?.student_seat_no).toBe(7);
+
+      // 3. Production server MUST NEVER expose demo_quick_login even if YQ_PUBLIC_DEMO_AUTOFILL=1
+      const prodDir = makeTmpDir('yq-demo-autofill-prod-');
+      const prodSrv = await createArenaServer({ dataDir: prodDir, productionMode: true });
+      try {
+        const prodDisc = (await prodSrv.app.inject({ method: 'GET', url: '/api/v1/discovery' })).json();
+        expect(prodDisc.runtime_mode).toBe('production');
+        expect(prodDisc.demo_quick_login).toBeUndefined();
+      } finally {
+        await prodSrv.app.close().catch(() => {});
+        try {
+          prodSrv.db.db.close();
+        } catch {
+          // ignore
+        }
+        fs.rmSync(prodDir, { recursive: true, force: true });
+      }
+    } finally {
+      if (prevFlag === undefined) delete process.env.YQ_PUBLIC_DEMO_AUTOFILL;
+      else process.env.YQ_PUBLIC_DEMO_AUTOFILL = prevFlag;
+    }
+  });
 });

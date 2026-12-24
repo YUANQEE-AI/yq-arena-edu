@@ -917,6 +917,7 @@ impl AppState {
         let cfg = self.db.get_config();
         let lic = self.db.get_current_license();
         let eval_lic = self.db.evaluate_current_license();
+        let mut active_class_code: Option<String> = None;
         let active_ses: Option<Value> = self.db.with_conn(|c| {
             c.query_row(
                 "SELECT session_id, class_id, class_code, active_unit_index, paused, started_at, billing_mode FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1",
@@ -926,6 +927,10 @@ impl AppState {
                     obj.insert("session_id".to_string(), json!(r.get::<_, String>(0)?));
                     obj.insert("class_id".to_string(), json!(r.get::<_, String>(1)?));
                     let code: String = r.get(2)?;
+                    obj.insert("has_class_code".to_string(), json!(!code.is_empty()));
+                    if !code.is_empty() {
+                        active_class_code = Some(code.clone());
+                    }
                     if include_class_code {
                         obj.insert("class_code".to_string(), json!(code));
                     }
@@ -989,10 +994,41 @@ impl AppState {
             "cloud_policy": self.cloud_control.get_state(),
         });
         if !self.db.production_mode {
-            payload.as_object_mut().unwrap().insert(
+            let map = payload.as_object_mut().unwrap();
+            map.insert(
                 "demo_schools".to_string(),
                 json!(crate::catalog::catalog().demo_school_options),
             );
+            if std::env::var("YQ_PUBLIC_DEMO_AUTOFILL").as_deref() == Ok("1") {
+                let teacher_user = std::env::var("YQ_DEMO_TEACHER_USER")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "teacher".to_string());
+                let teacher_pass = std::env::var("YQ_DEMO_TEACHER_PASSWORD")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "teacher123".to_string());
+                let admin_user = std::env::var("YQ_DEMO_ADMIN_USER")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "admin".to_string());
+                let admin_pass = std::env::var("YQ_DEMO_ADMIN_PASSWORD")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "admin123".to_string());
+                map.insert(
+                    "demo_quick_login".to_string(),
+                    json!({
+                        "enabled": true,
+                        "teacher": { "username": teacher_user, "password": teacher_pass },
+                        "admin": { "username": admin_user, "password": admin_pass },
+                        "student_class_code": active_class_code,
+                        "student_seat_no": 7,
+                    }),
+                );
+            }
         }
         payload
     }

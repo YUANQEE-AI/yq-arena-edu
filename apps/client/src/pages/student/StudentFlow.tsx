@@ -103,6 +103,7 @@ import {
   getServerBaseUrl,
   getSimulatedOffline,
   isDemoMode,
+  isDesktopClient,
   onServerVersionUpdate,
   openClassroomWebSocket,
   setBrowserDeviceToken,
@@ -239,6 +240,11 @@ export const StudentFlow: React.FC<{
   const [switchingDemoUnit, setSwitchingDemoUnit] = useState(false);
 
   // W01 班级码进入（纯触控大数字键盘，零键盘输入 ST-02）
+  const [demoQuickLogin, setDemoQuickLogin] = useState<{
+    enabled: boolean;
+    student_class_code: string | null;
+    student_seat_no: number;
+  } | null>(null);
   const [classCodeInput, setClassCodeInput] = useState('');
   const [codeStep, setCodeStep] = useState(1);
   const [pickedSeat, setPickedSeat] = useState<number>(() => {
@@ -550,7 +556,16 @@ export const StudentFlow: React.FC<{
   useEffect(() => {
     if (isPreview) return;
     const unsubVer = onServerVersionUpdate((ver) => setHotUpdateVersion(ver));
-    void apiRequest<{ seat_capacity?: number; runtime_mode?: 'production' | 'demo'; occupied_seats?: number[] }>('/api/v1/discovery')
+    void apiRequest<{
+      seat_capacity?: number;
+      runtime_mode?: 'production' | 'demo';
+      occupied_seats?: number[];
+      demo_quick_login?: {
+        enabled?: boolean;
+        student_class_code?: string | null;
+        student_seat_no?: number;
+      };
+    }>('/api/v1/discovery')
       .then((d) => {
         const isD = d.runtime_mode === 'demo';
         setRuntimeMode(isD ? 'demo' : 'production');
@@ -560,6 +575,23 @@ export const StudentFlow: React.FC<{
         }
         if (Array.isArray(d.occupied_seats)) {
           setOccupiedSeats(d.occupied_seats);
+        }
+        if (isD && !isDesktopClient() && d.demo_quick_login?.enabled) {
+          const code =
+            typeof d.demo_quick_login.student_class_code === 'string' && d.demo_quick_login.student_class_code.trim()
+              ? d.demo_quick_login.student_class_code.trim()
+              : null;
+          const seatNo =
+            typeof d.demo_quick_login.student_seat_no === 'number' && d.demo_quick_login.student_seat_no >= 1
+              ? d.demo_quick_login.student_seat_no
+              : 7;
+          setDemoQuickLogin({ enabled: true, student_class_code: code, student_seat_no: seatNo });
+          if (code) {
+            setClassCodeInput((prev) => (prev ? prev : code));
+          }
+          setPickedSeat((prev) => (prev >= 1 ? prev : seatNo));
+        } else {
+          setDemoQuickLogin(null);
         }
       })
       .catch(() => {});
@@ -731,6 +763,31 @@ export const StudentFlow: React.FC<{
         const ev = String(msg.event ?? '');
         if (ev === 'session_started' || ev === 'seating_updated' || ev === 'session_ended') {
           void refreshIdentify(simSeatMac, simMacManual);
+          if ((ev === 'session_started' || ev === 'session_ended') && !isDesktopClient()) {
+            void apiRequest<{
+              runtime_mode?: 'production' | 'demo';
+              demo_quick_login?: {
+                enabled?: boolean;
+                student_class_code?: string | null;
+                student_seat_no?: number;
+              };
+            }>('/api/v1/discovery')
+              .then((d) => {
+                if (d.runtime_mode === 'demo' && d.demo_quick_login?.enabled) {
+                  const code =
+                    typeof d.demo_quick_login.student_class_code === 'string' && d.demo_quick_login.student_class_code.trim()
+                      ? d.demo_quick_login.student_class_code.trim()
+                      : null;
+                  const seatNo =
+                    typeof d.demo_quick_login.student_seat_no === 'number' && d.demo_quick_login.student_seat_no >= 1
+                      ? d.demo_quick_login.student_seat_no
+                      : 7;
+                  setDemoQuickLogin({ enabled: true, student_class_code: code, student_seat_no: seatNo });
+                  if (code) setClassCodeInput(code);
+                }
+              })
+              .catch(() => {});
+          }
         }
       },
     });
@@ -860,17 +917,22 @@ export const StudentFlow: React.FC<{
       }
       const deviceToken = getBrowserDeviceToken();
       const macAddress = lastIdentifyMacRef.current;
+      const effectiveClassCode =
+        opts.classCode ??
+        (demoQuickLogin?.enabled && demoQuickLogin.student_class_code ? demoQuickLogin.student_class_code : undefined);
+      const effectiveForceReclaim =
+        opts.forceReclaim ?? (demoQuickLogin?.enabled ? true : !opts.classCode);
       const resp = await apiRequest<JoinResponse>('/api/v1/student/join', {
         method: 'POST',
         body: {
           seat_no: opts.seatNo,
-          class_code: opts.classCode,
+          class_code: effectiveClassCode,
           claim_token: savedToken,
           device_token: deviceToken || undefined,
           ...(macAddress ? { mac_address: macAddress } : {}),
           client_version: APP_VERSION,
           client_id: getClientId(),
-          force_reclaim: opts.forceReclaim ?? !opts.classCode,
+          force_reclaim: effectiveForceReclaim,
         },
       });
       sessionStorage.setItem(`yq_claim_${opts.seatNo}`, resp.claim_token);
@@ -2260,6 +2322,7 @@ export const StudentFlow: React.FC<{
         wsConnected={wsConnected}
         startError={startError}
         demoMode={demoMode}
+        demoQuickLogin={demoQuickLogin}
         helpActive={helpActive}
         toggleHelp={toggleHelp}
         simSeatMac={simSeatMac}
@@ -2289,6 +2352,7 @@ export const StudentFlow: React.FC<{
         wsConnected={wsConnected}
         helpActive={helpActive}
         toggleHelp={toggleHelp}
+        demoQuickLogin={demoQuickLogin}
         identify={identify}
         ctx={ctx}
         seatCapacity={seatCapacity}

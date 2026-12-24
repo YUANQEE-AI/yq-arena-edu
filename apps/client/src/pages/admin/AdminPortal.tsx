@@ -19,6 +19,7 @@ import {
   getAuthToken,
   getDesktopBridge,
   isDemoMode,
+  isDesktopClient,
   setAuthToken,
   setRuntimeMode,
 } from '../../api/client';
@@ -61,6 +62,7 @@ export const AdminPortal: React.FC<{
   }, [startInWizard]);
   const [authed, setAuthed] = useState(Boolean(getAuthToken('admin')));
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
+  const [demoAdminCreds, setDemoAdminCreds] = useState<{ username: string; password: string } | null>(null);
   const [discoveredSerial, setDiscoveredSerial] = useState<string>('');
   const [lanIps, setLanIps] = useState<string[]>([]);
   const [setupCompleted, setSetupCompleted] = useState<boolean | null>(null);
@@ -89,11 +91,32 @@ export const AdminPortal: React.FC<{
       has_valid_license?: boolean;
       school_name?: string;
       venue_name?: string;
+      demo_quick_login?: {
+        enabled?: boolean;
+        admin?: { username?: string; password?: string };
+      };
     }>('/api/v1/discovery', { allowWhenSimOffline: true })
       .then((d) => {
         const isD = d.runtime_mode === 'demo';
         setRuntimeMode(isD ? 'demo' : 'production');
         setDemoMode(isD);
+        if (
+          isD &&
+          !isDesktopClient() &&
+          d.demo_quick_login?.enabled &&
+          d.demo_quick_login.admin?.username &&
+          d.demo_quick_login.admin?.password
+        ) {
+          const creds = {
+            username: d.demo_quick_login.admin.username,
+            password: d.demo_quick_login.admin.password,
+          };
+          setDemoAdminCreds(creds);
+          setUsername((prev) => (prev ? prev : creds.username));
+          setPassword((prev) => (prev ? prev : creds.password));
+        } else {
+          setDemoAdminCreds(null);
+        }
         if (d.server_serial) setDiscoveredSerial(d.server_serial);
         if (Array.isArray(d.lan_ips)) {
           setLanIps(d.lan_ips);
@@ -416,7 +439,13 @@ export const AdminPortal: React.FC<{
         roleTitle="学校管理端"
         roleMeta="授权 · 机位 · 备份恢复"
         formTitle="学校管理员登录"
-        formHint={wizardMode && !hasValidLicense ? '请使用现有管理员账号登录，继续办理授权' : '请输入学校管理员账号与密码'}
+        formHint={
+          wizardMode && !hasValidLicense
+            ? '请使用现有管理员账号登录，继续办理授权'
+            : demoAdminCreds
+              ? '在线体验示例：已自动填入演示管理员账号与密码，可直接点击登录'
+              : '请输入学校管理员账号与密码'
+        }
         usernameLabel="账号"
         usernamePlaceholder="请输入管理员账号"
         username={username}
@@ -426,6 +455,17 @@ export const AdminPortal: React.FC<{
         submitLabel="登录学校管理端"
         errorMsg={loginErr}
         onSubmit={(e) => void handleLogin(e)}
+        demoUser={demoAdminCreds?.username}
+        demoPass={demoAdminCreds?.password}
+        onFillDemo={
+          demoAdminCreds
+            ? () => {
+                setUsername(demoAdminCreds.username);
+                setPassword(demoAdminCreds.password);
+                setLoginErr(null);
+              }
+            : undefined
+        }
       />
     );
   }
@@ -454,6 +494,10 @@ export const AdminPortal: React.FC<{
             onClick={() => {
               setAuthToken('admin', null);
               setAuthed(false);
+              if (demoAdminCreds) {
+                setUsername(demoAdminCreds.username);
+                setPassword(demoAdminCreds.password);
+              }
             }}
             className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
           >

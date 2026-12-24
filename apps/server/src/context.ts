@@ -676,6 +676,22 @@ export function createServerContext(db: ArenaDatabase) {
           billing_mode: activeSes.billing_mode,
         }
       : null;
+    const publicDemoAutofill = !db.productionMode && process.env.YQ_PUBLIC_DEMO_AUTOFILL === '1';
+    const demoQuickLogin = publicDemoAutofill
+      ? {
+          enabled: true,
+          teacher: {
+            username: (process.env.YQ_DEMO_TEACHER_USER || 'teacher').trim() || 'teacher',
+            password: process.env.YQ_DEMO_TEACHER_PASSWORD || 'teacher123',
+          },
+          admin: {
+            username: (process.env.YQ_DEMO_ADMIN_USER || 'admin').trim() || 'admin',
+            password: process.env.YQ_DEMO_ADMIN_PASSWORD || 'admin123',
+          },
+          student_class_code: activeSes?.class_code ? String(activeSes.class_code) : null,
+          student_seat_no: 7,
+        }
+      : undefined;
     return {
       ok: true,
       service: 'yq-arena-os-edu',
@@ -684,6 +700,7 @@ export function createServerContext(db: ArenaDatabase) {
       server_serial: cfg.server_serial,
       school_name: cfg.school_name,
       ...(db.productionMode ? {} : { demo_schools: [...DEMO_SCHOOL_OPTIONS] }),
+      ...(demoQuickLogin ? { demo_quick_login: demoQuickLogin } : {}),
       venue_name: cfg.venue_name,
       network_address: cfg.network_address,
       lan_ips: getLanIpAddresses(),

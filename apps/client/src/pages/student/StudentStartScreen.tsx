@@ -122,6 +122,11 @@ export interface StudentStartScreenProps {
   wsConnected: boolean;
   startError: string | null;
   demoMode: boolean;
+  demoQuickLogin?: {
+    enabled: boolean;
+    student_class_code: string | null;
+    student_seat_no: number;
+  } | null;
   helpActive: boolean;
   toggleHelp: () => void;
   simSeatMac: string;
@@ -147,6 +152,7 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
   wsConnected,
   startError,
   demoMode,
+  demoQuickLogin,
   helpActive,
   toggleHelp,
   simSeatMac,
@@ -232,10 +238,37 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                 resetKey={swipeResetKey}
                 onVerified={() => {
                   if (identify?.seat_no) {
-                    void joinSeat({ seatNo: identify.seat_no });
+                    void joinSeat({
+                      seatNo: identify.seat_no,
+                      classCode: demoQuickLogin?.student_class_code ?? undefined,
+                      forceReclaim: demoQuickLogin?.enabled ? true : undefined,
+                    });
                   }
                 }}
               />
+              {demoQuickLogin?.enabled && demoQuickLogin.student_class_code && identify?.seat_no && (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void joinSeat({
+                        seatNo: identify.seat_no!,
+                        classCode: demoQuickLogin.student_class_code!,
+                        forceReclaim: true,
+                      })
+                    }
+                    className="yq-btn-primary inline-flex min-h-[46px] items-center gap-2 rounded-2xl px-6 text-[15px] font-bold shadow-sm cursor-pointer"
+                  >
+                    <Rocket className="h-4 w-4" />
+                    {tx(
+                      `直接进入演示课堂（${seatNumStr} 号座 · 班级码 ${demoQuickLogin.student_class_code}）`,
+                      `Entrar na Aula Demo (Lugar ${seatNumStr} · Código ${demoQuickLogin.student_class_code})`,
+                      `Enter Demo Class Directly (Seat ${seatNumStr} · Code ${demoQuickLogin.student_class_code})`,
+                      `直接進入示範課堂（${seatNumStr} 號座 · 班級碼 ${demoQuickLogin.student_class_code}）`,
+                    )}
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => void toggleHelp()}
@@ -345,7 +378,7 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setClassCodeInput('');
+                        setClassCodeInput(demoQuickLogin?.enabled && demoQuickLogin.student_class_code ? demoQuickLogin.student_class_code : '');
                         setCodeStep(1);
                         setCodeError(null);
                         setCodeConflictSeat(null);

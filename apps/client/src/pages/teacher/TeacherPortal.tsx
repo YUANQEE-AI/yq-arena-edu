@@ -108,6 +108,7 @@ import {
   apiRequest,
   getAuthToken,
   isDemoMode,
+  isDesktopClient,
   openClassroomWebSocket,
   setAuthToken,
   setRuntimeMode,
@@ -159,6 +160,7 @@ function useTeacherPortalState(onGoHome: () => void) {
   const { messages, tx, tErr, tUnit, tDyn } = useI18n();
   const [authed, setAuthed] = useState(Boolean(getAuthToken('teacher')));
   const [demoMode, setDemoMode] = useState<boolean>(() => isDemoMode());
+  const [demoTeacherCreds, setDemoTeacherCreds] = useState<{ username: string; password: string } | null>(null);
   const [teacherName, setTeacherName] = useState(sessionStorage.getItem('yq_teacher_name') || '');
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
@@ -186,13 +188,36 @@ function useTeacherPortalState(onGoHome: () => void) {
   );
 
   useEffect(() => {
-    void apiRequest<{ runtime_mode?: 'production' | 'demo' }>('/api/v1/discovery', {
+    void apiRequest<{
+      runtime_mode?: 'production' | 'demo';
+      demo_quick_login?: {
+        enabled?: boolean;
+        teacher?: { username?: string; password?: string };
+      };
+    }>('/api/v1/discovery', {
       allowWhenSimOffline: true,
     })
       .then((d) => {
         const isD = d.runtime_mode === 'demo';
         setRuntimeMode(isD ? 'demo' : 'production');
         setDemoMode(isD);
+        if (
+          isD &&
+          !isDesktopClient() &&
+          d.demo_quick_login?.enabled &&
+          d.demo_quick_login.teacher?.username &&
+          d.demo_quick_login.teacher?.password
+        ) {
+          const creds = {
+            username: d.demo_quick_login.teacher.username,
+            password: d.demo_quick_login.teacher.password,
+          };
+          setDemoTeacherCreds(creds);
+          setLoginUser((prev) => (prev ? prev : creds.username));
+          setLoginPass((prev) => (prev ? prev : creds.password));
+        } else {
+          setDemoTeacherCreds(null);
+        }
       })
       .catch(() => {});
   }, []);
@@ -1363,6 +1388,7 @@ function useTeacherPortalState(onGoHome: () => void) {
     authed,
     setAuthed,
     demoMode,
+    demoTeacherCreds,
     loginUser,
     setLoginUser,
     loginPass,
@@ -1393,6 +1419,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
     authed,
     setAuthed,
     demoMode,
+    demoTeacherCreds,
     loginUser,
     setLoginUser,
     loginPass,
@@ -1438,7 +1465,16 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         roleTitle={tx('科创教室 · 教师端', 'Sala Maker · Professor', 'Maker Classroom · Teacher', '科創教室 · 教師端')}
         roleMeta={tx('备课 · 课堂 · 3D 投屏重放', 'Planificação · Aula · Projeção 3D', 'Lesson Prep · Live Class · 3D Replay', '備課 · 課堂 · 3D 投屏重放')}
         formTitle={tx('教师登录', 'Início de Sessão Docente', 'Teacher Sign In', '教師登入')}
-        formHint={tx('请输入教师账号与密码', 'Introduz a tua conta docente e palavra-passe', 'Enter your teacher username and password', '請輸入教師帳號與密碼')}
+        formHint={
+          demoTeacherCreds
+            ? tx(
+                '在线体验示例：已自动填入演示教师账号与密码，可直接点击登录',
+                'Demonstração online: conta e palavra-passe docente preenchidas — clica em Entrar.',
+                'Online demo: teacher credentials pre-filled — click Sign In directly.',
+                '線上體驗範例：已自動填入示範教師帳號與密碼，可直接點擊登入',
+              )
+            : tx('请输入教师账号与密码', 'Introduz a tua conta docente e palavra-passe', 'Enter your teacher username and password', '請輸入教師帳號與密碼')
+        }
         usernameLabel={tx('账号', 'Utilizador', 'Username', '帳號')}
         usernamePlaceholder={tx('请输入教师账号', 'Introduz o utilizador docente', 'Enter teacher username', '請輸入教師帳號')}
         username={loginUser}
@@ -1449,6 +1485,17 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         submitting={loggingIn}
         errorMsg={loginErr}
         onSubmit={(e) => void handleLogin(e)}
+        demoUser={demoTeacherCreds?.username}
+        demoPass={demoTeacherCreds?.password}
+        onFillDemo={
+          demoTeacherCreds
+            ? () => {
+                setLoginUser(demoTeacherCreds.username);
+                setLoginPass(demoTeacherCreds.password);
+                setLoginErr(null);
+              }
+            : undefined
+        }
       />
     );
   }
@@ -1480,6 +1527,10 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
               onClick={() => {
                 setAuthToken('teacher', null);
                 setAuthed(false);
+                if (demoTeacherCreds) {
+                  setLoginUser(demoTeacherCreds.username);
+                  setLoginPass(demoTeacherCreds.password);
+                }
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
             >
