@@ -200,7 +200,7 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
 
             {/* 幻灯片主体 */}
             <div className="flex-1 overflow-y-auto px-6 py-6 sm:px-10">
-              <div className="mx-auto flex h-full max-w-6xl flex-col justify-center">
+              <div className="mx-auto flex min-h-full max-w-6xl flex-col justify-center">
                 {/* 第 1 页：情境导入 */}
                 {slideIndex === 0 && (
                   <div className="grid items-center gap-8 lg:grid-cols-12">

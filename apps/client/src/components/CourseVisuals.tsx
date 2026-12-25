@@ -254,7 +254,7 @@ export const CourseHeroVisual: React.FC<CourseHeroVisualProps> = ({
           }`}
         />
       ) : (
-        <div className="h-full w-full">
+        <div className={`h-full w-full ${showModeToggle ? 'pt-9' : ''}`}>
           <SceneIllustration
             sceneId={sceneId}
             modelId={modelId ?? 'QUAD-GO2'}
