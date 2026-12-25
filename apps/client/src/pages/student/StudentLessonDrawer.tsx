@@ -82,7 +82,7 @@ import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
-import { SceneIllustration } from '../../components/SceneIllustration';
+import { CONCEPT_ART, CourseHeroVisual, getConceptArt, LOOP_STEP_ART } from '../../components/CourseVisuals';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
@@ -132,15 +132,17 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
   setShowLessonDrawer,
   setScreen,
 }) => {
-        const { tx, tUnit, tModule, tDyn } = useI18n();
+        const { tx, tUnit, tScene, tRobot, tModule, tDyn } = useI18n();
         const lesson = ctx.task.meta.lesson;
         const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
+        const sceneName = tScene(ctx.task.scene.scene_id, ctx.scene.name);
+        const robotShortName = tRobot(ctx.task.robot.model_id).shortName;
         const steps = ctx.task.meta.steps
           ? ctx.task.meta.steps.map((s) => tDyn(s))
           : [
-              tx('拼积木', 'Montar blocos', 'Snap blocks'),
-              tx('点运行', 'Executar', 'Press Run'),
-              tx('看结果，再改一改', 'Ver resultado e ajustar', 'Check result & tune'),
+              tx('拼积木', 'Montar blocos', 'Snap blocks', '拼積木'),
+              tx('点运行', 'Executar', 'Press Run', '點運行'),
+              tx('看结果，再改一改', 'Ver resultado e ajustar', 'Check result & tune', '看結果，再改一改'),
             ];
         const goalText = tDyn(ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，'));
         return (
@@ -208,34 +210,36 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
               <div className="flex-1 space-y-3.5 overflow-y-auto p-5">
                 {guideTab === 'mission' && (
                   <>
-                    <div className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F1F5FA]">
-                      <div className="aspect-[340/185] w-full">
-                        <SceneIllustration
-                          sceneId={ctx.task.scene.scene_id}
-                          modelId={ctx.task.robot.model_id}
-                          anchors={ctx.task.scene.anchors}
-                          goalAnchors={ctx.task.goal.anchors}
-                        />
-                      </div>
+                    <div className="overflow-hidden rounded-2xl border border-[#DCE6F7] bg-[#F1F5FA] shadow-2xs">
+                      <CourseHeroVisual
+                        sceneId={ctx.task.scene.scene_id}
+                        modelId={ctx.task.robot.model_id}
+                        anchors={ctx.task.scene.anchors}
+                        goalAnchors={ctx.task.goal.anchors}
+                        aspectClass="aspect-[16/9]"
+                        showModeToggle={true}
+                        defaultMode="art"
+                        badgeText={`${sceneName} · ${robotShortName}`}
+                      />
                     </div>
                     <div className="rounded-2xl border border-[#DCE6F7] bg-[#F5F8FF] p-4">
                       <div className="text-xs font-extrabold text-[#0E3386]">
-                        {tx('今日实训目标', 'Objetivo de Hoje', "Today's Goal")}
+                        {tx('今日实训目标', 'Objetivo de Hoje', "Today's Goal", '今日實訓目標')}
                       </div>
                       <p className="mt-1 text-base font-black text-[#0F172A]">{goalText}</p>
                     </div>
                     <div className="rounded-2xl border-l-4 border-l-[#EA5B18] bg-[#FFF9F5] px-4 py-3 text-xs">
                       <span className="font-extrabold text-[#9A3412]">
-                        {tx('安全红线：', 'Regra de segurança: ', 'Safety Rule: ')}
+                        {tx('安全红线：', 'Regra de segurança: ', 'Safety Rule: ', '安全紅線：')}
                       </span>
                       <span className="font-semibold text-[#334155]">{tDyn(ctx.task.meta.safety)}</span>
                     </div>
                     <div className="space-y-1.5">
                       <div className="text-xs font-extrabold text-[#475569]">
-                        {tx('实训步骤', 'Passos da Prática', 'Lab Steps')}
+                        {tx('实训步骤', 'Passos da Prática', 'Lab Steps', '實訓步驟')}
                       </div>
                       {steps.map((st, idx) => (
-                        <div key={idx} className="flex items-center gap-2.5 rounded-xl bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-bold text-[#0F172A]">
+                        <div key={idx} className="flex items-center gap-2.5 rounded-xl bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-bold text-[#0F172A] ring-1 ring-[#EEF2F6]">
                           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0E3386] text-[11px] font-black text-white">
                             {idx + 1}
                           </span>
@@ -250,38 +254,73 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                   <>
                     <div className="space-y-2">
                       <div className="text-xs font-extrabold text-[#475569]">
-                        {tx('看 · 想 · 动 · 反馈 闭环', 'Ciclo Ver · Pensar · Agir · Feedback', 'See · Think · Act · Feedback Loop', '看 · 想 · 動 · 回饋 閉環')}
+                        {tx('看 · 想 · 动 · 再看 绘本四步', 'Ciclo Ilustrado: Ver · Pensar · Agir · Rever', 'Visual 4-Step Loop: See · Think · Act · Review', '看 · 想 · 動 · 再看 繪本四步')}
                       </div>
-                      {[
-                        { label: tx('看 · 感知', 'Ver · Perceção', 'See · Sense'), text: tDyn(lesson.loop_breakdown.see), cls: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]' },
-                        { label: tx('想 · 决策', 'Pensar · Decisão', 'Think · Decide'), text: tDyn(lesson.loop_breakdown.think), cls: 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]' },
-                        { label: tx('动 · 执行', 'Agir · Ação', 'Act · Execute'), text: tDyn(lesson.loop_breakdown.act), cls: 'border-[#FED7AA] bg-[#FFF7ED] text-[#C2410C]' },
-                        { label: tx('再看 · 反馈', 'Rever · Feedback', 'Review · Feedback', '再看 · 回饋'), text: tDyn(lesson.loop_breakdown.feedback), cls: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]' },
-                      ].map((item) => (
-                        <div key={item.label} className={`rounded-xl border px-3.5 py-2.5 ${item.cls}`}>
-                          <div className="text-[11px] font-black">{item.label}</div>
-                          <div className="mt-0.5 text-xs font-semibold text-[#1E293B]">{item.text}</div>
-                        </div>
-                      ))}
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {(
+                          [
+                            { id: 'see', num: '1', label: tx('看 · 感知', 'Ver · Perceção', 'See · Sense', '看 · 感知'), text: tDyn(lesson.loop_breakdown.see), cls: 'border-[#BFDBFE] bg-[#F5F9FF]', badgeCls: 'bg-[#2563EB] text-white', titleCls: 'text-[#1D4ED8]' },
+                            { id: 'think', num: '2', label: tx('想 · 决策', 'Pensar · Decisão', 'Think · Decide', '想 · 決策'), text: tDyn(lesson.loop_breakdown.think), cls: 'border-[#DDD6FE] bg-[#FAF8FF]', badgeCls: 'bg-[#7C3AED] text-white', titleCls: 'text-[#6D28D9]' },
+                            { id: 'act', num: '3', label: tx('动 · 执行', 'Agir · Ação', 'Act · Execute', '動 · 執行'), text: tDyn(lesson.loop_breakdown.act), cls: 'border-[#FED7AA] bg-[#FFFBF5]', badgeCls: 'bg-[#EA5B18] text-white', titleCls: 'text-[#C2410C]' },
+                            { id: 'feedback', num: '4', label: tx('再看 · 反馈', 'Rever · Feedback', 'Review · Feedback', '再看 · 回饋'), text: tDyn(lesson.loop_breakdown.feedback), cls: 'border-[#BBF7D0] bg-[#F4FBF6]', badgeCls: 'bg-[#16A34A] text-white', titleCls: 'text-[#15803D]' },
+                          ] as const
+                        ).map((item) => (
+                          <div key={item.id} className={`overflow-hidden rounded-xl border ${item.cls}`}>
+                            <div className="relative aspect-[16/9] w-full overflow-hidden bg-white">
+                              <img
+                                src={LOOP_STEP_ART[item.id]}
+                                alt={item.label}
+                                width={896}
+                                height={504}
+                                loading="lazy"
+                                decoding="async"
+                                className="h-full w-full object-cover"
+                              />
+                              <span className={`absolute top-1.5 left-1.5 flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-black shadow-2xs ${item.badgeCls}`}>
+                                {item.num}
+                              </span>
+                            </div>
+                            <div className="p-2.5">
+                              <div className={`text-[11px] font-black ${item.titleCls}`}>{item.label}</div>
+                              <div className="mt-0.5 text-[11.5px] leading-snug font-semibold text-[#1E293B]">{item.text}</div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div className="space-y-2.5">
+                    <div className="space-y-3">
                       <div className="text-xs font-extrabold text-[#475569]">
-                        {tx('核心原理卡片', 'Cartões de Conceitos', 'Core Concept Cards')}
+                        {tx('图解小原理卡片', 'Cartões Ilustrados de Princípios', 'Visual Concept Cards', '圖解小原理卡片')}
                       </div>
                       {lesson.concepts.map((c, idx) => (
-                        <div key={idx} className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
-                          <div className="text-sm font-black text-[#0F172A]">{tDyn(c.title)}</div>
-                          <p className="mt-1 text-xs leading-relaxed text-[#334155]">{tDyn(c.explain)}</p>
-                          {c.analogy && (
-                            <p className="mt-1.5 rounded bg-[#FFF9F5] px-2.5 py-1 text-[11px] font-semibold text-[#9A3412]">
-                              {tx('类比：', 'Analogia: ', 'Analogy: ')}{tDyn(c.analogy)}
-                            </p>
-                          )}
-                          {c.subject_link && (
-                            <div className="mt-1.5 text-[11px] font-bold text-[#0E3386]">
-                              {tx('课标衔接：', 'Currículo: ', 'Standard: ')}{tDyn(c.subject_link)}
-                            </div>
-                          )}
+                        <div key={idx} className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xs">
+                          <div className="aspect-[16/9] w-full overflow-hidden bg-[#F8FAFC]">
+                            <img
+                              src={getConceptArt({
+                                modelId: ctx.task.robot.model_id,
+                                goalType: ctx.task.goal.type,
+                                moduleId: lesson.module_id,
+                                conceptTitle: c.title,
+                                conceptIndex: idx,
+                                sceneId: ctx.task.scene.scene_id,
+                              })}
+                              alt={tDyn(c.title)}
+                              width={896}
+                              height={504}
+                              loading="lazy"
+                              decoding="async"
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+                          <div className="p-3.5">
+                            <div className="text-sm font-black text-[#0F172A]">{tDyn(c.title)}</div>
+                            <p className="mt-1 text-xs leading-relaxed text-[#334155]">{tDyn(c.explain)}</p>
+                            {c.analogy && (
+                              <p className="mt-2 rounded-lg bg-[#FFF7ED] px-2.5 py-1.5 text-[11px] font-bold text-[#9A3412]">
+                                {tx('生活小比喻：', 'Exemplo: ', 'Example: ', '生活小比喻：')}{tDyn(c.analogy)}
+                              </p>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -290,20 +329,50 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
 
                 {guideTab === 'context' && lesson && (
                   <>
-                    <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
-                      <div className="text-xs font-extrabold text-[#0E3386]">
-                        {tx('本课情境', 'História da Aula', 'Lesson Story')} · {tDyn(lesson.story.title)}
+                    <div className="relative overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC]">
+                      <div className="aspect-[16/9] w-full">
+                        <img
+                          src={CONCEPT_ART.ethicsFriendly}
+                          alt={tx('友好协作与安全边界', 'Colaboração Amigável e Segurança', 'Friendly Collaboration & Safety', '友好協作與安全邊界')}
+                          width={896}
+                          height={504}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover"
+                        />
                       </div>
-                      <p className="mt-1.5 text-xs leading-relaxed font-medium text-[#334155]">
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/60 via-slate-950/15 to-transparent px-3.5 pt-6 pb-2.5">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/92 px-2.5 py-0.5 text-[11px] font-extrabold text-[#0E3386] shadow-2xs">
+                          <ShieldCheck className="h-3.5 w-3.5 text-[#16A34A]" />
+                          {tx('友好小助手 · 安全放第一', 'Robô Amigável · Segurança Primeiro', 'Friendly Helper · Safety First', '友好小助手 · 安全放第一')}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={ipGuideImg}
+                          alt={tx('小向导', 'Guia', 'Guide', '小嚮導')}
+                          className="h-10 w-10 shrink-0 rounded-xl border border-[#DCE6F7] bg-white object-contain p-0.5"
+                          draggable={false}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-extrabold text-[#0E3386]">
+                            {tx('本课情境故事', 'História da Aula', 'Lesson Story', '本課情境故事')}
+                          </div>
+                          <div className="truncate text-sm font-black text-[#0F172A]">{tDyn(lesson.story.title)}</div>
+                        </div>
+                      </div>
+                      <p className="mt-2 text-xs leading-relaxed font-medium text-[#334155]">
                         {tDyn(lesson.story.scene_hook)}
                       </p>
                       <p className="mt-2 rounded-lg bg-[#FFF3EC] px-3 py-2 text-xs font-extrabold text-[#9A3412]">
-                        {tx('思考：', 'Reflexão: ', 'Think: ')}{tDyn(lesson.story.question)}
+                        {tx('想一想：', 'Reflexão: ', 'Think: ', '想一想：')}{tDyn(lesson.story.question)}
                       </p>
                     </div>
                     <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 text-xs">
                       <div className="font-extrabold text-[#0F172A]">
-                        {tx('现实生活中的同款机器人', 'Robôs Semelhantes no Mundo Real', 'Similar Robots in the Real World')}
+                        {tx('现实生活中的同款机器人', 'Robôs Semelhantes no Mundo Real', 'Similar Robots in the Real World', '現實生活中的同款機器人')}
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {lesson.real_world.cases.map((cs, i) => (
@@ -315,13 +384,13 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                     </div>
                     <div className="rounded-2xl border border-[#F4C4AC] bg-[#FFF9F5] p-4 text-xs">
                       <div className="font-extrabold text-[#9A3412]">
-                        {tx('伦理与安全边界', 'Ética e Limites de Segurança', 'Ethics & Safety Boundaries')}
+                        {tx('伦理与安全边界', 'Ética e Limites de Segurança', 'Ethics & Safety Boundaries', '倫理與安全邊界')}
                       </div>
                       <p className="mt-1.5 leading-relaxed font-semibold text-[#334155]">
                         {tDyn(lesson.real_world.safety_ethics)}
                       </p>
                       <p className="mt-2 text-[#64748B]">
-                        {tx('反思：', 'Reflexão: ', 'Reflection: ')}{tDyn(lesson.reflection)}
+                        {tx('反思：', 'Reflexão: ', 'Reflection: ', '反思：')}{tDyn(lesson.reflection)}
                       </p>
                     </div>
                   </>

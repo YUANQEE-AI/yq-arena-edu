@@ -25,13 +25,13 @@ export interface UnitLessonInput {
 export function tierLabelForLevel(level: DifficultyLevel): string {
   switch (level) {
     case 1:
-      return 'L1 基础入门 · 顺序控制与本体认知';
+      return 'L1 启蒙探索 · 认识机器人';
     case 2:
-      return 'L2 进阶应用 · 感知编码与过程控制';
+      return 'L2 进阶挑战 · 感知与避障';
     case 3:
-      return 'L3 初中核心 · 算法闭环与 Python 衔接';
+      return 'L3 编程思维 · 循环与判断';
     case 4:
-      return 'L4 高中拓展 · 系统建模与多目标优化';
+      return 'L4 创意进阶 · 综合规划';
   }
 }
 
@@ -40,11 +40,11 @@ export function robotNameCn(modelId: RobotModelId): string {
     case 'QUAD-GO2':
       return '四足机器狗';
     case 'ARM-SO101':
-      return '六关节桌面机械臂';
+      return '桌面机械臂';
     case 'BIPED-MICRODUCK':
-      return '双足仿生机器人';
+      return '小鸭机器人';
     case 'WHEEL-FHL':
-      return '轮式自主导航车';
+      return '风火轮小车';
   }
 }
 
@@ -55,36 +55,36 @@ export function sceneContext(sceneId: string): {
 } {
   if (sceneId.includes('WAREHOUSE')) {
     return {
-      place: '智慧仓储与物流中心',
-      cases: ['电商无人云仓自动分拣与顶升搬运', '生鲜果蔬柔性机械臂无损质检线', '智慧工厂 3C 装配工位'],
-      ethics: '在自动化仓储与产线中，安全隔离与规范装卸能既保护操作人员，又减少货损浪费。',
+      place: '智慧仓库',
+      cases: ['快递分拣机械臂', '仓库搬货小机器人', '水果自动挑拣机'],
+      ethics: '机器人在仓库干活时，大家要站在安全线外，别伸手进去哦！',
     };
   }
   if (sceneId.includes('HOME') || sceneId.includes('LIVING')) {
     return {
-      place: '智慧家居与康养客厅',
-      cases: ['居家养老辅助递水与物品归位机器人', '家庭扫拖与安全巡看机器人', '无障碍生活辅助机械手'],
-      ethics: '居家机器人必须尊重家庭隐私空间，不随意拍摄私人区域，遇到老人和儿童自动减速礼让。',
+      place: '温馨客厅',
+      cases: ['家里扫地小机器人', '帮老人端水的小助手', '桌面整理机械臂'],
+      ethics: '家里的机器人要保护大家隐私，遇到小朋友和老人要主动慢下来！',
     };
   }
   if (sceneId.includes('CAMPUS')) {
     return {
-      place: '智慧校园与科创教室',
-      cases: ['校园无人图书配送车', '校园安全标识与消防设施巡查机器人', '科技馆互动导览机器人'],
-      ethics: '校园内人流密集，机器人必须礼让师生、不占消防通道，数据仅在本地内网留存。',
+      place: '智慧校园',
+      cases: ['校园送书小车', '走廊安全巡逻机器狗', '科技馆迎宾小机器人'],
+      ethics: '校园里同学多，机器人要慢慢走、礼让行人，不挡住走廊通道！',
     };
   }
   if (sceneId.includes('PARK')) {
     return {
-      place: '城市生态公园与绿道',
-      cases: ['公园绿道智能巡检与文明提示机器人', '景区环境监测与设施排查机器人', '户外防走失应急呼叫终端'],
-      ethics: '户外公共空间中要保护生态设施、避让行人，将公共安全置于效率之上。',
+      place: '生态公园',
+      cases: ['公园巡逻机器狗', '爱护花草提醒小助手', '空气质量监测小车'],
+      ethics: '在公园里要爱护草坪、远离池塘边，遇到散步的人先停下让路！',
     };
   }
   return {
-    place: '智慧社区与生活园区',
-    cases: ['社区安防与环境巡检机器狗', '医院药房激光避障送药车', '新能源变电站户外自主巡检机器人'],
-    ethics: '公共场所机器人必须将人员安全置于首位，效率指标不能突破安全红线。',
+    place: '智慧小区',
+    cases: ['小区巡逻机器狗', '医院送药小车', '快递无人配送车'],
+    ethics: '在小区遇到巡逻机器人时，别突然挡在它前面，保持安全距离最棒！',
   };
 }
 
@@ -114,8 +114,8 @@ export function pickModule(input: UnitLessonInput): { id: EmbodiedModuleId; name
 import { HANDCRAFTED_LESSONS } from './handcrafted.js';
 
 /**
- * 为全部 48 个实训单元生成面向 3D 虚拟仿真实验的情境导学、原理卡、实验前预测、
- * 异常诊断解析、课后巩固测验与 45 分钟标准课堂节奏。
+ * 为全部 48 个实训单元生成面向小学 1–6 年级的简洁故事、四格「看·想·动·再看」拆解、
+ * 2 张生活化原理卡、小预测、鼓励式提示、小测验与标准课堂节奏。
  */
 export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
   const exact = HANDCRAFTED_LESSONS[input.id];
@@ -125,120 +125,180 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
   const robotCn = robotNameCn(input.modelId);
   const sCtx = sceneContext(input.sceneId);
   const isArm = input.modelId === 'ARM-SO101';
+  const isGreet = input.goal.type === 'interact_and_greet' || input.modelId === 'BIPED-MICRODUCK';
   const isTransport = input.goal.type === 'transport_cargo';
   const isReadOrRecog = input.goal.read_meter_at.length > 0 || input.goal.recognize_at.length > 0;
   const isPhoto = input.goal.photo_at.length > 0;
 
-  const storyTitle = isArm
-    ? `${sCtx.place}里的精准机械手：${input.title}`
-    : isTransport
-      ? `${sCtx.place}高效调度：${input.title}`
-      : isReadOrRecog
-        ? `看得准、判得清：${input.title}`
-        : `${sCtx.place}仿真实验：${input.title}`;
+  const shortPlace = sCtx.place.slice(-2);
 
-  const storyHook = `在${sCtx.place} 3D 虚拟实验场景中，${robotCn}承担任务——「${input.summary}」。无须实体硬件，你需要在虚拟环境里为它设计完整的「感知—判断—行动—反馈」自主控制方案并量化验证效果。`;
+  const storyTitle = isArm
+    ? `巧手机械臂：${input.title}`
+    : isGreet
+      ? input.title.includes('小鸭')
+        ? `快乐打招呼：${input.title}`
+        : `小鸭登场：${input.title}`
+      : isTransport
+        ? input.title.includes('快递')
+          ? `出发去送货：${input.title}`
+          : `小小快递员：${input.title}`
+        : isReadOrRecog
+          ? `火眼小侦探：${input.title}`
+          : input.title.includes(shortPlace)
+            ? `出发去探险：${input.title}`
+            : `${shortPlace}小探险：${input.title}`;
+
+  const storyHook = isArm
+    ? `在${sCtx.place}里，${robotCn}正准备大展身手，完成「${input.title}」挑战！`
+    : isGreet
+      ? `${robotCn}摇摇摆摆来到${sCtx.place}，要用俏皮动作完成「${input.title}」！`
+      : isTransport
+        ? `${sCtx.place}忙起来啦，快派${robotCn}又稳又快完成「${input.title}」！`
+        : isReadOrRecog
+          ? `${robotCn}睁大电子眼来到${sCtx.place}，寻找线索完成「${input.title}」！`
+          : `${robotCn}出发来到${sCtx.place}，快帮它规划路线完成「${input.title}」！`;
 
   const storyQuestion = isArm
-    ? `机械臂如何通过坐标定位与高度阈值控制，同时避免抓空与碰撞工作台面？`
-    : isTransport
-      ? `往返搬运时，怎样兼顾指定工位装卸规范与路径循环效率，在零碰撞前提下缩短总耗时？`
-      : isReadOrRecog
-        ? `机器人如何将仪表刻度或视觉特征转化为数字编码，并结合条件分支触发正确响应？`
-        : `在${sCtx.place}虚拟通道内执行「${input.title}」时，如何协调路径规划与安全距离实现零碰撞达标？`;
+    ? isReadOrRecog
+      ? '机械臂怎么分清红、蓝、绿，还能稳稳抓起来呢？'
+      : '机械臂怎么知道抓多高，才不会抓空或碰桌子？'
+    : isGreet
+      ? '小鸭走路摇摇摆摆的，怎样排路线和动作最稳？'
+      : isTransport
+        ? '往返送货时，怎样才能不撞东西又跑得更快呢？'
+        : isReadOrRecog
+          ? '机器人没有真眼睛，怎么看懂标志和仪表数字呢？'
+          : input.level === 1
+            ? '机器人听不懂悄悄话，怎样一步步告诉它往哪走？'
+            : '路上有障碍物挡道，怎么帮机器人安全绕过去呢？';
 
   const concepts: LessonContent['concepts'] = [];
-  if (isArm) {
+  if (isArm && isReadOrRecog) {
     concepts.push({
-      title: '多自由度联动与运动学工作空间',
-      explain: '多关节机械臂通过基座、大臂、小臂与腕部转动轴串联协作，将关节角度映射为末端夹爪的三维可达坐标空间。',
-      analogy: '与工业机器人逆运动学（IK）求解一致：给定目标点坐标，系统反推各关节旋转角度。',
-      subject_link: input.level <= 2 ? '物理与工程：关节结构与仿生设计' : '数学：三维空间坐标与运动可达域',
+      title: '把颜色变成数字信号',
+      explain: '颜色传感器把红、蓝、绿变成信号，告诉机械臂放进哪个框。',
+      analogy: '就像红绿灯，看到红灯停、绿灯行一样清楚！',
+      subject_link: '信息科技 · 颜色识别与判断',
     });
     concepts.push({
-      title: '阈值区间控制与激光高度遥测',
-      explain: '抓取高度需落在目标物体对应的有效容差区间内：高于上限会抓空，低于下限可能干涉工作台面。',
-      analogy: '类似于工业传感器的闭环公差带，实测值必须落入上下阈值之间方可触发执行。',
-      subject_link: '信息科技：数据编码与阈值区间判定',
+      title: '先看再选：如果…就…',
+      explain: '用条件判断积木，机器人就能先看颜色，再自己决定放哪里。',
+      analogy: '就像分垃圾，纸盒放蓝桶、果皮放绿桶！',
+      subject_link: '信息科技 · 条件判断',
+    });
+  } else if (isArm) {
+    concepts.push({
+      title: '会转弯的灵活关节',
+      explain: '多个会转动的关节一起配合，才能把夹爪准确送到物品上方。',
+      analogy: '就像我们的肩膀、手肘和手腕一起弯着去拿铅笔！',
+      subject_link: '科学 · 仿生结构与运动',
+    });
+    concepts.push({
+      title: '刚刚好的抓取高度',
+      explain: '抓手太高会抓空，太低会碰桌子，调到 1 到 3 厘米最稳当。',
+      analogy: '就像玩抓娃娃机，爪子降得不高不低才抓得住！',
+      subject_link: '科学 · 测量与控制',
+    });
+  } else if (isGreet) {
+    concepts.push({
+      title: '双足小鸭的小碎步',
+      explain: '小鸭用两只脚轮流迈步，走得慢一点，转弯时才稳稳不晃倒。',
+      analogy: '就像企鹅走路，小步慢走稳稳当当不摔跤！',
+      subject_link: '科学 · 平衡与运动',
+    });
+    concepts.push({
+      title: '按顺序编排见面礼',
+      explain: '把走路和点头、拍翼按先后排好，小鸭就会乖乖表演动作。',
+      analogy: '就像按舞步口令排练，先走两步再敬个礼！',
+      subject_link: '信息科技 · 顺序与互动',
     });
   } else {
     concepts.push({
-      title: input.level === 1 ? '本体构型与场景适配' : '感知—决策—执行控制闭环',
+      title: input.level === 1 ? '按顺序听懂每一步' : '看、想、动小闭环',
       explain:
         input.level === 1
-          ? `${robotCn}依托特定移动机构适应${sCtx.place}地形，按确定性顺序指令完成任务执行。`
-          : `${robotCn}周期性采集激光距离与环境状态，经由控制规则解算动作指令并驱动执行，形成可观测的反馈闭环。`,
-      analogy: '相当于自动控制系统中的「传感器采样 → 控制器解算 → 执行器响应 → 状态反馈」四环节。',
-      subject_link: input.level === 1 ? '信息科技：顺序控制与《数据与编码》' : '信息科技与物理：《过程与控制》闭环系统',
+          ? '机器人严格按积木从上到下的顺序行动，每一步都要说清楚。'
+          : '机器人边走边用雷达看路，想好怎么躲再迈步，错了马上改。',
+      analogy:
+        input.level === 1
+          ? '就像照着乐高说明书，一步步拼才能拼出完整造型！'
+          : '就像骑车看红绿灯，眼睛看、大脑想、手脚动不停歇！',
+      subject_link: input.level === 1 ? '信息科技 · 顺序小积木' : '信息科技 · 感知与控制',
     });
     if (isReadOrRecog) {
       concepts.push({
-        title: '物理信号的数字编码与判别',
-        explain: '传感器将压力仪表刻度、颜色通道或标志图像转换为离散类别与数值，控制程序再依据阈值触发分支逻辑。',
-        analogy: '如同数字温度计或 ADC 模数转换，把连续物理量映射为可供程序比较的数值。',
-        subject_link: '信息科技：《数据与编码》与特征分类',
+        title: '把线索变成数字信号',
+        explain: '电子眼和读表器把标志、刻度变成数字，机器人才能做判断。',
+        analogy: '就像电子体温计，把发没发烧变成清楚的数字！',
+        subject_link: '信息科技 · 信息信号与判断',
       });
     } else if (isTransport) {
       concepts.push({
-        title: '协议约束与循环调度优化',
-        explain: '装货和卸货必须满足指定工位坐标约束，结合循环结构与合理巡航速度可显著提升往返吞吐效率。',
-        analogy: '对应自动导引车（AGV）与产线调度协议：状态前置校验通过后才允许执行装卸动作。',
-        subject_link: '信息科技：循环控制流与流程优化',
+        title: '定点装卸与重复循环',
+        explain: '走到指定位置才能装卸货，用重复积木还能让多趟送货更省事。',
+        analogy: '就像公交车到站才开门，一圈圈重复跑不用重画图！',
+        subject_link: '信息科技 · 重复循环',
+      });
+    } else if (input.level === 4) {
+      concepts.push({
+        title: '又快又稳的平衡术',
+        explain: '跑太快容易撞，太小心又会超时，一次改一个数就能找好搭档。',
+        analogy: '就像骑滑板车，既要赶时间，又要提前刹车不撞人！',
+        subject_link: '科学 · 速度与对比实验',
       });
     } else {
       concepts.push({
-        title: input.level >= 3 ? '安全护栏与速度—制动权衡' : '速度与安全距离的耦合平衡',
-        explain: '速度越高动能与制动距离越大；安全距离过小易引发碰撞，过大又可能导致窄道频繁停等超时，须用单变量实验找出可行区间。',
-        analogy: '与物理中的制动距离公式及自动驾驶 AEB 阈值标定同理，需要平衡安全裕度与通行效率。',
-        subject_link: input.level >= 3 ? '物理与信息科技：惯性、制动与多目标权衡' : '科学：控制变量对照实验',
+        title: '跑越快越要早刹车',
+        explain: '速度越快冲劲越大，把安全距离留足，遇到障碍才能稳稳刹住。',
+        analogy: '就像跑得飞快时喊停，总要多滑出两步才停得住！',
+        subject_link: '科学 · 速度与安全距离',
       });
     }
   }
 
-  if (input.level === 4) {
-    concepts.push({
-      title: '量化评估与工程迭代',
-      explain: '结合完成度、用时与零碰撞三项加权指标，利用双屏回放与 Python 代码对照持续迭代最优控制策略。',
-      subject_link: '高中信息技术：系统建模、优化与评价权重',
-    });
-  }
-
   const predictPrompt: LessonContent['predict_prompt'] = isArm
     ? {
-        question: '实验前预测：若将抓取高度设为过高值（如 7 cm 以上），机械臂执行抓取会出现什么结果？',
-        options: ['夹爪高于物体有效区间导致抓空', '物体会自动吸附至夹爪', '机械臂自动缩短至物体表面'],
-        answer_index: 0,
-        hint: '虚拟仿真严格按照设定的高度参数解算，超出物体有效高度容差带将触发抓空诊断。',
+        question: '猜一猜：把抓取高度调到 7 厘米（太高啦），机械臂会怎样？',
+        options: ['物品自己飞进爪子里', '爪子悬在半空抓个空', '机械臂自己弯腰去够'],
+        answer_index: 1,
+        hint: '机械臂很听话，高度设太高就会够不到，调到 1 到 3 厘米试试！',
       }
-    : isTransport
+    : isGreet
       ? {
-          question: '实验前预测：尚未到达指定装货工位就调用「装货」指令，系统会如何响应？',
-          options: ['触发工位校验失败提示，拒绝执行装货', '远程完成隔空装货', '自动瞬移至目标工位'],
+          question: '猜一猜：忘了放打招呼动作积木，小鸭走到终点后会怎样？',
+          options: ['只会停在原地，不会做动作', '自己发明一套新舞蹈', '原地转圈飞起来'],
           answer_index: 0,
-          hint: '仿真引擎模拟真实物流工位协议，需先满足位置前置条件才能触发装卸状态变更。',
+          hint: '机器人不会自己加戏，只有把点头或拍翼积木拼上去才会做动作哦！',
         }
-      : {
-          question: '实验前预测：同时将速度调至最大、将安全距离调至最小，运行时最易出现什么现象？',
-          options: ['在障碍物附近制动余量不足触发碰撞', '绝对安全且用时最短', '机器人自动跨越静止障碍'],
-          answer_index: 0,
-          hint: '速度与安全制动距离正相关，建议保持路线不变，通过单变量对照验证边界。',
-        };
+      : isTransport
+        ? {
+            question: '猜一猜：还没走到装货点就按「装货」，机器人会怎样？',
+            options: ['隔空把货物变到背上', '瞬间闪现到装货点', '提示没到位置，不能装货'],
+            answer_index: 2,
+            hint: '就像快递车要开到驿站门口才能搬箱子，先走到装货点再装货哦！',
+          }
+        : {
+            question: '猜一猜：速度开到最快、安全距离设到最小，容易发生什么？',
+            options: ['来不及刹车，容易撞上障碍', '跑得又快又稳绝不会撞', '机器人会直接跳过去'],
+            answer_index: 0,
+            hint: '跑得越快冲劲越大，把安全距离留足一点，机器人才能稳稳刹住！',
+          };
 
-  const badgeName = isArm
-    ? '运动学分拣工程师'
-    : isTransport
-      ? '智慧物流调度员'
-      : isReadOrRecog
-        ? '多模态感知工程师'
-        : input.level === 4
-          ? '系统优化工程师'
-          : '闭环控制先锋';
+  const badge = isArm
+    ? { name: '巧手小达人', tagline: `完成「${input.title}」机械臂挑战！` }
+    : isGreet
+      ? { name: '小鸭好伙伴', tagline: `和小鸭一起完成「${input.title}」！` }
+      : isTransport
+        ? { name: '金牌小快递员', tagline: `稳稳完成「${input.title}」运送任务！` }
+        : isReadOrRecog
+          ? { name: '火眼小侦探', tagline: `细心完成「${input.title}」观察任务！` }
+          : { name: '安全小指挥官', tagline: `零碰撞完成「${input.title}」巡逻挑战！` };
 
   return {
     module_id: mod.id,
     module_name: mod.name,
     tier_label: tierLabelForLevel(input.level),
-    theme_line: '以 3D 虚拟仿真理解「感知—判断—行动—反馈」',
+    theme_line: '看一看 · 想一想 · 动起来 · 变更好',
     story: {
       title: storyTitle,
       scene_hook: storyHook,
@@ -246,46 +306,64 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
     },
     loop_breakdown: {
       see: isArm
-        ? '通过激光对准与坐标识别确定目标物体在桌面上的位置与高度。'
-        : isReadOrRecog
-          ? '通过激光测距扫描障碍距离，并读取目标点位仪表或视觉标识数据。'
-          : '通过激光测距扇面持续感知障碍距离与自身位姿。',
+        ? isReadOrRecog
+          ? '先看清包裹颜色，再用红点激光量高度。'
+          : '用红点激光看清物品的位置和高矮。'
+        : isGreet
+          ? '看清周围路况和打招呼的目标点。'
+          : isReadOrRecog
+            ? '用雷达找路，再看清标志或仪表数字。'
+            : '用头顶雷达量一量前方离障碍有多远。',
       think: isArm
-        ? '规划抓取、抬升、移动、放置顺序，并校核抓取高度是否处于有效区间。'
-        : isTransport
-          ? '规划装货工位与卸货工位之间的往返路径与循环控制结构。'
-          : '依据航点顺序、安全距离阈值与作业条件生成决策指令。',
+        ? isReadOrRecog
+          ? '用“如果…就…”选好颜色框，定好抓手高度。'
+          : '想好抓、搬、放的顺序和抓手高度。'
+        : isGreet
+          ? '排好走路顺序，选好要做的可爱动作。'
+          : isTransport
+            ? '算好装货、卸货的往返路线和次数。'
+            : '按顺序排好路线，决定哪里减速或绕行。',
       act: isArm
-        ? `${robotCn}解算多关节角度，平稳完成抓取与分拣投放。`
-        : `${robotCn}沿规划轨迹移动${isPhoto ? '并在指定点位拍照记录' : isReadOrRecog ? '并完成识别读数' : isTransport ? '并按工位规范装卸' : ''}。`,
-      feedback: '基于运行诊断、轨迹回放与 Python 代码对照，每次仅改变一个变量迭代优化。',
+        ? '转动灵活关节，稳稳抓起物品放进框。'
+        : isGreet
+          ? '摇摆着迈步前进，到点点头拍翼问好。'
+          : isTransport
+            ? '沿着安全路线稳稳跑，按时完成装卸货。'
+            : isPhoto
+              ? '沿路线平稳前进，到指定点位咔嚓拍照。'
+              : isReadOrRecog
+                ? '平稳走到目标前，仔细看清标志或仪表。'
+                : '迈开步子出发，稳稳走到每个目标圆环。',
+      feedback: isArm
+        ? '看有没有抓空，每次微调高度再试一次。'
+        : '看回放查碰撞和用时，每次改一个数再试。',
     },
     concepts,
     predict_prompt: predictPrompt,
     failure_insights: {
       E200: {
-        title: '闭环实验验证通过',
-        body: `${robotCn}已完成「${input.title}」。建议通过双屏轨迹回放对比耗时，单变量调整参数检验性能边界。`,
+        title: '太棒啦，任务成功！',
+        body: `${robotCn}顺利完成「${input.title}」！看看回放，试着微调速度挑战更快吧！`,
       },
       E203: {
-        title: '路径规划或安全余量不足引发碰撞',
-        body: '请结合红圈碰撞坐标检查航线是否穿越障碍包络区，增加绕行点并适当降低速度或增大安全距离。',
+        title: '哎呀，撞到障碍啦',
+        body: '看看红圈撞在哪里，加个绕行点，或者调慢速度、留大安全距离再试！',
       },
       E204: {
-        title: '停等或耗时超出限时阈值',
-        body: '安全距离偏大或巡航速度过低会在通道内频繁触发停等，建议每次仅调整单个参数后重新仿真。',
+        title: '时间用完啦，再加快点',
+        body: '可能是速度太慢，或安全距离太大总在等，每次微调一个数试试看！',
       },
       E205: {
-        title: '抓取高度偏离有效公差区间',
-        body: '末端高度偏高会抓空、偏低会干涉台面，请观察 3D 垂直激光读数并将抓取高度调至 1–3 cm 区间。',
+        title: '抓手高度差了一点点',
+        body: '太高会抓空、太低会碰桌子，把抓取高度调到 1 到 3 厘米再试吧！',
       },
       E206: {
-        title: '目标状态未全部达成',
-        body: '程序运行完毕但仍有必达航点、拍照取证、识别或返航步骤缺失，请对照课程指南核查指令序列。',
+        title: '还差几步就完成啦',
+        body: '对照任务目标查一查，有没有漏掉拍照、看标志，或忘记回到起点哦！',
       },
       E208: {
-        title: '装卸工位前置条件不满足',
-        body: '必须在指定装货或卸货坐标范围内方可触发装卸动作，符合真实产线工位互锁协议。',
+        title: '还没走到装卸点哦',
+        body: '请先让机器人走到装货点或卸货点圆环里，再执行装货和卸货积木！',
       },
     },
     real_world: {
@@ -294,38 +372,51 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
     },
     quiz: [
       {
-        question: `在「${input.title}」虚拟仿真任务中，自主控制的核心闭环是？`,
-        options: ['感知（采集）→ 判断（决策）→ 行动（执行）→ 反馈修正', '无传感器输入直接开环盲走', '仅固定轨迹运行而不作条件判断'],
-        answer_index: 0,
-        explanation: '具身智能系统通过持续感知环境、依据规则决策、驱动执行并利用反馈迭代修正，形成闭环。',
+        question: `完成「${input.title}」时，机器人工作的正确顺序是？`,
+        options: ['闭着眼睛一直往前冲', '先看清环境，再想好办法，最后动起来', '随便乱走碰运气'],
+        answer_index: 1,
+        explanation: '机器人和我们一样，先看、再想、最后动，出错后再调整就会越来越棒！',
       },
-      {
-        question: isArm
-          ? '要定量找出机械臂最稳定的抓取高度区间，以下哪种实验方法最严谨？'
-          : '要准确评估某个控制参数对耗时与安全的影响，最科学的实验方法是？',
-        options: ['保持其余条件不变，每次仅修改一个变量并对比仿真数据', '一次性同时修改全部参数与路径', '出现异常后不查看诊断直接重复运行'],
-        answer_index: 0,
-        explanation: '单变量控制法能够分离并定量观测每个参数对系统结果的真实贡献。',
-      },
+      isArm
+        ? {
+            question: '机械臂总是抓空包裹，最先应该检查什么？',
+            options: ['把抓取高度调到 1 到 3 厘米试试', '把电脑屏幕调亮一点', '把音量开到最大'],
+            answer_index: 0,
+            explanation: '抓取高度太高就会够不到包裹，先调准高度就能稳稳抓起来啦！',
+          }
+        : isGreet
+          ? {
+              question: '想让小鸭走到点位后准时拍翼问好，积木要怎么拼？',
+              options: ['只放走路积木就行', '先把走路积木和动作积木按顺序接好', '把积木随便散落在屏幕里'],
+              answer_index: 1,
+              explanation: '只有把积木按先后顺序接在一起，小鸭才会乖乖一步步照做！',
+            }
+          : {
+              question: '想找出最合适的新速度，哪种调试办法最聪明？',
+              options: ['同时把路线、速度、距离全改掉', '撞了也不看回放，直接重跑', '路线不变，每次只改速度再对比结果'],
+              answer_index: 2,
+              explanation: '一次只改一个数，才能一眼看清到底是哪个调整让机器人变更好！',
+            },
     ],
-    reflection: `若将${robotCn}从虚拟仿真迁移部署到真实${sCtx.place}，除现有安全规则外还需考虑哪些现实不确定因素（如光照、地面摩擦或传感器噪声）？`,
-    badge: {
-      name: badgeName,
-      tagline: `完成「${input.title}」3D 虚拟仿真实验与原理验证`,
-    },
+    reflection: isArm
+      ? '如果让桌面机械臂帮忙夹起一颗娇嫩的草莓，你觉得还要注意什么呢？'
+      : isGreet
+        ? '如果你有一只小鸭机器人小伙伴，你最想教它在学校或家里帮什么忙？'
+        : `如果在真实的${sCtx.place}遇到小朋友跑过，你希望${robotCn}第一时间怎么做？`,
+    badge,
     classroom_pacing:
       input.level >= 4
         ? [
-            { phase: '工程问题导入', minutes: '4 分钟', teacher_action: `展示${sCtx.place}仿真约束与评分权重。`, student_action: '明确约束条件，完成实验前预测。' },
-            { phase: '原理对照实验', minutes: '14 分钟', teacher_action: '解析控制闭环与关键物理约束，演示基准轨迹。', student_action: '运行基准方案并对照 Python 控制流。' },
-            { phase: '开放优化攻坚', minutes: '20 分钟', teacher_action: '巡场指导单变量调优与双屏回放诊断。', student_action: '多轮迭代优化速度、路径与安全策略。' },
-            { phase: '复盘与思辨', minutes: '7 分钟', teacher_action: '大屏展演最优与异常案例，引导工程伦理讨论。', student_action: '提交方案，完成测验与迁移反思。' },
+            { phase: '挑战导入', minutes: '5 分钟', teacher_action: `展示${sCtx.place}综合任务，明确安全第一的原则。`, student_action: '观察场景路线，完成任务前小预测。' },
+            { phase: '搭好基础版', minutes: '12 分钟', teacher_action: '引导先拼出能安全跑通的基础积木程序。', student_action: '运行基础方案，观察路线和用时。' },
+            { phase: '创意大优化', minutes: '18 分钟', teacher_action: '鼓励尝试不同路线、速度和保护距离组合。', student_action: '对比多轮回放，找到又快又稳的方案。' },
+            { phase: '展示与评议', minutes: '5 分钟', teacher_action: '大屏对比优秀方案，讨论机器人安全礼仪。', student_action: '分享调优心得，完成测验领取徽章。' },
           ]
         : [
-            { phase: '情境导入', minutes: '5 分钟', teacher_action: `呈现${sCtx.place}虚拟场景，明确探究问题。`, student_action: '观察 3D 场景约束，理解实验目标。' },
-            { phase: '看·想·动原理课', minutes: '8 分钟', teacher_action: '讲解核心物理/算法原理卡，组织完成实验前预测。', student_action: '学习原理并提交预测假设。' },
-            { phase: '分层实践调试', minutes: '20 分钟', teacher_action: '指导单变量调试，通过课堂看板关注卡点座位。', student_action: '搭建程序运行 3D 仿真，对照传感器遥测与 Python 代码。' },
-            { phase: '投屏与测验复盘', minutes: '7 分钟', teacher_action: '大屏对比成功与异常回放，总结安全边界。', student_action: '提交方案，完成测验获取本课徽章。' },
+            { phase: '故事导入', minutes: '5 分钟', teacher_action: `播放${sCtx.place} 3D 场景，聊聊今天的机器人任务。`, student_action: '看图找起点和目标点，说说任务要求。' },
+            { phase: '看图学原理', minutes: '8 分钟', teacher_action: '带大家看「看·想·动」四格画，一起猜一猜结果。', student_action: '读懂 2 张小卡片，选出自己的小预测。' },
+            { phase: '动手拼积木', minutes: '20 分钟', teacher_action: '巡堂指导拼积木，鼓励每次只改一个数对比效果。', student_action: '拼积木运行 3D 动画，看看回放再优化。' },
+            { phase: '分享领徽章', minutes: '7 分钟', teacher_action: '大屏展示有趣方案，总结安全小规则。', student_action: '提交作品，答对 2 道小测验领徽章。' },
           ],
   };
 }

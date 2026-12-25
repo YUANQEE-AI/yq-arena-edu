@@ -82,7 +82,14 @@ import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
-import { SceneIllustration } from '../../components/SceneIllustration';
+import {
+  CONCEPT_ART,
+  CourseHeroVisual,
+  getConceptArt,
+  getCourseCoverArt,
+  LOOP_STEP_ART,
+} from '../../components/CourseVisuals';
+import { STUDENT_MASCOTS } from '../student/student-helpers';
 import {
   Select,
   SelectContent,
@@ -108,7 +115,7 @@ import { useI18n } from '../../i18n';
 
 
 export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
-  const { locale, tx, tUnit, tModule, tDyn } = useI18n();
+  const { locale, tx, tUnit, tScene, tRobot, tModule, tDyn } = useI18n();
   const {
     lectureModal,
     setLectureModal,
@@ -197,15 +204,19 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                 {/* 第 1 页：情境导入 */}
                 {slideIndex === 0 && (
                   <div className="grid items-center gap-8 lg:grid-cols-12">
-                    <div className="space-y-4 lg:col-span-5">
-                      <div className="overflow-hidden rounded-3xl border border-white/15 bg-white p-2 shadow-xl">
-                        <div className="aspect-[340/216] w-full overflow-hidden rounded-2xl">
-                          <SceneIllustration
-                            sceneId={unit.scene_id}
-                            modelId={unit.model_id}
-                            anchors={unit.anchors}
-                          />
-                        </div>
+                    <div className="space-y-4 lg:col-span-6">
+                      <div className="overflow-hidden rounded-3xl border border-white/15 bg-[#0F172A] shadow-2xl">
+                        <CourseHeroVisual
+                          sceneId={unit.scene_id}
+                          modelId={unit.model_id}
+                          anchors={unit.anchors}
+                          dark={true}
+                          showModeToggle={true}
+                          defaultMode="art"
+                          aspectClass="aspect-[16/9]"
+                          priority={true}
+                          badgeText={`${tScene(unit.scene_id, unit.scene_name)} · ${tRobot(unit.model_id).shortName}`}
+                        />
                       </div>
                       <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
                         <div className="text-xs font-extrabold text-blue-300">
@@ -220,7 +231,7 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         </div>
                       </div>
                     </div>
-                    <div className="space-y-6 lg:col-span-7">
+                    <div className="space-y-6 lg:col-span-6">
                       <div className="inline-flex items-center gap-2 rounded-full bg-blue-500/20 px-4 py-1 text-sm font-bold text-blue-200">
                         {tx('核心主线：', 'Tema Central: ', 'Core Theme: ', '核心主線：')}
                         {tDyn(lesson.theme_line)}
@@ -245,7 +256,7 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
 
                 {/* 第 2 页：看·想·动原理课（点击任意阶段可聚光高亮分步讲解） */}
                 {slideIndex === 1 && (
-                  <div className="space-y-6">
+                  <div className="space-y-5">
                     <div>
                       <div className="mb-3 flex items-center justify-between gap-2">
                         <span className="text-sm font-extrabold text-blue-300">
@@ -263,36 +274,49 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         </span>
                       </div>
                       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                        {[
-                          { label: tx('看 · 感知', 'Ver · Perceção', 'See · Sense', '看 · 感知'), text: tDyn(lesson.loop_breakdown.see), icon: Eye, ring: 'border-sky-400/50 bg-sky-500/15 text-sky-200' },
-                          { label: tx('想 · 决策', 'Pensar · Decisão', 'Think · Decide', '想 · 決策'), text: tDyn(lesson.loop_breakdown.think), icon: Cpu, ring: 'border-violet-400/50 bg-violet-500/15 text-violet-200' },
-                          { label: tx('动 · 执行', 'Agir · Ação', 'Act · Execute', '動 · 執行'), text: tDyn(lesson.loop_breakdown.act), icon: Zap, ring: 'border-orange-400/50 bg-orange-500/15 text-orange-200' },
-                          { label: tx('再看 · 反馈', 'Rever · Feedback', 'Review · Feedback', '再看 · 回饋'), text: tDyn(lesson.loop_breakdown.feedback), icon: RotateCcw, ring: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200' },
-                        ].map((node, idx) => {
+                        {(
+                          [
+                            { id: 'see', label: tx('看 · 感知', 'Ver · Perceção', 'See · Sense', '看 · 感知'), text: tDyn(lesson.loop_breakdown.see), icon: Eye, ring: 'border-sky-400/50 bg-sky-500/15 text-sky-200' },
+                            { id: 'think', label: tx('想 · 决策', 'Pensar · Decisão', 'Think · Decide', '想 · 決策'), text: tDyn(lesson.loop_breakdown.think), icon: Cpu, ring: 'border-violet-400/50 bg-violet-500/15 text-violet-200' },
+                            { id: 'act', label: tx('动 · 执行', 'Agir · Ação', 'Act · Execute', '動 · 執行'), text: tDyn(lesson.loop_breakdown.act), icon: Zap, ring: 'border-orange-400/50 bg-orange-500/15 text-orange-200' },
+                            { id: 'feedback', label: tx('再看 · 反馈', 'Rever · Feedback', 'Review · Feedback', '再看 · 回饋'), text: tDyn(lesson.loop_breakdown.feedback), icon: RotateCcw, ring: 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200' },
+                          ] as const
+                        ).map((node, idx) => {
                           const NIcon = node.icon;
                           const dimmed = spotlightLoop !== null && spotlightLoop !== idx;
                           const focused = spotlightLoop === idx;
                           return (
                             <button
-                              key={idx}
+                              key={node.id}
                               type="button"
                               onClick={() =>
                                 setLectureModal((cur) =>
                                   cur ? { ...cur, spotlightLoop: cur.spotlightLoop === idx ? null : idx } : null,
                                 )
                               }
-                              className={`rounded-2xl border p-5 text-left transition cursor-pointer ${node.ring} ${
+                              className={`overflow-hidden rounded-2xl border p-3.5 text-left transition cursor-pointer ${node.ring} ${
                                 dimmed ? 'opacity-35 scale-[0.98]' : focused ? 'ring-2 ring-white scale-[1.02]' : 'hover:scale-[1.01]'
                               }`}
                             >
+                              <div className="mb-3 aspect-[16/9] w-full overflow-hidden rounded-xl border border-white/15 bg-black/20">
+                                <img
+                                  src={LOOP_STEP_ART[node.id]}
+                                  alt={node.label}
+                                  width={896}
+                                  height={504}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="h-full w-full object-cover"
+                                />
+                              </div>
                               <div className="flex items-center justify-between gap-2 text-sm font-black">
                                 <span className="flex items-center gap-2">
-                                  <NIcon className="h-4.5 w-4.5" />
+                                  <NIcon className="h-4 w-4" />
                                   {node.label}
                                 </span>
                                 <span className="font-mono text-xs opacity-60">0{idx + 1}</span>
                               </div>
-                              <p className="mt-2.5 text-base leading-relaxed font-semibold text-white">
+                              <p className="mt-2 text-[15px] leading-snug font-semibold text-white">
                                 {node.text}
                               </p>
                             </button>
@@ -307,19 +331,36 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       </div>
                       <div className={`grid gap-4 ${lesson.concepts.length >= 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
                         {lesson.concepts.map((c, idx) => (
-                          <div key={idx} className="flex flex-col justify-between rounded-2xl border border-white/15 bg-white/8 p-5">
+                          <div key={idx} className="flex flex-col justify-between overflow-hidden rounded-2xl border border-white/15 bg-white/8 p-4">
                             <div>
-                              <h4 className="text-xl font-black text-white">{tDyn(c.title)}</h4>
-                              <p className="mt-2.5 text-base leading-relaxed text-slate-200">{tDyn(c.explain)}</p>
+                              <div className="mb-3 aspect-[16/9] max-h-40 w-full overflow-hidden rounded-xl border border-white/10 bg-black/20">
+                                <img
+                                  src={getConceptArt({
+                                    modelId: unit.model_id,
+                                    moduleId: lesson.module_id,
+                                    conceptTitle: c.title,
+                                    conceptIndex: idx,
+                                    sceneId: unit.scene_id,
+                                  })}
+                                  alt={tDyn(c.title)}
+                                  width={896}
+                                  height={504}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="h-full w-full object-cover"
+                                />
+                              </div>
+                              <h4 className="text-lg font-black text-white">{tDyn(c.title)}</h4>
+                              <p className="mt-2 text-sm leading-relaxed text-slate-200">{tDyn(c.explain)}</p>
                               {c.analogy && (
-                                <p className="mt-3 rounded-xl bg-white/10 px-3.5 py-2 text-sm font-semibold text-blue-100">
+                                <p className="mt-2.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-semibold text-blue-100">
                                   {tx('生活类比：', 'Analogia: ', 'Everyday Analogy: ', '生活類比：')}
                                   {tDyn(c.analogy)}
                                 </p>
                               )}
                             </div>
                             {c.subject_link && (
-                              <div className="mt-4 border-t border-white/10 pt-2.5 text-xs font-bold text-amber-300">
+                              <div className="mt-3 border-t border-white/10 pt-2 text-xs font-bold text-amber-300">
                                 {tx('课标衔接：', 'Ligação Curricular: ', 'Curriculum Link: ', '課標銜接：')}
                                 {tDyn(c.subject_link)}
                               </div>
@@ -334,42 +375,75 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                 {/* 第 3 页：今日任务与全班预测 */}
                 {slideIndex === 2 && (
                   <div className="space-y-6">
-                    <div className="grid gap-4 md:grid-cols-2">
-                      <div className="rounded-2xl border border-blue-400/35 bg-blue-500/15 p-5">
-                        <div className="text-xs font-extrabold text-blue-200">
-                          {tx('今日实训目标', 'Objetivo de Hoje', 'Today’s Lab Goal', '今日實訓目標')}
+                    <div className="grid items-stretch gap-4 md:grid-cols-12">
+                      <div className="relative overflow-hidden rounded-2xl border border-white/15 bg-[#0F172A] shadow-lg md:col-span-4">
+                        <div className="aspect-[16/9] h-full w-full">
+                          <img
+                            src={getCourseCoverArt(unit.scene_id, unit.model_id)}
+                            alt={tUnit(unit.unit_id, unit.title)}
+                            width={896}
+                            height={504}
+                            loading="lazy"
+                            decoding="async"
+                            className="h-full w-full object-cover"
+                          />
                         </div>
-                        <p className="mt-2 text-2xl font-black leading-snug text-white">{tDyn(unit.summary)}</p>
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent px-3.5 pt-6 pb-2.5">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0F172A]/85 px-2.5 py-0.5 text-xs font-extrabold text-white ring-1 ring-white/20">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
+                            {tScene(unit.scene_id, unit.scene_name)} · {tRobot(unit.model_id).shortName}
+                          </span>
+                        </div>
                       </div>
-                      <div className="rounded-2xl border border-orange-400/40 bg-orange-500/15 p-5">
-                        <div className="text-xs font-extrabold text-amber-300">
-                          {tx('必须遵守的安全规则', 'Regra de Segurança Obrigatória', 'Mandatory Safety Rule', '必須遵守的安全規則')}
+                      <div className="grid gap-4 sm:grid-cols-2 md:col-span-8">
+                        <div className="flex flex-col justify-center rounded-2xl border border-blue-400/35 bg-blue-500/15 p-5">
+                          <div className="text-xs font-extrabold text-blue-200">
+                            {tx('今日实训目标', 'Objetivo de Hoje', 'Today’s Lab Goal', '今日實訓目標')}
+                          </div>
+                          <p className="mt-2 text-2xl font-black leading-snug text-white">{tDyn(unit.summary)}</p>
                         </div>
-                        <p className="mt-2 text-xl font-bold leading-snug text-white">{tDyn(unit.safety)}</p>
+                        <div className="flex flex-col justify-center rounded-2xl border border-orange-400/40 bg-orange-500/15 p-5">
+                          <div className="text-xs font-extrabold text-amber-300">
+                            {tx('必须遵守的安全规则', 'Regra de Segurança Obrigatória', 'Mandatory Safety Rule', '必須遵守的安全規則')}
+                          </div>
+                          <p className="mt-2 text-xl font-bold leading-snug text-white">{tDyn(unit.safety)}</p>
+                        </div>
                       </div>
                     </div>
 
                     <div className="rounded-3xl border border-white/15 bg-white/8 p-6">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <span className="inline-flex items-center gap-2 rounded-full bg-[#EA5B18] px-3.5 py-1 text-xs font-black text-white">
-                          <Lightbulb className="h-3.5 w-3.5" />
-                          {tx('实验前预测', 'Previsão Pré-Experiência', 'Pre-Lab Prediction', '實驗前預測')}
-                        </span>
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div className="flex items-center gap-4">
+                          <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-white/15 bg-white/10 p-1.5">
+                            <img
+                              src={revealedPredict ? STUDENT_MASCOTS.cheer : STUDENT_MASCOTS.confused}
+                              alt={tx('课堂预测吉祥物', 'Mascote da Previsão', 'Prediction Mascot', '課堂預測吉祥物')}
+                              className="h-full w-full select-none object-contain"
+                              draggable={false}
+                            />
+                          </div>
+                          <div>
+                            <span className="inline-flex items-center gap-2 rounded-full bg-[#EA5B18] px-3.5 py-1 text-xs font-black text-white">
+                              <Lightbulb className="h-3.5 w-3.5" />
+                              {tx('实验前预测', 'Previsão Pré-Experiência', 'Pre-Lab Prediction', '實驗前預測')}
+                            </span>
+                            <h4 className="mt-2 text-2xl font-black text-white">
+                              {tDyn(lesson.predict_prompt.question)}
+                            </h4>
+                          </div>
+                        </div>
                         <button
                           type="button"
                           onClick={() =>
                             setLectureModal((cur) => (cur ? { ...cur, revealedPredict: !cur.revealedPredict } : null))
                           }
-                          className="rounded-xl bg-white px-4 py-1.5 text-sm font-extrabold text-[#0F172A] transition hover:bg-blue-100 cursor-pointer"
+                          className="shrink-0 rounded-xl bg-white px-4 py-2 text-sm font-extrabold text-[#0F172A] transition hover:bg-blue-100 cursor-pointer"
                         >
                           {revealedPredict
                             ? tx('隐藏解析', 'Ocultar Explicação', 'Hide Explanation', '隱藏解析')
                             : tx('揭晓解析', 'Revelar Explicação', 'Reveal Explanation', '揭曉解析')}
                         </button>
                       </div>
-                      <h4 className="mt-4 text-2xl font-black text-white">
-                        {tDyn(lesson.predict_prompt.question)}
-                      </h4>
                       <div className="mt-4 grid gap-3 sm:grid-cols-3">
                         {lesson.predict_prompt.options.map((opt, idx) => {
                           const isAns = idx === lesson.predict_prompt.answer_index;
@@ -478,23 +552,48 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                     </div>
 
                     <div className="space-y-4 lg:col-span-5">
-                      <div className="rounded-2xl border border-emerald-400/40 bg-emerald-500/15 p-5">
-                        <div className="flex items-center gap-2 text-sm font-black text-emerald-200">
-                          <Award className="h-5 w-5" />
-                          {tx('本课素养徽章', 'Medalha da Aula', 'Lesson Badge', '本課素養徽章')} · {tDyn(lesson.badge.name)}
+                      <div className="flex items-center gap-4 rounded-2xl border border-emerald-400/40 bg-emerald-500/15 p-4">
+                        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-emerald-300/30 bg-white/10 p-1">
+                          <img
+                            src={STUDENT_MASCOTS.pass}
+                            alt={tx('素养徽章吉祥物', 'Mascote da Medalha', 'Badge Mascot', '素養徽章吉祥物')}
+                            className="h-full w-full select-none object-contain"
+                            draggable={false}
+                          />
                         </div>
-                        <p className="mt-2 text-sm font-semibold text-white">{tDyn(lesson.badge.tagline)}</p>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-sm font-black text-emerald-200">
+                            <Award className="h-4.5 w-4.5 shrink-0" />
+                            <span className="truncate">
+                              {tx('本课素养徽章', 'Medalha da Aula', 'Lesson Badge', '本課素養徽章')} · {tDyn(lesson.badge.name)}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-sm font-semibold text-white">{tDyn(lesson.badge.tagline)}</p>
+                        </div>
                       </div>
 
-                      <div className="rounded-2xl border border-orange-400/40 bg-orange-500/15 p-5">
-                        <div className="text-xs font-extrabold text-amber-300">
-                          {tx('课堂伦理与生活思考', 'Reflexão Ética e Quotidiano', 'Ethics & Real-World Reflection', '課堂倫理與生活思考')}
+                      <div className="overflow-hidden rounded-2xl border border-orange-400/40 bg-orange-500/15">
+                        <div className="aspect-[16/9] max-h-40 w-full overflow-hidden border-b border-orange-400/25 bg-black/20">
+                          <img
+                            src={CONCEPT_ART.ethicsFriendly}
+                            alt={tx('人机友好与安全伦理', 'Ética e Convivência Segura', 'Friendly Robots & Ethics', '人機友好與安全倫理')}
+                            width={896}
+                            height={504}
+                            loading="lazy"
+                            decoding="async"
+                            className="h-full w-full object-cover"
+                          />
                         </div>
-                        <p className="mt-2 text-base font-bold leading-relaxed text-white">{tDyn(lesson.reflection)}</p>
-                        <p className="mt-2.5 text-sm text-orange-100/90">
-                          {tx('安全边界：', 'Limite de Segurança: ', 'Safety Boundary: ', '安全邊界：')}
-                          {tDyn(lesson.real_world.safety_ethics)}
-                        </p>
+                        <div className="p-4">
+                          <div className="text-xs font-extrabold text-amber-300">
+                            {tx('课堂伦理与生活思考', 'Reflexão Ética e Quotidiano', 'Ethics & Real-World Reflection', '課堂倫理與生活思考')}
+                          </div>
+                          <p className="mt-1.5 text-base font-bold leading-relaxed text-white">{tDyn(lesson.reflection)}</p>
+                          <p className="mt-2 text-sm text-orange-100/90">
+                            {tx('安全边界：', 'Limite de Segurança: ', 'Safety Boundary: ', '安全邊界：')}
+                            {tDyn(lesson.real_world.safety_ethics)}
+                          </p>
+                        </div>
                       </div>
 
                       <div className="rounded-2xl border border-white/10 bg-white/5 p-4">

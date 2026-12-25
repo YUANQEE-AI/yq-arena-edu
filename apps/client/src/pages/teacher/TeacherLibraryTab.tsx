@@ -82,7 +82,7 @@ import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
-import { SceneIllustration } from '../../components/SceneIllustration';
+import { CourseHeroVisual, getCourseCoverArt, LOOP_STEP_ART } from '../../components/CourseVisuals';
 import {
   Select,
   SelectContent,
@@ -1366,13 +1366,27 @@ export const TeacherLibraryTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                                     : 'border-[#E2E8F0] bg-[#F8FAFC] opacity-85'
                               }`}
                             >
-                              <div className="aspect-[16/10] w-full overflow-hidden rounded-xl">
-                                <SceneIllustration
-                                  sceneId={u.scene_id}
-                                  modelId={u.model_id}
-                                  anchors={u.anchors}
-                                  locked={!u.authorized}
+                              <div className="relative aspect-[16/10] w-full overflow-hidden rounded-xl bg-[#F1F5FA]">
+                                <img
+                                  src={getCourseCoverArt(u.scene_id, u.model_id)}
+                                  alt={tUnit(u.unit_id, u.title)}
+                                  width={896}
+                                  height={504}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-105 ${
+                                    !u.authorized ? 'grayscale opacity-70' : ''
+                                  }`}
                                 />
+                                <span className="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-[#0F172A]/75 px-2 py-0.5 text-[10px] font-extrabold text-white backdrop-blur-xs">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
+                                  {bot.shortName}
+                                </span>
+                                {!u.authorized && (
+                                  <span className="pointer-events-none absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#0F172A]/75 text-white backdrop-blur-xs">
+                                    <Lock className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
                               </div>
                               <div className="mt-2.5 flex items-center justify-between gap-1">
                                 <span className={`truncate text-base font-extrabold ${u.authorized ? 'text-[#0F172A]' : 'text-[#616E7C]'}`}>
@@ -1460,12 +1474,16 @@ export const TeacherLibraryTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                           <div className="flex-1 space-y-3 overflow-y-auto p-4">
                             {(!selectedCatalogUnit.lesson || detailTab === 'overview') && (
                               <>
-                                <div className="aspect-[16/9] w-full overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-                                  <SceneIllustration
+                                <div className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
+                                  <CourseHeroVisual
                                     sceneId={selectedCatalogUnit.scene_id}
                                     modelId={selectedCatalogUnit.model_id}
                                     anchors={selectedCatalogUnit.anchors}
                                     locked={!selectedCatalogUnit.authorized}
+                                    showModeToggle={true}
+                                    defaultMode="art"
+                                    aspectClass="aspect-[16/9]"
+                                    badgeText={`${tScene(selectedCatalogUnit.scene_id, selectedCatalogUnit.scene_name)} · ${tRobot(selectedCatalogUnit.model_id).shortName}`}
                                   />
                                 </div>
                                 <dl className="space-y-1.5 text-xs">
@@ -1521,6 +1539,48 @@ export const TeacherLibraryTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
 
                             {selectedCatalogUnit.lesson && detailTab === 'lesson' && (
                               <div className="space-y-3 text-xs">
+                                {/* 4 格绘本闭环预览条 */}
+                                <div className="rounded-xl border border-[#E2E8F0] bg-white p-2.5">
+                                  <div className="mb-2 flex items-center justify-between gap-2">
+                                    <span className="font-extrabold text-[#0E3386]">
+                                      {tx('看 · 想 · 动 · 再看 绘本流程', 'Fluxo Visual: Ver · Pensar · Agir · Rever', 'Visual 4-Step Loop', '看 · 想 · 動 · 再看 繪本流程')}
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-4 gap-1.5">
+                                    {(
+                                      [
+                                        { id: 'see', label: tx('1 看', '1 Ver', '1 See', '1 看'), tip: tDyn(selectedCatalogUnit.lesson.loop_breakdown.see), badgeCls: 'bg-[#2563EB] text-white' },
+                                        { id: 'think', label: tx('2 想', '2 Pensar', '2 Think', '2 想'), tip: tDyn(selectedCatalogUnit.lesson.loop_breakdown.think), badgeCls: 'bg-[#7C3AED] text-white' },
+                                        { id: 'act', label: tx('3 动', '3 Agir', '3 Act', '3 動'), tip: tDyn(selectedCatalogUnit.lesson.loop_breakdown.act), badgeCls: 'bg-[#EA5B18] text-white' },
+                                        { id: 'feedback', label: tx('4 再看', '4 Rever', '4 Review', '4 再看'), tip: tDyn(selectedCatalogUnit.lesson.loop_breakdown.feedback), badgeCls: 'bg-[#16A34A] text-white' },
+                                      ] as const
+                                    ).map((step) => (
+                                      <div
+                                        key={step.id}
+                                        title={step.tip}
+                                        className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]"
+                                      >
+                                        <div className="aspect-[16/9] w-full overflow-hidden">
+                                          <img
+                                            src={LOOP_STEP_ART[step.id]}
+                                            alt={step.label}
+                                            width={896}
+                                            height={504}
+                                            loading="lazy"
+                                            decoding="async"
+                                            className="h-full w-full object-cover"
+                                          />
+                                        </div>
+                                        <div className="px-1 py-1 text-center">
+                                          <span className={`inline-block rounded-full px-1.5 py-0.5 text-[9.5px] font-black ${step.badgeCls}`}>
+                                            {step.label}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+
                                 <div className="rounded-xl border border-[#E2E8F0] bg-white p-3">
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="font-extrabold text-[#0E3386]">

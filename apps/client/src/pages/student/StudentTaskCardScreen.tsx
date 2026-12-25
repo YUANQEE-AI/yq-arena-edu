@@ -56,6 +56,7 @@ import {
   Shield,
   ShieldAlert,
   Sparkles,
+  Star,
   StepForward,
   Target,
   Trash2,
@@ -82,7 +83,7 @@ import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
-import { SceneIllustration } from '../../components/SceneIllustration';
+import { CourseHeroVisual, getConceptArt, LOOP_STEP_ART } from '../../components/CourseVisuals';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
@@ -182,7 +183,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
   showExitConfirm,
   returnToStart,
 }) => {
-    const { tx, tUnit, tScene, tModule, tLevel, tDyn } = useI18n();
+    const { tx, tUnit, tScene, tModule, tLevel, tRobot, tDyn } = useI18n();
     useEffect(() => {
       setShowExitConfirm(false);
     }, [ctx.session_id, ctx.task.unit_id, setShowExitConfirm]);
@@ -190,61 +191,75 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
     const activeCardStep: 'brief' | 'principles' = lesson ? cardStep : 'brief';
     const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
     const sceneName = tScene(ctx.task.scene.scene_id, ctx.scene.name);
+    const robotShortName = tRobot(ctx.task.robot.model_id).shortName;
     const levelLabel = tLevel(ctx.level).title;
     const steps = ctx.task.meta.steps
       ? ctx.task.meta.steps.map((s) => tDyn(s))
       : [
-          tx('拼积木', 'Montar blocos', 'Snap blocks'),
-          tx('点运行', 'Executar', 'Press Run'),
-          tx('看结果，再改一改', 'Ver resultado e ajustar', 'Check result & tune'),
+          tx('拼积木', 'Montar blocos', 'Snap blocks', '拼積木'),
+          tx('点运行', 'Executar', 'Press Run', '點運行'),
+          tx('拿星星', 'Ganhar estrelas', 'Earn stars', '拿星星'),
         ];
     const goalText = tDyn(ctx.task.meta.summary ?? ctx.task.meta.objectives.join('，'));
     const safetyText = tDyn(ctx.task.meta.safety);
-    const stepIcons = [Code2, Play, Trophy];
+    const stepIcons = [Code2, Play, Star];
+    const stepAccents = [
+      'bg-[#0E3386] text-white',
+      'bg-[#EA5B18] text-white',
+      'bg-[#16A34A] text-white',
+    ];
 
     const loopNodes = lesson
       ? ([
           {
             id: 'see' as const,
-            short: tx('看', 'Ver', 'See'),
-            sub: tx('感知', 'Perceção', 'Sense'),
-            badge: tx('看 · 感知', 'Ver · Perceção', 'See · Sense'),
+            num: '1',
+            short: tx('看', 'Ver', 'See', '看'),
+            sub: tx('感知', 'Perceção', 'Sense', '感知'),
+            badge: tx('1 看 · 感知', '1 Ver · Perceção', '1 See · Sense', '1 看 · 感知'),
             text: tDyn(lesson.loop_breakdown.see),
             icon: Eye,
-            pillActive: 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] shadow-xs',
+            numBg: 'bg-[#2563EB] text-white',
+            pillActive: 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] shadow-md ring-2 ring-[#2563EB]/25',
             panelCls: 'border-[#BFDBFE] bg-[#F5F9FF]',
             accent: 'text-[#1D4ED8]',
           },
           {
             id: 'think' as const,
-            short: tx('想', 'Pensar', 'Think'),
-            sub: tx('决策', 'Decisão', 'Decide'),
-            badge: tx('想 · 决策', 'Pensar · Decisão', 'Think · Decide'),
+            num: '2',
+            short: tx('想', 'Pensar', 'Think', '想'),
+            sub: tx('决策', 'Decisão', 'Decide', '決策'),
+            badge: tx('2 想 · 决策', '2 Pensar · Decisão', '2 Think · Decide', '2 想 · 決策'),
             text: tDyn(lesson.loop_breakdown.think),
             icon: Cpu,
-            pillActive: 'border-[#7C3AED] bg-[#F5F3FF] text-[#6D28D9] shadow-xs',
+            numBg: 'bg-[#7C3AED] text-white',
+            pillActive: 'border-[#7C3AED] bg-[#F5F3FF] text-[#6D28D9] shadow-md ring-2 ring-[#7C3AED]/25',
             panelCls: 'border-[#DDD6FE] bg-[#FAF8FF]',
             accent: 'text-[#6D28D9]',
           },
           {
             id: 'act' as const,
-            short: tx('动', 'Agir', 'Act'),
-            sub: tx('执行', 'Ação', 'Execute'),
-            badge: tx('动 · 执行', 'Agir · Ação', 'Act · Execute'),
+            num: '3',
+            short: tx('动', 'Agir', 'Act', '動'),
+            sub: tx('执行', 'Ação', 'Execute', '執行'),
+            badge: tx('3 动 · 执行', '3 Agir · Ação', '3 Act · Execute', '3 動 · 執行'),
             text: tDyn(lesson.loop_breakdown.act),
             icon: Zap,
-            pillActive: 'border-[#EA5B18] bg-[#FFF7ED] text-[#C2410C] shadow-xs',
+            numBg: 'bg-[#EA5B18] text-white',
+            pillActive: 'border-[#EA5B18] bg-[#FFF7ED] text-[#C2410C] shadow-md ring-2 ring-[#EA5B18]/25',
             panelCls: 'border-[#FED7AA] bg-[#FFFBF5]',
             accent: 'text-[#C2410C]',
           },
           {
             id: 'feedback' as const,
-            short: tx('再看', 'Rever', 'Review'),
+            num: '4',
+            short: tx('再看', 'Rever', 'Review', '再看'),
             sub: tx('反馈', 'Feedback', 'Feedback', '回饋'),
-            badge: tx('再看 · 反馈', 'Rever · Feedback', 'Review · Feedback', '再看 · 回饋'),
+            badge: tx('4 再看 · 反馈', '4 Rever · Feedback', '4 Review · Feedback', '4 再看 · 回饋'),
             text: tDyn(lesson.loop_breakdown.feedback),
             icon: RotateCcw,
-            pillActive: 'border-[#16A34A] bg-[#F0FDF4] text-[#15803D] shadow-xs',
+            numBg: 'bg-[#16A34A] text-white',
+            pillActive: 'border-[#16A34A] bg-[#F0FDF4] text-[#15803D] shadow-md ring-2 ring-[#16A34A]/25',
             panelCls: 'border-[#BBF7D0] bg-[#F4FBF6]',
             accent: 'text-[#15803D]',
           },
@@ -383,7 +398,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
           }
         />
 
-        <div className="mx-auto flex w-full max-w-[1020px] flex-1 items-center justify-center p-4 sm:p-6">
+        <div className="mx-auto flex w-full max-w-[1080px] flex-1 items-center justify-center p-4 sm:p-6">
           <div className="w-full overflow-hidden rounded-[28px] border border-white bg-white shadow-[0_26px_64px_-32px_rgba(15,23,42,0.22),0_2px_6px_-2px_rgba(15,23,42,0.05),0_0_0_1px_#E2E8F0]">
             {/* 头部：课程标题 + 2 步切换 + 朗读/打印 */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2F6] px-6 py-4 sm:px-8">
@@ -394,7 +409,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="shrink-0 rounded-md bg-[#EAEFFA] px-2 py-0.5 text-[11px] font-extrabold text-[#0E3386]">
-                      {lesson ? tModule(lesson.module_id, lesson.module_name) : tx('今日任务', 'Tarefa de Hoje', "Today's Task")}
+                      {lesson ? tModule(lesson.module_id, lesson.module_name) : tx('今日任务', 'Tarefa de Hoje', "Today's Task", '今日任務')}
                     </span>
                     {lesson && (
                       <span className="shrink-0 rounded-md bg-[#FFF3EC] px-2 py-0.5 text-[11px] font-bold text-[#9A3412]">
@@ -406,7 +421,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     </h1>
                   </div>
                   <p className="mt-0.5 truncate text-[12.5px] font-medium text-[#64748B]">
-                    {sceneName} · {levelLabel} · {tx('点击文字可朗读', 'Clica no texto para ouvir', 'Click text to read aloud')}
+                    {sceneName} · {levelLabel} · {tx('点击图文可朗读', 'Clica para ouvir', 'Tap to read aloud', '點擊圖文可朗讀')}
                   </p>
                 </div>
               </div>
@@ -415,12 +430,12 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                 {lesson && (
                   <div className="hidden sm:inline-flex">
                     <RubberSegment
-                      aria-label={tx('导学步骤切换', 'Mudar passo do guia', 'Switch briefing step')}
+                      aria-label={tx('导学步骤切换', 'Mudar passo do guia', 'Switch briefing step', '導學步驟切換')}
                       value={activeCardStep}
                       onChange={(v) => switchCardStep(v as 'brief' | 'principles')}
                       items={[
-                        { value: 'brief', label: tx('1 情境与目标', '1 Contexto e Objetivo', '1 Story & Goal') },
-                        { value: 'principles', label: tx('2 原理与预测', '2 Princípios e Previsão', '2 Principles & Guess') },
+                        { value: 'brief', label: tx('1 看图懂任务', '1 Ver a Missão', '1 Picture Mission', '1 看圖懂任務') },
+                        { value: 'principles', label: tx('2 看图学原理', '2 Ver Princípios', '2 Visual Principles', '2 看圖學原理') },
                       ]}
                       size="sm"
                       radius={999}
@@ -452,7 +467,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                   }`}
                 >
                   <Volume2 className={`h-3.5 w-3.5 ${readingKey ? 'animate-pulse' : ''}`} />
-                  {readingKey ? tx('停止', 'Parar', 'Stop') : tx('朗读', 'Ouvir', 'Read')}
+                  {readingKey ? tx('停止', 'Parar', 'Stop', '停止') : tx('朗读', 'Ouvir', 'Read', '朗讀')}
                 </button>
               </div>
             </div>
@@ -468,7 +483,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       activeCardStep === 'brief' ? 'bg-[#0E3386] text-white' : 'bg-white text-[#475569] ring-1 ring-[#E2E8F0]'
                     }`}
                   >
-                    {tx('1 情境与目标', '1 Contexto', '1 Story & Goal')}
+                    {tx('1 看图懂任务', '1 Missão', '1 Mission', '1 看圖懂任務')}
                   </button>
                   <button
                     type="button"
@@ -477,7 +492,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       activeCardStep === 'principles' ? 'bg-[#0E3386] text-white' : 'bg-white text-[#475569] ring-1 ring-[#E2E8F0]'
                     }`}
                   >
-                    {tx('2 原理与预测', '2 Princípios', '2 Principles')}
+                    {tx('2 看图学原理', '2 Princípios', '2 Principles', '2 看圖學原理')}
                   </button>
                 </div>
                 <button
@@ -488,60 +503,77 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                   }}
                   className="text-xs font-bold text-[#64748B]"
                 >
-                  {tx('直接实训 →', 'Ir para o Lab →', 'Go to Lab →')}
+                  {tx('直接实训 →', 'Ir para o Lab →', 'Go to Lab →', '直接實訓 →')}
                 </button>
               </div>
             )}
 
-            {/* 步骤 1：情境导入 + 今日目标 + 安全红线（一屏看全，零冗余重复） */}
+            {/* 步骤 1：看图懂任务（图为主、少字多图、一眼懂） */}
             {activeCardStep === 'brief' && (
               <>
                 <div className="grid items-stretch gap-5 px-6 py-5 sm:px-8 md:grid-cols-12">
-                  {/* 左 5 列：实景图 + 现实同款 */}
-                  <div className="flex flex-col gap-3 md:col-span-5">
-                    <div className="relative flex flex-1 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F1F5FA]">
-                      <div className="aspect-[340/216] h-full w-full">
-                        <SceneIllustration
-                          sceneId={ctx.task.scene.scene_id}
-                          modelId={ctx.task.robot.model_id}
-                          anchors={ctx.task.scene.anchors}
-                          goalAnchors={ctx.task.goal.anchors}
-                        />
-                      </div>
-                      <span className="pointer-events-none absolute right-2.5 bottom-2.5 inline-flex items-center gap-1.5 rounded-full bg-white/90 px-2.5 py-1 text-[10.5px] font-semibold text-[#475569] shadow-2xs ring-1 ring-[#E2E8F0]">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#EA5B18]" />
-                        {tx('推荐路径示意', 'Rota sugerida', 'Suggested route')}
-                      </span>
+                  {/* 左 6 列：绘本 3D 大插画 + 现实同款小图卡 */}
+                  <div className="flex flex-col gap-3.5 md:col-span-6">
+                    <div className="overflow-hidden rounded-2xl border border-[#DCE6F7] bg-[#F1F5FA] shadow-[0_10px_28px_-16px_rgba(14,51,134,0.28)]">
+                      <CourseHeroVisual
+                        sceneId={ctx.task.scene.scene_id}
+                        modelId={ctx.task.robot.model_id}
+                        anchors={ctx.task.scene.anchors}
+                        goalAnchors={ctx.task.goal.anchors}
+                        aspectClass="aspect-[16/10]"
+                        defaultMode="art"
+                        showModeToggle={true}
+                        priority={true}
+                        badgeText={`${sceneName} · ${robotShortName}`}
+                      />
                     </div>
                     {lesson && (
-                      <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
-                        <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#64748B]">
-                          <Compass className="h-3.5 w-3.5 text-[#0E3386]" />
-                          {tx('现实生活中的同款应用', 'Aplicações no Mundo Real', 'Real-World Applications')}
+                      <div className="flex items-center gap-3 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                        <div className="aspect-[16/9] w-28 shrink-0 overflow-hidden rounded-xl border border-[#DCE6F7] bg-white sm:w-32">
+                          <img
+                            src={getConceptArt({
+                              modelId: ctx.task.robot.model_id,
+                              goalType: ctx.task.goal.type,
+                              moduleId: lesson.module_id,
+                              sceneId: ctx.task.scene.scene_id,
+                            })}
+                            alt={tx('现实同款小图卡', 'Robôs no Mundo Real', 'Real-World Robots', '現實同款小圖卡')}
+                            width={896}
+                            height={504}
+                            loading="lazy"
+                            decoding="async"
+                            className="h-full w-full object-cover"
+                          />
                         </div>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {lesson.real_world.cases.map((c, i) => (
-                            <span
-                              key={i}
-                              className="rounded-lg bg-white px-2 py-0.5 text-[11.5px] font-bold text-[#334155] ring-1 ring-[#E2E8F0]"
-                            >
-                              {tDyn(c)}
-                            </span>
-                          ))}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#0E3386]">
+                            <Compass className="h-3.5 w-3.5 shrink-0" />
+                            {tx('现实同款小图卡', 'No Mundo Real', 'Real-World Twins', '現實同款小圖卡')}
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {lesson.real_world.cases.map((c, i) => (
+                              <span
+                                key={i}
+                                className="rounded-lg bg-white px-2.5 py-0.5 text-[11.5px] font-bold text-[#334155] ring-1 ring-[#E2E8F0]"
+                              >
+                                {tDyn(c)}
+                              </span>
+                            ))}
+                          </div>
                         </div>
                       </div>
                     )}
                   </div>
 
-                  {/* 右 7 列：情境故事 + 任务目标 + 安全规则 */}
-                  <div className="flex flex-col justify-between gap-3 md:col-span-7">
+                  {/* 右 6 列：向导吉祥物故事卡 + 今日目标3步图示 + 安全萌宠条 */}
+                  <div className="flex flex-col justify-between gap-3.5 md:col-span-6">
                     {lesson && (
                       <button
                         type="button"
                         onClick={() =>
                           readOne(
                             'story-hook',
-                            `${tDyn(lesson.story.title)}${tx('。', '. ', '. ')}${tDyn(lesson.story.scene_hook)}`,
+                            `${tDyn(lesson.story.title)}${tx('。', '. ', '. ', '。')}${tDyn(lesson.story.scene_hook)}`,
                           )
                         }
                         className={`group rounded-2xl border p-4 text-left transition duration-150 cursor-pointer ${
@@ -550,17 +582,37 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                             : 'border-[#E2E8F0] bg-[#F8FAFC] hover:-translate-y-0.5 hover:border-[#C5D6F5] hover:bg-[#F2F6FC] hover:shadow-xs'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-extrabold text-[#0E3386]">
-                            <BookOpen className="h-3.5 w-3.5" />
-                            {tx('情境故事', 'História da Missão', 'Mission Story')}
-                          </span>
-                          <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'story-hook' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1] group-hover:text-[#0E3386]'}`} />
+                        <div className="flex items-start gap-3">
+                          <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#DCE6F7] bg-[#EAEFFA]/75 p-1">
+                            <img
+                              src={ipGuideImg}
+                              alt={tx('任务小向导', 'Guia da Missão', 'Mission Guide', '任務小嚮導')}
+                              className="h-full w-full select-none object-contain drop-shadow-2xs"
+                              draggable={false}
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-extrabold text-[#0E3386]">
+                                <BookOpen className="h-3.5 w-3.5" />
+                                {tx('任务小故事', 'História da Missão', 'Mission Story', '任務小故事')}
+                              </span>
+                              <span
+                                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition ${
+                                  readingKey === 'story-hook'
+                                    ? 'bg-[#0E3386] text-white'
+                                    : 'bg-white text-[#64748B] ring-1 ring-[#E2E8F0] group-hover:text-[#0E3386]'
+                                }`}
+                              >
+                                <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'story-hook' ? 'animate-pulse' : ''}`} />
+                              </span>
+                            </div>
+                            <h2 className="mt-0.5 text-[18px] font-black leading-snug text-[#0F172A]">
+                              {tDyn(lesson.story.title)}
+                            </h2>
+                          </div>
                         </div>
-                        <h2 className="mt-1 text-[18px] font-black leading-snug text-[#0F172A]">
-                          {tDyn(lesson.story.title)}
-                        </h2>
-                        <p className="mt-1.5 text-[14px] leading-relaxed font-medium text-[#334155]">
+                        <p className="mt-2.5 text-[14px] leading-relaxed font-medium text-[#334155]">
                           {tDyn(lesson.story.scene_hook)}
                         </p>
                       </button>
@@ -569,7 +621,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        readOne('goal', `${tx('今日目标：', 'Objetivo de hoje: ', "Today's goal: ")}${goalText}`)
+                        readOne('goal', `${tx('今日目标：', 'Objetivo de hoje: ', "Today's goal: ", '今日目標：')}${goalText}`)
                       }
                       className={`group rounded-2xl border p-4 text-left transition duration-150 cursor-pointer ${
                         readingKey === 'goal'
@@ -580,25 +632,37 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-[11.5px] font-extrabold text-[#0E3386]">
                           <Target className="h-3.5 w-3.5" />
-                          {tx('今日实训目标', 'Objetivo de Hoje', "Today's Goal")}
+                          {tx('今日闯关目标', 'Objetivo de Hoje', "Today's Goal", '今日闖關目標')}
                         </span>
-                        <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'goal' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1] group-hover:text-[#0E3386]'}`} />
+                        <span
+                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition ${
+                            readingKey === 'goal'
+                              ? 'bg-[#0E3386] text-white'
+                              : 'bg-white text-[#64748B] ring-1 ring-[#DCE6F7] group-hover:text-[#0E3386]'
+                          }`}
+                        >
+                          <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'goal' ? 'animate-pulse' : ''}`} />
+                        </span>
                       </div>
-                      <p className="mt-1 text-[18px] font-black leading-snug text-[#0F172A]">{goalText}</p>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <p className="mt-1.5 text-[18px] font-black leading-snug text-[#0F172A]">{goalText}</p>
+                      {/* 3 步闯关图示条 */}
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5">
                         {steps.map((st, idx) => {
                           const StepIcon = stepIcons[idx % stepIcons.length];
+                          const accentCls = stepAccents[idx % stepAccents.length];
                           return (
-                            <span
-                              key={idx}
-                              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11.5px] font-bold text-[#334155] ring-1 ring-[#DCE6F7]"
-                            >
-                              <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[#0E3386] text-[10px] font-black text-white">
-                                {idx + 1}
+                            <React.Fragment key={idx}>
+                              <span className="inline-flex items-center gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-[12px] font-extrabold text-[#0F172A] shadow-2xs ring-1 ring-[#DCE6F7]">
+                                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-black ${accentCls}`}>
+                                  {idx + 1}
+                                </span>
+                                <StepIcon className="h-3.5 w-3.5 text-[#0E3386]" />
+                                <span>{st}</span>
                               </span>
-                              <StepIcon className="h-3 w-3 text-[#64748B]" />
-                              {st}
-                            </span>
+                              {idx < steps.length - 1 && (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" />
+                              )}
+                            </React.Fragment>
                           );
                         })}
                       </div>
@@ -608,9 +672,9 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       safetyText={ctx.task.meta.safety}
                       isReading={readingKey === 'safety'}
                       onSpeak={() =>
-                        readOne('safety', `${tx('安全规则：', 'Regra de segurança: ', 'Safety rule: ')}${safetyText}`)
+                        readOne('safety', `${tx('安全规则：', 'Regra de segurança: ', 'Safety rule: ', '安全規則：')}${safetyText}`)
                       }
-                      className="mt-5"
+                      className="mt-4"
                     />
                   </div>
                 </div>
@@ -625,7 +689,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-extrabold text-[#334155] transition hover:border-[#0E3386] hover:bg-[#F5F8FF] hover:text-[#0E3386] cursor-pointer"
                   >
-                    {tx('直接进入实训', 'Ir direto para a prática', 'Jump to Lab')}
+                    {tx('直接进入实训', 'Ir direto para a prática', 'Jump to Lab', '直接進入實訓')}
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                   {lesson ? (
@@ -634,7 +698,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       onClick={() => switchCardStep('principles')}
                       className="inline-flex items-center gap-2 rounded-2xl bg-[#0E3386] px-6 py-2.5 text-[15px] font-extrabold text-white shadow-sm transition hover:bg-[#0B286B] active:scale-[0.98] cursor-pointer"
                     >
-                      {tx('下一步：探索「看·想·动」原理', 'Seguinte: Explorar Ver · Pensar · Agir', 'Next: Explore See · Think · Act')}
+                      {tx('下一步：看图学原理', 'Seguinte: Ver Princípios', 'Next: Visual Principles', '下一步：看圖學原理')}
                       <ChevronRight className="h-4 w-4" />
                     </button>
                   ) : (
@@ -646,111 +710,158 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                       }}
                       className="yq-start-btn"
                     >
-                      <span className="yq-start-btn__text">{tx('开始实训', 'Iniciar Prática', 'Start Lab')}</span>
+                      <span className="yq-start-btn__text">{tx('开始实训', 'Iniciar Prática', 'Start Lab', '開始實訓')}</span>
                     </button>
                   )}
                 </div>
               </>
             )}
 
-            {/* 步骤 2：交互式「看·想·动」原理探索 + 聚焦知识卡 + 动手前先猜一猜 */}
+            {/* 步骤 2：看图学原理（4 格绘本故事板 + 图解小原理 + 萌宠先猜一猜） */}
             {activeCardStep === 'principles' && lesson && activeLoop && (
               <>
                 <div className="space-y-4 px-6 py-5 sm:px-8">
-                  {/* 上半区：左交互式 4 节点闭环 + 右聚焦原理知识卡（每次聚焦 1 张，不堆文字墙） */}
-                  <div className="grid gap-4 lg:grid-cols-12">
-                    {/* 交互式闭环探索器 */}
-                    <div className="flex flex-col justify-between rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 lg:col-span-6">
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-extrabold text-[#0E3386]">
-                            {tx(
-                              '机器人工作闭环：看 → 想 → 动 → 反馈',
-                              'Ciclo do Robô: Ver → Pensar → Agir → Feedback',
-                              'Robot Loop: See → Think → Act → Feedback',
-                              '機器人工作閉環：看 → 想 → 動 → 回饋',
-                            )}
-                          </span>
-                          <span className="text-[11px] font-semibold text-[#64748B]">
-                            {tx('点击节点切换', 'Clica num passo', 'Click a step')}
-                          </span>
-                        </div>
-                        <div className="mt-3 flex items-center justify-between gap-1">
-                          {loopNodes.map((node, idx) => {
-                            const NIcon = node.icon;
-                            const isSel = selectedLoopNode === node.id;
-                            return (
-                              <React.Fragment key={node.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    playTapSound();
-                                    setSelectedLoopNode(node.id);
-                                  }}
-                                  className={`flex flex-1 flex-col items-center gap-1 rounded-xl border-2 px-2 py-2.5 text-center transition cursor-pointer ${
-                                    isSel
-                                      ? node.pillActive
-                                      : 'border-[#E2E8F0] bg-white text-[#64748B] hover:border-[#CBD5E1] hover:text-[#0F172A]'
-                                  }`}
-                                >
-                                  <NIcon className="h-4 w-4" />
-                                  <span className="text-xs font-black">{node.short}</span>
-                                  <span className="text-[10.5px] font-semibold opacity-80">{node.sub}</span>
-                                </button>
-                                {idx < loopNodes.length - 1 && (
-                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#CBD5E1]" />
-                                )}
-                              </React.Fragment>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => readOne(`loop-${activeLoop.id}`, `${activeLoop.badge}${tx('：', ': ', ': ')}${activeLoop.text}`)}
-                        className={`mt-3 flex items-start justify-between gap-2 rounded-xl border p-3.5 text-left transition cursor-pointer ${activeLoop.panelCls}`}
-                      >
-                        <div>
-                          <div className={`text-xs font-black ${activeLoop.accent}`}>{activeLoop.badge}</div>
-                          <p className="mt-1 text-[14px] leading-relaxed font-bold text-[#0F172A]">
-                            {activeLoop.text}
-                          </p>
-                        </div>
-                        <Volume2 className={`mt-0.5 h-4 w-4 shrink-0 ${readingKey === `loop-${activeLoop.id}` ? 'animate-pulse text-[#0E3386]' : 'text-[#94A3B8]'}`} />
-                      </button>
+                  {/* 上半区：4 格绘本故事板（看 → 想 → 动 → 再看） */}
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[13px] font-black text-[#0E3386]">
+                        {tx(
+                          '机器人四步小故事：看 → 想 → 动 → 再看',
+                          'História em 4 Passos: Ver → Pensar → Agir → Rever',
+                          '4-Step Robot Story: See → Think → Act → Review',
+                          '機器人四步小故事：看 → 想 → 動 → 再看',
+                        )}
+                      </span>
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-[#64748B] ring-1 ring-[#E2E8F0]">
+                        {tx('点选图片看详解', 'Toca numa imagem', 'Tap a picture', '點選圖片看詳解')}
+                      </span>
                     </div>
 
-                    {/* 聚焦原理知识卡（胶囊切换，一次读懂 1 个概念） */}
+                    <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      {loopNodes.map((node) => {
+                        const NIcon = node.icon;
+                        const isSel = selectedLoopNode === node.id;
+                        return (
+                          <button
+                            key={node.id}
+                            type="button"
+                            onClick={() => {
+                              playTapSound();
+                              setSelectedLoopNode(node.id);
+                            }}
+                            className={`group overflow-hidden rounded-2xl border-2 text-left transition duration-150 cursor-pointer ${
+                              isSel
+                                ? `${node.pillActive} -translate-y-0.5`
+                                : 'border-[#E2E8F0] bg-white text-[#475569] hover:-translate-y-0.5 hover:border-[#CBD5E1] hover:shadow-xs'
+                            }`}
+                          >
+                            <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#EEF2F6]">
+                              <img
+                                src={LOOP_STEP_ART[node.id]}
+                                alt={node.badge}
+                                width={896}
+                                height={504}
+                                loading="lazy"
+                                decoding="async"
+                                className={`h-full w-full object-cover transition duration-300 ${
+                                  isSel ? 'scale-[1.03]' : 'group-hover:scale-[1.04]'
+                                }`}
+                              />
+                              <span
+                                className={`absolute top-1.5 left-1.5 flex h-6 w-6 items-center justify-center rounded-full text-xs font-black shadow-xs ${node.numBg}`}
+                              >
+                                {node.num}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-1.5 px-2.5 py-2">
+                              <span className="inline-flex items-center gap-1 text-[13px] font-black">
+                                <NIcon className="h-3.5 w-3.5 shrink-0" />
+                                {node.num} {node.short}
+                              </span>
+                              <span className="truncate text-[10.5px] font-bold opacity-75">{node.sub}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 选中步骤一句话图解 + 大朗读键 */}
+                    <button
+                      type="button"
+                      onClick={() => readOne(`loop-${activeLoop.id}`, `${activeLoop.badge}${tx('：', ': ', ': ', '：')}${activeLoop.text}`)}
+                      className={`mt-3 flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition cursor-pointer ${activeLoop.panelCls}`}
+                    >
+                      <div className="min-w-0">
+                        <div className={`text-xs font-black ${activeLoop.accent}`}>{activeLoop.badge}</div>
+                        <p className="mt-0.5 text-[14.5px] leading-snug font-bold text-[#0F172A]">
+                          {activeLoop.text}
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
+                          readingKey === `loop-${activeLoop.id}`
+                            ? 'bg-[#0E3386] text-white'
+                            : 'bg-white text-[#0E3386] shadow-2xs ring-1 ring-black/5'
+                        }`}
+                      >
+                        <Volume2 className={`h-4 w-4 ${readingKey === `loop-${activeLoop.id}` ? 'animate-pulse' : ''}`} />
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* 下半区：左图解小原理 + 右萌宠动手前先猜一猜 */}
+                  <div className="grid gap-4 lg:grid-cols-12">
+                    {/* 左 6 列：图解小原理（去除了密集课标术语，更适合小学生一眼看懂） */}
                     {activeConcept && (
                       <div className="flex flex-col justify-between rounded-2xl border border-[#E2E8F0] bg-white p-4 lg:col-span-6">
                         <div>
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#9A3412]">
-                              <Lightbulb className="h-3.5 w-3.5 text-[#EA5B18]" />
-                              {tx(
-                                `本课核心原理（${safeConceptIdx + 1}/${lesson.concepts.length}）`,
-                                `Conceito-Chave (${safeConceptIdx + 1}/${lesson.concepts.length})`,
-                                `Core Concept (${safeConceptIdx + 1}/${lesson.concepts.length})`,
-                              )}
+                            <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#9A3412]">
+                              <Lightbulb className="h-4 w-4 text-[#EA5B18]" />
+                              {tx('图解小原理', 'Princípio Ilustrado', 'Visual Principle', '圖解小原理')}
                             </span>
-                            <div className="flex flex-wrap gap-1">
-                              {lesson.concepts.map((c, idx) => (
-                                <button
-                                  key={idx}
-                                  type="button"
-                                  onClick={() => {
-                                    playTapSound();
-                                    setSelectedConceptIdx(idx);
-                                  }}
-                                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition cursor-pointer ${
-                                    safeConceptIdx === idx
-                                      ? 'bg-[#0E3386] text-white'
-                                      : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
-                                  }`}
-                                >
-                                  {tx(`要点 ${idx + 1}`, `Ponto ${idx + 1}`, `Key ${idx + 1}`)}
-                                </button>
-                              ))}
+                            {lesson.concepts.length > 1 && (
+                              <div className="flex flex-wrap gap-1">
+                                {lesson.concepts.map((_c, idx) => (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() => {
+                                      playTapSound();
+                                      setSelectedConceptIdx(idx);
+                                    }}
+                                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold transition cursor-pointer ${
+                                      safeConceptIdx === idx
+                                        ? 'bg-[#0E3386] text-white shadow-2xs'
+                                        : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
+                                    }`}
+                                  >
+                                    {tx(`要点 ${idx + 1}`, `Ponto ${idx + 1}`, `Tip ${idx + 1}`, `要點 ${idx + 1}`)}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="mt-3 overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
+                            <div className="aspect-[16/9] w-full">
+                              <img
+                                key={`${ctx.task.unit_id}-${safeConceptIdx}`}
+                                src={getConceptArt({
+                                  modelId: ctx.task.robot.model_id,
+                                  goalType: ctx.task.goal.type,
+                                  moduleId: lesson.module_id,
+                                  conceptTitle: activeConcept.title,
+                                  conceptIndex: safeConceptIdx,
+                                  sceneId: ctx.task.scene.scene_id,
+                                })}
+                                alt={tDyn(activeConcept.title)}
+                                width={896}
+                                height={504}
+                                loading="lazy"
+                                decoding="async"
+                                className="h-full w-full object-cover"
+                              />
                             </div>
                           </div>
 
@@ -759,111 +870,161 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                             onClick={() =>
                               readOne(
                                 'concept',
-                                `${tDyn(activeConcept.title)}${tx('。', '. ', '. ')}${tDyn(activeConcept.explain)}`,
+                                `${tDyn(activeConcept.title)}${tx('。', '. ', '. ', '。')}${tDyn(activeConcept.explain)}`,
                               )
                             }
-                            className="mt-3 w-full text-left cursor-pointer"
+                            className="group mt-3 w-full text-left cursor-pointer"
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <h3 className="text-[17px] font-black text-[#0F172A]">{tDyn(activeConcept.title)}</h3>
-                              <Volume2 className={`h-4 w-4 shrink-0 ${readingKey === 'concept' ? 'animate-pulse text-[#0E3386]' : 'text-[#CBD5E1]'}`} />
+                              <h3 className="text-[16.5px] font-black leading-snug text-[#0F172A]">
+                                {tDyn(activeConcept.title)}
+                              </h3>
+                              <span
+                                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition ${
+                                  readingKey === 'concept'
+                                    ? 'bg-[#0E3386] text-white'
+                                    : 'bg-[#F8FAFC] text-[#64748B] ring-1 ring-[#E2E8F0] group-hover:text-[#0E3386]'
+                                }`}
+                              >
+                                <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'concept' ? 'animate-pulse' : ''}`} />
+                              </span>
                             </div>
-                            <p className="mt-1.5 text-[13.5px] leading-relaxed font-medium text-[#334155]">
+                            <p className="mt-1 text-[13.5px] leading-relaxed font-medium text-[#334155]">
                               {tDyn(activeConcept.explain)}
                             </p>
                           </button>
                         </div>
 
-                        <div className="mt-3 space-y-1.5 border-t border-[#EEF2F6] pt-2.5">
-                          {activeConcept.analogy && (
-                            <div className="rounded-lg bg-[#FFF9F5] px-3 py-1.5 text-xs font-semibold text-[#9A3412]">
-                              {tx('生活类比：', 'Analogia: ', 'Analogy: ')}{tDyn(activeConcept.analogy)}
+                        {activeConcept.analogy && (
+                          <div className="mt-3 rounded-xl border border-[#FDBA74]/55 bg-[#FFF7ED] px-3.5 py-2 text-xs font-bold text-[#9A3412]">
+                            {tx('生活小比喻：', 'Exemplo do dia a dia: ', 'Everyday Example: ', '生活小比喻：')}
+                            {tDyn(activeConcept.analogy)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 右 6 列：萌宠动手前先猜一猜 */}
+                    <div
+                      className={`flex flex-col justify-between rounded-2xl border border-[#DCE6F7] bg-[#F7FAFF] p-4 ${
+                        activeConcept ? 'lg:col-span-6' : 'lg:col-span-12'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-start gap-3">
+                          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#DCE6F7] bg-white p-1 shadow-2xs sm:h-20 sm:w-20">
+                            <img
+                              src={
+                                predictChoice === null
+                                  ? ipConfusedImg
+                                  : predictChoice === lesson.predict_prompt.answer_index
+                                    ? ipCheerImg
+                                    : ipEncourageImg
+                              }
+                              alt={tx('猜一猜小伙伴', 'Mascote de Previsão', 'Prediction Mascot', '猜一猜小夥伴')}
+                              className="h-full w-full select-none object-contain"
+                              draggable={false}
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[#EA5B18] px-2.5 py-0.5 text-[11px] font-black text-white">
+                                <Sparkles className="h-3 w-3" />
+                                {tx('动手前先猜一猜', 'Adivinha Antes de Testar', 'Guess Before You Try', '動手前先猜一猜')}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => readOne('predict', tDyn(lesson.predict_prompt.question))}
+                                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition cursor-pointer ${
+                                  readingKey === 'predict'
+                                    ? 'bg-[#0E3386] text-white'
+                                    : 'bg-white text-[#64748B] ring-1 ring-[#DCE6F7] hover:text-[#0E3386]'
+                                }`}
+                                aria-label={tx('朗读预测题', 'Ler pergunta de previsão', 'Read prediction question', '朗讀預測題')}
+                              >
+                                <Volume2 className={`h-3.5 w-3.5 ${readingKey === 'predict' ? 'animate-pulse' : ''}`} />
+                              </button>
                             </div>
-                          )}
-                          {activeConcept.subject_link && (
-                            <div className="text-[11px] font-bold text-[#0E3386]">
-                              {tx('课标衔接：', 'Currículo: ', 'Standard: ')}{tDyn(activeConcept.subject_link)}
-                            </div>
-                          )}
+                            <p className="mt-1.5 text-[15.5px] font-black leading-snug text-[#0F172A]">
+                              {tDyn(lesson.predict_prompt.question)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="mt-3.5 grid gap-2.5">
+                          {lesson.predict_prompt.options.map((opt, idx) => {
+                            const chosen = predictChoice === idx;
+                            const isCorrect = idx === lesson.predict_prompt.answer_index;
+                            let style =
+                              'border-[#DCE6F7] bg-white text-[#1E293B] hover:-translate-y-0.5 hover:border-[#0E3386] hover:shadow-xs';
+                            if (predictChoice !== null) {
+                              if (chosen && isCorrect) style = 'border-[#16A34A] bg-[#ECFDF3] text-[#15803D] shadow-xs';
+                              else if (chosen && !isCorrect) style = 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412]';
+                              else if (isCorrect) style = 'border-[#16A34A]/55 bg-[#F0FDF4] text-[#15803D]';
+                            }
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => {
+                                  if (idx === lesson.predict_prompt.answer_index) {
+                                    playSuccessChord();
+                                  } else {
+                                    playGentleRetrySound();
+                                  }
+                                  setPredictChoice(idx);
+                                }}
+                                className={`flex items-center gap-3 rounded-xl border-2 px-3.5 py-2.5 text-left text-[13.5px] font-bold transition duration-150 cursor-pointer ${style}`}
+                              >
+                                <span
+                                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-mono text-xs font-black ${
+                                    predictChoice !== null && chosen && isCorrect
+                                      ? 'bg-[#16A34A] text-white'
+                                      : predictChoice !== null && chosen && !isCorrect
+                                        ? 'bg-[#EA5B18] text-white'
+                                        : 'bg-[#EAEFFA] text-[#0E3386]'
+                                  }`}
+                                >
+                                  {String.fromCharCode(65 + idx)}
+                                </span>
+                                <span className="min-w-0 flex-1 leading-snug">{tDyn(opt)}</span>
+                                {predictChoice !== null && isCorrect && (
+                                  <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-[#16A34A]" />
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
-                    )}
-                  </div>
 
-                  {/* 下半区：动手前先猜一猜（先预测、再动手、再验证） */}
-                  <div className="rounded-2xl border border-[#DCE6F7] bg-[#F7FAFF] px-5 py-3.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="inline-flex items-center gap-1 rounded-md bg-[#0E3386] px-2 py-0.5 text-[11px] font-extrabold text-white">
-                          {tx('实验前预测', 'Previsão', 'Predict First')}
-                        </span>
-                        <p className="mt-1.5 text-[15px] font-black text-[#0F172A]">
-                          {tDyn(lesson.predict_prompt.question)}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => readOne('predict', tDyn(lesson.predict_prompt.question))}
-                        className="shrink-0 rounded-full p-1.5 text-[#64748B] hover:bg-white hover:text-[#0E3386] cursor-pointer"
-                        aria-label={tx('朗读预测题', 'Ler pergunta de previsão', 'Read prediction question')}
-                      >
-                        <Volume2 className={`h-4 w-4 ${readingKey === 'predict' ? 'animate-pulse text-[#0E3386]' : ''}`} />
-                      </button>
+                      {predictChoice !== null ? (
+                        <div
+                          className={`mt-3 rounded-xl border px-3.5 py-2.5 text-xs font-bold leading-relaxed ${
+                            predictChoice === lesson.predict_prompt.answer_index
+                              ? 'border-[#86EFAC] bg-[#ECFDF3] text-[#15803D]'
+                              : 'border-[#FDBA74] bg-[#FFF3EC] text-[#9A3412]'
+                          }`}
+                        >
+                          {predictChoice === lesson.predict_prompt.answer_index
+                            ? tx('太棒啦，猜对啦！', 'Muito bem, acertaste! ', 'Awesome, spot on! ', '太棒啦，猜對啦！')
+                            : tx('再想想看，小提示：', 'Quase lá! Dica: ', 'Nice try! Hint: ', '再想想看，小提示：')}
+                          {tDyn(lesson.predict_prompt.hint)}
+                        </div>
+                      ) : (
+                        <div className="mt-3 rounded-xl bg-white/80 px-3.5 py-2 text-center text-[11.5px] font-bold text-[#64748B] ring-1 ring-[#DCE6F7]">
+                          {tx(
+                            '点选 A / B / C 猜猜看，等会儿去 3D 实验室验证！',
+                            'Escolhe A / B / C e testa já no Laboratório 3D!',
+                            'Pick A, B, or C, then test it in the 3D Lab!',
+                            '點選 A / B / C 猜猜看，等會兒去 3D 實驗室驗證！',
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
-                      {lesson.predict_prompt.options.map((opt, idx) => {
-                        const chosen = predictChoice === idx;
-                        const isCorrect = idx === lesson.predict_prompt.answer_index;
-                        let style = 'border-[#E2E8F0] bg-white text-[#334155] hover:border-[#0E3386]/60';
-                        if (predictChoice !== null) {
-                          if (chosen && isCorrect) style = 'border-[#236B46] bg-[#E9F5EE] text-[#1D5C3B]';
-                          else if (chosen && !isCorrect) style = 'border-[#EA5B18] bg-[#FFF3EC] text-[#9A3412]';
-                          else if (isCorrect) style = 'border-[#236B46]/50 bg-[#F0FDF4] text-[#1D5C3B]';
-                        }
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => {
-                              playTapSound();
-                              setPredictChoice(idx);
-                            }}
-                            className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-left text-[13px] font-bold transition duration-150 cursor-pointer ${style}`}
-                          >
-                            <span
-                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-black ${
-                                predictChoice !== null && chosen && isCorrect
-                                  ? 'bg-[#236B46] text-white'
-                                  : predictChoice !== null && chosen && !isCorrect
-                                    ? 'bg-[#EA5B18] text-white'
-                                    : 'bg-[#F1F5F9] text-[#475569]'
-                              }`}
-                            >
-                              {String.fromCharCode(65 + idx)}
-                            </span>
-                            <span className="min-w-0 leading-snug">{tDyn(opt)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {predictChoice !== null && (
-                      <div
-                        className={`mt-2.5 rounded-xl px-3.5 py-2 text-xs font-semibold leading-relaxed ${
-                          predictChoice === lesson.predict_prompt.answer_index
-                            ? 'bg-[#E9F5EE] text-[#1D5C3B]'
-                            : 'bg-[#FFF3EC] text-[#9A3412]'
-                        }`}
-                      >
-                        {predictChoice === lesson.predict_prompt.answer_index
-                          ? tx('预测正确：', 'Acertaste: ', 'Correct: ')
-                          : tx('参考解析：', 'Explicação: ', 'Explanation: ')}
-                        {tDyn(lesson.predict_prompt.hint)}
-                      </div>
-                    )}
                   </div>
                 </div>
 
-                {/* 页脚：返回情境 + 进入 3D 实训 */}
+                {/* 页脚：返回看图懂任务 + 进入 3D 实训 */}
                 <div className="no-print flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC] px-6 py-3.5 sm:px-8">
                   <button
                     type="button"
@@ -871,7 +1032,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-2xl border border-[#CBD5E1] bg-white px-4 py-2 text-sm font-bold text-[#334155] hover:bg-[#EFF3F8] cursor-pointer"
                   >
                     <ChevronLeft className="h-4 w-4" />
-                    {tx('返回情境与目标', 'Voltar ao Contexto', 'Back to Story & Goal')}
+                    {tx('返回看图懂任务', 'Voltar à Missão', 'Back to Mission', '返回看圖懂任務')}
                   </button>
                   <button
                     type="button"
