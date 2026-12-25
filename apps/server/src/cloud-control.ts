@@ -489,6 +489,19 @@ export function createCloudControlClient(
   let lastSignedPolicyAt: string | null = persisted.last_signed_policy_at;
   let loginSyncCooldownUntil = 0;
   let inflightLoginSync: Promise<boolean> | null = null;
+  let reloadEpoch = 0;
+  let syncQueue: Promise<unknown> = Promise.resolve();
+  let lastSyncedMeterLedgerId = (() => {
+    try {
+      const row = db.db
+        .prepare("SELECT detail FROM audit_logs WHERE action = 'cloud_meter_reconciled' ORDER BY id DESC LIMIT 1")
+        .get() as { detail?: string } | undefined;
+      const m = row?.detail?.match(/ledger_(\d+)/);
+      return m ? Number(m[1]) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  })();
 
   const advanceLastSignedPolicyAt = (candidateIso: string) => {
     const candMs = Date.parse(candidateIso);
@@ -500,6 +513,7 @@ export function createCloudControlClient(
   };
 
   const reloadFromDb = () => {
+    reloadEpoch += 1;
     const fresh = db.getPersistedCloudPolicy();
     state.hq_connected = false;
     state.registered = fresh.registered;
@@ -511,6 +525,15 @@ export function createCloudControlClient(
     state.last_command_ack = fresh.last_command_ack;
     lastSignedPolicyAt = fresh.last_signed_policy_at;
     loginSyncCooldownUntil = 0;
+    try {
+      const row = db.db
+        .prepare("SELECT detail FROM audit_logs WHERE action = 'cloud_meter_reconciled' ORDER BY id DESC LIMIT 1")
+        .get() as { detail?: string } | undefined;
+      const m = row?.detail?.match(/ledger_(\d+)/);
+      lastSyncedMeterLedgerId = m ? Number(m[1]) || 0 : 0;
+    } catch {
+      lastSyncedMeterLedgerId = 0;
+    }
   };
 
   const persistState = () => {
@@ -576,12 +599,13 @@ export function createCloudControlClient(
     }
   };
 
-  const syncWithHq = async (opts?: {
+  const syncWithHqInner = async (opts?: {
     silent?: boolean;
     actor?: string;
     role?: 'teacher' | 'admin' | 'system';
     timeoutMs?: number;
   }): Promise<CloudSyncResult> => {
+    const startEpoch = reloadEpoch;
     const conn = getEffectiveConnection();
     const executed: Array<{ command_id: string; command_type: string; status: string; message: string }> = [];
     const timeoutMs = opts?.timeoutMs ?? 5000;
@@ -678,6 +702,20 @@ export function createCloudControlClient(
       });
       const data = resp.json() as Record<string, unknown>;
       const now = String(data.synced_at ?? new Date().toISOString());
+      if (reloadEpoch !== startEpoch) {
+        return {
+          ok: true,
+          hq_connected: false,
+          registered: state.registered,
+          synced_at: now,
+          message: '同步期间数据库已恢复，已忽略过期心跳响应',
+          executed_commands: executed,
+          license_updated: false,
+          teachers_changed: 0,
+          cloud_policy: { ...state },
+          hq_data: null,
+        };
+      }
 
       if (!resp.ok || data.ok === false) {
         state.hq_connected = true;
@@ -686,6 +724,20 @@ export function createCloudControlClient(
           state.registered = data.registered;
         }
         state.synced_at = now;
+        if (reloadEpoch !== startEpoch) {
+          return {
+            ok: true,
+            hq_connected: false,
+            registered: state.registered,
+            synced_at: now,
+            message: '同步期间数据库已恢复，已跳过过期状态落盘',
+            executed_commands: executed,
+            license_updated: false,
+            teachers_changed: 0,
+            cloud_policy: { ...state },
+            hq_data: null,
+          };
+        }
         persistState();
         return {
           ok: true,
@@ -959,6 +1011,83 @@ export function createCloudControlClient(
         }
       }
 
+      if (reloadEpoch !== startEpoch) {
+        return {
+          ok: true,
+          hq_connected: false,
+          registered: state.registered,
+          synced_at: now,
+          message: '同步期间数据库已恢复，已跳过过期状态落盘',
+          executed_commands: executed,
+          license_updated: false,
+          teachers_changed: 0,
+          cloud_policy: { ...state },
+          hq_data: null,
+        };
+      }
+
+      // P2-5: 幂等回传校内已产生的 EDU-Y1 扣点流水至总部 /api/v1/online/meter-consume
+      try {
+        const unsyncedDeductions = db.db
+          .prepare(
+            `SELECT id, delta_points, billing_mode, detail
+             FROM meter_ledger
+             WHERE id > ? AND delta_points < 0 AND entry_type IN ('study_tour_deduct', 'afterschool_430_deduct')
+             ORDER BY id ASC LIMIT 20`,
+          )
+          .all(lastSyncedMeterLedgerId) as Array<{
+          id: number;
+          delta_points: number;
+          billing_mode: string | null;
+          detail: string;
+        }>;
+        for (const row of unsyncedDeductions) {
+          if (reloadEpoch !== startEpoch) break;
+          const pts = Math.abs(Number(row.delta_points));
+          if (!Number.isFinite(pts) || pts <= 0) continue;
+          const batchId = `ledger_${row.id}`;
+          const mBody = canonicalJson({
+            server_serial: cfg.server_serial,
+            points: pts,
+            mode: row.billing_mode || 'study_tour',
+            batch_id: batchId,
+            detail: row.detail || `校端扣点对账 ${batchId}`,
+          });
+          const mResp = await hqHttpTransport.request(`${hqBase}/online/meter-consume`, {
+            method: 'POST',
+            headers: buildDeviceAuthHeaders('POST', '/api/v1/online/meter-consume', cfg.server_serial, conn.device_secret_plain, mBody),
+            body: mBody,
+            redirect: 'error',
+            timeoutMs: Math.min(4000, timeoutMs),
+            pinnedAddresses: dnsCheck.addresses,
+          });
+          const mJson = mResp.json() as Record<string, unknown>;
+          if (mResp.ok && mJson.ok !== false) {
+            lastSyncedMeterLedgerId = row.id;
+            db.logAudit('hq_cloud', 'system', 'cloud_meter_reconciled', `已向总部同步校端扣点流水 ${batchId}（-${pts} 点）`);
+          } else {
+            break;
+          }
+        }
+      } catch {
+        // Ignore transient meter reconciliation errors; idempotent batch_id retries on next heartbeat
+      }
+
+      if (reloadEpoch !== startEpoch) {
+        return {
+          ok: true,
+          hq_connected: false,
+          registered: state.registered,
+          synced_at: now,
+          message: '同步期间数据库已恢复，已跳过过期状态落盘',
+          executed_commands: executed,
+          license_updated: false,
+          teachers_changed: 0,
+          cloud_policy: { ...state },
+          hq_data: null,
+        };
+      }
+
       persistState();
 
       if (revokedUids.size > 0) {
@@ -995,7 +1124,9 @@ export function createCloudControlClient(
         hq_data: data,
       };
     } catch {
-      state.hq_connected = false;
+      if (reloadEpoch === startEpoch) {
+        state.hq_connected = false;
+      }
       return {
         ok: true,
         hq_connected: false,
@@ -1009,6 +1140,23 @@ export function createCloudControlClient(
         hq_data: null,
       };
     }
+  };
+
+  const syncWithHq = (opts?: {
+    silent?: boolean;
+    actor?: string;
+    role?: 'teacher' | 'admin' | 'system';
+    timeoutMs?: number;
+  }): Promise<CloudSyncResult> => {
+    const run = syncQueue.then(
+      () => syncWithHqInner(opts),
+      () => syncWithHqInner(opts),
+    );
+    syncQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   };
 
   const syncForTeacherLogin = async (): Promise<boolean> => {
@@ -1088,8 +1236,8 @@ export function createCloudControlClient(
       contact_name: pickStr('contact_name', ''),
       contact_phone: pickStr('contact_phone', ''),
       requested_license_type: pickStr('requested_license_type', 'perpetual'),
-      requested_seats: Math.max(10, Math.min(500, Number(body.requested_seats ?? 45) || 45)),
-      requested_teachers: Math.max(1, Math.min(100, Number(body.requested_teachers ?? 5) || 5)),
+      requested_seats: Math.max(10, Math.min(200, Number(body.requested_seats ?? 45) || 45)),
+      requested_teachers: Math.max(1, Math.min(50, Number(body.requested_teachers ?? 5) || 5)),
       requested_packs: reqPacks,
       client_version: cfg.client_version,
       note: pickStr('note', ''),

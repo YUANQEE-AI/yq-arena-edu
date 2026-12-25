@@ -43,7 +43,7 @@ export const ShowcaseLoginGate: React.FC<ShowcaseLoginGateProps> = ({
             </div>
           </div>
           <p className="mb-5 text-sm text-slate-400">
-            请使用教师或管理员账号登录，进入教室大屏展演视图。
+            请使用教师账号登录，进入教室大屏展演视图（依据隐私隔离规则，仅限教师访问）。
           </p>
           {loginErr && (
             <div id={errId} role="alert" className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/50 px-3.5 py-2.5 text-sm text-rose-200">
@@ -52,7 +52,7 @@ export const ShowcaseLoginGate: React.FC<ShowcaseLoginGateProps> = ({
           )}
           <form onSubmit={onSubmit} className="space-y-4">
             <div>
-              <label htmlFor={userId} className="mb-1.5 block text-xs font-semibold text-slate-300">教师 / 管理员账号</label>
+              <label htmlFor={userId} className="mb-1.5 block text-xs font-semibold text-slate-300">教师账号</label>
               <input
                 id={userId}
                 name="username"

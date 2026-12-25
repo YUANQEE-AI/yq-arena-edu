@@ -24,13 +24,22 @@ type HmacSha256 = Hmac<Sha256>;
 pub const DEFAULT_OFFICIAL_HQ_HOST: &str = "edu.arena.yuanqee.cn";
 pub const DEFAULT_OFFICIAL_HQ_API_URL: &str = "https://edu.arena.yuanqee.cn/master/api/v1";
 
+/// P0-4: Environment overrides for insecure/custom HQ hosts are strictly restricted to
+/// debug & test builds; packaged release binaries always pin the official HQ domain.
+fn allow_insecure_hq_url_env() -> bool {
+    cfg!(any(debug_assertions, test))
+        && std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1")
+}
+
 pub fn allowed_hq_hosts() -> Vec<String> {
     let mut hosts = vec![DEFAULT_OFFICIAL_HQ_HOST.to_string()];
-    if let Ok(extra) = std::env::var("YQ_ALLOWED_HQ_HOSTS") {
-        for item in extra.split(',') {
-            let clean = item.trim().trim_end_matches('.').to_ascii_lowercase();
-            if !clean.is_empty() && !hosts.iter().any(|h| h == &clean) {
-                hosts.push(clean);
+    if cfg!(any(debug_assertions, test)) {
+        if let Ok(extra) = std::env::var("YQ_ALLOWED_HQ_HOSTS") {
+            for item in extra.split(',') {
+                let clean = item.trim().trim_end_matches('.').to_ascii_lowercase();
+                if !clean.is_empty() && !hosts.iter().any(|h| h == &clean) {
+                    hosts.push(clean);
+                }
             }
         }
     }
@@ -174,7 +183,7 @@ pub fn validate_hq_api_url(raw: &str, production_mode: bool) -> Result<String, S
     if parsed.host().is_none() {
         return Err("官网总部总控地址缺少有效主机名".to_string());
     }
-    let allow_insecure = std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1");
+    let allow_insecure = allow_insecure_hq_url_env();
     if production_mode && !allow_insecure {
         if parsed.scheme() != "https" {
             return Err("正式商业版要求官网总部总控地址使用 https:// 加密协议".to_string());
@@ -318,8 +327,7 @@ impl PublicIpValidatingResolver {
 impl Resolve for PublicIpValidatingResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_string();
-        let enforce_public = self.production_mode
-            && std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() != Ok("1");
+        let enforce_public = self.production_mode && !allow_insecure_hq_url_env();
         Box::pin(async move {
             let addrs = Self::resolve_host_validated(&host, enforce_public)
                 .await
@@ -927,7 +935,7 @@ impl CloudControlClient {
             });
         }
 
-        let allow_insecure = std::env::var("YQ_ALLOW_INSECURE_HQ_URL").as_deref() == Ok("1");
+        let allow_insecure = allow_insecure_hq_url_env();
 
         if let Some(hq_pub) = data.get("hq_public_key_pem").and_then(|v| v.as_str()).map(str::trim) {
             if hq_pub.contains("BEGIN PUBLIC KEY") {
@@ -1286,6 +1294,46 @@ impl CloudControlClient {
         };
         self.persist_state(&snapshot, last_signed);
 
+        // P2-9: Durable idempotent reconciliation of local EDU-Y1 meter consumption to HQ
+        if self.db.evaluate_current_license().meter_enabled
+            && self.state.lock().unwrap().reload_epoch == start_epoch
+        {
+            let last_synced_id: i64 = self.db.with_conn(|c| {
+                c.query_row(
+                    "SELECT detail FROM audit_logs WHERE action = 'cloud_meter_reconciled' ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|d| d.strip_prefix("last_id:").and_then(|n| n.trim().parse::<i64>().ok()))
+                .unwrap_or(0)
+            });
+            let unsynced = self.db.get_unsynced_meter_deductions(last_synced_id, 20);
+            for (ledger_id, points, billing_mode, detail) in unsynced {
+                if self.state.lock().unwrap().reload_epoch != start_epoch {
+                    break;
+                }
+                let batch_id = format!("ledger_{ledger_id}");
+                match self
+                    .report_meter_consume(points, &batch_id, &billing_mode, &detail)
+                    .await
+                {
+                    Ok(res)
+                        if res.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                            || res.get("idempotent").and_then(|v| v.as_bool()) == Some(true) =>
+                    {
+                        self.db.log_audit(
+                            "hq_cloud",
+                            "system",
+                            "cloud_meter_reconciled",
+                            &format!("last_id:{ledger_id}"),
+                        );
+                    }
+                    _ => break,
+                }
+            }
+        }
+
         // Renewals keep the same license ID but have a different signature.
         if !license_updated {
             if let Some(raw_current) = data.get("current_signed_license_json") {
@@ -1466,8 +1514,8 @@ impl CloudControlClient {
             "contact_name": pick_str("contact_name", ""),
             "contact_phone": pick_str("contact_phone", ""),
             "requested_license_type": pick_str("requested_license_type", "perpetual"),
-            "requested_seats": body.get("requested_seats").and_then(|v| v.as_i64()).unwrap_or(45).clamp(10, 500),
-            "requested_teachers": body.get("requested_teachers").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 100),
+            "requested_seats": body.get("requested_seats").and_then(|v| v.as_i64()).unwrap_or(45).clamp(10, 200),
+            "requested_teachers": body.get("requested_teachers").and_then(|v| v.as_i64()).unwrap_or(5).clamp(1, 50),
             "requested_packs": req_packs,
             "client_version": cfg.client_version,
             "note": pick_str("note", ""),

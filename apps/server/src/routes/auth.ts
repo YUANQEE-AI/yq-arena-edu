@@ -174,14 +174,19 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       };
     };
 
+    const nowMs = Date.now();
     let user = fetchUser(username);
-    if (user && canAuthLocally(user, Date.now())) {
+    if (user && canAuthLocally(user, nowMs)) {
       return issueLoginSuccess(user);
     }
+
+    const lockedUntilMs = user?.locked_until ? Date.parse(String(user.locked_until)) : Number.NaN;
+    const isLocallyLocked = Boolean(user && Number.isFinite(lockedUntilMs) && lockedUntilMs > nowMs);
 
     const canSyncHqTeacher =
       Boolean(username) &&
       Boolean(password) &&
+      !isLocallyLocked &&
       body.role !== 'admin' &&
       (!user || user.role === 'teacher') &&
       cloudControl.isConfigured();

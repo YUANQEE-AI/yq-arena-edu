@@ -119,6 +119,7 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
     displayMode,
     dragOverSeat,
     draggingStudentNo,
+    handleTeacherAuthErr,
     handleUploadRoster,
     importErrors,
     loadClasses,
@@ -258,20 +259,26 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     type="button"
                     disabled={currentClass?.archived}
                     onClick={async () => {
-                      await apiRequest(`/api/v1/classes/${selectedClassId}/seating`, {
-                        method: 'PUT',
-                        role: 'teacher',
-                        body: { auto_assign: true },
-                      });
-                      await loadRoster(selectedClassId);
-                      notify(
-                        tx(
-                          '已按学号自动排座',
-                          'Lugares atribuídos automaticamente por número',
-                          'Auto-assigned seats by student ID',
-                          '已按學號自動排座',
-                        ),
-                      );
+                      try {
+                        await apiRequest(`/api/v1/classes/${selectedClassId}/seating`, {
+                          method: 'PUT',
+                          role: 'teacher',
+                          body: { auto_assign: true },
+                        });
+                        await loadRoster(selectedClassId);
+                        notify(
+                          tx(
+                            '已按学号自动排座',
+                            'Lugares atribuídos automaticamente por número',
+                            'Auto-assigned seats by student ID',
+                            '已按學號自動排座',
+                          ),
+                        );
+                      } catch (err) {
+                        if (!handleTeacherAuthErr(err)) {
+                          notify(err instanceof Error ? err.message : tx('排座失败', 'Falha ao atribuir lugares', 'Auto-assign failed', '排座失敗'), 'warn');
+                        }
+                      }
                     }}
                     className="yq-btn-secondary rounded-xl border border-[#E2E8F0] px-3.5 py-2 text-sm font-bold hover:bg-[#EFF3F8] disabled:opacity-40 cursor-pointer"
                   >
@@ -305,22 +312,29 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                           confirmLabel: tx('确认归档', 'Confirmar Arquivo', 'Confirm Archive', '確認歸檔'),
                           tone: 'warn',
                           onConfirm: async () => {
-                            await apiRequest(`/api/v1/classes/${selectedClassId}`, {
-                              method: 'PATCH',
-                              role: 'teacher',
-                              body: { archived: true },
-                            });
-                            await loadClasses();
-                            await loadRoster(selectedClassId);
-                            setConfirmState(null);
-                            notify(
-                              tx(
-                                '班级已归档并生成学习档案快照',
-                                'Turma arquivada e snapshot de portefólios gerado',
-                                'Class archived and portfolio snapshot generated',
-                                '班級已歸檔並產生學習檔案快照',
-                              ),
-                            );
+                            try {
+                              await apiRequest(`/api/v1/classes/${selectedClassId}`, {
+                                method: 'PATCH',
+                                role: 'teacher',
+                                body: { archived: true },
+                              });
+                              await loadClasses();
+                              await loadRoster(selectedClassId);
+                              setConfirmState(null);
+                              notify(
+                                tx(
+                                  '班级已归档并生成学习档案快照',
+                                  'Turma arquivada e snapshot de portefólios gerado',
+                                  'Class archived and portfolio snapshot generated',
+                                  '班級已歸檔並產生學習檔案快照',
+                                ),
+                              );
+                            } catch (err) {
+                              setConfirmState(null);
+                              if (!handleTeacherAuthErr(err)) {
+                                notify(err instanceof Error ? err.message : tx('归档失败', 'Falha ao arquivar', 'Archive failed', '歸檔失敗'), 'warn');
+                              }
+                            }
                           },
                         })
                       }
@@ -351,18 +365,26 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                     disabled={currentClass?.archived}
                     checked={displayMode === 'student_no'}
                     onChange={async (e) => {
+                      const prevMode = displayMode;
                       const mode = e.target.checked ? 'student_no' : 'name';
                       setDisplayMode(mode);
-                      await apiRequest(`/api/v1/classes/${selectedClassId}/seating`, {
-                        method: 'PUT',
-                        role: 'teacher',
-                        body: { display_mode: mode },
-                      });
-                      notify(
-                        mode === 'student_no'
-                          ? tx('学生端将只显示学号', 'Os postos dos alunos mostrarão apenas o número', 'Student terminals will show student IDs only', '學生端將只顯示學號')
-                          : tx('学生端将显示学生姓名', 'Os postos dos alunos mostrarão os nomes', 'Student terminals will show student names', '學生端將顯示學生姓名'),
-                      );
+                      try {
+                        await apiRequest(`/api/v1/classes/${selectedClassId}/seating`, {
+                          method: 'PUT',
+                          role: 'teacher',
+                          body: { display_mode: mode },
+                        });
+                        notify(
+                          mode === 'student_no'
+                            ? tx('学生端将只显示学号', 'Os postos dos alunos mostrarão apenas o número', 'Student terminals will show student IDs only', '學生端將只顯示學號')
+                            : tx('学生端将显示学生姓名', 'Os postos dos alunos mostrarão os nomes', 'Student terminals will show student names', '學生端將顯示學生姓名'),
+                        );
+                      } catch (err) {
+                        setDisplayMode(prevMode);
+                        if (!handleTeacherAuthErr(err)) {
+                          notify(err instanceof Error ? err.message : tx('切换显示模式失败', 'Falha ao alterar modo de exibição', 'Failed to update display mode', '切換顯示模式失敗'), 'warn');
+                        }
+                      }
                     }}
                   />
                   {tx('学生端只显示学号（保护隐私）', 'Mostrar só n.º de aluno (privacidade)', 'Show student ID only (privacy)', '學生端只顯示學號（保護隱私）')}
@@ -615,13 +637,19 @@ export const TeacherClassesTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      await apiRequest(`/api/v1/classes/${selectedClassId}/students/${s.student_no}`, {
-                                        method: 'DELETE',
-                                        role: 'teacher',
-                                      });
-                                      await loadRoster(selectedClassId);
-                                      await loadClasses();
-                                      notify(tx('已从本班移除', 'Removido da turma', 'Removed from class', '已從本班移除'));
+                                      try {
+                                        await apiRequest(`/api/v1/classes/${selectedClassId}/students/${s.student_no}`, {
+                                          method: 'DELETE',
+                                          role: 'teacher',
+                                        });
+                                        await loadRoster(selectedClassId);
+                                        await loadClasses();
+                                        notify(tx('已从本班移除', 'Removido da turma', 'Removed from class', '已從本班移除'));
+                                      } catch (err) {
+                                        if (!handleTeacherAuthErr(err)) {
+                                          notify(err instanceof Error ? err.message : tx('移除学生失败', 'Falha ao remover aluno', 'Failed to remove student', '移除學生失敗'), 'warn');
+                                        }
+                                      }
                                     }}
                                     className="yq-btn-text-danger yq-btn-sm text-xs font-semibold text-[#B91C1C] hover:underline cursor-pointer"
                                   >

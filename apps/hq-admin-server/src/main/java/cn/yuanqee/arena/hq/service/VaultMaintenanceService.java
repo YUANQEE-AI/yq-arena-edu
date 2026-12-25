@@ -138,7 +138,8 @@ public class VaultMaintenanceService {
                             + summary.get("failed_files") + " 份）");
             Map<String, Object> resp = new LinkedHashMap<>(summary);
             resp.put("ok", true);
-            resp.put("vault_storage", fileVault.getStorageTelemetry());
+            // P3-13: Read post-migration storage telemetry on PRIMARY so counts immediately reflect S3 move
+            resp.put("vault_storage", DataSourceRoutingContext.executeOnPrimary(fileVault::getStorageTelemetry));
             resp.put("message", "已完成 " + summary.get("migrated_files") + " 份密文文件的对象存储迁移");
             return resp;
         } finally {

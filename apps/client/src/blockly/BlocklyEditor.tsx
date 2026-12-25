@@ -64,6 +64,7 @@ export interface BlocklyEditorProps {
   blockCount?: number;
   onRequestClear?: () => void;
   onChange: (program: Program) => void;
+  onParamChange?: (name: string, value: number) => void;
   onUndoRedoState?: (canUndo: boolean, canRedo: boolean) => void;
   onSelectBlock?: (blockId: string | null) => void;
 }
@@ -387,6 +388,7 @@ export const BlocklyEditor = React.memo(
       blockCount,
       onRequestClear,
       onChange,
+      onParamChange,
       onUndoRedoState,
       onSelectBlock,
     },
@@ -419,6 +421,10 @@ export const BlocklyEditor = React.memo(
     }, []);
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
+    const onParamChangeRef = useRef(onParamChange);
+    onParamChangeRef.current = onParamChange;
+    const globalParamsRef = useRef(globalParams);
+    globalParamsRef.current = globalParams;
     const onUndoRef = useRef(onUndoRedoState);
     onUndoRef.current = onUndoRedoState;
     const onSelectBlockRef = useRef(onSelectBlock);
@@ -552,6 +558,16 @@ export const BlocklyEditor = React.memo(
           const mv = ev as Blockly.Events.BlockMove;
           if (mv.newParentId && mv.newParentId !== mv.oldParentId) {
             playSnapSound();
+          }
+        }
+        if (!readOnly && ev.type === Blockly.Events.BLOCK_CHANGE) {
+          const ch = ev as Blockly.Events.BlockChange;
+          if (ch.element === 'field' && typeof ch.name === 'string' && ch.name.startsWith('P_')) {
+            const pKey = ch.name.slice(2);
+            const numVal = Number(ch.newValue);
+            if (Number.isFinite(numVal) && Object.prototype.hasOwnProperty.call(globalParamsRef.current, pKey)) {
+              onParamChangeRef.current?.(pKey, numVal);
+            }
           }
         }
         const nextProg = workspaceToProgram(ws, unitId, allowedSet);

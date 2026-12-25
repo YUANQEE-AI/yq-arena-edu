@@ -1037,17 +1037,35 @@ export function createServerContext(
     const bundle = getUnitBundle(unitCfg.unit_id)!;
     const effectiveSceneId = unitCfg.override_scene_id || bundle.task.scene.scene_id;
     const scene = getSceneDefinition(effectiveSceneId);
+    const anchors =
+      effectiveSceneId !== bundle.task.scene.scene_id
+        ? bundle.task.scene.anchors.map((a) => {
+            const ov = scene.defaultAnchors[a.id];
+            if (!ov) return a;
+            return {
+              ...a,
+              label: ov.label,
+              ...(ov.signText !== undefined ? { signText: ov.signText } : {}),
+              ...(ov.meterValue !== undefined ? { meterValue: ov.meterValue } : {}),
+              ...(ov.meterNormal !== undefined ? { meterNormal: ov.meterNormal } : {}),
+            };
+          })
+        : bundle.task.scene.anchors;
     const task = {
       ...bundle.task,
       scene: {
         ...bundle.task.scene,
         scene_id: effectiveSceneId,
+        anchors,
       },
       blocks: {
         ...bundle.task.blocks,
-        whitelist: unitCfg.allowed_blocks.length > 0 ? unitCfg.allowed_blocks : bundle.task.blocks.whitelist,
+        whitelist:
+          Array.isArray(unitCfg.allowed_blocks) && unitCfg.allowed_blocks.length > 0
+            ? unitCfg.allowed_blocks
+            : bundle.task.blocks.whitelist,
       },
-      params: unitCfg.open_params,
+      params: Array.isArray(unitCfg.open_params) ? unitCfg.open_params : [],
     };
     return { plan, planUnits, unitIndex: idx, unitCfg, bundle, task, scene };
   };

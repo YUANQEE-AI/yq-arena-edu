@@ -59,6 +59,10 @@ public class CloudControlCommand {
     @Column(name = "ack_message", columnDefinition = "TEXT")
     private String ackMessage;
 
+    @Version
+    @Column(name = "version", nullable = false)
+    private long version = 0L;
+
     @PrePersist
     @PreUpdate
     public void syncBlindIndexes() {
@@ -93,4 +97,6 @@ public class CloudControlCommand {
     public void setAckedAt(String ackedAt) { this.ackedAt = ackedAt; }
     public String getAckMessage() { return ackMessage; }
     public void setAckMessage(String ackMessage) { this.ackMessage = ackMessage; }
+    public long getVersion() { return version; }
+    public void setVersion(long version) { this.version = version; }
 }

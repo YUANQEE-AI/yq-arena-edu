@@ -101,12 +101,17 @@ yq:
       super-admin-username: ${YQ_HQ_BOOTSTRAP_ADMIN_USER:admin}
       super-admin-password: ${YQ_HQ_BOOTSTRAP_ADMIN_PASSWORD:}
       require-strong-password: ${YQ_HQ_REQUIRE_STRONG_BOOTSTRAP:true}
+    signing:
+      private-key-pem: ${YQ_HQ_SIGNING_PRIVATE_KEY_PEM:}
+      public-key-pem: ${YQ_HQ_SIGNING_PUBLIC_KEY_PEM:}
+      private-key-file: ${YQ_HQ_SIGNING_PRIVATE_KEY_FILE:}
+      public-key-file: ${YQ_HQ_SIGNING_PUBLIC_KEY_FILE:}
     security:
       openapi-public: ${YQ_HQ_OPENAPI_PUBLIC:false}
       redis-auth-fail-closed: ${YQ_HQ_REDIS_AUTH_FAIL_CLOSED:true}
       require-hmac-for-teacher-roster: ${YQ_HQ_REQUIRE_HMAC_FOR_ROSTER:true}
       public-key-delegation-sig: ${YQ_HQ_PUBLIC_KEY_SIG:}
-      require-body-sha-on-strict-write: ${YQ_HQ_REQUIRE_BODY_SHA_STRICT_WRITE:false}
+      require-body-sha-on-strict-write: ${YQ_HQ_REQUIRE_BODY_SHA_STRICT_WRITE:true}
       cors-allowed-origins: ${YQ_HQ_CORS_ALLOWED_ORIGINS:https://edu.arena.yuanqee.cn,http://127.0.0.1:5173,http://localhost:5173}
       trusted-proxies: ${YQ_HQ_TRUSTED_PROXIES:127.0.0.1,::1,0:0:0:0:0:0:0:1,10.,172.16.,172.17.,172.18.,172.19.,172.20.,172.21.,172.22.,172.23.,172.24.,172.25.,172.26.,172.27.,172.28.,172.29.,172.30.,172.31.,192.168.}
     heartbeat:

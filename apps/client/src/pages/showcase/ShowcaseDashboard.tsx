@@ -188,11 +188,15 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     } catch (err) {
       const status = (err as { status?: number })?.status;
       const code = (err as { code?: string })?.code;
-      if (status === 401 || (status === 403 && code === 'E107')) {
+      if (status === 401 || status === 403) {
         clearShowcaseHandoffStorage();
         setToken(null);
         setLoginPass('');
-        setLoadError('登录已失效，请重新验证教师或管理员身份。');
+        setLoadError(
+          status === 403 && code !== 'E107'
+            ? '教室大屏展演仅限教师账号访问，请使用教师身份重新登录。'
+            : '登录已失效，请重新验证教师身份。',
+        );
       } else {
         setLoadError(err instanceof Error ? err.message : '无法获取大屏实时数据');
       }
@@ -344,6 +348,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
           outcome: matchedReplay.selected_run.outcome,
           program: matchedReplay.selected_run.program,
           params: matchedReplay.selected_run.params,
+          weights: matchedReplay.selected_run.weights,
           seed: matchedReplay.selected_run.seed,
           task: matchedReplay.task,
           scene: matchedReplay.scene,
@@ -351,8 +356,9 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
         };
       }
       if (matchedReplay?.work) {
+        const workSig = `${matchedReplay.work.saved_at ?? matchedReplay.work.updated_at ?? ''}:${JSON.stringify(matchedReplay.work.program?.blocks ?? [])}:${JSON.stringify(matchedReplay.work.params ?? {})}`;
         return {
-          key: `pin_work_${matchedReplay.seat_no}`,
+          key: `pin_work_${matchedReplay.seat_no}_${workSig}`,
           seatNo: matchedReplay.seat_no,
           displayNames: matchedReplay.display_names,
           durationS: null as number | null,
@@ -360,6 +366,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
           outcome: matchedReplay.work.status,
           program: matchedReplay.work.program,
           params: matchedReplay.work.params,
+          weights: undefined as Record<string, number> | undefined,
           seed: 42,
           task: matchedReplay.task,
           scene: matchedReplay.scene,
@@ -376,6 +383,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
         outcome: seatRow?.status ?? 'not_started',
         program: null as Program | null,
         params: {} as Record<string, number>,
+        weights: undefined as Record<string, number> | undefined,
         seed: 42,
         task: data.task,
         scene: data.scene,
@@ -395,6 +403,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
         outcome: 'completed',
         program: r.program,
         params: r.params,
+        weights: (r as { weights?: Record<string, number> }).weights,
         seed: r.seed,
         task: data.task,
         scene: data.scene,
@@ -411,6 +420,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       outcome: 'standby',
       program: null as Program | null,
       params: {} as Record<string, number>,
+      weights: undefined as Record<string, number> | undefined,
       seed: 42,
       task: data.task,
       scene: data.scene,
@@ -424,6 +434,8 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       const backend = new LightweightKinematicBackend();
       backend.loadScene(activeSubject.scene, activeSubject.task.scene.anchors);
       return backend.executeProgram(activeSubject.task, activeSubject.program, activeSubject.params, {
+        allowedBlocks: activeSubject.task.blocks.whitelist,
+        customWeights: activeSubject.weights,
         seed: activeSubject.seed,
       });
     } catch {
@@ -559,16 +571,18 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     try {
       const res = await apiRequest<{ ok: boolean; token: string; user: { role: string } }>('/api/v1/auth/login', {
         method: 'POST',
-        body: { username: loginUser.trim(), password: loginPass },
+        body: { username: loginUser.trim(), password: loginPass, role: 'teacher' },
       });
-      sessionStorage.setItem(SHOWCASE_TOKEN_KEY, res.token);
-      if (res.user.role === 'teacher' || res.user.role === 'admin') {
-        setAuthToken(res.user.role, res.token);
+      if (res.user.role !== 'teacher') {
+        setLoginErr('教室大屏展演仅限教师账号访问，请使用教师账号登录。');
+        return;
       }
+      sessionStorage.setItem(SHOWCASE_TOKEN_KEY, res.token);
+      setAuthToken('teacher', res.token);
       setLoginPass('');
       setToken(res.token);
     } catch (err) {
-      setLoginErr(err instanceof Error ? err.message : '登录失败，请确认教师或管理员账号密码');
+      setLoginErr(err instanceof Error ? err.message : '登录失败，请确认教师账号密码');
     } finally {
       setLoggingIn(false);
     }

@@ -523,7 +523,7 @@ export const LandingPage: React.FC<{
                     action: tx('打开大屏看板', 'Abrir Ecrã da Sala', 'Open Showcase Display'),
                     badge: (
                       <span className="rounded-full bg-white/60 px-2.5 py-1 text-[11px] font-semibold text-[#0F766E] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),inset_0_0_0_1px_rgba(15,118,110,0.14)] backdrop-blur-md">
-                        {tx('教师或管理员登录 · 大屏模式', 'Docente/Admin · Modo Ecrã', 'Staff Login · Display Mode')}
+                        {tx('教师登录 · 大屏模式', 'Docente · Modo Ecrã', 'Teacher Login · Display Mode')}
                       </span>
                     ),
                   },

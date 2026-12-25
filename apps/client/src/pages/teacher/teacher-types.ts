@@ -42,6 +42,7 @@ export interface CatalogUnit {
   scene_id: string;
   scene_name: string;
   model_id: string;
+  goal_type?: string;
   levels: { min: DifficultyLevel; max: DifficultyLevel; default: DifficultyLevel };
   grades: string;
   duration_min: number;

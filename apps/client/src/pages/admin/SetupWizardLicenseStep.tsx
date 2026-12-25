@@ -592,9 +592,9 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
                 <input
                   type="number"
                   min={10}
-                  max={500}
+                  max={200}
                   value={seats}
-                  onChange={(e) => setSeats(Math.max(10, Math.min(500, Number(e.target.value) || 45)))}
+                  onChange={(e) => setSeats(Math.max(10, Math.min(200, Number(e.target.value) || 45)))}
                   className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
                 />
               </label>
@@ -603,9 +603,9 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
                 <input
                   type="number"
                   min={1}
-                  max={100}
+                  max={50}
                   value={teachers}
-                  onChange={(e) => setTeachers(Math.max(1, Math.min(100, Number(e.target.value) || 5)))}
+                  onChange={(e) => setTeachers(Math.max(1, Math.min(50, Number(e.target.value) || 5)))}
                   className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-xs text-[#0F172A]"
                 />
               </label>

@@ -33,7 +33,7 @@ public class LicenseRecord {
     private String sku;
 
     @Column(name = "tier", nullable = false, length = 32)
-    private String tier = "maker_room";
+    private String tier = "maker_classroom";
 
     @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "tier_label", nullable = false, columnDefinition = "TEXT")

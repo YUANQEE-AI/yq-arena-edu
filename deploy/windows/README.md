@@ -6,8 +6,8 @@
 
 | 管控层 | 负责组件 | 核心能力 |
 | :--- | :--- | :--- |
-| **第 1 层：客户端内置系统护航** | `YQ Arena OS` 桌面端 + `yq-system-guard.exe` + `watchdog-agent.cjs` | 教师端一键触发：Kiosk 置顶防脱离、Win32 低级键鼠钩子（拦截 `Win` / `Alt+Tab` / `Alt+Esc` / `Alt+F4` / `Ctrl+Esc` / `Ctrl+Shift+Esc`）、多显示器肃静黑屏、锁定键鼠、防强杀 2 秒自拉起、远程 10 秒倒计时重启/关机与取消。 |
-| **第 2 层：Windows 原生机房策略** | `apply-lab-policy.ps1` / `kiosk-shell-launcher.xml` | 禁用系统任务管理器（阻断 `Ctrl+Alt+Del` 杀进程）、系统层禁用 `Win` 徽标键、注册开机常驻后台守护任务（未打开客户端也能远程拉起/黑屏/关机），可选 Windows 教育版/企业版单应用 Kiosk Shell。 |
+| **第 1 层：客户端内置系统护航** | `YQ Arena 学生端`（Tauri 2）+ `yq-system-guard.exe` + 内置守护进程 | 教师端一键触发：Kiosk 置顶防脱离、Win32 低级键鼠钩子（拦截 `Win` / `Alt+Tab` / `Alt+Esc` / `Alt+F4` / `Ctrl+Esc` / `Ctrl+Shift+Esc`）、多显示器肃静黑屏、锁定键鼠、防强杀重启自动续锁、远程 10 秒倒计时重启/关机与取消。 |
+| **第 2 层：Windows 原生机房策略** | `apply-lab-policy.ps1` / `kiosk-shell-launcher.xml` | 禁用系统任务管理器（阻断 `Ctrl+Alt+Del` 杀进程）、系统层禁用 `Win` 徽标键、注册开机自动拉起与崩溃自重启计划任务（`YQArenaWatchdog`，支持 `-TargetUser` 指定学生账号），可选 Windows 教育版/企业版单应用 Kiosk Shell。 |
 
 > **教师现场应急解锁通道**：任何锁定、黑屏或键鼠锁定状态下，在学生机按下 **`Ctrl + Shift + Alt + U`** 即可立即解除本机全部系统钩子与黑屏遮罩。
 
@@ -28,7 +28,7 @@
    ```
    - 如需预览而不修改系统，先附加 `-DryRun` 参数演练。
    - 如为 Windows 10/11 教育版或企业版且希望彻底隐藏桌面，可附加 `-EnableShellLauncher` 生成 `kiosk-shell-launcher-configured.xml`。
-4. **验收自检**：运行 `2-管理员右键运行-检验机房状态.cmd`（只读脚本），确认 7 项检查均通过，尤其确认校内服务器连通性正常。
+4. **验收自检**：运行 `2-管理员右键运行-检验机房状态.cmd`（只读脚本，多账户机房加 `-TargetUser Student`，自动化封盘可加 `-Strict`），确认 8 项检查均通过，尤其确认校内服务器连通性正常。
 5. **同传与封盘**：网络同传至全机房 45 台学生机，并在还原卡中重新开启保护。
 
 ---

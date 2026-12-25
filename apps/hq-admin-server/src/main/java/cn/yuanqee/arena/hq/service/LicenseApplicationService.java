@@ -130,8 +130,8 @@ public class LicenseApplicationService {
         app.setContactName(StringSupport.trimToEmpty(body.contactName()));
         app.setContactPhone(StringSupport.trimToEmpty(body.contactPhone()));
         app.setRequestedLicenseType(reqType);
-        app.setRequestedSeats(Math.max(10, Math.min(500, reqSeats)));
-        app.setRequestedTeachers(Math.max(1, Math.min(100, reqTeachers)));
+        app.setRequestedSeats(Math.max(10, Math.min(200, reqSeats)));
+        app.setRequestedTeachers(Math.max(1, Math.min(50, reqTeachers)));
         app.setRequestedPacksJson(writePacksJson(reqPacks));
         app.setClientVersion(StringSupport.trimToEmpty(body.clientVersion()));
         app.setNote(StringSupport.trimToEmpty(body.note()));

@@ -125,10 +125,18 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
   const robotCn = robotNameCn(input.modelId);
   const sCtx = sceneContext(input.sceneId);
   const isArm = input.modelId === 'ARM-SO101';
+  const isLivingArm = input.sceneId === 'SCN-LIVING-ARM-01';
   const isGreet = input.goal.type === 'interact_and_greet' || input.modelId === 'BIPED-MICRODUCK';
   const isTransport = input.goal.type === 'transport_cargo';
+  const isMultiDelivery = isTransport && (input.goal.deliveries ?? 1) > 1;
   const isReadOrRecog = input.goal.read_meter_at.length > 0 || input.goal.recognize_at.length > 0;
   const isPhoto = input.goal.photo_at.length > 0;
+  const duckRequiredActions = input.goal.required_actions ?? [];
+  const duckActionText = duckRequiredActions.includes('duck_flap')
+    ? '拍翼问好'
+    : duckRequiredActions.includes('duck_greet')
+      ? '打招呼'
+      : '点头示意';
 
   const shortPlace = sCtx.place.slice(-2);
 
@@ -233,12 +241,21 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
         subject_link: '信息科技 · 信息信号与判断',
       });
     } else if (isTransport) {
-      concepts.push({
-        title: '定点装卸与重复循环',
-        explain: '走到指定位置才能装卸货，用重复积木还能让多趟送货更省事。',
-        analogy: '就像公交车到站才开门，一圈圈重复跑不用重画图！',
-        subject_link: '信息科技 · 重复循环',
-      });
+      concepts.push(
+        isMultiDelivery
+          ? {
+              title: '定点装卸与重复循环',
+              explain: '走到指定位置才能装卸货，用重复积木还能让多趟送货更省事。',
+              analogy: '就像公交车到站才开门，一圈圈重复跑不用重画图！',
+              subject_link: '信息科技 · 重复循环',
+            }
+          : {
+              title: '定点装卸与安全送达',
+              explain: '机器人必须先走到装货点圆环再装货，送到卸货点圆环才能卸货。',
+              analogy: '就像快递车要先开到驿站门口装箱，再到目的地交货！',
+              subject_link: '信息科技 · 顺序与状态约束',
+            },
+      );
     } else if (input.level === 4) {
       concepts.push({
         title: '又快又稳的平衡术',
@@ -246,12 +263,19 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
         analogy: '就像骑滑板车，既要赶时间，又要提前刹车不撞人！',
         subject_link: '科学 · 速度与对比实验',
       });
-    } else {
+    } else if (input.hasSafetyParam) {
       concepts.push({
         title: '跑越快越要早刹车',
         explain: '速度越快冲劲越大，把安全距离留足，遇到障碍才能稳稳刹住。',
         analogy: '就像跑得飞快时喊停，总要多滑出两步才停得住！',
         subject_link: '科学 · 速度与安全距离',
+      });
+    } else {
+      concepts.push({
+        title: '看清路标稳稳出发',
+        explain: '按起点到终点的顺序连接点位积木，速度适中就能平稳不跑偏。',
+        analogy: '就像跟着地面箭头慢慢走，一步不错就能到达终点！',
+        subject_link: '科学 · 方向与顺序规划',
       });
     }
   }
@@ -268,7 +292,7 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
           question: '猜一猜：忘了放打招呼动作积木，小鸭走到终点后会怎样？',
           options: ['只会停在原地，不会做动作', '自己发明一套新舞蹈', '原地转圈飞起来'],
           answer_index: 0,
-          hint: '机器人不会自己加戏，只有把点头或拍翼积木拼上去才会做动作哦！',
+          hint: '机器人不会自己加戏，只有把点头、拍翼或打招呼积木拼上去才会做动作哦！',
         }
       : isTransport
         ? {
@@ -277,12 +301,19 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
             answer_index: 2,
             hint: '就像快递车要开到驿站门口才能搬箱子，先走到装货点再装货哦！',
           }
-        : {
-            question: '猜一猜：速度开到最快、安全距离设到最小，容易发生什么？',
-            options: ['来不及刹车，容易撞上障碍', '跑得又快又稳绝不会撞', '机器人会直接跳过去'],
-            answer_index: 0,
-            hint: '跑得越快冲劲越大，把安全距离留足一点，机器人才能稳稳刹住！',
-          };
+        : input.hasSafetyParam
+          ? {
+              question: '猜一猜：速度开到最快、安全距离设到最小，容易发生什么？',
+              options: ['来不及刹车，容易撞上障碍', '跑得又快又稳绝不会撞', '机器人会直接跳过去'],
+              answer_index: 0,
+              hint: '跑得越快冲劲越大，把安全距离留足一点，机器人才能稳稳刹住！',
+            }
+          : {
+              question: '猜一猜：少拼了中间必经点位的积木，机器人跑完后会怎样？',
+              options: ['会提示还差目标点没走到', '机器人自己补上漏掉的点', '原地变成超级英雄'],
+              answer_index: 0,
+              hint: '机器人只执行主链里拼好的积木，别漏掉任何一个目标点位哦！',
+            };
 
   const badge = isArm
     ? { name: '巧手小达人', tagline: `完成「${input.title}」机械臂挑战！` }
@@ -379,14 +410,16 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
       },
       isArm
         ? {
-            question: '机械臂总是抓空包裹，最先应该检查什么？',
+            question: isLivingArm ? '机械臂总是抓空书桌上的物品，最先应该检查什么？' : '机械臂总是抓空包裹，最先应该检查什么？',
             options: ['把抓取高度调到 1 到 3 厘米试试', '把电脑屏幕调亮一点', '把音量开到最大'],
             answer_index: 0,
-            explanation: '抓取高度太高就会够不到包裹，先调准高度就能稳稳抓起来啦！',
+            explanation: isLivingArm
+              ? '抓取高度太高就会够不到桌面物品，先调准高度就能稳稳抓起来啦！'
+              : '抓取高度太高就会够不到包裹，先调准高度就能稳稳抓起来啦！',
           }
         : isGreet
           ? {
-              question: '想让小鸭走到点位后准时拍翼问好，积木要怎么拼？',
+              question: `想让小鸭走到点位后准时完成「${duckActionText}」，积木要怎么拼？`,
               options: ['只放走路积木就行', '先把走路积木和动作积木按顺序接好', '把积木随便散落在屏幕里'],
               answer_index: 1,
               explanation: '只有把积木按先后顺序接在一起，小鸭才会乖乖一步步照做！',

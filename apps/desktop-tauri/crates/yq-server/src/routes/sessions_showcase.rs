@@ -29,13 +29,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/showcase/handoff/exchange", post(exchange_showcase_handoff))
 }
 
-#[derive(Deserialize)]
-struct TokenQ {
-    token: Option<String>,
-}
-
-async fn get_active_session(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
+async fn get_active_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
     let ses: Option<Value> = state.db.with_conn(|c| {
@@ -136,15 +131,7 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
     if !cfg.setup_completed || state.db.get_current_license().is_none() {
         return api_error(StatusCode::FORBIDDEN, "E109", "staff", &[], None);
     }
-    let eval_lic = state.db.evaluate_current_license();
-    if matches!(eval_lic.license_type.as_str(), "subscription" | "demo") || eval_lic.meter_enabled {
-        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
-            return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
-        }
-    }
-    if eval_lic.expired {
-        return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
-    }
+    // P1-7: Enforce E410 -> E408 (including perpetual meter_security_locked) -> E405
     let cloud = state.cloud_control.get_state();
     if cloud.locked {
         return (
@@ -156,6 +143,18 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
             })),
         )
             .into_response();
+    }
+    let eval_lic = state.db.evaluate_current_license();
+    if matches!(eval_lic.license_type.as_str(), "subscription" | "demo")
+        || eval_lic.meter_enabled
+        || cfg.meter_security_locked
+    {
+        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
+            return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
+        }
+    }
+    if eval_lic.expired {
+        return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
     }
     let class_id = body.get("class_id").and_then(|v| v.as_str()).unwrap_or("");
     let plan_id = body.get("plan_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -197,6 +196,28 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
     let Some(first_uid) = plan_units.first().and_then(|u| u["unit_id"].as_str()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "课堂计划没有可下发的单元" }))).into_response();
     };
+    // P2-1: Re-validate unit pack_id & override_scene_id pack authorization before starting session
+    let demo_active = eval_lic.license_type == "demo" && !eval_lic.expired;
+    if !demo_active {
+        let auth_packs = state.db.get_authorized_pack_ids();
+        for u in &plan_units {
+            let uid = u.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(bundle) = get_unit_bundle(uid) {
+                let pack_id = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
+                if !pack_id.is_empty() && !auth_packs.contains(pack_id) {
+                    return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
+                }
+            }
+            if let Some(ov_sid) = u.get("override_scene_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(sc) = catalog().scenes_by_id.get(ov_sid) {
+                    let sp = sc.get("packId").and_then(|v| v.as_str()).unwrap_or("");
+                    if !sp.is_empty() && !auth_packs.contains(sp) {
+                        return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
+                    }
+                }
+            }
+        }
+    }
     let result = state.db.with_conn(|c| -> rusqlite::Result<Vec<String>> {
         let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
         let old_active = {
@@ -268,7 +289,7 @@ fn finish_session(conn: &Connection, session_id: &str, ended_at: &str) -> rusqli
 }
 
 fn validate_seat_no(state: &AppState, raw: Option<i64>) -> Result<i64, Response> {
-    let cap = state.db.get_seat_capacity().max(45).min(catalog().max_student_seats);
+    let cap = state.db.get_seat_capacity().clamp(1, catalog().max_student_seats);
     let sno = raw.unwrap_or(0);
     if sno < 1 || sno > cap {
         return Err((StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": format!("请指定有效座位号（1–{cap}）") }))).into_response());
@@ -359,6 +380,7 @@ async fn control_session(
                 let mut t = state.trackers.lock().unwrap();
                 let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
                 ctrl.black_screen = enabled;
+                ctrl.unblack_screen_seats.clear();
                 if enabled {
                     ctrl.black_screen_message = msg.clone();
                 } else {
@@ -388,12 +410,14 @@ async fn control_session(
                 let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
                 if enabled {
                     ctrl.black_screen_seats.insert(seat_no);
+                    ctrl.unblack_screen_seats.remove(&seat_no);
                     if let Some(ref m) = msg {
                         ctrl.black_screen_seat_messages.insert(seat_no, m.clone());
                     }
                 } else {
                     ctrl.black_screen_seats.remove(&seat_no);
                     ctrl.black_screen_seat_messages.remove(&seat_no);
+                    ctrl.unblack_screen_seats.insert(seat_no);
                 }
             }
             let ev = json!({ "event": "black_screen", "session_id": session_id, "seat_no": seat_no, "enabled": enabled, "message": msg });
@@ -414,6 +438,7 @@ async fn control_session(
                 let mut t = state.trackers.lock().unwrap();
                 let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
                 ctrl.input_locked = locked;
+                ctrl.unlocked_input_seats.clear();
                 if !locked {
                     ctrl.input_locked_seats.clear();
                 }
@@ -436,8 +461,10 @@ async fn control_session(
                 let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
                 if locked {
                     ctrl.input_locked_seats.insert(seat_no);
+                    ctrl.unlocked_input_seats.remove(&seat_no);
                 } else {
                     ctrl.input_locked_seats.remove(&seat_no);
+                    ctrl.unlocked_input_seats.insert(seat_no);
                 }
             }
             let ev = json!({ "event": "input_lock", "session_id": session_id, "seat_no": seat_no, "locked": locked });
@@ -542,15 +569,7 @@ async fn control_session(
             state.broadcast_to_students(&session_id, &json!({ "event": "clear_all", "session_id": session_id, "ts": now }), None);
         }
         "dispatch_unit" => {
-            let eval_lic = state.db.evaluate_current_license();
-            if matches!(eval_lic.license_type.as_str(), "subscription" | "demo") || eval_lic.meter_enabled {
-                if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
-                    return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
-                }
-            }
-            if eval_lic.expired {
-                return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
-            }
+            // P1-7: Enforce E410 -> E408 (including perpetual meter_security_locked) -> E405
             let cloud = state.cloud_control.get_state();
             if cloud.locked {
                 return (
@@ -563,6 +582,19 @@ async fn control_session(
                 )
                     .into_response();
             }
+            let cfg = state.db.get_config();
+            let eval_lic = state.db.evaluate_current_license();
+            if matches!(eval_lic.license_type.as_str(), "subscription" | "demo")
+                || eval_lic.meter_enabled
+                || cfg.meter_security_locked
+            {
+                if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
+                    return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
+                }
+            }
+            if eval_lic.expired {
+                return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
+            }
             let Ok((_, _, units_json)) = state.db.with_conn(|c| read_session_plan(c, &session_id)) else {
                 return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂计划不存在" }))).into_response();
             };
@@ -574,7 +606,27 @@ async fn control_session(
             if target_idx < 0 || target_idx as usize >= plan_units.len() {
                 return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "没有更多单元可下发" }))).into_response();
             }
-            let target_uid = plan_units[target_idx as usize]["unit_id"].as_str().unwrap_or("");
+            let target_unit = &plan_units[target_idx as usize];
+            let target_uid = target_unit["unit_id"].as_str().unwrap_or("");
+            // P2-1: Re-validate unit pack_id & override_scene_id pack authorization before dispatch
+            let demo_active = eval_lic.license_type == "demo" && !eval_lic.expired;
+            if !demo_active {
+                let auth_packs = state.db.get_authorized_pack_ids();
+                if let Some(bundle) = get_unit_bundle(target_uid) {
+                    let pack_id = bundle.pointer("/task/pack_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if !pack_id.is_empty() && !auth_packs.contains(pack_id) {
+                        return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
+                    }
+                }
+                if let Some(ov_sid) = target_unit.get("override_scene_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(sc) = catalog().scenes_by_id.get(ov_sid) {
+                        let sp = sc.get("packId").and_then(|v| v.as_str()).unwrap_or("");
+                        if !sp.is_empty() && !auth_packs.contains(sp) {
+                            return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
+                        }
+                    }
+                }
+            }
             state.db.with_conn(|c| {
                 let _ = c.execute("UPDATE sessions SET active_unit_index = ?1, paused = 0 WHERE session_id = ?2", params![target_idx, &session_id]);
             });
@@ -709,7 +761,6 @@ struct ReplayQuery {
     seat_no: Option<i64>,
     run_id: Option<String>,
     unit_id: Option<String>,
-    token: Option<String>,
 }
 
 async fn get_replay(
@@ -718,8 +769,8 @@ async fn get_replay(
     Path(session_id): Path<String>,
     Query(q): Query<ReplayQuery>,
 ) -> Response {
-    // SV-11: Student works, programs, and run replays are strictly restricted to teacher role
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
+    // SV-11 + P1-6: Student works, programs, and run replays are strictly restricted to teacher Bearer auth
+    if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
     let ses: Option<i64> = state.db.with_conn(|c| {
@@ -752,9 +803,31 @@ async fn get_replay(
         .and_then(|u| u.get("override_scene_id").and_then(|v| v.as_str()));
     let default_sid = bundle.pointer("/task/scene/scene_id").and_then(|v| v.as_str()).unwrap_or("");
     let scene_id = ov_scene.filter(|s| !s.is_empty()).unwrap_or(default_sid);
+    let scene_def = get_scene_definition(scene_id);
     let mut task = bundle["task"].clone();
     if let Some(m) = task.get_mut("scene").and_then(|v| v.as_object_mut()) {
         m.insert("scene_id".to_string(), Value::String(scene_id.to_string()));
+        if scene_id != default_sid {
+            if let (Some(task_anchors), Some(scene_anchors)) = (
+                m.get_mut("anchors").and_then(|v| v.as_array_mut()),
+                scene_def.get("defaultAnchors").and_then(|v| v.as_object()),
+            ) {
+                for anchor in task_anchors.iter_mut() {
+                    let Some(a_obj) = anchor.as_object_mut() else { continue };
+                    let Some(aid) = a_obj.get("id").and_then(|v| v.as_str()).map(str::to_string) else { continue };
+                    let Some(custom) = scene_anchors.get(&aid).and_then(|v| v.as_object()) else { continue };
+                    if let Some(lbl) = custom.get("label").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        a_obj.insert("label".to_string(), Value::String(lbl.to_string()));
+                    }
+                    if let Some(st) = custom.get("signText").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        a_obj.insert("signText".to_string(), Value::String(st.to_string()));
+                    }
+                    if let Some(mv) = custom.get("meterValue").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        a_obj.insert("meterValue".to_string(), Value::String(mv.to_string()));
+                    }
+                }
+            }
+        }
     }
     let snapshots: Vec<Value> = state.db.with_conn(|c| {
         c.prepare("SELECT snapshot_id, reason, created_at, program_json, params_json FROM work_snapshots WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3 ORDER BY created_at DESC")
@@ -788,9 +861,9 @@ async fn get_replay(
     .into_response()
 }
 
-async fn showcase_live(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {
-    // P1-3 (SV-11): Showcase live view carries student PII & programs; restrict strictly to teacher
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
+async fn showcase_live(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    // P1-3 (SV-11) + P1-6: Showcase live view carries student PII & programs; strictly Bearer teacher auth
+    if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
     let cfg = state.db.get_config();

@@ -33,6 +33,33 @@ function Remove-RegValueSafe {
   }
 }
 
+function Restore-OrRemoveRegDword {
+  param([string]$Path, [string]$Name, $OriginalValue)
+  if ($null -ne $OriginalValue) {
+    if ($DryRun) {
+      Write-Host "[DRY-RUN] 恢复原始注册表值 $Path\$Name = $OriginalValue" -ForegroundColor Cyan
+      return
+    }
+    if (-not (Test-Path $Path)) {
+      New-Item -Path $Path -Force | Out-Null
+    }
+    New-ItemProperty -Path $Path -Name $Name -Value ([int]$OriginalValue) -PropertyType DWord -Force | Out-Null
+    Write-Host "[OK] 已还原原始值 $Path\$Name = $OriginalValue" -ForegroundColor Green
+  } else {
+    Remove-RegValueSafe -Path $Path -Name $Name
+  }
+}
+
+$backupPath = Join-Path (Join-Path $env:ProgramData "YQArenaOS") "lab-policy-backup.json"
+$savedBackup = $null
+if (Test-Path $backupPath) {
+  try {
+    $savedBackup = Get-Content -Path $backupPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  } catch {
+    $savedBackup = $null
+  }
+}
+
 if (-not $DryRun -and -not (Test-IsAdministrator)) {
   Write-Error "请以管理员身份运行此脚本（或加 -DryRun 参数预览）。"
   exit 1
@@ -76,21 +103,25 @@ try {
     }
   }
 
+  $backupMatchesUser = $savedBackup -and ([string]$savedBackup.target_user -eq [string]$TargetUser)
   if (-not $skipUserPolicies -and $userHiveRoot) {
-    Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableTaskMgr"
-    Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name "NoWinKeys"
-    Remove-RegValueSafe -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableLockWorkstation"
+    Restore-OrRemoveRegDword -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableTaskMgr" -OriginalValue $(if ($backupMatchesUser) { $savedBackup.task_mgr_hkcu } else { $null })
+    Restore-OrRemoveRegDword -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" -Name "NoWinKeys" -OriginalValue $(if ($backupMatchesUser) { $savedBackup.win_keys_hkcu } else { $null })
+    Restore-OrRemoveRegDword -Path "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Policies\System" -Name "DisableLockWorkstation" -OriginalValue $(if ($backupMatchesUser) { $savedBackup.lock_ws_hkcu } else { $null })
   }
-  Remove-RegValueSafe -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "HideFastUserSwitching"
+  Restore-OrRemoveRegDword -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "HideFastUserSwitching" -OriginalValue $(if ($savedBackup) { $savedBackup.hide_fast_switch_hklm } else { $null })
 
   if ($DryRun) {
-    Write-Host "[DRY-RUN] 将注销计划任务 YQArenaWatchdog（若存在）" -ForegroundColor Cyan
+    Write-Host "[DRY-RUN] 将注销计划任务 YQArenaWatchdog（若存在）并清理回滚快照 $backupPath" -ForegroundColor Cyan
   } else {
     $existingTask = Get-ScheduledTask -TaskName "YQArenaWatchdog" -ErrorAction SilentlyContinue
     if ($existingTask) {
       Stop-ScheduledTask -TaskName "YQArenaWatchdog" -ErrorAction SilentlyContinue
       Unregister-ScheduledTask -TaskName "YQArenaWatchdog" -Confirm:$false
       Write-Host "[OK] 已移除后台守护计划任务 YQArenaWatchdog" -ForegroundColor Green
+    }
+    if (Test-Path $backupPath) {
+      Remove-Item -Path $backupPath -Force -ErrorAction SilentlyContinue
     }
   }
 } finally {

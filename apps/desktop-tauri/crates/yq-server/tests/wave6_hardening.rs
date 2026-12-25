@@ -1079,16 +1079,28 @@ fn p1_5_multi_header_xff_and_x_forwarded_host_and_p3_cors_and_machine_seed() {
         "attacker leftmost X-Forwarded-Host header must NOT pass same-origin check"
     );
 
-    // 3. P3: Container machine_id prefers existing .machine_seed deterministically
+    // 3. P1-4: Container machine_id prefers existing .machine_seed deterministically,
+    // while bare-metal machines bind to OS hardware identity first (ignoring user-writable .machine_seed)
     let seed_dir = make_temp_dir("p3-machine-seed");
     std::fs::write(
         seed_dir.join(".machine_seed"),
         "0123456789abcdef0123456789abcdef",
     )
     .unwrap();
-    let s1 = get_machine_server_serial_with_container(&seed_dir, true, true);
-    let s2 = get_machine_server_serial_with_container(&seed_dir, true, false);
-    assert_eq!(s1, s2, "existing .machine_seed must produce identical serial");
+    let c1 = get_machine_server_serial_with_container(&seed_dir, true, true);
+    let c2 = get_machine_server_serial_with_container(&seed_dir, true, true);
+    assert_eq!(c1, c2, "container mode must use .machine_seed deterministically");
+    let bare1 = get_machine_server_serial_with_container(&seed_dir, true, false);
+    std::fs::write(
+        seed_dir.join(".machine_seed"),
+        "fedcba9876543210fedcba9876543210",
+    )
+    .unwrap();
+    let bare2 = get_machine_server_serial_with_container(&seed_dir, true, false);
+    assert_eq!(
+        bare1, bare2,
+        "bare-metal serial must stay pinned to OS hardware identity regardless of .machine_seed tampering"
+    );
     let _ = std::fs::remove_dir_all(&seed_dir);
 }
 

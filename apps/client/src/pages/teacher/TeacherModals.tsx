@@ -364,16 +364,22 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                 type="button"
                 onClick={async () => {
                   if (!newClassName.trim()) return;
-                  const r = await apiRequest<{ class_id: string }>('/api/v1/classes', {
-                    method: 'POST',
-                    role: 'teacher',
-                    body: { name: newClassName.trim(), grade: newClassGrade },
-                  });
-                  setNewClassModal(false);
-                  setNewClassName('');
-                  await loadClasses();
-                  setSelectedClassId(r.class_id);
-                  notify(tx('班级已创建', 'Turma criada', 'Class created', '班級已建立'));
+                  try {
+                    const r = await apiRequest<{ class_id: string }>('/api/v1/classes', {
+                      method: 'POST',
+                      role: 'teacher',
+                      body: { name: newClassName.trim(), grade: newClassGrade },
+                    });
+                    setNewClassModal(false);
+                    setNewClassName('');
+                    await loadClasses();
+                    setSelectedClassId(r.class_id);
+                    notify(tx('班级已创建', 'Turma criada', 'Class created', '班級已建立'));
+                  } catch (err) {
+                    if (!handleTeacherAuthErr(err)) {
+                      notify(err instanceof Error ? err.message : tx('创建班级失败', 'Falha ao criar turma', 'Failed to create class', '建立班級失敗'), 'warn');
+                    }
+                  }
                 }}
                 className="yq-btn-primary cursor-pointer"
               >
@@ -435,13 +441,19 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
               <button
                 type="button"
                 onClick={async () => {
-                  await apiRequest(`/api/v1/lesson-plans/${editingPlanId}/copy`, {
-                    method: 'POST',
-                    role: 'teacher',
-                    body: { target_class_id: copyTargetClassId },
-                  });
-                  setShowCopyModal(false);
-                  notify(tx('已复制到目标班级', 'Plano copiado para a turma de destino', 'Copied to target class', '已複製到目標班級'));
+                  try {
+                    await apiRequest(`/api/v1/lesson-plans/${editingPlanId}/copy`, {
+                      method: 'POST',
+                      role: 'teacher',
+                      body: { target_class_id: copyTargetClassId },
+                    });
+                    setShowCopyModal(false);
+                    notify(tx('已复制到目标班级', 'Plano copiado para a turma de destino', 'Copied to target class', '已複製到目標班級'));
+                  } catch (err) {
+                    if (!handleTeacherAuthErr(err)) {
+                      notify(err instanceof Error ? err.message : tx('复制计划失败', 'Falha ao copiar plano', 'Failed to copy lesson plan', '複製計劃失敗'), 'warn');
+                    }
+                  }
                 }}
                 className="yq-btn-primary cursor-pointer"
               >

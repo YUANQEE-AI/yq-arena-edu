@@ -358,12 +358,20 @@ export const TeacherPrepTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => 
                               type="button"
                               onClick={() => {
                                 const mp = maxOpenParamsForLevel(meta.levels.default);
+                                const defBlocks = (meta.whitelist ?? ['start_task', 'goto']).filter((bt) => {
+                                  const def = BLOCK_CATALOG[bt as keyof typeof BLOCK_CATALOG];
+                                  return !def || def.minLevel <= meta.levels.default;
+                                });
                                 updatePu({
                                   level: meta.levels.default,
-                                  allowed_blocks: meta.whitelist ? [...meta.whitelist] : ['start_task', 'goto'],
+                                  allowed_blocks: defBlocks.length > 0 ? defBlocks : ['start_task', 'goto'],
                                   open_params: (meta.params ?? []).slice(0, mp).map((p) => ({ ...p })),
                                   enable_python_view: meta.levels.default >= 3,
                                   override_scene_id: null,
+                                  weight_ranges:
+                                    meta.levels.default === 4
+                                      ? { 完成: { min: 0.3, max: 0.8, default: 0.6 }, 用时: { min: 0.1, max: 0.5, default: 0.2 }, 无碰撞: { min: 0.1, max: 0.5, default: 0.2 } }
+                                      : undefined,
                                 });
                                 notify(
                                   tx(
@@ -398,11 +406,10 @@ export const TeacherPrepTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => 
                               onChange={(v) => {
                                 const lv = Number(v) as DifficultyLevel;
                                 const mp = maxOpenParamsForLevel(lv);
-                                const wl = meta?.whitelist ?? [];
                                 const filteredBlocks = pu.allowed_blocks.filter((bt) => {
                                   const def = BLOCK_CATALOG[bt as keyof typeof BLOCK_CATALOG];
                                   if (!def) return true;
-                                  return def.minLevel <= lv || wl.includes(bt);
+                                  return def.minLevel <= lv;
                                 });
                                 updatePu({
                                   level: lv,

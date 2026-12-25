@@ -396,10 +396,12 @@ export const LicensePayloadSchema = z.object({
   school_name: z.string().min(1),
   venue_name: z.string().min(1),
   server_serial: z.string().min(1),
-  tier: z.enum(['maker_classroom', 'vocational_lab', 'university_lab']),
+  tier: z
+    .enum(['maker_classroom', 'maker_room', 'vocational_lab', 'university_lab'])
+    .transform((v) => (v === 'maker_room' ? 'maker_classroom' : v)),
   tier_label: z.string(),
   modes: z.array(z.enum(['guided', 'experiment', 'pro'])),
-  /** PRD V2.0 默认 45 席标准整班，跨教室扩容支持 60/90/120 */
+  /** PRD V2.0 默认 45 席标准整班，跨教室扩容支持 60/90/120/200 */
   student_seats: z.number().int().min(1).max(200).default(45),
   teacher_accounts: z.number().int().min(1).max(50),
   packs: z.array(
@@ -424,7 +426,16 @@ export const LicensePayloadSchema = z.object({
   meter_enabled: z.boolean().optional().default(false),
   /** 海外出海预留：ISO 国家/地区代码与默认界面语言 */
   country_code: z.string().min(2).max(8).optional().default('CN'),
-  locale: z.enum(['zh-CN', 'zh-TW', 'pt-PT', 'en-US']).optional().default('zh-CN'),
+  locale: z
+    .string()
+    .optional()
+    .transform((raw): 'zh-CN' | 'zh-TW' | 'pt-PT' | 'en-US' => {
+      const s = (raw ?? '').trim().toLowerCase();
+      if (s === 'zh-tw' || s === 'zh-hk' || s === 'zh-mo' || s === 'zh-hant') return 'zh-TW';
+      if (s === 'pt-pt' || s === 'pt-br' || s === 'pt') return 'pt-PT';
+      if (s === 'en-us' || s === 'en-gb' || s === 'en') return 'en-US';
+      return 'zh-CN';
+    }),
   /** 兼容表 3-1 别名字段（可选） */
   enabled_packs: z.array(z.string()).optional(),
   service_until: z.string().optional(),

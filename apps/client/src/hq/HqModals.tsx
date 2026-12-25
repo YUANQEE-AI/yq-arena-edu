@@ -341,7 +341,7 @@ export const HqModals: React.FC<HqModalsProps> = ({
                 <input
                   type="number"
                   min={10}
-                  max={120}
+                  max={200}
                   value={licModal.student_seats}
                   onChange={(e) => setLicModal({ ...licModal, student_seats: Number(e.target.value) })}
                   className="mt-1 w-full rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 font-mono font-bold outline-none"

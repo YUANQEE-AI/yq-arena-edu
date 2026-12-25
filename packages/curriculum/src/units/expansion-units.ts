@@ -75,20 +75,35 @@ const PARK_UNITS: UnitBundle[] = [
       deliveries: isDelivery ? 1 : undefined,
       require_guard: level === 4,
     },
-    whitelist: [
-      'start_task',
-      'goto',
-      'guard_obstacle_stop',
-      'photo',
-      'recognize_sign',
-      'read_meter',
-      'load_cargo',
-      'unload_cargo',
-      'repeat',
-      'if_do',
-      'back_to_start',
-    ],
-    params: [quadSpeedParam(0.7), safetyDistParam(0.45)],
+    whitelist:
+      level === 1
+        ? ['start_task', 'goto', 'back_to_start']
+        : level === 2
+          ? [
+              'start_task',
+              'goto',
+              'guard_obstacle_stop',
+              'photo',
+              ...(recAt.length > 0 ? ['recognize_sign'] : []),
+              ...(meterAt.length > 0 ? ['read_meter'] : []),
+              ...(isDelivery ? ['load_cargo', 'unload_cargo'] : []),
+              'repeat',
+              'back_to_start',
+            ]
+          : [
+              'start_task',
+              'goto',
+              'guard_obstacle_stop',
+              'photo',
+              'recognize_sign',
+              'read_meter',
+              'load_cargo',
+              'unload_cargo',
+              'repeat',
+              'if_do',
+              'back_to_start',
+            ],
+    params: level === 1 ? [quadSpeedParam(0.7)] : [quadSpeedParam(0.7), safetyDistParam(0.45)],
     seed: 20270701 + idx,
     initialBlocks: [{ id: 'b1', type: 'start_task' }],
     refBlocks,
@@ -117,6 +132,8 @@ const MICRODUCK_UNITS: UnitBundle[] = [
     string[],
     string[],
   ];
+  const isPhotoUnit = id === 'DUCK-03';
+  const isSignUnit = id === 'DUCK-07';
   const refBlocks: Program['blocks'] = [{ id: 'r0', type: 'start_task' }];
   for (let i = 0; i < anchors.length; i++) {
     const a = anchors[i];
@@ -128,10 +145,16 @@ const MICRODUCK_UNITS: UnitBundle[] = [
     } else {
       refBlocks.push({ id: `ra${i}`, type: 'goto', params: { anchor: a, speed: 0.5 } });
     }
+    if (isSignUnit && a === 'sign_safe') {
+      refBlocks.push({ id: `rs_${a}`, type: 'recognize_sign', params: { target: 'sign_safe' } });
+    }
     if (i === 0) {
       for (const act of actions) {
         refBlocks.push({ id: `act_${act}`, type: act });
       }
+    }
+    if (isPhotoUnit && a === 'p2') {
+      refBlocks.push({ id: 'rp_p2', type: 'photo' });
     }
   }
   return buildUnit({
@@ -160,12 +183,30 @@ const MICRODUCK_UNITS: UnitBundle[] = [
     goal: {
       type: 'interact_and_greet',
       anchors,
-      photo_at: [],
-      recognize_at: [],
+      photo_at: isPhotoUnit ? ['p2'] : [],
+      recognize_at: isSignUnit ? ['sign_safe'] : [],
       read_meter_at: [],
       required_actions: actions,
     },
-    whitelist: ['start_task', 'goto', 'duck_nod', 'duck_flap', 'duck_greet', 'photo', 'wait', 'repeat', 'if_do', 'guard_obstacle_stop', 'back_to_start'],
+    whitelist:
+      level === 1
+        ? ['start_task', 'goto', 'duck_nod', 'duck_flap', 'back_to_start']
+        : level === 2
+          ? ['start_task', 'goto', 'duck_nod', 'duck_flap', 'duck_greet', 'photo', 'wait', 'repeat', 'guard_obstacle_stop', 'back_to_start']
+          : [
+              'start_task',
+              'goto',
+              'duck_nod',
+              'duck_flap',
+              'duck_greet',
+              ...(isSignUnit ? ['recognize_sign'] : []),
+              'photo',
+              'wait',
+              'repeat',
+              'if_do',
+              'guard_obstacle_stop',
+              'back_to_start',
+            ],
     params: [{ name: 'speed', label: '速度', block: 'goto', min: 0.2, max: 0.6, default: 0.5, step: 0.1, unit: 'm/s' }],
     seed: 20270801 + idx,
     initialBlocks: [
@@ -264,8 +305,27 @@ const FENGHUOLUN_UNITS: UnitBundle[] = [
       deliveries,
       required_actions: actions,
     },
-    whitelist: ['start_task', 'goto', 'load_cargo', 'unload_cargo', 'fhl_spin', 'fhl_flash', 'fhl_boost', 'repeat', 'guard_obstacle_stop', 'photo', 'if_do', 'back_to_start'],
-    params: [{ name: 'speed', label: '速度', block: 'goto', min: 0.3, max: 1.4, default: 0.9, step: 0.1, unit: 'm/s' }, safetyDistParam(0.6)],
+    whitelist:
+      level === 1
+        ? ['start_task', 'goto', 'fhl_spin', 'fhl_flash', 'back_to_start']
+        : level === 2
+          ? [
+              'start_task',
+              'goto',
+              ...(isDelivery ? ['load_cargo', 'unload_cargo'] : []),
+              'fhl_spin',
+              'fhl_flash',
+              'fhl_boost',
+              'repeat',
+              'guard_obstacle_stop',
+              'photo',
+              'back_to_start',
+            ]
+          : ['start_task', 'goto', 'load_cargo', 'unload_cargo', 'fhl_spin', 'fhl_flash', 'fhl_boost', 'repeat', 'guard_obstacle_stop', 'photo', 'if_do', 'back_to_start'],
+    params:
+      level === 1
+        ? [{ name: 'speed', label: '速度', block: 'goto', min: 0.3, max: 1.4, default: 0.9, step: 0.1, unit: 'm/s' }]
+        : [{ name: 'speed', label: '速度', block: 'goto', min: 0.3, max: 1.4, default: 0.9, step: 0.1, unit: 'm/s' }, safetyDistParam(0.6)],
     seed: 20270901 + idx,
     initialBlocks: [
       { id: 'b1', type: 'start_task' },

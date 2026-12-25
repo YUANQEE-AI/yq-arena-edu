@@ -703,18 +703,24 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         key={h.help_id}
                         type="button"
                         onClick={async () => {
-                          await apiRequest(`/api/v1/sessions/${activeSession.session_id}/help/${h.seat_no}/resolve`, {
-                            method: 'POST',
-                            role: 'teacher',
-                          });
-                          notify(
-                            tx(
-                              `已标记 ${String(h.seat_no).padStart(2, '0')} 号座求助已处理`,
-                              `Pedido de ajuda do lugar ${String(h.seat_no).padStart(2, '0')} resolvido`,
-                              `Marked seat ${String(h.seat_no).padStart(2, '0')} help request resolved`,
-                              `已標記 ${String(h.seat_no).padStart(2, '0')} 號座求助已處理`,
-                            ),
-                          );
+                          try {
+                            await apiRequest(`/api/v1/sessions/${activeSession.session_id}/help/${h.seat_no}/resolve`, {
+                              method: 'POST',
+                              role: 'teacher',
+                            });
+                            notify(
+                              tx(
+                                `已标记 ${String(h.seat_no).padStart(2, '0')} 号座求助已处理`,
+                                `Pedido de ajuda do lugar ${String(h.seat_no).padStart(2, '0')} resolvido`,
+                                `Marked seat ${String(h.seat_no).padStart(2, '0')} help request resolved`,
+                                `已標記 ${String(h.seat_no).padStart(2, '0')} 號座求助已處理`,
+                              ),
+                            );
+                          } catch (err) {
+                            if (!handleTeacherAuthErr(err)) {
+                              notify(err instanceof Error ? err.message : tx('标记求助已处理失败', 'Falha ao resolver pedido', 'Failed to resolve help request', '標記求助已處理失敗'), 'warn');
+                            }
+                          }
                         }}
                         className="yq-btn-secondary yq-btn-sm inline-flex items-center gap-1.5 rounded-full bg-white border border-[#EA5B18] px-3 py-1 text-xs font-bold text-[#9A3412] hover:bg-[#EA5B18] hover:text-white transition cursor-pointer"
                         title={tx('点击标记已处理并熄灭求助灯', 'Clicar para marcar como resolvido e desligar o alerta', 'Click to mark resolved and clear the alert', '點擊標記已處理並熄滅求助燈')}
@@ -861,18 +867,24 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               type="button"
                               onClick={async (e) => {
                                 e.stopPropagation();
-                                await apiRequest(`/api/v1/sessions/${activeSession.session_id}/help/${s.seat_no}/resolve`, {
-                                  method: 'POST',
-                                  role: 'teacher',
-                                });
-                                notify(
-                                  tx(
-                                    `已处理 ${String(s.seat_no).padStart(2, '0')} 号座求助`,
-                                    `Ajuda do lugar ${String(s.seat_no).padStart(2, '0')} resolvida`,
-                                    `Resolved help for seat ${String(s.seat_no).padStart(2, '0')}`,
-                                    `已處理 ${String(s.seat_no).padStart(2, '0')} 號座求助`,
-                                  ),
-                                );
+                                try {
+                                  await apiRequest(`/api/v1/sessions/${activeSession.session_id}/help/${s.seat_no}/resolve`, {
+                                    method: 'POST',
+                                    role: 'teacher',
+                                  });
+                                  notify(
+                                    tx(
+                                      `已处理 ${String(s.seat_no).padStart(2, '0')} 号座求助`,
+                                      `Ajuda do lugar ${String(s.seat_no).padStart(2, '0')} resolvida`,
+                                      `Resolved help for seat ${String(s.seat_no).padStart(2, '0')}`,
+                                      `已處理 ${String(s.seat_no).padStart(2, '0')} 號座求助`,
+                                    ),
+                                  );
+                                } catch (err) {
+                                  if (!handleTeacherAuthErr(err)) {
+                                    notify(err instanceof Error ? err.message : tx('标记求助已处理失败', 'Falha ao resolver pedido', 'Failed to resolve help request', '標記求助已處理失敗'), 'warn');
+                                  }
+                                }
                               }}
                               title={tx('举手求助中，点击标记已处理', 'Pedido de ajuda ativo — clicar para resolver', 'Hand raised — click to resolve', '舉手求助中，點擊標記已處理')}
                               className="help-beacon absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-[#EA5B18] border-2 border-white cursor-pointer"
@@ -1236,20 +1248,26 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           <button
                             type="button"
                             onClick={async () => {
-                              await apiRequest(`/api/v1/sessions/${activeSession.session_id}/works/${selectedSeatNo}/return`, {
-                                method: 'POST',
-                                role: 'teacher',
-                                body: {},
-                              });
-                              await loadSeatReplay(activeSession.session_id, selectedSeatNo);
-                              notify(
-                                tx(
-                                  `已退回 ${String(selectedSeatNo).padStart(2, '0')} 号座作品，学生可继续修改`,
-                                  `Trabalho do lugar ${String(selectedSeatNo).padStart(2, '0')} devolvido para revisão`,
-                                  `Returned seat ${String(selectedSeatNo).padStart(2, '0')} work for revision`,
-                                  `已退回 ${String(selectedSeatNo).padStart(2, '0')} 號座作品，學生可繼續修改`,
-                                ),
-                              );
+                              try {
+                                await apiRequest(`/api/v1/sessions/${activeSession.session_id}/works/${selectedSeatNo}/return`, {
+                                  method: 'POST',
+                                  role: 'teacher',
+                                  body: {},
+                                });
+                                await loadSeatReplay(activeSession.session_id, selectedSeatNo);
+                                notify(
+                                  tx(
+                                    `已退回 ${String(selectedSeatNo).padStart(2, '0')} 号座作品，学生可继续修改`,
+                                    `Trabalho do lugar ${String(selectedSeatNo).padStart(2, '0')} devolvido para revisão`,
+                                    `Returned seat ${String(selectedSeatNo).padStart(2, '0')} work for revision`,
+                                    `已退回 ${String(selectedSeatNo).padStart(2, '0')} 號座作品，學生可繼續修改`,
+                                  ),
+                                );
+                              } catch (err) {
+                                if (!handleTeacherAuthErr(err)) {
+                                  notify(err instanceof Error ? err.message : tx('退回作品失败', 'Falha ao devolver trabalho', 'Failed to return work', '退回作品失敗'), 'warn');
+                                }
+                              }
                             }}
                             className="inline-flex items-center gap-1 rounded-lg border border-[#EA5B18] bg-[#FFF3EC] px-3 py-1.5 text-xs font-bold text-[#9A3412] hover:bg-[#f9e1d4] cursor-pointer"
                           >

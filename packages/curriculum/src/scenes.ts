@@ -458,13 +458,13 @@ export const SCENE_DEFINITIONS: Record<string, SceneDefinition> = {
       sign_quiet: { id: 'sign_quiet', type: 'sign', label: '阅览室提示', position: [1.6, 0, 2.5], signText: '保持安静', color: 'blue' },
       meter_fire: { id: 'meter_fire', type: 'meter', label: '连廊压力表', position: [2.75, 0, 0.0], meterValue: '1.2 MPa（绿区正常）', meterNormal: true },
       meter1: { id: 'meter1', type: 'meter', label: '中庭消防表', position: [0.2, 0, 2.9], meterValue: '0.45 MPa（正常）', meterNormal: true },
-      box1: { id: 'box1', type: 'obstacle', label: '展板支架', position: [0.05, 0.28, 0.15], size: [0.85, 0.56, 0.72], color: '#0E3386' },
+      box1: { id: 'box1', type: 'obstacle', label: '展板支架', position: [0.05, 0.28, 1.45], size: [0.75, 0.56, 0.65], color: '#0E3386' },
       bypass_s: { id: 'bypass_s', type: 'checkpoint', label: '南侧连廊', position: [0.1, 0, -2.3] },
       load1: { id: 'load1', type: 'load', label: '器材柜', position: [-2.55, 0, 2.65] },
       unload1: { id: 'unload1', type: 'unload', label: '讲台区', position: [2.75, 0, -2.45] },
     },
     colliders: [
-      { id: 'sculpture', label: '校徽雕塑', position: [0.05, 0.35, -0.75], size: [0.95, 0.7, 0.95], color: '#0E3386', kind: 'pillar' },
+      { id: 'sculpture', label: '校徽雕塑', position: [0.0, 0.35, 3.85], size: [0.95, 0.7, 0.95], color: '#0E3386', kind: 'pillar' },
     ],
     props: [
       { kind: 'building', position: [0, 2.0, 5.0], size: [11.5, 4.0, 1.6], color: '#F3EFEA', accentColor: '#E65A1C', label: '本校 · 科创中心' },
@@ -473,7 +473,7 @@ export const SCENE_DEFINITIONS: Record<string, SceneDefinition> = {
       { kind: 'tree', position: [-4.7, 0, 3.2], size: [1.0, 2.4, 1.0], color: '#2F7D56' },
       { kind: 'tree', position: [4.7, 0, 3.2], size: [1.0, 2.4, 1.0], color: '#2F7D56' },
       { kind: 'tree', position: [4.7, 0, -3.2], size: [0.9, 2.1, 0.9], color: '#3E8F66' },
-      { kind: 'flagpole', position: [0.05, 0, -0.75], size: [0.14, 3.6, 0.14], color: '#0E3386', accentColor: '#E65A1C' },
+      { kind: 'flagpole', position: [0.0, 0, 3.85], size: [0.14, 3.6, 0.14], color: '#0E3386', accentColor: '#E65A1C' },
     ],
     cameraPresets: {
       followOffset: [-2.6, 2.6, -2.6],

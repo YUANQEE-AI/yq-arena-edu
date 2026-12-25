@@ -178,6 +178,7 @@ export const ANCHOR_LABELS_I18N: Record<string, QuadText> = {
   南侧连廊: { 'zh-CN': '南侧连廊', 'pt-PT': 'Galeria Sul', 'en-US': 'South Corridor' },
   器材柜: { 'zh-CN': '器材柜', 'pt-PT': 'Armário Material', 'en-US': 'Equipment Locker' },
   讲台区: { 'zh-CN': '讲台区', 'pt-PT': 'Zona do Pódio', 'en-US': 'Podium Area' },
+  临时推车: { 'zh-CN': '临时推车', 'pt-PT': 'Carrinho Temporário', 'en-US': 'Temp Cart' },
   // Scoring metrics
   完成: { 'zh-CN': '完成', 'pt-PT': 'Conclusão', 'en-US': 'Completion' },
   任务完成: { 'zh-CN': '任务完成', 'pt-PT': 'Conclusão', 'en-US': 'Task Completed' },

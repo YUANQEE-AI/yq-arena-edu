@@ -537,9 +537,9 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                         <input
                           type="number"
                           min={10}
-                          max={500}
+                          max={200}
                           value={applySeats}
-                          onChange={(e) => setApplySeats(Math.max(10, Math.min(500, Number(e.target.value) || 45)))}
+                          onChange={(e) => setApplySeats(Math.max(10, Math.min(200, Number(e.target.value) || 45)))}
                           className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-xs text-[#0F172A]"
                         />
                       </label>
@@ -548,9 +548,9 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                         <input
                           type="number"
                           min={1}
-                          max={100}
+                          max={50}
                           value={applyTeachers}
-                          onChange={(e) => setApplyTeachers(Math.max(1, Math.min(100, Number(e.target.value) || 5)))}
+                          onChange={(e) => setApplyTeachers(Math.max(1, Math.min(50, Number(e.target.value) || 5)))}
                           className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-xs text-[#0F172A]"
                         />
                       </label>
@@ -892,6 +892,9 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                               );
                               setRosterRequiresHmacHint(reqHmac);
                               await refreshAll();
+                              if (res.license_updated) {
+                                window.dispatchEvent(new Event('yq:license-updated'));
+                              }
                               flash(res.message, res.hq_connected ? 'ok' : 'warn');
                             } catch (err) {
                               if (!handleAuthExpired(err)) flash(err instanceof Error ? err.message : '同步失败', 'err');

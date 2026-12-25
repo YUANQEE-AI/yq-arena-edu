@@ -1,5 +1,6 @@
 use crate::crypto::{
-    compute_meter_ledger_hash, hash_voucher_id, sign_meter_guard_state, verify_signed_voucher_file,
+    compute_meter_ledger_hash, hash_voucher_id, pseudonymize_student_key, sign_meter_guard_state,
+    verify_signed_voucher_file,
 };
 use crate::db::{ArenaDb, ServerConfigRow};
 use chrono::{DateTime, Utc};
@@ -825,6 +826,52 @@ impl ArenaDb {
         })
     }
 
+    /// P2-3: Unbounded ledger export for full financial reconciliation statements.
+    pub fn get_all_meter_ledger_entries(&self) -> Vec<Value> {
+        let conn = self.conn.lock().unwrap();
+        conn.prepare("SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, created_at FROM meter_ledger ORDER BY id DESC")
+            .and_then(|mut s| {
+                s.query_map([], |r| {
+                    Ok(json!({
+                        "id": r.get::<_, i64>(0)?,
+                        "entry_type": r.get::<_, String>(1)?,
+                        "delta_points": r.get::<_, i64>(2)?,
+                        "balance_after": r.get::<_, i64>(3)?,
+                        "billing_mode": r.get::<_, Option<String>>(4)?,
+                        "class_id": r.get::<_, Option<String>>(5)?,
+                        "session_id": r.get::<_, Option<String>>(6)?,
+                        "seat_no": r.get::<_, Option<i64>>(7)?,
+                        "student_key": r.get::<_, Option<String>>(8)?,
+                        "voucher_id": r.get::<_, Option<String>>(9)?,
+                        "detail": r.get::<_, String>(10)?,
+                        "created_at": r.get::<_, String>(11)?,
+                    }))
+                })
+                .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default()
+    }
+
+    /// P2-9: Fetch local deduction rows strictly after `after_id` for idempotent HQ reconciliation.
+    pub fn get_unsynced_meter_deductions(&self, after_id: i64, limit: i64) -> Vec<(i64, i64, String, String)> {
+        let conn = self.conn.lock().unwrap();
+        conn.prepare(
+            "SELECT id, -delta_points, COALESCE(billing_mode, 'study_tour'), detail FROM meter_ledger WHERE id > ?1 AND delta_points < 0 ORDER BY id ASC LIMIT ?2",
+        )
+        .and_then(|mut s| {
+            s.query_map(params![after_id, limit], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default()
+    }
+
     pub fn import_verified_voucher(&self, voucher: &Value, actor: &str) -> Result<(i64, i64, String), MeterWriteError> {
         let vid = voucher.pointer("/payload/voucher_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let points = voucher.pointer("/payload/points").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -897,6 +944,7 @@ impl ArenaDb {
             return Err(MeterWriteError::Rejected("E406", "离线点数余额不足（0 点），请导入新点卡充值包".to_string()));
         }
         let now = now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let safe_student_key = pseudonymize_student_key(student_key, &cfg.master_key_hex);
         let next = self.append_meter_ledger_locked(
             &tx,
             &cfg,
@@ -906,7 +954,7 @@ impl ArenaDb {
             Some(class_id),
             Some(session_id),
             Some(seat_no),
-            Some(student_key),
+            Some(&safe_student_key),
             None,
             &format!("研学体验模式核销：{seat_no:02} 号座入座体验（-1 点）"),
             &now,
@@ -942,9 +990,23 @@ impl ArenaDb {
         if ses_status != "active" {
             return false;
         }
-        let Ok(dt) = DateTime::parse_from_rfc3339(&sa) else { return false };
-        let elapsed_ms = now_dt.timestamp_millis() - dt.timestamp_millis();
-        if !(0..=600_000).contains(&elapsed_ms) {
+        let Ok(ses_dt) = DateTime::parse_from_rfc3339(&sa) else { return false };
+        let ses_elapsed_ms = now_dt.timestamp_millis() - ses_dt.timestamp_millis();
+        if ses_elapsed_ms < 0 {
+            return false;
+        }
+        // P1-5: Do NOT refund if the seat has already submitted work in this session.
+        let has_submitted: bool = tx
+            .query_row(
+                "SELECT 1 FROM works WHERE session_id = ?1 AND seat_no = ?2 AND status = 'submitted' LIMIT 1",
+                params![session_id, seat_no],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some();
+        if has_submitted {
             return false;
         }
         let Ok(net) = tx.query_row(
@@ -955,6 +1017,22 @@ impl ArenaDb {
             return false;
         };
         if net >= 0 {
+            return false;
+        }
+        // P1-5: Measure the 10-minute grace window from this seat's latest deduction timestamp.
+        let latest_deduct_ts: Option<String> = tx
+            .query_row(
+                "SELECT created_at FROM meter_ledger WHERE session_id = ?1 AND seat_no = ?2 AND entry_type = 'study_tour_deduct' ORDER BY id DESC LIMIT 1",
+                params![session_id, seat_no],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let Some(deduct_ts) = latest_deduct_ts else { return false };
+        let Ok(deduct_dt) = DateTime::parse_from_rfc3339(&deduct_ts) else { return false };
+        let deduct_elapsed_ms = now_dt.timestamp_millis() - deduct_dt.timestamp_millis();
+        if !(0..=600_000).contains(&deduct_elapsed_ms) {
             return false;
         }
         let now = now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -1019,10 +1097,11 @@ impl ArenaDb {
                      )",
                     params![class_id, student_key, blocks * 4],
                 )?;
+                let safe_student_key = pseudonymize_student_key(student_key, &cfg.master_key_hex);
                 balance = self.append_meter_ledger_locked(
                     &tx, &cfg, "afterschool_430_deduct", -blocks, Some("afterschool_430"),
-                    Some(class_id), Some(session_id), seat_no, Some(student_key), None,
-                    &format!("公办 430 课后社团核销：学员 {student_key} 累计满 {} 节有效课时（-{blocks} 点）", blocks * 4),
+                    Some(class_id), Some(session_id), seat_no, Some(&safe_student_key), None,
+                    &format!("公办 430 课后社团核销：学员 {safe_student_key} 累计满 {} 节有效课时（-{blocks} 点）", blocks * 4),
                     &now,
                 )?;
                 total_deducted += blocks;

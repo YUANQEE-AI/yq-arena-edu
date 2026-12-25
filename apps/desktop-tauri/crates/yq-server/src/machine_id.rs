@@ -136,10 +136,8 @@ pub fn get_machine_server_serial_with_container(
         return derive_server_serial(&fallback_hardware_fingerprint(data_dir, true));
     }
 
-    if let Some(existing) = read_existing_persisted_seed(data_dir) {
-        return derive_server_serial(&existing);
-    }
-
+    // P1-4: On bare-metal machines, always bind to OS hardware identity first so copying a
+    // user-writable `.machine_seed` file across physical PCs cannot clone a single license.
     #[cfg(windows)]
     {
         if let Some(guid) = read_windows_machine_guid() {

@@ -477,6 +477,21 @@ function appendMeterLedger(
   return balanceAfter;
 }
 
+export function getAllMeterLedgerEntries(host: ArenaDatabase) {
+  return host.db
+    .prepare(
+      'SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, created_at FROM meter_ledger ORDER BY id DESC',
+    )
+    .all() as Array<Record<string, unknown>>;
+}
+
+function pseudonymizeMeterStudentKey(masterKeyHex: string, rawKey: string): string {
+  const clean = rawKey.trim();
+  if (!clean) return 'anon';
+  const digest = crypto.createHmac('sha256', masterKeyHex).update(`meter_student:${clean}`).digest('hex').slice(0, 12);
+  return `stu_${digest}`;
+}
+
 export function getMeterState(host: ArenaDatabase) {
   const cfg = host.getConfig();
   const evalLic = host.evaluateCurrentLicense();
@@ -592,6 +607,8 @@ export function deductStudyTourSeat(
       if (currentBalance < 1) {
         return { ok: false, code: 'E406', reason: '离线点数余额不足（0 点），请导入新点卡充值包' };
       }
+      const cfg = host.getConfig();
+      const pseudoKey = pseudonymizeMeterStudentKey(cfg.master_key_hex, studentKey);
       const balance = appendMeterLedger(host, {
         entry_type: 'study_tour_deduct',
         delta_points: -1,
@@ -599,7 +616,7 @@ export function deductStudyTourSeat(
         class_id: classId,
         session_id: sessionId,
         seat_no: seatNo,
-        student_key: studentKey,
+        student_key: pseudoKey,
         detail: `研学体验模式核销：${String(seatNo).padStart(2, '0')} 号座入座体验（-1 点）`,
       });
       return { ok: true, charged: true, balance };
@@ -621,7 +638,28 @@ export function refundStudyTourGraceSeat(host: ArenaDatabase, sessionId: string,
       | { started_at: string; status: string }
       | undefined;
     if (!ses || ses.status !== 'active') return false;
-    const elapsedMs = Date.now() - Date.parse(ses.started_at);
+    const nowMs = Date.now();
+    const sesElapsedMs = nowMs - Date.parse(ses.started_at);
+    if (!Number.isFinite(sesElapsedMs) || sesElapsedMs < 0) return false;
+
+    // P1-5: Completed/submitted work consumes the session and cannot be refunded as accidental entry
+    const submittedWork = host.db
+      .prepare("SELECT 1 FROM works WHERE session_id = ? AND seat_no = ? AND status = 'submitted' LIMIT 1")
+      .get(sessionId, seatNo);
+    if (submittedWork) return false;
+
+    const latestDeduct = host.db
+      .prepare(
+        `SELECT created_at FROM meter_ledger
+         WHERE session_id = ? AND seat_no = ? AND entry_type = 'study_tour_deduct'
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(sessionId, seatNo) as { created_at: string } | undefined;
+    if (!latestDeduct) return false;
+
+    const deductTs = Date.parse(latestDeduct.created_at);
+    const refTs = Number.isFinite(deductTs) ? deductTs : Date.parse(ses.started_at);
+    const elapsedMs = nowMs - refTs;
     if (!Number.isFinite(elapsedMs) || elapsedMs < 0 || elapsedMs > STUDY_TOUR_GRACE_WINDOW_MS) return false;
 
     const netCharged = host.db
@@ -691,10 +729,12 @@ export function recordAfterSchoolLessons(
          WHERE class_id = ? AND student_no = ? AND credited = 0 ORDER BY id ASC LIMIT ?
        )`,
     );
+    const cfg = host.getConfig();
     for (const { student_no: student, deducted_points: points } of students) {
       insert.run(classId, student, sessionId, now);
       if (points === 0) continue;
       credit.run(classId, student, points * 4);
+      const pseudoKey = pseudonymizeMeterStudentKey(cfg.master_key_hex, student);
       balance = appendMeterLedger(host, {
         entry_type: 'afterschool_430_deduct',
         delta_points: -points,
@@ -702,8 +742,8 @@ export function recordAfterSchoolLessons(
         class_id: classId,
         session_id: sessionId,
         seat_no: seatNo ?? null,
-        student_key: student,
-        detail: `公办 430 课后社团核销：学员 ${student} 累计满 ${points * 4} 节有效课时（-${points} 点）`,
+        student_key: pseudoKey,
+        detail: `公办 430 课后社团核销：学员 ${pseudoKey} 累计满 ${points * 4} 节有效课时（-${points} 点）`,
         created_at: now,
       });
     }

@@ -426,6 +426,7 @@ public class RedisMiddlewareService {
                 redis.expire(failKey, LOGIN_FAIL_WINDOW);
                 if (count != null && count >= 5) {
                     redis.opsForValue().set(loginLockKey(usernameHash), "1", LOGIN_LOCK_TTL);
+                    redis.delete(failKey);
                 }
                 return count != null ? count : 1L;
             });

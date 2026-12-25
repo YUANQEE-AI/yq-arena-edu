@@ -22,18 +22,12 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/seats/claim", post(seats_claim))
 }
 
-#[derive(Deserialize)]
-struct DiscoveryQuery {
-    token: Option<String>,
-}
-
 async fn get_discovery(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<DiscoveryQuery>,
 ) -> Json<Value> {
     let is_staff = state
-        .require_role(&headers, q.token.as_deref(), &["teacher", "admin"])
+        .require_role(&headers, None, &["teacher", "admin"])
         .is_ok();
     Json(state.build_discovery_payload(is_staff))
 }
@@ -117,15 +111,15 @@ async fn seats_identify(
     };
     let verified_peer_ip = body_ip.is_none();
 
-    let mut seat_row: Option<(i64, bool)> = None;
+    let mut seat_row: Option<(i64, bool, Option<String>)> = None;
     let mut matched_by: Option<&'static str> = None;
 
     if !client_ip.is_empty() && client_ip != "127.0.0.1" {
         seat_row = state.db.with_conn(|c| {
             c.query_row(
-                "SELECT seat_no, cache_synced FROM seat_registry WHERE ip_address = ?1",
+                "SELECT seat_no, cache_synced, client_version FROM seat_registry WHERE ip_address = ?1",
                 params![&client_ip],
-                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
             )
             .optional()
             .ok()
@@ -142,22 +136,22 @@ async fn seats_identify(
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
         {
-            let candidates: Vec<(i64, String, bool)> = state.db.with_conn(|c| {
-                c.prepare("SELECT seat_no, device_token, cache_synced FROM seat_registry WHERE device_token IS NOT NULL AND device_token != ''")
+            let candidates: Vec<(i64, String, bool, Option<String>)> = state.db.with_conn(|c| {
+                c.prepare("SELECT seat_no, device_token, cache_synced, client_version FROM seat_registry WHERE device_token IS NOT NULL AND device_token != ''")
                     .and_then(|mut s| {
                         s.query_map([], |r| {
-                            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0))
+                            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, Option<String>>(3)?))
                         })
                         .map(|rows| rows.flatten().collect())
                     })
                     .unwrap_or_default()
             });
-            for (sno, stored_tok, cache_synced) in candidates {
+            for (sno, stored_tok, cache_synced, cv) in candidates {
                 let stored_trim = stored_tok.trim();
                 if tok.len() == stored_trim.len()
                     && bool::from(tok.as_bytes().ct_eq(stored_trim.as_bytes()))
                 {
-                    seat_row = Some((sno, cache_synced));
+                    seat_row = Some((sno, cache_synced, cv));
                     matched_by = Some("browser");
                     break;
                 }
@@ -173,9 +167,9 @@ async fn seats_identify(
         {
             seat_row = state.db.with_conn(|c| {
                 c.query_row(
-                    "SELECT seat_no, cache_synced FROM seat_registry WHERE UPPER(mac_address) = UPPER(?1)",
+                    "SELECT seat_no, cache_synced, client_version FROM seat_registry WHERE UPPER(mac_address) = UPPER(?1)",
                     params![mac],
-                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
                 )
                 .optional()
                 .ok()
@@ -205,7 +199,7 @@ async fn seats_identify(
         vec![]
     };
 
-    let Some((sno, cache_synced)) = seat_row else {
+    let Some((sno, cache_synced, stored_client_ver)) = seat_row else {
         return Json(json!({
             "ok": true,
             "registered": false,
@@ -221,13 +215,13 @@ async fn seats_identify(
 
     // Only update seat_registry.client_version when matched by verified peer IP or server-issued device_token
     let can_update_version = (matched_by == Some("ip") && verified_peer_ip) || matched_by == Some("browser");
+    let reported_ver = body
+        .get("client_version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 32);
     if can_update_version {
-        if let Some(cv) = body
-            .get("client_version")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 32)
-        {
+        if let Some(cv) = reported_ver {
             let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             state.db.with_conn(|c| {
                 let _ = c.execute(
@@ -237,6 +231,9 @@ async fn seats_identify(
             });
         }
     }
+    let effective_ver = reported_ver
+        .or(stored_client_ver.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+    let version_mismatch = effective_ver.is_some_and(|v| v != cfg.client_version);
 
     let preview = if let Some((sid, cid, uidx)) = active_ses {
         let (_, display_names, display_mode, is_batch) = state.get_effective_seat_students(&sid, sno);
@@ -270,7 +267,7 @@ async fn seats_identify(
         "seat_capacity": state.db.get_seat_capacity(),
         "occupied_seats": occupied_seats,
         "cache_synced": cache_synced,
-        "version_mismatch": false,
+        "version_mismatch": version_mismatch,
         "active_session": preview,
     }))
 }

@@ -564,7 +564,7 @@ export function openClassroomWebSocket(params: {
       const tok = getAuthToken(params.role);
       if (tok) qs.set('token', tok);
     } else if (params.role === 'showcase') {
-      const tok = getAuthToken('teacher') || getAuthToken('admin');
+      const tok = getAuthToken('teacher');
       if (tok) qs.set('token', tok);
     }
     if (params.sessionId) qs.set('session_id', params.sessionId);

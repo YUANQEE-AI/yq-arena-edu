@@ -220,6 +220,7 @@ class Wave6HardeningUnitTests {
         AtomicInteger outboxPrimaryHits = new AtomicInteger(0);
         AsyncOutboxEvent ev = new AsyncOutboxEvent();
         ev.setEventId("OUT-P19-1");
+        ev.setStatus("retry_wait");
         ev.setSeverity("info");
         ev.setSource("test");
         ev.setTitle("title");
@@ -230,6 +231,8 @@ class Wave6HardeningUnitTests {
             outboxPrimaryHits.incrementAndGet();
             return Optional.of(ev);
         });
+        JdbcTemplate alertJdbc = mock(JdbcTemplate.class);
+        when(alertJdbc.update(anyString(), any(), eq("OUT-P19-1"))).thenReturn(1);
         AlertDispatchService alertService = new AlertDispatchService(
                 mock(SystemMonitoringService.class),
                 redis,
@@ -239,7 +242,7 @@ class Wave6HardeningUnitTests {
                 mock(ObjectProvider.class),
                 CircuitBreakerRegistry.ofDefaults(),
                 BulkheadRegistry.ofDefaults(),
-                mock(JdbcTemplate.class),
+                alertJdbc,
                 mock(DataSource.class),
                 simpleTxManager(),
                 true, "", "generic", "", "", 30
@@ -397,7 +400,7 @@ class Wave6HardeningUnitTests {
         pgFile.setEncryptedBlob(engine.encryptBytes("secret-license".getBytes(StandardCharsets.UTF_8)));
 
         when(fileRepo.countByFileCategory("signing_key")).thenReturn(2L);
-        when(fileRepo.findByStorageBackendAndFileCategoryNot("postgres", "signing_key")).thenReturn(List.of(pgFile));
+        when(fileRepo.findFileIdsByStorageBackendAndFileCategoryNot("postgres", "signing_key")).thenReturn(List.of("FILE-MIG-1"));
         when(fileRepo.findByIdForUpdate("FILE-MIG-1")).thenReturn(Optional.of(pgFile));
         when(fileRepo.save(pgFile)).thenThrow(new RuntimeException("Simulated DB save failure after S3 upload"));
 

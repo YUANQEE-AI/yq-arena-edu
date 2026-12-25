@@ -234,8 +234,17 @@ public class AdminAuthService {
     }
 
     public Map<String, Object> logout(CryptoService.TokenClaims c, String accessToken, String refreshToken) {
-        redisMiddleware.revokeSession(accessToken, refreshToken, c.uid());
-        auditChainService.logAudit(null, "总部平台", c.username(), c.role(), "logout", "安全退出总部管理后台并即时注销 Redis 会话");
+        // P3-12: Allow logout with an expired Access Token when a valid Refresh Token is supplied
+        CryptoService.TokenClaims effective = c;
+        if (effective == null && refreshToken != null && !refreshToken.isBlank()) {
+            effective = cryptoService.verifyRefreshToken(refreshToken.trim()).orElse(null);
+        }
+        if (effective == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "登录状态已失效或缺少有效凭证，无法执行安全退出");
+        }
+        redisMiddleware.revokeSession(accessToken, refreshToken, effective.uid());
+        auditChainService.logAudit(null, "总部平台", effective.username(), effective.role(), "logout",
+                "安全退出总部管理后台并即时注销 Redis 会话");
         return Map.of("ok", true, "message", "已安全退出登录");
     }
 

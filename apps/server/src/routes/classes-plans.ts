@@ -186,8 +186,14 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
     const { classId } = req.params as { classId: string };
     const cls = db.db.prepare('SELECT * FROM classes WHERE class_id = ? AND is_batch = 1').get(classId);
     if (!cls) return reply.code(404).send({ ok: false, message: '研学批次不存在' });
-    const sesRows = db.db.prepare('SELECT session_id FROM sessions WHERE class_id = ?').all(classId) as Array<{ session_id: string }>;
+    const now = new Date().toISOString();
+    const sesRows = db.db.prepare('SELECT session_id, status FROM sessions WHERE class_id = ?').all(classId) as Array<{ session_id: string; status: string }>;
     for (const s of sesRows) {
+      if (s.status === 'active') {
+        ctx.broadcastToStudents(s.session_id, { event: 'session_ended', session_id: s.session_id, ts: now });
+        ctx.broadcastToAgents({ event: 'session_ended', session_id: s.session_id, ts: now });
+        ctx.broadcastToShowcaseAndTeachers({ event: 'session_ended', session_id: s.session_id, ts: now });
+      }
       ctx.clearSessionRuntimeState(s.session_id);
     }
     classCodeFailures.clear();
@@ -358,19 +364,14 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
       const studs = db.db.prepare('SELECT student_no FROM students WHERE class_id = ? ORDER BY student_no ASC').all(classId) as Array<{ student_no: string }>;
       // PRD V2.0 表 2-1：≤45（授权席位）严格 1 人 1 机，>45 自动双人拼座
       const perSeat = body.per_seat ?? (studs.length > cap ? 2 : 1);
-      db.db.exec('BEGIN');
-      try {
+      db.writeTransaction(() => {
         db.db.prepare('DELETE FROM seat_maps WHERE class_id = ?').run(classId);
         const ins = db.db.prepare('INSERT INTO seat_maps (class_id, seat_no, student_nos_json) VALUES (?, ?, ?)');
         for (let s = 1; s <= cap; s++) {
           const chunk = studs.slice((s - 1) * perSeat, s * perSeat).map((x) => x.student_no);
           ins.run(classId, s, JSON.stringify(chunk));
         }
-        db.db.exec('COMMIT');
-      } catch (err) {
-        db.db.exec('ROLLBACK');
-        throw err;
-      }
+      });
       return { ok: true, seat_capacity: cap, per_seat: perSeat };
     }
 
@@ -386,18 +387,13 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
         }
         normalized.set(sno, list);
       }
-      db.db.exec('BEGIN');
-      try {
+      db.writeTransaction(() => {
         db.db.prepare('DELETE FROM seat_maps WHERE class_id = ?').run(classId);
         const ins = db.db.prepare('INSERT INTO seat_maps (class_id, seat_no, student_nos_json) VALUES (?, ?, ?)');
         for (const [sno, list] of normalized.entries()) {
           ins.run(classId, sno, JSON.stringify(list));
         }
-        db.db.exec('COMMIT');
-      } catch (err) {
-        db.db.exec('ROLLBACK');
-        throw err;
-      }
+      });
     }
     return { ok: true };
   });

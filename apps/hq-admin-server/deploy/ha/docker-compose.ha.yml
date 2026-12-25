@@ -51,7 +51,7 @@ services:
       YQ_HQ_REDIS_AUTH_FAIL_CLOSED: ${YQ_HQ_REDIS_AUTH_FAIL_CLOSED:-true}
       YQ_HQ_REQUIRE_HMAC_FOR_ROSTER: ${YQ_HQ_REQUIRE_HMAC_FOR_ROSTER:-true}
       YQ_HQ_PUBLIC_KEY_SIG: ${YQ_HQ_PUBLIC_KEY_SIG:-}
-      YQ_HQ_REQUIRE_BODY_SHA_STRICT_WRITE: ${YQ_HQ_REQUIRE_BODY_SHA_STRICT_WRITE:-false}
+      YQ_HQ_REQUIRE_BODY_SHA_STRICT_WRITE: ${YQ_HQ_REQUIRE_BODY_SHA_STRICT_WRITE:-true}
       YQ_HQ_CORS_ALLOWED_ORIGINS: ${YQ_HQ_CORS_ALLOWED_ORIGINS:-https://edu.arena.yuanqee.cn}
       # Narrow default trusted proxy CIDRs to loopback + Docker bridge network (override with exact LB CIDR in production)
       YQ_HQ_TRUSTED_PROXIES: ${YQ_HQ_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12}

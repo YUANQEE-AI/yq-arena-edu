@@ -17,7 +17,12 @@ async fn main() {
         .map(|v| v != "1")
         .unwrap_or(true);
     let mode = std::env::var("YQ_MODE").unwrap_or_else(|_| "production".to_string());
-    let production_mode = mode != "demo";
+    // P0-3: Release standalone binaries always run in production_mode.
+    let production_mode = if cfg!(debug_assertions) {
+        mode != "demo"
+    } else {
+        true
+    };
     let fresh_install = std::env::var("YQ_FRESH").map(|v| v == "1").unwrap_or(false);
     let data_dir = PathBuf::from(
         std::env::var("YQ_DATA_DIR").unwrap_or_else(|_| "./data/server-rust".to_string()),

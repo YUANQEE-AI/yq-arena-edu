@@ -390,6 +390,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     }
 
     const cfg = db.getConfig();
+    // P0-LIC-2: Offline vouchers MUST be verified strictly against the vendor root public key
     const verified = verifySignedVoucherFile(rawJson, cfg.server_serial, db.publicKeyPem);
     if (!verified.ok) {
       db.logAudit(req.authUser!.username, 'admin', 'import_voucher_failed', `${verified.code}: ${verified.reason}`);
@@ -403,9 +404,44 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
   });
 
   app.post('/api/v1/metering/430-checkin', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+    const cfg = db.getConfig();
+    const lic = db.getCurrentLicense();
+    if (!cfg.setup_completed || !lic) {
+      return apiError(reply, 403, 'E109', 'staff');
+    }
+    const cloudPolicy = ctx.cloudControl.getState();
+    if (cloudPolicy.locked) {
+      return reply.code(403).send({
+        ok: false,
+        code: 'E410',
+        message: cloudPolicy.lock_reason || '总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实',
+      });
+    }
+    const evalLic = db.evaluateCurrentLicense();
+    if (cfg.meter_security_locked || evalLic.meter_enabled || evalLic.license_type === 'subscription' || evalLic.license_type === 'demo') {
+      const integrity = db.checkAndTouchMonotonicClock();
+      if (!integrity.ok) {
+        return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
+      }
+    }
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'staff');
+    }
+    if (!evalLic.meter_enabled) {
+      return reply.code(400).send({ ok: false, message: '当前授权未启用研学 / 430 计次模式' });
+    }
     const body = (req.body ?? {}) as { class_id?: string; session_id?: string; student_nos?: string[] };
     if (!body.class_id || !Array.isArray(body.student_nos) || body.student_nos.length === 0 || body.student_nos.some((student) => typeof student !== 'string' || !student.trim())) {
       return reply.code(400).send({ ok: false, message: '请选择 430 社团班与出勤学员' });
+    }
+    const cls = db.db.prepare('SELECT class_id, archived FROM classes WHERE class_id = ?').get(body.class_id) as
+      | { class_id: string; archived: number }
+      | undefined;
+    if (!cls) {
+      return reply.code(404).send({ ok: false, message: '所选 430 社团班不存在' });
+    }
+    if (cls.archived) {
+      return reply.code(400).send({ ok: false, message: '已归档班级不可再记录 430 考勤扣点' });
     }
     const sessionId = body.session_id || `club430_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
     const result = db.recordAfterSchoolLessons(body.class_id, sessionId, body.student_nos.map((student) => student.trim()));
@@ -417,7 +453,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     const q = req.query as { format?: 'csv' | 'html' };
     const cfg = db.getConfig();
     const state = db.getMeterState();
-    const entries = state.ledger.map((e) => ({
+    const entries = db.getAllMeterLedgerEntries().map((e) => ({
       id: Number(e.id),
       created_at: String(e.created_at),
       entry_type: String(e.entry_type),

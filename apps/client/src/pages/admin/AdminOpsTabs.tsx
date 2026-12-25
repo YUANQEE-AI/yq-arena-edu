@@ -394,13 +394,20 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                                   mustMatch: st.student_no,
                                 },
                                 onConfirm: async () => {
-                                  const r = await apiRequest<{ removedRuns: number; removedWorks: number; removedEvals: number }>(
-                                    `/api/v1/admin/students/${encodeURIComponent(st.student_no)}`,
-                                    { method: 'DELETE', role: 'admin' },
-                                  );
-                                  await refreshAll();
-                                  setConfirmState(null);
-                                  flash(`已彻底删除该生全部数据（清理运行记录 ${r.removedRuns} 条、作品 ${r.removedWorks} 份、评价 ${r.removedEvals} 条）。`);
+                                  try {
+                                    const r = await apiRequest<{ removedRuns: number; removedWorks: number; removedEvals: number }>(
+                                      `/api/v1/admin/students/${encodeURIComponent(st.student_no)}`,
+                                      { method: 'DELETE', role: 'admin' },
+                                    );
+                                    await refreshAll();
+                                    setConfirmState(null);
+                                    flash(`已彻底删除该生全部数据（清理运行记录 ${r.removedRuns} 条、作品 ${r.removedWorks} 份、评价 ${r.removedEvals} 条）。`);
+                                  } catch (err) {
+                                    setConfirmState(null);
+                                    if (!handleAuthExpired(err)) {
+                                      flash(err instanceof Error ? err.message : '删除学生数据失败', 'err');
+                                    }
+                                  }
                                 },
                               })
                             }

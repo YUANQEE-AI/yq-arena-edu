@@ -89,7 +89,10 @@ impl EmbeddedServerManager {
             user_data_dir.join("server-data")
         };
 
-        let demo_mode = demo_flag || std::env::var("YQ_MODE").as_deref() == Ok("demo");
+        // P0-3: Disable --demo and YQ_MODE=demo in release builds so packaged installers cannot
+        // bypass commercial license verification or vendor root key pinning.
+        let demo_mode =
+            cfg!(debug_assertions) && (demo_flag || std::env::var("YQ_MODE").as_deref() == Ok("demo"));
 
         // Packaged release builds must never pick up untrusted relative CWD client-dist folders;
         // only allow exe-adjacent client-dist in release (with Tauri embedded assets as primary).

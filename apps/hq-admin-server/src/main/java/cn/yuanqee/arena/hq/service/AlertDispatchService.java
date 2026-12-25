@@ -136,7 +136,8 @@ public class AlertDispatchService {
         if (!hasExternalChannel) return;
 
         try {
-            Map<String, Object> snap = monitoringService.buildSnapshot();
+            // P2-13: Evaluate monitoring snapshot on PRIMARY to avoid stale replica false-positive alerts
+            Map<String, Object> snap = DataSourceRoutingContext.executeOnPrimary(monitoringService::buildSnapshot);
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> alerts = (List<Map<String, Object>>) snap.getOrDefault("alerts", List.of());
             for (Map<String, Object> alert : alerts) {
@@ -259,12 +260,30 @@ public class AlertDispatchService {
     }
 
     public Map<String, Object> retryOutboxEvent(String eventId) {
-        AsyncOutboxEvent ev = DataSourceRoutingContext.executeOnPrimary(() -> outboxRepo.findById(eventId))
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Outbox 异步告警记录不存在"));
-        ev.setStatus("processing");
-        ev.setNextRetryAt(null);
-        ev.setUpdatedAt(Instant.now().toString());
-        outboxRepo.saveAndFlush(ev);
+        // P2-13: Atomically claim retryable outbox event on PRIMARY (blocks duplicate delivery of sent/processing rows)
+        String nowIso = Instant.now().toString();
+        AsyncOutboxEvent ev = DataSourceRoutingContext.executeOnPrimary(() -> txTemplate.execute(status -> {
+            AsyncOutboxEvent existing = outboxRepo.findById(eventId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Outbox 异步告警记录不存在"));
+            if ("sent".equalsIgnoreCase(existing.getStatus()) || "processing".equalsIgnoreCase(existing.getStatus())) {
+                throw new BusinessException(ErrorCode.CONFLICT, "该告警记录已送达或正在投递中，请勿重复重试");
+            }
+            int claimed = jdbcTemplate.update("""
+                    UPDATE hq_async_outbox
+                       SET status = 'processing',
+                           next_retry_at = NULL,
+                           updated_at = ?
+                     WHERE event_id = ?
+                       AND status IN ('pending', 'retry_wait', 'dead_letter', 'dry_run')
+                    """, nowIso, eventId);
+            if (claimed == 0) {
+                throw new BusinessException(ErrorCode.CONFLICT, "该告警记录已被其他节点抢占或已完成送达，无需重复重试");
+            }
+            existing.setStatus("processing");
+            existing.setNextRetryAt(null);
+            existing.setUpdatedAt(nowIso);
+            return existing;
+        }));
         return deliverOutboxEvent(ev);
     }
 
@@ -471,27 +490,31 @@ public class AlertDispatchService {
     }
 
     public Map<String, Object> getStatus() {
-        Map<String, Object> outbox = new LinkedHashMap<>();
-        outbox.put("pending", outboxRepo.countByStatus("pending"));
-        outbox.put("processing", outboxRepo.countByStatus("processing"));
-        outbox.put("retry_wait", outboxRepo.countByStatus("retry_wait"));
-        outbox.put("dead_letter", outboxRepo.countByStatus("dead_letter"));
-        outbox.put("sent", outboxRepo.countByStatus("sent"));
-        outbox.put("dry_run", outboxRepo.countByStatus("dry_run"));
-        outbox.put("recent", outboxRepo.findTop30ByOrderByCreatedAtDesc().stream().limit(10).map(ev -> {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("event_id", ev.getEventId());
-            row.put("severity", ev.getSeverity());
-            row.put("source", ev.getSource());
-            row.put("title", ev.getTitle());
-            row.put("status", ev.getStatus());
-            row.put("attempts", ev.getAttempts());
-            row.put("max_attempts", ev.getMaxAttempts());
-            row.put("next_retry_at", ev.getNextRetryAt());
-            row.put("last_error", ev.getLastError());
-            row.put("updated_at", ev.getUpdatedAt());
-            return row;
-        }).toList());
+        // P2-13: Read consistent Outbox counts & recent list on PRIMARY so test/retry updates are immediately visible
+        Map<String, Object> outbox = DataSourceRoutingContext.executeOnPrimary(() -> {
+            Map<String, Object> ob = new LinkedHashMap<>();
+            ob.put("pending", outboxRepo.countByStatus("pending"));
+            ob.put("processing", outboxRepo.countByStatus("processing"));
+            ob.put("retry_wait", outboxRepo.countByStatus("retry_wait"));
+            ob.put("dead_letter", outboxRepo.countByStatus("dead_letter"));
+            ob.put("sent", outboxRepo.countByStatus("sent"));
+            ob.put("dry_run", outboxRepo.countByStatus("dry_run"));
+            ob.put("recent", outboxRepo.findTop30ByOrderByCreatedAtDesc().stream().limit(10).map(ev -> {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("event_id", ev.getEventId());
+                row.put("severity", ev.getSeverity());
+                row.put("source", ev.getSource());
+                row.put("title", ev.getTitle());
+                row.put("status", ev.getStatus());
+                row.put("attempts", ev.getAttempts());
+                row.put("max_attempts", ev.getMaxAttempts());
+                row.put("next_retry_at", ev.getNextRetryAt());
+                row.put("last_error", ev.getLastError());
+                row.put("updated_at", ev.getUpdatedAt());
+                return row;
+            }).toList());
+            return ob;
+        });
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", enabled);

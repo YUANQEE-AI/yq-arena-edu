@@ -251,8 +251,10 @@ public class DeviceHeartbeatService {
     public Map<String, Object> cancelCommand(String commandId, CryptoService.TokenClaims actor) {
         CloudControlCommand cmd = commandRepo.findByIdForUpdate(commandId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "控制指令不存在"));
-        if ("acked".equals(cmd.getStatus())) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "该指令已被校端执行完成，无法撤销");
+        // P2-12: Preserve terminal state immutability — only pending or delivered commands may be cancelled
+        if (!"pending".equals(cmd.getStatus()) && !"delivered".equals(cmd.getStatus())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    "该指令已处于终态（" + cmd.getStatus() + "），无法撤销");
         }
         cmd.setStatus("cancelled");
         cmd.setAckedAt(auditChainService.nowIso());
@@ -317,9 +319,13 @@ public class DeviceHeartbeatService {
             org.setUpdatedAt(now);
             orgRepo.save(org);
         } else if ("PUSH_LICENSE".equals(normType)) {
+            // P1-2: Refuse dispatching PUSH_LICENSE for suspended/locked orgs or revoked/missing licenses
+            if (!"active".equalsIgnoreCase(org.getStatus()) || org.isCloudLocked()) {
+                throw new IllegalArgumentException("该单位已停用或处于远程锁定状态，禁止远程推送授权");
+            }
             LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId()).orElse(null);
-            if (lic == null) {
-                throw new IllegalArgumentException("该单位尚未签发有效授权，无法远程推送");
+            if (lic == null || !"active".equalsIgnoreCase(lic.getStatus())) {
+                throw new IllegalArgumentException("该单位当前无生效中授权（已吊销或未签发），无法远程推送");
             }
             safePayload.put("license_id", lic.getLicenseId());
             safePayload.put("sku", lic.getSku());
@@ -480,16 +486,29 @@ public class DeviceHeartbeatService {
                 // Leave SYNC_TEACHERS pending until the school authenticates with HMAC instead of delivering empty payloads
                 continue;
             }
+            // P1-2: Never deliver PUSH_LICENSE when org is suspended/locked or license is revoked/missing; auto-cancel stale command
+            if ("PUSH_LICENSE".equals(cmd.getCommandType())) {
+                if (orgSuspended || lic == null || !"active".equalsIgnoreCase(lic.getStatus())) {
+                    commandRepo.cancelIfActive(
+                            cmd.getCommandId(),
+                            now,
+                            "授权已吊销或单位停用，心跳自动取消待下发推送指令"
+                    );
+                    continue;
+                }
+            }
+            // P1-3: Atomic conditional pending -> delivered update prevents lost-update resurrection of concurrently cancelled/acked commands
             if ("pending".equals(cmd.getStatus())) {
-                cmd.setStatus("delivered");
-                cmd.setDeliveredAt(now);
-                commandRepo.save(cmd);
+                int claimed = commandRepo.markDeliveredIfPending(cmd.getCommandId(), now);
+                if (claimed == 0) {
+                    continue;
+                }
             }
             Map<String, Object> cMap = new LinkedHashMap<>();
             cMap.put("command_id", cmd.getCommandId());
             cMap.put("command_type", cmd.getCommandType());
             Map<String, Object> cmdPayload = new LinkedHashMap<>(parseJsonMap(cmd.getPayloadJson()));
-            if ("PUSH_LICENSE".equals(cmd.getCommandType()) && lic != null) {
+            if ("PUSH_LICENSE".equals(cmd.getCommandType())) {
                 cmdPayload.put("signed_license_json", lic.getSignedJson());
             } else if ("SYNC_TEACHERS".equals(cmd.getCommandType())) {
                 cmdPayload.put("signed_teacher_roster", signedTeacherRoster);
@@ -696,7 +715,8 @@ public class DeviceHeartbeatService {
         String providedBodySha = (h.bodySha256() != null && !h.bodySha256().isBlank())
                 ? h.bodySha256().trim().toLowerCase()
                 : null;
-        if (providedBodySha == null && strictModeOrg && isWriteEndpoint && requireBodyShaOnStrictWrite) {
+        // P2-15: Enforce X-YQ-Body-SHA256 on ALL strict write requests (both strict_hmac orgs and hybrid /meter-consume with secret)
+        if (providedBodySha == null && strict && isWriteEndpoint && requireBodyShaOnStrictWrite) {
             throw new BusinessException(ErrorCode.DEVICE_AUTH_FAILED, "严格写接口已启用请求体完整性校验，缺少 X-YQ-Body-SHA256 请求头");
         }
         String canonical;

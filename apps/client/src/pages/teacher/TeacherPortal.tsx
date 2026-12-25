@@ -766,6 +766,8 @@ function useTeacherPortalState(onGoHome: () => void) {
     const b = new LightweightKinematicBackend();
     b.loadScene(replayData.scene, replayData.task.scene.anchors);
     return b.executeProgram(replayData.task, replayData.selected_run.program, replayData.selected_run.params, {
+      allowedBlocks: replayData.task.blocks.whitelist,
+      customWeights: replayData.selected_run.weights,
       seed: replayData.selected_run.seed,
     });
   }, [replayData?.selected_run?.run_id, replayData?.scene.sceneId]);
@@ -917,10 +919,14 @@ function useTeacherPortalState(onGoHome: () => void) {
       return;
     }
     const maxP = maxOpenParamsForLevel(u.levels.default);
+    const levelFilteredBlocks = (u.whitelist ?? ['start_task', 'goto']).filter((bt) => {
+      const def = BLOCK_CATALOG[bt as keyof typeof BLOCK_CATALOG];
+      return !def || def.minLevel <= u.levels.default;
+    });
     const cfg: LessonPlanUnitConfig = {
       unit_id: u.unit_id,
       level: u.levels.default,
-      allowed_blocks: u.whitelist ? [...u.whitelist] : ['start_task', 'goto'],
+      allowed_blocks: levelFilteredBlocks.length > 0 ? levelFilteredBlocks : ['start_task', 'goto'],
       open_params: (u.params ?? []).slice(0, maxP).map((p) => ({ ...p })),
       enable_python_view: u.levels.default >= 3,
       override_scene_id: null,

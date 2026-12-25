@@ -2015,6 +2015,7 @@ export const StudentFlow: React.FC<{
       const preJoinClassCode = !ctx
         ? classCodeInput.trim() || demoQuickLogin?.student_class_code?.trim() || lastClassCodeRef.current || undefined
         : undefined;
+      const browserDevToken = getBrowserDeviceToken() ?? undefined;
       await apiRequest('/api/v1/student/help', {
         method: 'POST',
         body: {
@@ -2023,6 +2024,7 @@ export const StudentFlow: React.FC<{
           active: next,
           unit_id: ctx?.task.unit_id,
           claim_token: claimToken,
+          ...(browserDevToken ? { device_token: browserDevToken } : {}),
           ...(isConflictAlert ? { conflict_alert: true } : {}),
           ...(preJoinClassCode ? { class_code: preJoinClassCode } : {}),
         },
@@ -2384,6 +2386,7 @@ export const StudentFlow: React.FC<{
     b.loadScene(ctx.scene, ctx.task.scene.anchors);
     return b.executeProgram(ctx.task, selectedReplayRun.program, selectedReplayRun.params, {
       allowedBlocks: ctx.task.blocks.whitelist,
+      customWeights: selectedReplayRun.weights,
       seed: selectedReplayRun.seed,
     });
   }, [screen, ctx, selectedReplayRun]);
@@ -2992,6 +2995,11 @@ export const StudentFlow: React.FC<{
                 blockCount={totalBlockCount}
                 onRequestClear={() => setShowClearConfirm(true)}
                 onChange={(next) => setProgram(next)}
+                onParamChange={(pName, rawVal) => {
+                  const spec = ctx.task.params.find((p) => p.name === pName);
+                  const clamped = spec ? Math.max(spec.min, Math.min(spec.max, rawVal)) : rawVal;
+                  setParams((prev) => (prev[pName] === clamped ? prev : { ...prev, [pName]: clamped }));
+                }}
                 onSelectBlock={(bid) => setSelectedBlockId(bid)}
                 onUndoRedoState={(u, r) => {
                   setCanUndo(u);
@@ -3204,7 +3212,7 @@ export const StudentFlow: React.FC<{
       </div>
 
 
-      {showResultModal && simResult && (
+      {showResultModal && (simResult || recentRuns.length > 0) && (
         <StudentResultModal
           ctx={ctx}
           isPreview={isPreview}

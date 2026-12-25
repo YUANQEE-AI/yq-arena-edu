@@ -8,7 +8,8 @@
 [CmdletBinding()]
 param(
   [string]$ServerUrl = "__YQ_SERVER_URL__",
-  [string]$TargetUser = ""
+  [string]$TargetUser = "",
+  [switch]$Strict
 )
 
 $ErrorActionPreference = "Continue"
@@ -32,6 +33,8 @@ function Read-Dword {
 $userHiveRoot = "HKCU:"
 $tempHiveMountName = $null
 $skipUserPolicies = $false
+$targetUserFailed = $false
+$resolvedProfilePath = $null
 $unloadFailed = $false
 $targetUserDesc = "当前登录账户 (HKCU)"
 
@@ -46,11 +49,12 @@ try {
       $ntAccount = New-Object System.Security.Principal.NTAccount($TargetUser)
       $sid = $ntAccount.Translate([System.Security.Principal.SecurityIdentifier]).Value
       $targetUserDesc = "$TargetUser ($sid)"
+      $profilePath = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
+      $resolvedProfilePath = $profilePath
       $loadedHive = "Registry::HKEY_USERS\$sid"
       if (Test-Path $loadedHive) {
         $userHiveRoot = $loadedHive
       } else {
-        $profilePath = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
         $ntUserDat = if ($profilePath) { Join-Path $profilePath "NTUSER.DAT" } else { "" }
         if ($ntUserDat -and (Test-Path $ntUserDat) -and (Test-IsAdministrator)) {
           $mountTarget = "HKU\YQArenaVerifyUser"
@@ -61,17 +65,20 @@ try {
           } else {
             Write-Warning "无法挂载目标用户配置单元 $ntUserDat（退出码 $LASTEXITCODE），跳过用户级策略检查（绝不回退读取管理员 HKCU）。"
             $skipUserPolicies = $true
+            $targetUserFailed = $true
             $userHiveRoot = $null
           }
         } else {
           Write-Warning "目标用户 $TargetUser（$sid）配置单元未加载（需以管理员身份运行或先登录该账号一次），跳过用户级策略检查（绝不回退读取管理员 HKCU）。"
           $skipUserPolicies = $true
+          $targetUserFailed = $true
           $userHiveRoot = $null
         }
       }
     } catch {
       Write-Warning "无法解析目标学生账号 '$TargetUser'：$($_.Exception.Message)，跳过用户级策略检查。"
       $skipUserPolicies = $true
+      $targetUserFailed = $true
       $userHiveRoot = $null
     }
   }
@@ -106,15 +113,18 @@ try {
 $hideFastSwitch = (Read-Dword "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" "HideFastUserSwitching") -eq 1
 $watchdogTask = Get-ScheduledTask -TaskName "YQArenaWatchdog" -ErrorAction SilentlyContinue
 
-$guardCandidates = @(
-  (Join-Path $PSScriptRoot "..\..\apps\desktop-tauri\src-tauri\resources\native\yq-system-guard.exe"),
-  (Join-Path $env:LOCALAPPDATA "YQ Arena 学生端\resources\native\yq-system-guard.exe"),
-  (Join-Path $env:ProgramFiles "YQ Arena 学生端\resources\native\yq-system-guard.exe"),
-  (Join-Path $env:LOCALAPPDATA "YQ Arena 教师端\resources\native\yq-system-guard.exe"),
-  (Join-Path $env:ProgramFiles "YQ Arena 教师端\resources\native\yq-system-guard.exe"),
-  (Join-Path $env:LOCALAPPDATA "YQ Arena 具身智能教育实训平台\resources\native\yq-system-guard.exe"),
-  (Join-Path $env:ProgramFiles "YQ Arena 具身智能教育实训平台\resources\native\yq-system-guard.exe")
-)
+$guardCandidates = New-Object System.Collections.Generic.List[string]
+$guardCandidates.Add((Join-Path $PSScriptRoot "..\..\apps\desktop-tauri\src-tauri\resources\native\yq-system-guard.exe"))
+if ($resolvedProfilePath) {
+  $guardCandidates.Add((Join-Path $resolvedProfilePath "AppData\Local\YQ Arena 学生端\resources\native\yq-system-guard.exe"))
+  $guardCandidates.Add((Join-Path $resolvedProfilePath "AppData\Local\YQ Arena 教师端\resources\native\yq-system-guard.exe"))
+}
+$guardCandidates.Add((Join-Path $env:ProgramFiles "YQ Arena 学生端\resources\native\yq-system-guard.exe"))
+$guardCandidates.Add((Join-Path $env:LOCALAPPDATA "YQ Arena 学生端\resources\native\yq-system-guard.exe"))
+$guardCandidates.Add((Join-Path $env:ProgramFiles "YQ Arena 教师端\resources\native\yq-system-guard.exe"))
+$guardCandidates.Add((Join-Path $env:LOCALAPPDATA "YQ Arena 教师端\resources\native\yq-system-guard.exe"))
+$guardCandidates.Add((Join-Path $env:ProgramFiles "YQ Arena 具身智能教育实训平台\resources\native\yq-system-guard.exe"))
+$guardCandidates.Add((Join-Path $env:LOCALAPPDATA "YQ Arena 具身智能教育实训平台\resources\native\yq-system-guard.exe"))
 $guardExe = $guardCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 $serverReachable = $false
@@ -150,6 +160,10 @@ Write-Host (" [7] 禁快速切换用户 (HideFastUserSwitching): " + $(if ($hide
 Write-Host (" [8] 校内服务器连通性                    : " + $(if ($serverReachable) { "正常 ($ServerUrl · v$serverVersion)" } else { "不可达 ($ServerUrl)" }))
 Write-Host "============================================================" -ForegroundColor Blue
 
-if ($unloadFailed) {
+if ($unloadFailed -or $targetUserFailed) {
+  exit 1
+}
+if ($Strict -and (-not $guardExe -or -not $serverReachable -or -not $taskMgr -or -not $winKeys -or -not $watchdogTask)) {
+  Write-Host "[FAIL] 严格验收未通过：请核对上方未就绪项后再封盘。" -ForegroundColor Red
   exit 1
 }

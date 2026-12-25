@@ -181,6 +181,21 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     const sessionId = `ses_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
     const planUnits = JSON.parse(String(plan.units_json)) as LessonPlanUnitConfig[];
     if (!planUnits[0]) return reply.code(400).send({ ok: false, message: '课堂计划没有可下发的单元' });
+    const authPacks = db.getAuthorizedPackIds();
+    const allowAllDemo = evalLic.license_type === 'demo' && !evalLic.expired;
+    for (const pu of planUnits) {
+      const b = getUnitBundle(pu.unit_id);
+      if (!b) return reply.code(400).send({ ok: false, message: `实训单元不存在：${pu.unit_id}` });
+      if (!allowAllDemo && !authPacks.has(b.task.pack_id)) {
+        return apiError(reply, 403, 'E402', 'staff');
+      }
+      if (pu.override_scene_id) {
+        const ovScene = getSceneDefinition(pu.override_scene_id);
+        if (!allowAllDemo && ovScene.packId && !authPacks.has(ovScene.packId)) {
+          return apiError(reply, 403, 'E402', 'staff');
+        }
+      }
+    }
 
     const oldActive = db.writeTransaction(() => {
       const active = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active'").all() as Array<{ session_id: string }>;
@@ -583,6 +598,22 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         const targetIdx = body.unit_index !== undefined ? Number(body.unit_index) : Math.min(Number(ses.active_unit_index) + 1, planUnits.length - 1);
         if (!Number.isInteger(targetIdx) || targetIdx < 0 || targetIdx >= planUnits.length) {
           return reply.code(400).send({ ok: false, message: '没有更多单元可下发' });
+        }
+        const targetUnitCfg = planUnits[targetIdx];
+        const targetBundle = getUnitBundle(targetUnitCfg.unit_id);
+        const authPacks = db.getAuthorizedPackIds();
+        const allowAllDemo = evalLic.license_type === 'demo' && !evalLic.expired;
+        if (!targetBundle) {
+          return reply.code(400).send({ ok: false, message: `实训单元不存在：${targetUnitCfg.unit_id}` });
+        }
+        if (!allowAllDemo && !authPacks.has(targetBundle.task.pack_id)) {
+          return apiError(reply, 403, 'E402', 'staff');
+        }
+        if (targetUnitCfg.override_scene_id) {
+          const ovScene = getSceneDefinition(targetUnitCfg.override_scene_id);
+          if (!allowAllDemo && ovScene.packId && !authPacks.has(ovScene.packId)) {
+            return apiError(reply, 403, 'E402', 'staff');
+          }
         }
         db.db.prepare('UPDATE sessions SET active_unit_index = ?, paused = 0 WHERE session_id = ?').run(targetIdx, sessionId);
         broadcastToStudents(sessionId, {

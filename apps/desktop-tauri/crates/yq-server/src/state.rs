@@ -96,10 +96,12 @@ pub struct SessionControlState {
     pub locked_seats: HashSet<i64>,
     pub black_screen: bool,
     pub black_screen_seats: HashSet<i64>,
+    pub unblack_screen_seats: HashSet<i64>,
     pub black_screen_message: Option<String>,
     pub black_screen_seat_messages: HashMap<i64, String>,
     pub input_locked: bool,
     pub input_locked_seats: HashSet<i64>,
+    pub unlocked_input_seats: HashSet<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -588,9 +590,12 @@ impl AppState {
             || ctrl_opt
                 .as_ref()
                 .is_some_and(|c| c.black_screen_seats.contains(&seat_no));
+        let seat_unblack = ctrl_opt
+            .as_ref()
+            .is_some_and(|c| c.unblack_screen_seats.contains(&seat_no));
         let all_black =
             db_black_screen != 0 || ctrl_opt.as_ref().is_some_and(|c| c.black_screen);
-        let black_screen = is_active && (all_black || seat_black);
+        let black_screen = is_active && ((all_black && !seat_unblack) || seat_black);
         let black_screen_message = if black_screen {
             ctrl_opt
                 .as_ref()
@@ -610,12 +615,17 @@ impl AppState {
         } else {
             None
         };
+        let seat_unlocked_input = ctrl_opt
+            .as_ref()
+            .is_some_and(|c| c.unlocked_input_seats.contains(&seat_no));
+        let all_input_locked =
+            db_input_locked != 0 || ctrl_opt.as_ref().is_some_and(|c| c.input_locked);
         let input_locked = is_active
-            && (db_input_locked != 0
+            && ((all_input_locked && !seat_unlocked_input)
                 || input_seats.contains(&seat_no)
                 || ctrl_opt
                     .as_ref()
-                    .is_some_and(|c| c.input_locked || c.input_locked_seats.contains(&seat_no)));
+                    .is_some_and(|c| c.input_locked_seats.contains(&seat_no)));
 
         Some(json!({
             "event": "session_state_sync",
@@ -1077,6 +1087,28 @@ impl AppState {
         let mut task = bundle["task"].clone();
         if let Some(scene_obj) = task.get_mut("scene").and_then(|v| v.as_object_mut()) {
             scene_obj.insert("scene_id".to_string(), Value::String(effective_scene_id.to_string()));
+            // P1-10: When overriding scene (e.g. SCN-CAMPUS-CUSTOM-01), preserve custom scene anchor labels
+            if effective_scene_id != default_scene_id {
+                if let (Some(task_anchors), Some(scene_anchors)) = (
+                    scene_obj.get_mut("anchors").and_then(|v| v.as_array_mut()),
+                    scene.get("defaultAnchors").and_then(|v| v.as_object()),
+                ) {
+                    for anchor in task_anchors.iter_mut() {
+                        let Some(a_obj) = anchor.as_object_mut() else { continue };
+                        let Some(aid) = a_obj.get("id").and_then(|v| v.as_str()).map(str::to_string) else { continue };
+                        let Some(custom) = scene_anchors.get(&aid).and_then(|v| v.as_object()) else { continue };
+                        if let Some(lbl) = custom.get("label").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            a_obj.insert("label".to_string(), Value::String(lbl.to_string()));
+                        }
+                        if let Some(st) = custom.get("signText").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            a_obj.insert("signText".to_string(), Value::String(st.to_string()));
+                        }
+                        if let Some(mv) = custom.get("meterValue").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            a_obj.insert("meterValue".to_string(), Value::String(mv.to_string()));
+                        }
+                    }
+                }
+            }
         }
         if let Some(allowed) = unit_cfg.get("allowed_blocks").and_then(|v| v.as_array()) {
             if !allowed.is_empty() {

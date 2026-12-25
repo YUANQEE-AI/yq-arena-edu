@@ -41,6 +41,7 @@ import {
 import {
   checkAndTouchMonotonicClock as checkClockImpl,
   deductStudyTourSeat as deductTourImpl,
+  getAllMeterLedgerEntries as getAllMeterLedgerImpl,
   getMeterState as getMeterStateImpl,
   importVerifiedVoucher as importVoucherImpl,
   recordAfterSchoolLessons as record430Impl,
@@ -781,6 +782,10 @@ export class ArenaDatabase {
 
   public getMeterState() {
     return getMeterStateImpl(this);
+  }
+
+  public getAllMeterLedgerEntries() {
+    return getAllMeterLedgerImpl(this);
   }
 
   public importVerifiedVoucher(voucher: SignedVoucherFile, actor: string, rawVoucherJson?: unknown) {

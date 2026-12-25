@@ -49,11 +49,18 @@ public class AuthController {
     }
 
     @PostMapping("/auth/logout")
-    @Operation(summary = "安全退出并立即吊销 Redis 会话")
+    @Operation(summary = "安全退出并立即吊销 Redis 会话（支持过期 Access Token 凭 Refresh Token 吊销）")
     public Map<String, Object> logout(HttpServletRequest req, @RequestBody(required = false) LogoutRequest body) {
+        String accessToken = AuthRequestContext.currentToken(req);
+        if (accessToken == null || accessToken.isBlank()) {
+            String auth = req.getHeader("Authorization");
+            if (auth != null && auth.startsWith("Bearer ")) {
+                accessToken = auth.substring(7).trim();
+            }
+        }
         return adminAuthService.logout(
                 AuthRequestContext.currentClaims(req),
-                AuthRequestContext.currentToken(req),
+                accessToken,
                 body != null ? body.refreshToken() : null
         );
     }

@@ -12,6 +12,7 @@ export interface FeaturedRun {
   started_at: string;
   program: Program;
   params: Record<string, number>;
+  weights?: Record<string, number>;
   seed: number;
 }
 
@@ -66,12 +67,15 @@ export interface SeatReplayResponse {
     outcome: string;
     program: Program;
     params: Record<string, number>;
+    weights?: Record<string, number>;
     seed: number;
   } | null;
   work: {
     program: Program;
     params: Record<string, number>;
     status: string;
+    saved_at?: string;
+    updated_at?: string;
   } | null;
 }
 
@@ -224,7 +228,6 @@ export function extractShowcaseToken(): string | null {
   return (
     sessionStorage.getItem(SHOWCASE_TOKEN_KEY) ||
     getAuthToken('teacher') ||
-    getAuthToken('admin') ||
     null
   );
 }

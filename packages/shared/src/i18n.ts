@@ -45,7 +45,7 @@ export const APP_VERSION = '2.0.0';
 export const RUNTIME_VERSION = '2.0.0';
 export const CURRICULUM_VERSION_DEFAULT = '课程库 2027 春季 V2.0';
 export const DEFAULT_STUDENT_SEATS = 45;
-export const MAX_STUDENT_SEATS = 120;
+export const MAX_STUDENT_SEATS = 200;
 
 export const MESSAGES_ZH_CN = {
   brand: {

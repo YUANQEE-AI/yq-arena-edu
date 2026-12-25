@@ -1,10 +1,10 @@
-use super::{read_json_or_multipart, AdminQ};
+use super::read_json_or_multipart;
 use crate::cloud_control::{validate_hq_api_url, DEFAULT_OFFICIAL_HQ_API_URL};
 use crate::crypto::{
     verify_signed_course_pack_file, verify_signed_license_file, verify_signed_update_pack_file,
 };
 use crate::state::{api_error, AppState};
-use axum::extract::{Query, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -84,17 +84,16 @@ pub(super) async fn apply_license_online(
 pub(super) async fn get_license_apply_status(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<AdminQ>,
 ) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+    if let Err(r) = state.require_role(&headers, None, &["admin", "teacher"]) {
         return r;
     }
     let (status, resp) = state.cloud_control.get_license_application_status().await;
     (status, Json(resp)).into_response()
 }
 
-pub(super) async fn get_cloud_config(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+pub(super) async fn get_cloud_config(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["admin", "teacher"]) {
         return r;
     }
     let cfg = state.db.get_config();
@@ -257,6 +256,17 @@ pub(super) async fn import_pack(State(state): State<AppState>, headers: HeaderMa
                     "import_update_failed",
                     &format!("升级前自动加密备份失败，已中止更新包导入：{err}"),
                 );
+                if err.contains("请勿并发重复操作") {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "ok": false,
+                            "code": "RESTORE_IN_PROGRESS",
+                            "message": format!("升级前自动加密备份失败，已中止更新包导入：{err}"),
+                        })),
+                    )
+                        .into_response();
+                }
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({

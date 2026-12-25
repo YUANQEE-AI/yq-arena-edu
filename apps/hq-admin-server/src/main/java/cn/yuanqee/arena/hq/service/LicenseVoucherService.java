@@ -13,6 +13,7 @@ import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.entity.PointVoucher;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.repository.CloudControlCommandRepository;
 import cn.yuanqee.arena.hq.repository.CoursePackRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.MeterLedgerRepository;
@@ -22,6 +23,7 @@ import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.criteria.Predicate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -40,6 +42,8 @@ import java.util.*;
 @Service
 public class LicenseVoucherService {
 
+    private static final Set<String> SUPPORTED_LOCALES = Set.of("zh-CN", "zh-TW", "pt-PT", "en-US");
+
     private final OrganizationRepository orgRepo;
     private final LicenseRecordRepository licenseRepo;
     private final PointVoucherRepository voucherRepo;
@@ -50,6 +54,7 @@ public class LicenseVoucherService {
     private final RedisMiddlewareService redisMiddleware;
     private final AuditChainService auditChainService;
     private final ObjectMapper objectMapper;
+    private final CloudControlCommandRepository commandRepo;
 
     public LicenseVoucherService(
             OrganizationRepository orgRepo,
@@ -63,6 +68,24 @@ public class LicenseVoucherService {
             AuditChainService auditChainService,
             ObjectMapper objectMapper
     ) {
+        this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
+                redisMiddleware, auditChainService, objectMapper, null);
+    }
+
+    @Autowired
+    public LicenseVoucherService(
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            PointVoucherRepository voucherRepo,
+            MeterLedgerRepository ledgerRepo,
+            CoursePackRepository packRepo,
+            CryptoService cryptoService,
+            EncryptedFileVaultService fileVault,
+            RedisMiddlewareService redisMiddleware,
+            AuditChainService auditChainService,
+            ObjectMapper objectMapper,
+            CloudControlCommandRepository commandRepo
+    ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
         this.voucherRepo = voucherRepo;
@@ -73,6 +96,25 @@ public class LicenseVoucherService {
         this.redisMiddleware = redisMiddleware;
         this.auditChainService = auditChainService;
         this.objectMapper = objectMapper;
+        this.commandRepo = commandRepo;
+    }
+
+    private static String normalizeDateOrDefault(String raw, String fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String trimmed = raw.trim();
+        try {
+            return LocalDate.parse(trimmed).toString();
+        } catch (Exception e) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "日期格式须为 YYYY-MM-DD：" + trimmed);
+        }
+    }
+
+    private static String normalizeLocale(String raw) {
+        if (raw == null || raw.isBlank()) return "zh-CN";
+        String trimmed = raw.trim();
+        return SUPPORTED_LOCALES.contains(trimmed) ? trimmed : "zh-CN";
     }
 
     public List<Map<String, String>> parsePacksJson(String json) {
@@ -279,17 +321,18 @@ public class LicenseVoucherService {
         rec.setServerSerial(lockedOrg.getServerSerial());
         rec.setLicenseType(normType);
         rec.setSku(sku);
-        rec.setTier("maker_room");
+        rec.setTier("maker_classroom");
         rec.setTierLabel(tierLabel != null && !tierLabel.isBlank() ? tierLabel.trim() : "科创教室 · 引导模式");
-        rec.setStudentSeats(Math.max(10, Math.min(500, studentSeats)));
-        rec.setTeacherAccounts(Math.max(1, Math.min(100, teacherAccounts)));
-        rec.setServiceStartDate(serviceStartDate != null && !serviceStartDate.isBlank() ? serviceStartDate : LocalDate.now().toString());
-        rec.setServiceEndDate(serviceEndDate != null && !serviceEndDate.isBlank() ? serviceEndDate : LocalDate.now().plusYears(1).toString());
-        rec.setExpireAt(expireAt != null && !expireAt.isBlank() ? expireAt : ("perpetual".equals(normType) ? null : rec.getServiceEndDate()));
+        rec.setStudentSeats(Math.max(10, Math.min(200, studentSeats)));
+        rec.setTeacherAccounts(Math.max(1, Math.min(50, teacherAccounts)));
+        rec.setServiceStartDate(normalizeDateOrDefault(serviceStartDate, LocalDate.now().toString()));
+        rec.setServiceEndDate(normalizeDateOrDefault(serviceEndDate, LocalDate.now().plusYears(1).toString()));
+        String defaultExp = "perpetual".equals(normType) ? null : rec.getServiceEndDate();
+        rec.setExpireAt(expireAt != null && !expireAt.isBlank() ? normalizeDateOrDefault(expireAt, defaultExp) : defaultExp);
         rec.setWatermarkText(resolvedWatermark);
         rec.setMeterEnabled(meterEnabled);
         rec.setCountryCode(countryCode != null && !countryCode.isBlank() ? countryCode.trim().toUpperCase() : lockedOrg.getCountryCode());
-        rec.setLocale(locale != null && !locale.isBlank() ? locale : "zh-CN");
+        rec.setLocale(normalizeLocale(locale));
         rec.setStatus("active");
         rec.setCurrent(true);
         rec.setIssuedBy(actor);
@@ -324,19 +367,23 @@ public class LicenseVoucherService {
     @Transactional
     public Map<String, Object> updateLicense(String licenseId, UpdateLicenseRequest body, CryptoService.TokenClaims actor) {
         LicenseRecord rec = getLicenseRecord(licenseId);
+        // P3-13: Do not allow mutating/re-signing historical or revoked licenses
+        if (!rec.isCurrent() || !"active".equalsIgnoreCase(rec.getStatus())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "仅允许对当前生效中的授权执行续期或变更");
+        }
 
         if (body.studentSeats() != null) {
-            rec.setStudentSeats(Math.max(10, Math.min(500, body.studentSeats())));
+            rec.setStudentSeats(Math.max(10, Math.min(200, body.studentSeats())));
         }
         if (body.teacherAccounts() != null) {
-            rec.setTeacherAccounts(Math.max(1, Math.min(100, body.teacherAccounts())));
+            rec.setTeacherAccounts(Math.max(1, Math.min(50, body.teacherAccounts())));
         }
         if (!StringSupport.trimToEmpty(body.serviceEndDate()).isEmpty()) {
-            rec.setServiceEndDate(StringSupport.trimToEmpty(body.serviceEndDate()));
+            rec.setServiceEndDate(normalizeDateOrDefault(body.serviceEndDate(), rec.getServiceEndDate()));
         }
         if (body.expireAt() != null) {
             String exp = StringSupport.trimToEmpty(body.expireAt());
-            rec.setExpireAt(exp.isEmpty() ? null : exp);
+            rec.setExpireAt(exp.isEmpty() ? null : normalizeDateOrDefault(exp, null));
         }
         if (body.packIds() != null) {
             Map<String, CoursePackRelease> packById = new HashMap<>();
@@ -399,10 +446,20 @@ public class LicenseVoucherService {
         String reason = (body != null && !StringSupport.trimToEmpty(body.reason()).isEmpty())
                 ? StringSupport.trimToEmpty(body.reason())
                 : "总部管理员手动吊销";
+        String now = auditChainService.nowIso();
         rec.setStatus("revoked");
         rec.setRevokedReason(reason);
-        rec.setUpdatedAt(auditChainService.nowIso());
+        rec.setUpdatedAt(now);
         licenseRepo.save(rec);
+        // P1-2: Immediately cancel any pending/delivered PUSH_LICENSE commands for this org
+        if (commandRepo != null) {
+            commandRepo.cancelActiveByOrgAndType(
+                    rec.getOrgId(),
+                    "PUSH_LICENSE",
+                    now,
+                    "授权 " + licenseId + " 已吊销，自动撤销待推送指令"
+            );
+        }
         redisMiddleware.evictBusinessCaches();
         auditChainService.logAudit(rec.getOrgId(), rec.getSchoolName(), actor.username(), actor.role(),
                 "revoke_license", "吊销授权 " + licenseId + "（原因：" + reason + "）");

@@ -79,6 +79,18 @@ pub fn compare_semver(a: &str, b: &str) -> i32 {
     0
 }
 
+pub fn pseudonymize_student_key(raw: &str, master_key_hex: &str) -> String {
+    let clean = raw.trim();
+    if clean.is_empty() || clean.starts_with("SEAT-") || clean.starts_with("stu_") {
+        return clean.to_string();
+    }
+    let mut mac =
+        <HmacSha256 as Mac>::new_from_slice(master_key_hex.as_bytes()).expect("valid HMAC key");
+    mac.update(format!("yq-meter-stu-v1:{clean}").as_bytes());
+    let digest = hex::encode(mac.finalize().into_bytes());
+    format!("stu_{}", &digest[..12])
+}
+
 pub fn verify_canonical(data: &Value, signature_b64: &str, public_key_pem: &str) -> bool {
     let Ok(vk) = VerifyingKey::from_public_key_pem(public_key_pem.trim()) else {
         return false;
@@ -346,7 +358,12 @@ pub fn verify_signed_update_pack_file(
         return Err(("E109", "请先导入有效授权文件".to_string()));
     };
     let published_at = payload.get("published_at").and_then(|v| v.as_str()).unwrap_or("");
-    let service_end = lic.get("service_end_date").and_then(|v| v.as_str()).unwrap_or("");
+    let service_end = lic
+        .get("service_until")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| lic.get("service_end_date").and_then(|v| v.as_str()))
+        .unwrap_or("");
     if !service_end.is_empty() && published_at > service_end {
         return Err((
             "E403",

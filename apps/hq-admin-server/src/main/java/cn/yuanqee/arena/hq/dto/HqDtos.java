@@ -130,27 +130,40 @@ public final class HqDtos {
             @JsonProperty("license_type") String licenseType,
             @JsonProperty("student_seats")
             @Min(value = 10, message = "学生席位最少 10 席")
-            @Max(value = 500, message = "学生席位上限 500 席")
+            @Max(value = 200, message = "学生席位上限 200 席")
             Integer studentSeats,
             @JsonProperty("teacher_accounts")
             @Min(value = 1, message = "教师名额最少 1 位")
-            @Max(value = 100, message = "教师名额上限 100 位")
+            @Max(value = 50, message = "教师名额上限 50 位")
             Integer teacherAccounts,
             @JsonProperty("pack_ids") List<String> packIds,
-            @JsonProperty("service_start_date") String serviceStartDate,
-            @JsonProperty("service_end_date") String serviceEndDate,
-            @JsonProperty("expire_at") String expireAt,
+            @JsonProperty("service_start_date")
+            @Pattern(regexp = "^$|\\d{4}-\\d{2}-\\d{2}", message = "服务开始日期格式须为 YYYY-MM-DD")
+            String serviceStartDate,
+            @JsonProperty("service_end_date")
+            @Pattern(regexp = "^$|\\d{4}-\\d{2}-\\d{2}", message = "服务截止日期格式须为 YYYY-MM-DD")
+            String serviceEndDate,
+            @JsonProperty("expire_at")
+            @Pattern(regexp = "^$|\\d{4}-\\d{2}-\\d{2}", message = "到期日期格式须为 YYYY-MM-DD")
+            String expireAt,
             @JsonProperty("watermark_text") String watermarkText,
-            @JsonProperty("country_code") String countryCode,
+            @JsonProperty("country_code")
+            @Pattern(regexp = "^$|[A-Za-z]{2,8}", message = "国家/地区代码格式不正确")
+            String countryCode,
+            @Pattern(regexp = "^$|zh-CN|zh-TW|pt-PT|en-US", message = "语言代码仅支持 zh-CN / zh-TW / pt-PT / en-US")
             String locale,
             @JsonProperty("tier_label") String tierLabel
     ) {}
 
     public record UpdateLicenseRequest(
-            @JsonProperty("student_seats") @Min(10) @Max(500) Integer studentSeats,
-            @JsonProperty("teacher_accounts") @Min(1) @Max(100) Integer teacherAccounts,
-            @JsonProperty("service_end_date") String serviceEndDate,
-            @JsonProperty("expire_at") String expireAt,
+            @JsonProperty("student_seats") @Min(10) @Max(200) Integer studentSeats,
+            @JsonProperty("teacher_accounts") @Min(1) @Max(50) Integer teacherAccounts,
+            @JsonProperty("service_end_date")
+            @Pattern(regexp = "^$|\\d{4}-\\d{2}-\\d{2}", message = "服务截止日期格式须为 YYYY-MM-DD")
+            String serviceEndDate,
+            @JsonProperty("expire_at")
+            @Pattern(regexp = "^$|\\d{4}-\\d{2}-\\d{2}", message = "到期日期格式须为 YYYY-MM-DD")
+            String expireAt,
             @JsonProperty("pack_ids") List<String> packIds
     ) {}
 
@@ -277,11 +290,11 @@ public final class HqDtos {
             String requestedLicenseType,
             @JsonProperty("requested_seats")
             @Min(value = 10, message = "申请学生席位最少 10 席")
-            @Max(value = 500, message = "申请学生席位上限 500 席")
+            @Max(value = 200, message = "申请学生席位上限 200 席")
             Integer requestedSeats,
             @JsonProperty("requested_teachers")
             @Min(value = 1, message = "申请教师账号最少 1 位")
-            @Max(value = 100, message = "申请教师账号上限 100 位")
+            @Max(value = 50, message = "申请教师账号上限 50 位")
             Integer requestedTeachers,
             @JsonProperty("requested_packs")
             List<String> requestedPacks,
@@ -293,12 +306,18 @@ public final class HqDtos {
 
     public record ApproveLicenseApplicationRequest(
             @JsonProperty("license_type") String licenseType,
-            @JsonProperty("student_seats") @Min(10) @Max(500) Integer studentSeats,
-            @JsonProperty("teacher_accounts") @Min(1) @Max(100) Integer teacherAccounts,
+            @JsonProperty("student_seats") @Min(10) @Max(200) Integer studentSeats,
+            @JsonProperty("teacher_accounts") @Min(1) @Max(50) Integer teacherAccounts,
             @JsonProperty("pack_ids") List<String> packIds,
-            @JsonProperty("service_start_date") String serviceStartDate,
-            @JsonProperty("service_end_date") String serviceEndDate,
-            @JsonProperty("expire_at") String expireAt,
+            @JsonProperty("service_start_date")
+            @Pattern(regexp = "^$|\\d{4}-\\d{2}-\\d{2}", message = "服务开始日期格式须为 YYYY-MM-DD")
+            String serviceStartDate,
+            @JsonProperty("service_end_date")
+            @Pattern(regexp = "^$|\\d{4}-\\d{2}-\\d{2}", message = "服务截止日期格式须为 YYYY-MM-DD")
+            String serviceEndDate,
+            @JsonProperty("expire_at")
+            @Pattern(regexp = "^$|\\d{4}-\\d{2}-\\d{2}", message = "到期日期格式须为 YYYY-MM-DD")
+            String expireAt,
             @JsonProperty("watermark_text") String watermarkText,
             @JsonProperty("tier_label") String tierLabel,
             @JsonProperty("review_note") String reviewNote,

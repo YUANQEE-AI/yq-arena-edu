@@ -90,7 +90,8 @@ export function detectObstacleAhead(
   const cosY = Math.cos(yaw);
   const noseDist = bodyLen / 2;
   const steps = Math.max(4, Math.ceil(safetyDistance / 0.08));
-  const probeRadius = bodyWid * 0.42;
+  // Probe radius must be >= body collision radius (bodyWid * 0.46) so obstacles grazed by the body are always caught first
+  const probeRadius = bodyWid * 0.48;
 
   for (let i = 1; i <= steps; i++) {
     const d = noseDist + (safetyDistance * i) / steps;

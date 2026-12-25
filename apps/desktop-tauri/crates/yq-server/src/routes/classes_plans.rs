@@ -40,8 +40,8 @@ struct TokenQ {
     class_id: Option<String>,
 }
 
-async fn list_classes(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
+async fn list_classes(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["teacher", "admin"]) {
         return r;
     }
     let classes: Vec<Value> = state.db.with_conn(|c| {
@@ -240,7 +240,13 @@ async fn purge_batch(
             .and_then(|mut s| s.query_map(params![&class_id], |r| r.get::<_, String>(0)).map(|x| x.flatten().collect()))
             .unwrap_or_default()
     });
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     for sid in &sids {
+        // P2-7: Broadcast session_ended before clearing trackers & deleting the study-tour batch
+        let ev = json!({ "event": "session_ended", "session_id": sid, "ts": now });
+        state.broadcast_to_students(sid, &ev, None);
+        state.broadcast_to_agents(&ev, None);
+        state.broadcast_to_showcase_and_teachers(&ev);
         state.clear_session_trackers(sid);
     }
     state.db.with_conn(|c| {
@@ -257,9 +263,8 @@ async fn get_roster(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(class_id): Path<String>,
-    Query(q): Query<TokenQ>,
 ) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
+    if let Err(r) = state.require_role(&headers, None, &["teacher", "admin"]) {
         return r;
     }
     let cls: Option<Value> = state.db.with_conn(|c| {
@@ -649,7 +654,7 @@ async fn save_seating(
 }
 
 async fn list_plans(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
+    if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
     let plans: Vec<Value> = state.db.with_conn(|c| {

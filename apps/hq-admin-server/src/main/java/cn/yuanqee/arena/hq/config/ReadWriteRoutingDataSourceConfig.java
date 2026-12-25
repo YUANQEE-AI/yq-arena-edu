@@ -171,9 +171,20 @@ public class ReadWriteRoutingDataSourceConfig {
 
         @Override
         public Connection getConnection() throws SQLException {
+            boolean wasHealthy = topology.isReplicaHealthy();
             try {
                 Connection conn = replica.getConnection();
-                topology.markReplicaHealthy();
+                // P2-16: During half-open recovery (!wasHealthy), explicitly validate the connection before
+                // marking healthy so a stale idle HikariCP socket inside aliveBypassWindowMs cannot defeat cooldown.
+                if (!wasHealthy) {
+                    if (!conn.isValid(2)) {
+                        try {
+                            conn.close();
+                        } catch (Exception ignored) {}
+                        throw new SQLException("Read replica connection failed half-open validation probe");
+                    }
+                    topology.markReplicaHealthy();
+                }
                 topology.recordRoute(DataSourceRoutingContext.Role.REPLICA);
                 return wrapReplicaConnection(conn, topology);
             } catch (SQLException | RuntimeException ex) {
@@ -186,9 +197,18 @@ public class ReadWriteRoutingDataSourceConfig {
 
         @Override
         public Connection getConnection(String username, String password) throws SQLException {
+            boolean wasHealthy = topology.isReplicaHealthy();
             try {
                 Connection conn = replica.getConnection(username, password);
-                topology.markReplicaHealthy();
+                if (!wasHealthy) {
+                    if (!conn.isValid(2)) {
+                        try {
+                            conn.close();
+                        } catch (Exception ignored) {}
+                        throw new SQLException("Read replica connection failed half-open validation probe");
+                    }
+                    topology.markReplicaHealthy();
+                }
                 topology.recordRoute(DataSourceRoutingContext.Role.REPLICA);
                 return wrapReplicaConnection(conn, topology);
             } catch (SQLException | RuntimeException ex) {

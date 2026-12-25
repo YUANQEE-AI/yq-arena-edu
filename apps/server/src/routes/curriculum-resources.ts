@@ -135,12 +135,27 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
     }
 
     const sceneId = overrideScene || bundle.task.scene.scene_id;
+    const sceneObj = getSceneDefinition(sceneId);
+    const resolvedAnchors =
+      sceneId !== bundle.task.scene.scene_id
+        ? bundle.task.scene.anchors.map((a) => {
+            const ov = sceneObj.defaultAnchors[a.id];
+            if (!ov) return a;
+            return {
+              ...a,
+              label: ov.label,
+              ...(ov.signText !== undefined ? { signText: ov.signText } : {}),
+              ...(ov.meterValue !== undefined ? { meterValue: ov.meterValue } : {}),
+              ...(ov.meterNormal !== undefined ? { meterNormal: ov.meterNormal } : {}),
+            };
+          })
+        : bundle.task.scene.anchors;
     const staff = ctx.tryAuthenticateStaff(req, ['teacher', 'admin']);
     // P2-2：未鉴权调用者同时脱敏测验答案（quiz.answer_index / explanation）与预测题答案（predict_prompt.answer_index）
     const taskForResponse = !staff && bundle.task.meta.lesson
       ? {
           ...bundle.task,
-          scene: { ...bundle.task.scene, scene_id: sceneId },
+          scene: { ...bundle.task.scene, scene_id: sceneId, anchors: resolvedAnchors },
           meta: {
             ...bundle.task.meta,
             lesson: {
@@ -155,12 +170,12 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
             },
           },
         }
-      : { ...bundle.task, scene: { ...bundle.task.scene, scene_id: sceneId } };
+      : { ...bundle.task, scene: { ...bundle.task.scene, scene_id: sceneId, anchors: resolvedAnchors } };
 
     const basePayload = {
       ok: true,
       task: taskForResponse,
-      scene: getSceneDefinition(sceneId),
+      scene: sceneObj,
       initial_program: bundle.initialProgram,
       trained_replay: getTrainedReplay(unitId, overrideScene),
     };
@@ -213,6 +228,7 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
         scene_id: u.task.scene.scene_id,
         scene_name: sceneName,
         model_id: u.task.robot.model_id,
+        goal_type: u.task.goal.type,
         levels: u.task.levels,
         grades: u.task.meta.grades,
         duration_min: u.task.meta.duration_min,

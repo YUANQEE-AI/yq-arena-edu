@@ -230,7 +230,7 @@ async fn ws_handler(
     let seat_capacity = state.db.get_seat_capacity();
     let mac_address = q.mac.map(|m| m.trim().to_uppercase());
     let mut resolved_seat_no = q.seat_no;
-    let mut resolved_session_id = q
+    let resolved_session_id = q
         .session_id
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -241,27 +241,31 @@ async fn ws_handler(
     let mut agent_pinned_seat: Option<i64> = None;
 
     if role == "student" {
-        if let Some(sno) = resolved_seat_no {
-            if sno < 1 || sno > seat_capacity {
+        // Waiting student may connect with ?role=student (or ?role=student&seat_no=N before class starts)
+        // to receive only session_started / session_ended lifecycle events, without binding a seat_no.
+        // Passing session_id without valid seat_no + claim_token is rejected immediately with Close(1008).
+        match (resolved_seat_no, resolved_session_id.as_deref()) {
+            (Some(sno), Some(sid)) => {
+                if sno < 1
+                    || sno > seat_capacity
+                    || !check_claim_match(&state, sid, sno, resolved_claim_token.as_deref())
+                {
+                    return ws.on_upgrade(reject_with_close_1008).into_response();
+                }
+            }
+            (Some(sno), None) => {
+                if sno < 1 || sno > seat_capacity {
+                    return ws.on_upgrade(reject_with_close_1008).into_response();
+                }
+                resolved_seat_no = None;
+                resolved_claim_token = None;
+            }
+            (None, Some(_)) => {
                 return ws.on_upgrade(reject_with_close_1008).into_response();
             }
-            match resolved_session_id.as_deref() {
-                Some(sid) => {
-                    if !check_claim_match(&state, sid, sno, resolved_claim_token.as_deref()) {
-                        return ws.on_upgrade(reject_with_close_1008).into_response();
-                    }
-                }
-                None => {
-                    // P2-6: Unauthenticated waiting student without session_id + valid claim_token
-                    // must NOT bind a seat_no.
-                    resolved_seat_no = None;
-                    resolved_claim_token = None;
-                }
+            (None, None) => {
+                resolved_claim_token = None;
             }
-        } else if resolved_session_id.is_some() {
-            // session_id without valid seat_no + claim_token cannot subscribe to classroom events
-            resolved_session_id = None;
-            resolved_claim_token = None;
         }
     }
 
@@ -286,6 +290,12 @@ async fn ws_handler(
             return StatusCode::FORBIDDEN.into_response();
         }
         if let Some(reg_sno) = reg_seat_by_ip {
+            // P2-8: Reject cross-seat agent spoofing when requested seat_no differs from peer IP registration
+            if let Some(req_sno) = resolved_seat_no {
+                if req_sno != reg_sno {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+            }
             agent_pinned_seat = Some(reg_sno);
             resolved_seat_no = Some(reg_sno);
         } else {

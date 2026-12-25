@@ -228,11 +228,9 @@ public class EncryptedFileVaultService {
         long skippedSigningKeys = DataSourceRoutingContext.executeOnPrimary(
                 () -> fileRepo.countByFileCategory(CATEGORY_SIGNING_KEY)
         );
+        // P2-14: Fetch IDs only (never full entities with BYTEA blobs) to prevent heap OOM on large vaults
         List<String> candidateIds = txTemplate.execute(status ->
-                fileRepo.findByStorageBackendAndFileCategoryNot(BACKEND_POSTGRES, CATEGORY_SIGNING_KEY)
-                        .stream()
-                        .map(EncryptedDataFile::getFileId)
-                        .toList()
+                fileRepo.findFileIdsByStorageBackendAndFileCategoryNot(BACKEND_POSTGRES, CATEGORY_SIGNING_KEY)
         );
         if (candidateIds == null) {
             candidateIds = List.of();

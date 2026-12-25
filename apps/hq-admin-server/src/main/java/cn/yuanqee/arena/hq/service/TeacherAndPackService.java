@@ -267,7 +267,8 @@ public class TeacherAndPackService {
             int updated = 0;
             for (String orgId : body.orgIds()) {
                 LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId).orElse(null);
-                if (lic == null) continue;
+                // P3-13: Skip missing or revoked licenses when batch-granting course packs
+                if (lic == null || !"active".equalsIgnoreCase(lic.getStatus())) continue;
                 List<Map<String, String>> packs = new ArrayList<>(licenseVoucherService.parsePacksJson(lic.getAuthorizedPacksJson()));
                 boolean exists = packs.stream().anyMatch(x -> packId.equals(x.get("pack_id")));
                 if (!exists) {

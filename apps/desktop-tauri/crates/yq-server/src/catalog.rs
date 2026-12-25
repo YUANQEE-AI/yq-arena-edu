@@ -74,7 +74,7 @@ pub fn catalog() -> &'static Catalog {
             .unwrap_or(45);
         let max_student_seats = take(&mut obj, "max_student_seats")
             .as_i64()
-            .unwrap_or(120);
+            .unwrap_or(200);
         let embedded_vendor_public_key_pem = take(&mut obj, "embedded_vendor_public_key_pem")
             .as_str()
             .unwrap_or("")

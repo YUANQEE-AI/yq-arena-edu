@@ -337,6 +337,7 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                 <img
                                   src={getConceptArt({
                                     modelId: unit.model_id,
+                                    goalType: unit.goal_type,
                                     moduleId: lesson.module_id,
                                     conceptTitle: c.title,
                                     conceptIndex: idx,

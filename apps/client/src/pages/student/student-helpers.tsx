@@ -120,7 +120,7 @@ export function classifyBrainStage(blockType: string | null, eventType: string |
     return 'see';
   }
   if (!blockType) return null;
-  if (['guard_obstacle_stop', 'recognize', 'read_meter', 'photo'].includes(blockType)) {
+  if (['guard_obstacle_stop', 'recognize_color', 'recognize_sign', 'detect_object', 'see_obstacle', 'read_meter', 'photo'].includes(blockType)) {
     return 'see';
   }
   if (['if_do', 'if_else', 'repeat'].includes(blockType)) {

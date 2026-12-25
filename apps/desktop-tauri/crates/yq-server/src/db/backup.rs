@@ -604,7 +604,9 @@ impl ArenaDb {
                         )));
                     }
                 }
-            } else if pre_mid > 0 {
+            }
+            // P2-5: Independently verify live DB pre_last_hash even when pre_guard exists with max_ledger_id == 0
+            if pre_mid > 0 {
                 if let Some(ref expected_h) = pre_last_hash {
                     let anchor_ok = ledger_hash_by_id
                         .get(&pre_mid)

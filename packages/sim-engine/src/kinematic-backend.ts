@@ -192,13 +192,15 @@ export class LightweightKinematicBackend implements ISimulationBackend {
     const sampleIntervalTicks = Math.max(1, Math.round((options.sampleIntervalS ?? 0.1) / FIXED_DT));
     const allowedSet = new Set(options.allowedBlocks ?? task.blocks.whitelist);
 
-    // 整理生效参数（过滤 NaN/Infinity 并保证在任务上下限范围内）
+    // 整理生效参数（仅当 globalParams 显式传入时覆盖积木行内参数，并与 python-gen 保持一致；过滤 NaN/Infinity 且夹紧至上下限）
+    const paramSpecMap = new Map(task.params.map((p) => [p.name, p]));
     const effectiveParams: Record<string, number> = {};
     for (const pSpec of task.params) {
       const candidate = globalParams[pSpec.name];
-      const raw = typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : pSpec.default;
-      const clamped = Math.max(pSpec.min, Math.min(pSpec.max, raw));
-      effectiveParams[pSpec.name] = round4(clamped);
+      if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+        const clamped = Math.max(pSpec.min, Math.min(pSpec.max, candidate));
+        effectiveParams[pSpec.name] = round4(clamped);
+      }
     }
 
     let tick = 0;
@@ -332,9 +334,13 @@ export class LightweightKinematicBackend implements ISimulationBackend {
     };
 
     const getNumParam = (node: BlockNode, name: string, fallback: number): number => {
+      const pSpec = paramSpecMap.get(name);
       if (typeof effectiveParams[name] === 'number') return effectiveParams[name];
       const v = node.params?.[name];
-      return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        return pSpec ? round4(Math.max(pSpec.min, Math.min(pSpec.max, v))) : v;
+      }
+      return pSpec ? round4(pSpec.default) : fallback;
     };
 
     const getStrParam = (node: BlockNode, name: string, fallback: string): string => {

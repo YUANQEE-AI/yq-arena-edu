@@ -248,9 +248,13 @@ async fn login(State(state): State<AppState>, Json(body): Json<Value>) -> Respon
         }
     }
 
+    let local_user_locked = user
+        .as_ref()
+        .is_some_and(|u| remaining_lock_seconds(u.7.as_deref(), now_ms).is_some());
     let can_sync_hq_teacher = !username.is_empty()
         && !password.is_empty()
         && want_role != Some("admin")
+        && !local_user_locked
         && user.as_ref().is_none_or(|u| u.3 == "teacher")
         && state.cloud_control.is_configured();
     if can_sync_hq_teacher && state.cloud_control.sync_for_teacher_login().await {

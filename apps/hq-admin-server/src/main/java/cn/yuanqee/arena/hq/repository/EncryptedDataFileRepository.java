@@ -18,6 +18,15 @@ public interface EncryptedDataFileRepository extends JpaRepository<EncryptedData
     long countByStorageBackend(String storageBackend);
     List<EncryptedDataFile> findByStorageBackendAndFileCategoryNot(String storageBackend, String excludedCategory);
 
+    /**
+     * P2-14: ID-only projection preventing full-table eager BYTEA heap exhaustion before batch migration.
+     */
+    @Query("SELECT f.fileId FROM EncryptedDataFile f WHERE f.storageBackend = :backend AND f.fileCategory <> :excludedCategory ORDER BY f.fileId ASC")
+    List<String> findFileIdsByStorageBackendAndFileCategoryNot(
+            @Param("backend") String storageBackend,
+            @Param("excludedCategory") String excludedCategory
+    );
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT f FROM EncryptedDataFile f WHERE f.fileId = :fileId")
     Optional<EncryptedDataFile> findByIdForUpdate(@Param("fileId") String fileId);

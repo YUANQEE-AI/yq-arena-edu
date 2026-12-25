@@ -58,7 +58,6 @@ async fn resources_manifest(State(state): State<AppState>) -> Json<Value> {
 #[derive(Deserialize)]
 struct UnitQuery {
     scene_id: Option<String>,
-    token: Option<String>,
 }
 
 async fn resource_unit(
@@ -70,8 +69,16 @@ async fn resource_unit(
     let Some(bundle) = get_unit_bundle(&unit_id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "单元不存在" }))).into_response();
     };
+    // P1-7: Enforce E410 -> E408 (including perpetual meter_security_locked) -> E405
+    if state.cloud_control.get_state().locked {
+        return api_error(StatusCode::FORBIDDEN, "E410", "staff", &[], None);
+    }
+    let cfg = state.db.get_config();
     let eval_lic = state.db.evaluate_current_license();
-    if matches!(eval_lic.license_type.as_str(), "demo" | "subscription") || eval_lic.meter_enabled {
+    if matches!(eval_lic.license_type.as_str(), "demo" | "subscription")
+        || eval_lic.meter_enabled
+        || cfg.meter_security_locked
+    {
         if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
             return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
         }
@@ -111,9 +118,30 @@ async fn resource_unit(
     let mut task = bundle["task"].clone();
     if let Some(s_obj) = task.get_mut("scene").and_then(|v| v.as_object_mut()) {
         s_obj.insert("scene_id".to_string(), Value::String(scene_id.to_string()));
+        if scene_id != default_sid {
+            if let (Some(task_anchors), Some(scene_anchors)) = (
+                s_obj.get_mut("anchors").and_then(|v| v.as_array_mut()),
+                scene_def.get("defaultAnchors").and_then(|v| v.as_object()),
+            ) {
+                for anchor in task_anchors.iter_mut() {
+                    let Some(a_obj) = anchor.as_object_mut() else { continue };
+                    let Some(aid) = a_obj.get("id").and_then(|v| v.as_str()).map(str::to_string) else { continue };
+                    let Some(custom) = scene_anchors.get(&aid).and_then(|v| v.as_object()) else { continue };
+                    if let Some(lbl) = custom.get("label").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        a_obj.insert("label".to_string(), Value::String(lbl.to_string()));
+                    }
+                    if let Some(st) = custom.get("signText").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        a_obj.insert("signText".to_string(), Value::String(st.to_string()));
+                    }
+                    if let Some(mv) = custom.get("meterValue").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        a_obj.insert("meterValue".to_string(), Value::String(mv.to_string()));
+                    }
+                }
+            }
+        }
     }
     let is_staff = state
-        .require_role(&headers, q.token.as_deref(), &["teacher", "admin"])
+        .require_role(&headers, None, &["teacher", "admin"])
         .is_ok();
     if !is_staff {
         // Redact quiz & predict_prompt answers & explanations from task.meta.lesson for unauthenticated callers
@@ -163,7 +191,6 @@ struct CatalogQuery {
     duration: Option<String>,
     pack_id: Option<String>,
     search: Option<String>,
-    token: Option<String>,
 }
 
 async fn curriculum_catalog(
@@ -171,7 +198,7 @@ async fn curriculum_catalog(
     headers: HeaderMap,
     Query(q): Query<CatalogQuery>,
 ) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
+    if let Err(r) = state.require_role(&headers, None, &["teacher", "admin"]) {
         return r;
     }
     let cat = catalog();
@@ -217,6 +244,7 @@ async fn curriculum_catalog(
                 "authorized": unlocked,
                 "scene_id": scene_id,
                 "scene_name": scene_name,
+                "goal_type": t.pointer("/goal/type").and_then(|v| v.as_str()).unwrap_or(""),
                 "model_id": t["robot"]["model_id"],
                 "levels": t["levels"],
                 "grades": t["meta"]["grades"],
@@ -342,7 +370,6 @@ async fn curriculum_framework() -> Json<Value> {
 struct SwitchQuery {
     unit_id: Option<String>,
     target_scene_id: Option<String>,
-    token: Option<String>,
 }
 
 async fn check_scene_switch(
@@ -350,7 +377,7 @@ async fn check_scene_switch(
     headers: HeaderMap,
     Query(q): Query<SwitchQuery>,
 ) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
+    if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
     let (Some(uid), Some(target_sid)) = (q.unit_id.as_deref(), q.target_scene_id.as_deref()) else {
@@ -400,17 +427,11 @@ async fn check_scene_switch(
     Json(json!({ "ok": true, "compatible": compatible, "missing": missing })).into_response()
 }
 
-#[derive(Deserialize)]
-struct TokenQuery {
-    token: Option<String>,
-}
-
 async fn semester_templates(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
 ) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
+    if let Err(r) = state.require_role(&headers, None, &["teacher", "admin"]) {
         return r;
     }
     Json(json!({ "ok": true, "templates": catalog().semester_templates })).into_response()

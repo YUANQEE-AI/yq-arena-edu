@@ -119,17 +119,21 @@ async fn student_join(
     if state.db.get_current_license().is_none() || !cfg.setup_completed {
         return api_error(StatusCode::FORBIDDEN, "E109", "student", &[], None);
     }
+    // P1-7: Enforce E410 -> E408 (including perpetual meter_security_locked) -> E405
+    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
+        return resp;
+    }
     let eval_lic = state.db.evaluate_current_license();
-    if matches!(eval_lic.license_type.as_str(), "subscription" | "demo") || eval_lic.meter_enabled {
+    if matches!(eval_lic.license_type.as_str(), "subscription" | "demo")
+        || eval_lic.meter_enabled
+        || cfg.meter_security_locked
+    {
         if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
             return api_error(StatusCode::FORBIDDEN, code, "student", &[], Some(json!({ "detail": reason })));
         }
     }
     if eval_lic.expired {
         return api_error(StatusCode::FORBIDDEN, "E405", "student", &[], None);
-    }
-    if let Some(resp) = check_cloud_lockdown_for_student(&state) {
-        return resp;
     }
 
     let seat_no_raw = body.get("seat_no").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -315,9 +319,33 @@ async fn student_join(
     let client_ver = body
         .get("client_version")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| cfg.client_version.clone());
+    let version_mismatch = client_ver != cfg.client_version;
     let claimed_at_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    // P3-8: Re-verify seat capacity atomically right before claiming a new seat slot
+    if !same_client && existing_token.is_none() {
+        let current_size_now = state
+            .trackers
+            .lock()
+            .unwrap()
+            .active_seat_claims
+            .get(&session_id)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if current_size_now >= lic_seats {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                "E104",
+                "student",
+                &[],
+                Some(json!({ "max_seats": lic_seats, "online_seats": current_size_now })),
+            );
+        }
+    }
 
     state.set_seat_claim(
         &session_id,
@@ -359,6 +387,14 @@ async fn student_join(
     let locked_seats: Vec<i64> = serde_json::from_str(&locked_j).unwrap_or_default();
     let black_seats: Vec<i64> = serde_json::from_str(&black_j).unwrap_or_default();
     let input_seats: Vec<i64> = serde_json::from_str(&input_j).unwrap_or_default();
+    let (seat_unblack, seat_unlocked_input) = {
+        let t = state.trackers.lock().unwrap();
+        let ctrl = t.session_control_state.get(&session_id);
+        (
+            ctrl.is_some_and(|c| c.unblack_screen_seats.contains(&seat_no)),
+            ctrl.is_some_and(|c| c.unlocked_input_seats.contains(&seat_no)),
+        )
+    };
     let level = unit_cfg["level"].as_i64().unwrap_or(1);
     let enable_py = unit_cfg["enable_python_view"].as_bool().unwrap_or(false) || level >= 3;
     let override_scene = unit_cfg.get("override_scene_id").and_then(|v| v.as_str());
@@ -379,8 +415,8 @@ async fn student_join(
         "paused": paused != 0,
         "focus_locked": focus_locked != 0,
         "seat_locked": locked_seats.contains(&seat_no),
-        "black_screen": (black_screen != 0) || black_seats.contains(&seat_no),
-        "input_locked": (input_locked != 0) || input_seats.contains(&seat_no),
+        "black_screen": ((black_screen != 0) && !seat_unblack) || black_seats.contains(&seat_no),
+        "input_locked": ((input_locked != 0) && !seat_unlocked_input) || input_seats.contains(&seat_no),
         "unit_index": unit_index,
         "unit_total": plan_units.len(),
         "level": level,
@@ -397,7 +433,7 @@ async fn student_join(
         "recent_runs": runs,
         "help_active": open_help,
         "trained_replay": get_trained_replay(unit_id, override_scene),
-        "version_mismatch": false,
+        "version_mismatch": version_mismatch,
     }))
     .into_response()
 }
@@ -636,24 +672,44 @@ async fn student_works(
     if let Err(resp) = state.verify_student_claim(session_id, seat_no, extract_claim_token(&headers, &body)) {
         return resp;
     }
-    let saved_at = match body.get("saved_at").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    let saved_at_dt = match body.get("saved_at").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         Some(value) => match DateTime::parse_from_rfc3339(value) {
             Ok(time) => time.with_timezone(&Utc),
             Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "作品保存时间无效" }))).into_response(),
         },
         None => Utc::now(),
-    }.to_rfc3339_opts(SecondsFormat::Millis, true);
+    };
+    let saved_at = saved_at_dt.to_rfc3339_opts(SecondsFormat::Millis, true);
     let (student_nos, _, _, _) = state.get_effective_seat_students(session_id, seat_no);
     let submit = body.get("submit").and_then(Value::as_bool).unwrap_or(false);
 
     let result = state.db.with_conn(|c| -> rusqlite::Result<(StatusCode, Value, bool)> {
         let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
-        let session_status: Option<String> = tx
-            .query_row("SELECT status FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get(0))
+        let session_row: Option<(String, Option<String>)> = tx
+            .query_row(
+                "SELECT status, ended_at FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
-        let Some(session_status) = session_status else {
+        let Some((session_status, session_ended_at)) = session_row else {
             return Ok((StatusCode::NOT_FOUND, json!({ "ok": false, "message": "课堂不存在" }), false));
         };
+        // P2-2: Reject ended-session writes created more than 120s after ended_at (clock-skew tolerant)
+        if session_status == "ended" {
+            if let Some(ended_dt) = session_ended_at
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            {
+                if saved_at_dt.timestamp_millis() > ended_dt.timestamp_millis() + 120_000 {
+                    return Ok((
+                        StatusCode::CONFLICT,
+                        json!({ "ok": false, "message": "课堂已结束，不能提交课后新建或修改的作品" }),
+                        false,
+                    ));
+                }
+            }
+        }
         let existing: Option<(String, String, String, bool)> = tx
             .query_row(
                 "SELECT work_id, status, saved_at, auto_submitted FROM works WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
@@ -682,6 +738,7 @@ async fn student_works(
             rand::thread_rng().fill_bytes(&mut rnd);
             format!("wrk_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd))
         });
+        // P2-2: Ended-session offline catch-up is one-shot (auto_submitted = false) so it cannot be overwritten repeatedly
         tx.execute(
             r#"INSERT INTO works (work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
@@ -704,7 +761,7 @@ async fn student_works(
                 body.get("weights").filter(|v| !v.is_null()).map(Value::to_string),
                 &saved_at,
                 status,
-                session_status == "ended" && !submit,
+                false,
             ],
         )?;
         tx.commit()?;

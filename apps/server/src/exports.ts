@@ -769,8 +769,9 @@ export async function buildLabPolicyKitZip(params: {
     'echo ============================================================',
     `echo  YQ Arena 机房系统级策略部署（${safeSchool} · ${safeVenue}）`,
     `echo  校内服务器地址：${safeUrl}`,
+    'echo  提示：多账户机房请传参 -TargetUser Student（如本机仅单账户直接回车）',
     'echo ============================================================',
-    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0apply-lab-policy.ps1" -ServerUrl "${safeUrl}" -LockTaskManager -DisableWinKeys -InstallWatchdogService`,
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0apply-lab-policy.ps1" -ServerUrl "${safeUrl}" -LockTaskManager -DisableWinKeys -InstallWatchdogService %*`,
     'pause',
     '',
   ].join('\r\n');
@@ -779,7 +780,7 @@ export async function buildLabPolicyKitZip(params: {
     '@echo off',
     'chcp 65001 >nul',
     'echo 正在一键还原 Windows 机房策略（恢复任务管理器、Win 键与常规桌面）...',
-    'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0revert-lab-policy.ps1"',
+    'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0revert-lab-policy.ps1" %*',
     'pause',
     '',
   ].join('\r\n');
@@ -787,7 +788,7 @@ export async function buildLabPolicyKitZip(params: {
   const quickVerifyCmd = [
     '@echo off',
     'chcp 65001 >nul',
-    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0verify-lab-policy.ps1" -ServerUrl "${safeUrl}"`,
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0verify-lab-policy.ps1" -ServerUrl "${safeUrl}" %*`,
     'pause',
     '',
   ].join('\r\n');

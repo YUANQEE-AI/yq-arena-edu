@@ -489,10 +489,13 @@ fn yq_window_minimize(app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Va
 }
 
 #[tauri::command]
-fn yq_window_toggle_maximize(app: AppHandle) -> bool {
+fn yq_window_toggle_maximize(app: AppHandle, state: State<'_, Arc<DesktopState>>) -> bool {
     let Some(win) = app.get_webview_window("main") else {
         return false;
     };
+    if state.locks.lock().unwrap().any_lock_active() {
+        return win.is_maximized().unwrap_or(false);
+    }
     let currently_max = win.is_maximized().unwrap_or(false);
     if currently_max {
         let _ = win.unmaximize();
@@ -634,7 +637,10 @@ fn yq_reveal_in_folder(
 }
 
 #[tauri::command]
-fn yq_window_start_dragging(app: AppHandle) -> Value {
+fn yq_window_start_dragging(app: AppHandle, state: State<'_, Arc<DesktopState>>) -> Value {
+    if state.locks.lock().unwrap().any_lock_active() {
+        return json!({ "ok": false, "blocked": true });
+    }
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.start_dragging();
     }

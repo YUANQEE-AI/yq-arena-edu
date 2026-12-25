@@ -42,11 +42,10 @@ struct RecordsQ {
     seat_no: Option<i64>,
     student_no: Option<String>,
     unit_id: Option<String>,
-    token: Option<String>,
 }
 
 async fn get_records(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<RecordsQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
+    if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
     let (runs, snaps) = state.db.with_conn(|c| {
@@ -108,9 +107,8 @@ async fn get_portfolio(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(student_no): Path<String>,
-    Query(q): Query<TokenQ>,
 ) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher"]) {
+    if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
     let db = state.db.clone();
@@ -346,8 +344,8 @@ async fn export_portfolio(
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
 }
 
-async fn license_status(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
+async fn license_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["teacher", "admin"]) {
         return r;
     }
     let cfg = state.db.get_config();
@@ -441,8 +439,8 @@ async fn sync_online(State(state): State<AppState>, headers: HeaderMap) -> Respo
     Json(state.cloud_control.sync_with_hq(false, Some(&user.username), Some(&user.role)).await).into_response()
 }
 
-async fn metering_status(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<TokenQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
+async fn metering_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["teacher", "admin"]) {
         return r;
     }
     let integrity_ok = state
@@ -551,9 +549,60 @@ async fn checkin_430(State(state): State<AppState>, headers: HeaderMap, Json(bod
     if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
+    // P2-4: Enforce setup/license, E410 -> E408 -> E405, meter_enabled, and non-archived class_id checks
+    let cfg = state.db.get_config();
+    if !cfg.setup_completed || state.db.get_current_license().is_none() {
+        return api_error(StatusCode::FORBIDDEN, "E109", "staff", &[], None);
+    }
+    let cloud = state.cloud_control.get_state();
+    if cloud.locked {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "code": "E410",
+                "message": cloud.lock_reason.unwrap_or_else(|| "总部云控中心已暂时暂停本校服务，请联系元企科技客服核实".to_string()),
+            })),
+        )
+            .into_response();
+    }
+    let eval_lic = state.db.evaluate_current_license();
+    if matches!(eval_lic.license_type.as_str(), "subscription" | "demo")
+        || eval_lic.meter_enabled
+        || cfg.meter_security_locked
+    {
+        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
+            return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
+        }
+    }
+    if eval_lic.expired {
+        return api_error(StatusCode::FORBIDDEN, "E405", "staff", &[], None);
+    }
+    if !eval_lic.meter_enabled {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "当前授权未启用计次模式（EDU-Y1），无需 430 打卡扣点" })),
+        )
+            .into_response();
+    }
     let Some(class_id) = body.get("class_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请选择 430 社团班与出勤学员" }))).into_response();
     };
+    let cls_archived: Option<i64> = state.db.with_conn(|c| {
+        c.query_row("SELECT archived FROM classes WHERE class_id = ?1", params![class_id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    });
+    match cls_archived {
+        None => {
+            return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "430 社团班级不存在" }))).into_response();
+        }
+        Some(1) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "已归档班级不可执行 430 打卡扣点" }))).into_response();
+        }
+        _ => {}
+    }
     let Some(student_nos) = body.get("student_nos").and_then(|v| v.as_array()).filter(|a| !a.is_empty()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请选择 430 社团班与出勤学员" }))).into_response();
     };
@@ -583,7 +632,8 @@ async fn export_metering_statement(State(state): State<AppState>, headers: Heade
     };
     let cfg = state.db.get_config();
     let ms = state.db.get_meter_state();
-    let entries = ms["ledger"].as_array().cloned().unwrap_or_default();
+    // P2-3: Export unbounded ledger entries so statements reconcile 100% with cumulative totals
+    let entries = state.db.get_all_meter_ledger_entries();
     let fmt = q.format.as_deref().unwrap_or("html");
     state.db.log_audit(&user.username, &user.role, "export_metering_statement", &format!("导出研学/430计次核销对账单（{fmt}）"));
     if fmt == "csv" {

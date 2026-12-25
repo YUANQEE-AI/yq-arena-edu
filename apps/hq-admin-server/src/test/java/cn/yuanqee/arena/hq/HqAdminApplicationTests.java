@@ -305,16 +305,22 @@ class HqAdminApplicationTests {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("DEVICE_AUTH_FAILED"));
 
-        // HMAC-signed command ACK succeeds
+        // HMAC-signed command ACK with X-YQ-Body-SHA256 succeeds (P2-15 default strict write body binding)
         String nonceAck = "nonce-ack-98765432";
         String ackPath = "/api/v1/online/commands/" + cmdId + "/ack";
-        String sigAck = encryptionEngine.signDeviceHmac(deviceSecret, "POST\n" + ackPath + "\n" + ts + "\n" + nonceAck + "\nYQSRV-HMAC-3001");
+        String ackBodyStrict = "{\"server_serial\":\"YQSRV-HMAC-3001\",\"status\":\"acked\",\"message\":\"已发布公告\"}";
+        String ackBodySha = DbEncryptionEngine.sha256Hex(ackBodyStrict.getBytes(StandardCharsets.UTF_8));
+        String sigAck = encryptionEngine.signDeviceHmac(
+                deviceSecret,
+                "POST\n" + ackPath + "\n" + ts + "\n" + nonceAck + "\nYQSRV-HMAC-3001\n" + ackBodySha
+        );
         mockMvc.perform(post(ackPath)
                         .header("X-YQ-Timestamp", ts)
                         .header("X-YQ-Nonce", nonceAck)
+                        .header("X-YQ-Body-SHA256", ackBodySha)
                         .header("X-YQ-Signature", sigAck)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"server_serial\":\"YQSRV-HMAC-3001\",\"status\":\"acked\",\"message\":\"已发布公告\"}"))
+                        .content(ackBodyStrict))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.device_auth_verified").value(true));
 
@@ -1193,12 +1199,14 @@ class HqAdminApplicationTests {
                 "detail", "P0 闭环扣点测试"
         ));
         String tsMeter = String.valueOf(Instant.now().getEpochSecond());
+        String consumeSha = DbEncryptionEngine.sha256Hex(consumeJson.getBytes(StandardCharsets.UTF_8));
         String nonce1 = "nonce-meter-1-" + UUID.randomUUID().toString().substring(0, 8);
         String sig1 = encryptionEngine.signDeviceHmac(refreshedOrg.getDeviceSecret(),
-                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce1 + "\n" + refreshedOrg.getServerSerial().toUpperCase());
+                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce1 + "\n" + refreshedOrg.getServerSerial().toUpperCase() + "\n" + consumeSha);
         mockMvc.perform(post("/api/v1/online/meter-consume")
                         .header("X-YQ-Timestamp", tsMeter)
                         .header("X-YQ-Nonce", nonce1)
+                        .header("X-YQ-Body-SHA256", consumeSha)
                         .header("X-YQ-Signature", sig1)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(consumeJson))
@@ -1210,10 +1218,11 @@ class HqAdminApplicationTests {
         // Replaying same batch_id with fresh HMAC nonce returns idempotent_replay=true without double-deducting
         String nonce2 = "nonce-meter-2-" + UUID.randomUUID().toString().substring(0, 8);
         String sig2 = encryptionEngine.signDeviceHmac(refreshedOrg.getDeviceSecret(),
-                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce2 + "\n" + refreshedOrg.getServerSerial().toUpperCase());
+                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce2 + "\n" + refreshedOrg.getServerSerial().toUpperCase() + "\n" + consumeSha);
         mockMvc.perform(post("/api/v1/online/meter-consume")
                         .header("X-YQ-Timestamp", tsMeter)
                         .header("X-YQ-Nonce", nonce2)
+                        .header("X-YQ-Body-SHA256", consumeSha)
                         .header("X-YQ-Signature", sig2)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(consumeJson))
@@ -1223,16 +1232,18 @@ class HqAdminApplicationTests {
 
         // Overdraft attempt is rejected with 400
         String nonce3 = "nonce-meter-3-" + UUID.randomUUID().toString().substring(0, 8);
-        String sig3 = encryptionEngine.signDeviceHmac(refreshedOrg.getDeviceSecret(),
-                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce3 + "\n" + refreshedOrg.getServerSerial().toUpperCase());
         String overdraftJson = objectMapper.writeValueAsString(Map.of(
                 "server_serial", refreshedOrg.getServerSerial(),
                 "batch_id", "BATCH-OVER-" + UUID.randomUUID().toString().substring(0, 8),
                 "points", balanceBefore + 500
         ));
+        String overdraftSha = DbEncryptionEngine.sha256Hex(overdraftJson.getBytes(StandardCharsets.UTF_8));
+        String sig3 = encryptionEngine.signDeviceHmac(refreshedOrg.getDeviceSecret(),
+                "POST\n/api/v1/online/meter-consume\n" + tsMeter + "\n" + nonce3 + "\n" + refreshedOrg.getServerSerial().toUpperCase() + "\n" + overdraftSha);
         mockMvc.perform(post("/api/v1/online/meter-consume")
                         .header("X-YQ-Timestamp", tsMeter)
                         .header("X-YQ-Nonce", nonce3)
+                        .header("X-YQ-Body-SHA256", overdraftSha)
                         .header("X-YQ-Signature", sig3)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(overdraftJson))
@@ -1534,13 +1545,15 @@ class HqAdminApplicationTests {
                     ));
                     String tsC = String.valueOf(Instant.now().getEpochSecond());
                     String nonceC = "nonce-conc-m-" + idx + "-" + UUID.randomUUID().toString().substring(0, 8);
+                    String shaC = DbEncryptionEngine.sha256Hex(bodyStr.getBytes(StandardCharsets.UTF_8));
                     String sigC = encryptionEngine.signDeviceHmac(w3Secret,
-                            "POST\n/api/v1/online/meter-consume\n" + tsC + "\n" + nonceC + "\nYQSRV-WAVE3-7701");
+                            "POST\n/api/v1/online/meter-consume\n" + tsC + "\n" + nonceC + "\nYQSRV-WAVE3-7701\n" + shaC);
                     ready.countDown();
                     start.await();
                     return mockMvc.perform(post("/api/v1/online/meter-consume")
                                     .header("X-YQ-Timestamp", tsC)
                                     .header("X-YQ-Nonce", nonceC)
+                                    .header("X-YQ-Body-SHA256", shaC)
                                     .header("X-YQ-Signature", sigC)
                                     .contentType(MediaType.APPLICATION_JSON)
                                     .content(bodyStr))
@@ -1558,31 +1571,35 @@ class HqAdminApplicationTests {
         // Idempotent replay includes deducted_points; mismatched points on same batch_id returns 409 CONFLICT
         String replayBatch = "W3-REPLAY-" + UUID.randomUUID().toString().substring(0, 6);
         String tsR = String.valueOf(Instant.now().getEpochSecond());
+        String r1Body = "{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"" + replayBatch + "\",\"points\":10}";
+        String r1Sha = DbEncryptionEngine.sha256Hex(r1Body.getBytes(StandardCharsets.UTF_8));
         String nR1 = "nonce-r1-" + UUID.randomUUID().toString().substring(0, 8);
-        String sR1 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR1 + "\nYQSRV-WAVE3-7701");
+        String sR1 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR1 + "\nYQSRV-WAVE3-7701\n" + r1Sha);
         mockMvc.perform(post("/api/v1/online/meter-consume")
-                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR1).header("X-YQ-Signature", sR1)
+                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR1).header("X-YQ-Body-SHA256", r1Sha).header("X-YQ-Signature", sR1)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"" + replayBatch + "\",\"points\":10}"))
+                        .content(r1Body))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deducted_points").value(10));
 
         String nR2 = "nonce-r2-" + UUID.randomUUID().toString().substring(0, 8);
-        String sR2 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR2 + "\nYQSRV-WAVE3-7701");
+        String sR2 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR2 + "\nYQSRV-WAVE3-7701\n" + r1Sha);
         mockMvc.perform(post("/api/v1/online/meter-consume")
-                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR2).header("X-YQ-Signature", sR2)
+                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR2).header("X-YQ-Body-SHA256", r1Sha).header("X-YQ-Signature", sR2)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"" + replayBatch + "\",\"points\":10}"))
+                        .content(r1Body))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.idempotent_replay").value(true))
                 .andExpect(jsonPath("$.deducted_points").value(10));
 
+        String r3Body = "{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"" + replayBatch + "\",\"points\":25}";
+        String r3Sha = DbEncryptionEngine.sha256Hex(r3Body.getBytes(StandardCharsets.UTF_8));
         String nR3 = "nonce-r3-" + UUID.randomUUID().toString().substring(0, 8);
-        String sR3 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR3 + "\nYQSRV-WAVE3-7701");
+        String sR3 = encryptionEngine.signDeviceHmac(w3Secret, "POST\n/api/v1/online/meter-consume\n" + tsR + "\n" + nR3 + "\nYQSRV-WAVE3-7701\n" + r3Sha);
         mockMvc.perform(post("/api/v1/online/meter-consume")
-                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR3).header("X-YQ-Signature", sR3)
+                        .header("X-YQ-Timestamp", tsR).header("X-YQ-Nonce", nR3).header("X-YQ-Body-SHA256", r3Sha).header("X-YQ-Signature", sR3)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"server_serial\":\"YQSRV-WAVE3-7701\",\"batch_id\":\"" + replayBatch + "\",\"points\":25}"))
+                        .content(r3Body))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CONFLICT"));
 

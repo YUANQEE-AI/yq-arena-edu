@@ -71,7 +71,7 @@ function Resolve-ClientExe {
   foreach ($c in $candidates) {
     if (Test-Path $c) { return $c }
   }
-  return $candidates[0]
+  return $null
 }
 
 function Set-RegDwordSafe {
@@ -111,6 +111,14 @@ if (-not [string]::IsNullOrWhiteSpace($TargetUser)) {
 }
 
 $resolvedClient = Resolve-ClientExe -Explicit $ClientExePath -TargetInfo $targetInfo
+if (-not $resolvedClient) {
+  $fallbackPath = Join-Path $env:ProgramFiles "YQ Arena 学生端\yq-arena-student.exe"
+  if (($InstallWatchdogService -or $EnableShellLauncher) -and -not $DryRun) {
+    Write-Error "未找到学生端可执行文件（yq-arena-student.exe），请先安装学生端或通过 -ClientExePath 指定完整路径。"
+    exit 1
+  }
+  $resolvedClient = $fallbackPath
+}
 $backupDir = Join-Path $env:ProgramData "YQArenaOS"
 $backupPath = Join-Path $backupDir "lab-policy-backup.json"
 
@@ -170,13 +178,14 @@ try {
 
   # 1. 备份当前策略状态，便于一键回滚
   $snapshot = @{
-    saved_at      = (Get-Date).ToString("o")
-    server_url    = $ServerUrl
-    client_exe    = $resolvedClient
-    target_user   = $TargetUser
-    task_mgr_hkcu = if (-not $skipUserPolicies -and $sysPolPath) { (Get-ItemProperty -Path $sysPolPath -Name "DisableTaskMgr" -ErrorAction SilentlyContinue).DisableTaskMgr } else { $null }
-    win_keys_hkcu = if (-not $skipUserPolicies -and $expPolPath) { (Get-ItemProperty -Path $expPolPath -Name "NoWinKeys" -ErrorAction SilentlyContinue).NoWinKeys } else { $null }
-    lock_ws_hkcu  = if (-not $skipUserPolicies -and $sysPolPath) { (Get-ItemProperty -Path $sysPolPath -Name "DisableLockWorkstation" -ErrorAction SilentlyContinue).DisableLockWorkstation } else { $null }
+    saved_at              = (Get-Date).ToString("o")
+    server_url            = $ServerUrl
+    client_exe            = $resolvedClient
+    target_user           = $TargetUser
+    task_mgr_hkcu         = if (-not $skipUserPolicies -and $sysPolPath) { (Get-ItemProperty -Path $sysPolPath -Name "DisableTaskMgr" -ErrorAction SilentlyContinue).DisableTaskMgr } else { $null }
+    win_keys_hkcu         = if (-not $skipUserPolicies -and $expPolPath) { (Get-ItemProperty -Path $expPolPath -Name "NoWinKeys" -ErrorAction SilentlyContinue).NoWinKeys } else { $null }
+    lock_ws_hkcu          = if (-not $skipUserPolicies -and $sysPolPath) { (Get-ItemProperty -Path $sysPolPath -Name "DisableLockWorkstation" -ErrorAction SilentlyContinue).DisableLockWorkstation } else { $null }
+    hide_fast_switch_hklm = (Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name "HideFastUserSwitching" -ErrorAction SilentlyContinue).HideFastUserSwitching
   }
 
   if (-not $DryRun) {
@@ -230,6 +239,15 @@ try {
       }
       Register-ScheduledTask -TaskName "YQArenaWatchdog" -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description "YQ Arena OS 教室终端后台系统守护代理" -Force | Out-Null
       Write-Host "[OK] 已注册常驻守护计划任务：YQArenaWatchdog（Unicode 原生路径 + 自动重启保护已启用）" -ForegroundColor Green
+      # 清理目标用户下重复的 HKCU Run 自启项，避免登录时与计划任务竞争单实例导致 --server-url / --seat-no 丢失
+      if (-not $skipUserPolicies -and $userHiveRoot) {
+        $runKeyPath = "$userHiveRoot\Software\Microsoft\Windows\CurrentVersion\Run"
+        $dupRun = Get-ItemProperty -Path $runKeyPath -Name "YQArenaOSEduStudent" -ErrorAction SilentlyContinue
+        if ($null -ne $dupRun) {
+          Remove-ItemProperty -Path $runKeyPath -Name "YQArenaOSEduStudent" -Force -ErrorAction SilentlyContinue
+          Write-Host "[OK] 已清理重复的用户级自启项 YQArenaOSEduStudent（统一由 YQArenaWatchdog 携带参数拉起）" -ForegroundColor Green
+        }
+      }
     }
   }
 
@@ -243,6 +261,7 @@ try {
       $escapedExe = Escape-XmlAttributeValue $resolvedClient
       $escapedUrl = Escape-XmlAttributeValue $ServerUrl
       $xmlText = (Get-Content -Path $xmlTemplate -Raw -Encoding UTF8).Replace("__YQ_CLIENT_EXE__", $escapedExe).Replace("__YQ_SERVER_URL__", $escapedUrl)
+      $xmlText = [System.Text.RegularExpressions.Regex]::Replace($xmlText, '--server-url=&quot;[^&]*&quot;', "--server-url=&quot;$escapedUrl&quot;")
       if ($targetInfo) {
         $escapedUser = Escape-XmlAttributeValue $targetInfo.UserName
         $xmlText = $xmlText.Replace('Account Name="Student"', "Account Name=`"$escapedUser`"")

@@ -608,43 +608,72 @@ impl ArenaDb {
             };
             seen_uids.insert(local_uid.clone());
 
-            let existing: Option<(String, String, String, String, i64)> = conn
+            // P2-6: Look up by stable HQ uid first (supporting teacher username renames), then fall back to username.
+            let existing: Option<(String, String, String, String, String, i64)> = conn
                 .query_row(
-                    "SELECT uid, role, display_name, password_hash, active FROM users WHERE username = ?1",
-                    params![username],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    "SELECT uid, username, role, display_name, password_hash, active FROM users WHERE uid = ?1",
+                    params![&local_uid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
                 )
                 .optional()
                 .ok()
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    conn.query_row(
+                        "SELECT uid, username, role, display_name, password_hash, active FROM users WHERE username = ?1",
+                        params![username],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                });
 
             match existing {
-                Some((existing_uid, role, cur_name, cur_hash, cur_active)) => {
+                Some((existing_uid, cur_username, role, cur_name, cur_hash, cur_active)) => {
                     if role != "teacher" {
                         continue; // Never overwrite local admin account
                     }
-                    if cur_name != display_name || cur_hash != pw_hash || cur_active != active {
-                        let bump_tv = if cur_hash != pw_hash || (cur_active != 0 && active == 0) {
+                    let username_changed = cur_username != username;
+                    if username_changed {
+                        let conflict: bool = conn
+                            .query_row(
+                                "SELECT 1 FROM users WHERE username = ?1 AND uid != ?2",
+                                params![username, &existing_uid],
+                                |r| r.get::<_, i64>(0),
+                            )
+                            .optional()
+                            .ok()
+                            .flatten()
+                            .is_some();
+                        if conflict {
+                            continue;
+                        }
+                    }
+                    if username_changed || cur_name != display_name || cur_hash != pw_hash || cur_active != active {
+                        let bump_tv = if username_changed || cur_hash != pw_hash || (cur_active != 0 && active == 0) {
                             1i64
                         } else {
                             0i64
                         };
-                        let _ = conn.execute(
-                            "UPDATE users SET display_name = ?1, password_hash = ?2, active = ?3, failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 1) + ?4, updated_at = ?5 WHERE username = ?6 AND role = 'teacher'",
-                            params![display_name, pw_hash, active, bump_tv, &now, username],
-                        );
-                        if bump_tv > 0 {
-                            revoked_uids.push(existing_uid);
+                        if conn.execute(
+                            "UPDATE users SET username = ?1, display_name = ?2, password_hash = ?3, active = ?4, failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 1) + ?5, updated_at = ?6 WHERE uid = ?7 AND role = 'teacher'",
+                            params![username, display_name, pw_hash, active, bump_tv, &now, &existing_uid],
+                        ).is_ok() {
+                            if bump_tv > 0 {
+                                revoked_uids.push(existing_uid);
+                            }
+                            changed += 1;
                         }
-                        changed += 1;
                     }
                 }
                 None => {
-                    let _ = conn.execute(
+                    if conn.execute(
                         "INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?1, ?2, ?3, 'teacher', ?4, ?5, ?6, ?6)",
                         params![&local_uid, username, display_name, pw_hash, active, &now],
-                    );
-                    changed += 1;
+                    ).is_ok() {
+                        changed += 1;
+                    }
                 }
             }
         }

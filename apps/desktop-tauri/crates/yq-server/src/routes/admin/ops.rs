@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::net::SocketAddr;
 
-pub(super) async fn list_backups(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+pub(super) async fn list_backups(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["admin", "teacher"]) {
         return r;
     }
     let backups: Vec<Value> = state.db.with_conn(|c| {
@@ -54,6 +54,11 @@ pub(super) async fn create_backup(State(state): State<AppState>, headers: Header
             state.db.log_audit(&user.username, &user.role, "create_backup", &format!("手动创建加密备份 {}", b["filename"].as_str().unwrap_or("")));
             Json(json!({ "ok": true, "backup": b })).into_response()
         }
+        Err(e) if e.contains("请勿并发重复操作") => (
+            StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "code": "RESTORE_IN_PROGRESS", "message": e })),
+        )
+            .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e }))).into_response(),
     }
 }
@@ -301,6 +306,11 @@ pub(super) async fn export_diagnostics(State(state): State<AppState>, headers: H
             );
             (h, zip).into_response()
         }
+        Err(e) if e.contains("请勿并发重复操作") => (
+            StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "code": "RESTORE_IN_PROGRESS", "message": e })),
+        )
+            .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": e }))).into_response(),
     }
 }
@@ -314,11 +324,17 @@ pub(super) async fn toggle_remote_support(State(state): State<AppState>, headers
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     if enabled {
         let today = &now[..10];
-        if let Some(lic) = state.db.get_current_license() {
-            let service_end = lic.pointer("/payload/service_end_date").and_then(|v| v.as_str()).unwrap_or("");
-            if !service_end.is_empty() && service_end < today {
-                return api_error(StatusCode::FORBIDDEN, "E403", "staff", &[], None);
-            }
+        let Some(lic) = state.db.get_current_license() else {
+            return api_error(StatusCode::FORBIDDEN, "E109", "staff", &[], None);
+        };
+        let service_end = lic
+            .pointer("/payload/service_until")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .or_else(|| lic.pointer("/payload/service_end_date").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        if !service_end.is_empty() && service_end < today {
+            return api_error(StatusCode::FORBIDDEN, "E403", "staff", &[], None);
         }
     }
     let hours = body.get("duration_hours").and_then(|v| v.as_f64()).filter(|n| n.is_finite()).unwrap_or(2.0).clamp(1.0, 24.0);
@@ -362,8 +378,8 @@ pub(super) async fn toggle_remote_support(State(state): State<AppState>, headers
     Json(json!({ "ok": true, "enabled": enabled, "expires_at": expires_at, "purpose": purpose })).into_response()
 }
 
-pub(super) async fn get_logs(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+pub(super) async fn get_logs(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["admin", "teacher"]) {
         return r;
     }
     let (audit_logs, remote_logs) = state.db.with_conn(|c| {
@@ -398,7 +414,12 @@ pub(super) async fn get_logs(State(state): State<AppState>, headers: HeaderMap, 
 }
 
 pub(super) async fn get_metrics(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
-    let user = match state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+    let query_tok = if q.download.as_deref() == Some("1") {
+        q.token.as_deref()
+    } else {
+        None
+    };
+    let user = match state.require_role(&headers, query_tok, &["admin", "teacher"]) {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -458,7 +479,7 @@ pub(super) async fn delete_student(
 }
 
 pub(super) async fn search_students(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+    if let Err(r) = state.require_role(&headers, None, &["admin", "teacher"]) {
         return r;
     }
     let kw = q.q.unwrap_or_default().trim().to_string();

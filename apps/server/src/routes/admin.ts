@@ -285,7 +285,15 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
         return apiError(reply, 400, check.code, 'staff', undefined, { detail: check.reason });
       }
       // SV-15：先自动加密备份再升级，失败自动回滚并提示 E404
-      const preBak = db.createEncryptedBackup('pre_upgrade');
+      let preBak: ReturnType<typeof db.createEncryptedBackup>;
+      try {
+        preBak = db.createEncryptedBackup('pre_upgrade');
+      } catch (err) {
+        if (err instanceof BackupRestoreInProgressError) {
+          return reply.code(409).send({ ok: false, code: 'RESTORE_IN_PROGRESS', message: err.message });
+        }
+        throw err;
+      }
       const prevVer = cfg.server_version;
       const prevClientVer = cfg.client_version;
       const prevCur = cfg.curriculum_version_label;
@@ -357,55 +365,77 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   });
 
   app.post('/api/v1/admin/teachers', { preHandler: requireRole(['admin']) }, async (req, reply) => {
-    const lic = db.getCurrentLicense();
-    const maxAcc = lic?.payload.teacher_accounts ?? 1;
-    const activeCount = (db.db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'teacher' AND active = 1").get() as { c: number }).c;
-    if (activeCount >= maxAcc) {
-      return apiError(reply, 403, 'E108', 'staff');
-    }
     const body = (req.body ?? {}) as { username?: string; display_name?: string; password?: string };
-    if (!body.username?.trim() || !body.display_name?.trim() || !body.password || body.password.length < 6) {
+    const username = body.username?.trim() ?? '';
+    const displayName = body.display_name?.trim() ?? '';
+    if (!username || !displayName || !body.password || body.password.length < 6) {
       return reply.code(400).send({ ok: false, message: '请填写账号、姓名与至少 6 位密码' });
     }
-    const dup = db.db.prepare('SELECT uid FROM users WHERE username = ?').get(body.username.trim());
-    if (dup) return reply.code(409).send({ ok: false, message: '该登录账号已存在' });
-    const now = new Date().toISOString();
-    const uid = `usr_t_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    db.db
-      .prepare("INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?, ?, ?, 'teacher', ?, 1, ?, ?)")
-      .run(uid, body.username.trim(), body.display_name.trim(), hashPassword(body.password), now, now);
-    db.logAudit(req.authUser!.username, 'admin', 'create_teacher', `创建教师账号：${body.username.trim()}`);
-    return { ok: true, uid };
+    const lic = db.getCurrentLicense();
+    const maxAcc = lic?.payload.teacher_accounts ?? 1;
+    const pwdHash = hashPassword(body.password);
+    const outcome = db.writeTransaction((): { ok: true; uid: string } | { ok: false; status: number; code?: 'E108'; message?: string } => {
+      const activeCount = (db.db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'teacher' AND active = 1").get() as { c: number }).c;
+      if (activeCount >= maxAcc) {
+        return { ok: false, status: 403, code: 'E108' };
+      }
+      const dup = db.db.prepare('SELECT uid FROM users WHERE username = ?').get(username);
+      if (dup) return { ok: false, status: 409, message: '该登录账号已存在' };
+      const now = new Date().toISOString();
+      const uid = `usr_t_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      db.db
+        .prepare("INSERT INTO users (uid, username, display_name, role, password_hash, active, created_at, updated_at) VALUES (?, ?, ?, 'teacher', ?, 1, ?, ?)")
+        .run(uid, username, displayName, pwdHash, now, now);
+      return { ok: true, uid };
+    });
+    if (!outcome.ok) {
+      if (outcome.code === 'E108') return apiError(reply, 403, 'E108', 'staff');
+      return reply.code(outcome.status).send({ ok: false, message: outcome.message });
+    }
+    db.logAudit(req.authUser!.username, 'admin', 'create_teacher', `创建教师账号：${username}`);
+    return { ok: true, uid: outcome.uid };
   });
 
   app.patch('/api/v1/admin/teachers/:uid', { preHandler: requireRole(['admin']) }, async (req, reply) => {
     const { uid } = req.params as { uid: string };
     const body = (req.body ?? {}) as { active?: boolean; reset_password?: string };
+    if (body.reset_password !== undefined && body.reset_password !== '' && body.reset_password.length < 6) {
+      return reply.code(400).send({ ok: false, message: '密码至少 6 位' });
+    }
+    const lic = db.getCurrentLicense();
+    const maxAcc = lic?.payload.teacher_accounts ?? 1;
+    const pwdHash = body.reset_password ? hashPassword(body.reset_password) : null;
     const now = new Date().toISOString();
-    if (body.active === true) {
-      const lic = db.getCurrentLicense();
-      const maxAcc = lic?.payload.teacher_accounts ?? 1;
-      const activeCount = (db.db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'teacher' AND active = 1 AND uid != ?").get(uid) as { c: number }).c;
-      if (activeCount >= maxAcc) return apiError(reply, 403, 'E108', 'staff');
-    }
-    const targetTeacher = db.db.prepare("SELECT uid FROM users WHERE uid = ? AND role = 'teacher'").get(uid);
-    if (!targetTeacher) return reply.code(404).send({ ok: false, message: '教师账号不存在' });
-    if (typeof body.active === 'boolean') {
-      db.db
-        .prepare("UPDATE users SET active = ?, token_version = token_version + ?, updated_at = ? WHERE uid = ? AND role = 'teacher'")
-        .run(body.active ? 1 : 0, body.active ? 0 : 1, now, uid);
-      if (!body.active) {
-        ctx.closeSocketsForUser(uid, 'Account disabled');
+    const outcome = db.writeTransaction((): { ok: true; disconnectReason?: string } | { ok: false; status: number; code?: 'E108'; message?: string } => {
+      const targetTeacher = db.db.prepare("SELECT uid FROM users WHERE uid = ? AND role = 'teacher'").get(uid);
+      if (!targetTeacher) return { ok: false, status: 404, message: '教师账号不存在' };
+      if (body.active === true) {
+        const activeCount = (db.db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'teacher' AND active = 1 AND uid != ?").get(uid) as { c: number }).c;
+        if (activeCount >= maxAcc) return { ok: false, status: 403, code: 'E108' };
       }
+      let disconnectReason: string | undefined;
+      if (typeof body.active === 'boolean') {
+        db.db
+          .prepare("UPDATE users SET active = ?, token_version = token_version + ?, updated_at = ? WHERE uid = ? AND role = 'teacher'")
+          .run(body.active ? 1 : 0, body.active ? 0 : 1, now, uid);
+        if (!body.active) disconnectReason = 'Account disabled';
+      }
+      if (pwdHash) {
+        db.db
+          .prepare(
+            "UPDATE users SET password_hash = ?, token_version = token_version + 1, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE uid = ? AND role = 'teacher'",
+          )
+          .run(pwdHash, now, uid);
+        disconnectReason = 'Password reset by admin';
+      }
+      return { ok: true, disconnectReason };
+    });
+    if (!outcome.ok) {
+      if (outcome.code === 'E108') return apiError(reply, 403, 'E108', 'staff');
+      return reply.code(outcome.status).send({ ok: false, message: outcome.message });
     }
-    if (body.reset_password) {
-      if (body.reset_password.length < 6) return reply.code(400).send({ ok: false, message: '密码至少 6 位' });
-      db.db
-        .prepare(
-          "UPDATE users SET password_hash = ?, token_version = token_version + 1, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE uid = ? AND role = 'teacher'",
-        )
-        .run(hashPassword(body.reset_password), now, uid);
-      ctx.closeSocketsForUser(uid, 'Password reset by admin');
+    if (outcome.disconnectReason) {
+      ctx.closeSocketsForUser(uid, outcome.disconnectReason);
     }
     db.logAudit(req.authUser!.username, 'admin', 'update_teacher', `更新教师账号 ${uid}`);
     return { ok: true };
@@ -613,10 +643,17 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return { ok: true, backups: rows, retention_days: 30 };
   });
 
-  app.post('/api/v1/admin/backups', { preHandler: requireRole(['admin', 'teacher']) }, async (req) => {
-    const b = db.createEncryptedBackup('manual');
-    db.logAudit(req.authUser!.username, req.authUser!.role, 'create_backup', `手动创建加密备份 ${b.filename}`);
-    return { ok: true, backup: b };
+  app.post('/api/v1/admin/backups', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+    try {
+      const b = db.createEncryptedBackup('manual');
+      db.logAudit(req.authUser!.username, req.authUser!.role, 'create_backup', `手动创建加密备份 ${b.filename}`);
+      return { ok: true, backup: b };
+    } catch (err) {
+      if (err instanceof BackupRestoreInProgressError) {
+        return reply.code(409).send({ ok: false, code: 'RESTORE_IN_PROGRESS', message: err.message });
+      }
+      throw err;
+    }
   });
 
   app.get('/api/v1/admin/backups/:filename/download', { preHandler: requireRole(['admin'], { allowQueryToken: true }) }, async (req, reply) => {

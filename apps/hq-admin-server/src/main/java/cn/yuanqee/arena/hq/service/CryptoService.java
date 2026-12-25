@@ -8,6 +8,8 @@ import jakarta.annotation.PostConstruct;
 import net.javacrumbs.shedlock.core.LockConfiguration;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.core.SimpleLock;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
@@ -15,6 +17,8 @@ import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.*;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
@@ -37,6 +41,10 @@ public class CryptoService {
     private final DbEncryptionEngine encryptionEngine;
     private final EncryptedFileVaultService fileVault;
     private final LockProvider lockProvider;
+    private final String configuredPrivateKeyPem;
+    private final String configuredPublicKeyPem;
+    private final String configuredPrivateKeyFile;
+    private final String configuredPublicKeyFile;
     private final SecureRandom secureRandom = new SecureRandom();
 
     private PrivateKey edPrivateKey;
@@ -51,16 +59,40 @@ public class CryptoService {
             EncryptedFileVaultService fileVault,
             LockProvider lockProvider
     ) {
+        this(objectMapper, encryptionEngine, fileVault, lockProvider, "", "", "", "");
+    }
+
+    @Autowired
+    public CryptoService(
+            ObjectMapper objectMapper,
+            DbEncryptionEngine encryptionEngine,
+            EncryptedFileVaultService fileVault,
+            LockProvider lockProvider,
+            @Value("${yq.hq.signing.private-key-pem:}") String configuredPrivateKeyPem,
+            @Value("${yq.hq.signing.public-key-pem:}") String configuredPublicKeyPem,
+            @Value("${yq.hq.signing.private-key-file:}") String configuredPrivateKeyFile,
+            @Value("${yq.hq.signing.public-key-file:}") String configuredPublicKeyFile
+    ) {
         this.objectMapper = objectMapper;
         this.encryptionEngine = encryptionEngine;
         this.fileVault = fileVault;
         this.lockProvider = lockProvider;
+        this.configuredPrivateKeyPem = configuredPrivateKeyPem != null ? configuredPrivateKeyPem.trim() : "";
+        this.configuredPublicKeyPem = configuredPublicKeyPem != null ? configuredPublicKeyPem.trim() : "";
+        this.configuredPrivateKeyFile = configuredPrivateKeyFile != null ? configuredPrivateKeyFile.trim() : "";
+        this.configuredPublicKeyFile = configuredPublicKeyFile != null ? configuredPublicKeyFile.trim() : "";
     }
 
     @PostConstruct
     public void init() throws Exception {
         this.tokenSecret = encryptionEngine.getTokenHmacKeyBytes();
         this.dummyPasswordHash = hashPassword("yq-dummy-timing-guard-" + UUID.randomUUID());
+
+        // P0-2: Support loading the official vendor root Ed25519 keypair from env/secret file
+        // so HQ-signed licenses and .yqvoucher.json bundles verify directly against school vendor root keys.
+        if (tryLoadConfiguredVendorKeypair()) {
+            return;
+        }
 
         if (tryLoadStoredKeypairOnPrimary()) {
             return;
@@ -108,6 +140,60 @@ public class CryptoService {
             }
         }
         throw new IllegalStateException("Timed out waiting for distributed Ed25519 keypair initialization lock");
+    }
+
+    private boolean tryLoadConfiguredVendorKeypair() throws Exception {
+        String rawPriv = !configuredPrivateKeyPem.isEmpty()
+                ? configuredPrivateKeyPem.replace("\\n", "\n")
+                : (!configuredPrivateKeyFile.isEmpty()
+                        ? Files.readString(Path.of(configuredPrivateKeyFile), StandardCharsets.UTF_8).trim()
+                        : "");
+        String rawPub = !configuredPublicKeyPem.isEmpty()
+                ? configuredPublicKeyPem.replace("\\n", "\n")
+                : (!configuredPublicKeyFile.isEmpty()
+                        ? Files.readString(Path.of(configuredPublicKeyFile), StandardCharsets.UTF_8).trim()
+                        : "");
+        if (rawPriv.isEmpty() && rawPub.isEmpty()) {
+            return false;
+        }
+        if (rawPriv.isEmpty() || rawPub.isEmpty()) {
+            throw new IllegalStateException(
+                    "Both YQ_HQ_SIGNING_PRIVATE_KEY_PEM/_FILE and YQ_HQ_SIGNING_PUBLIC_KEY_PEM/_FILE must be configured together"
+            );
+        }
+        PrivateKey priv = loadPrivateKeyPem(rawPriv);
+        PublicKey pub = loadPublicKeyPem(rawPub);
+        // Self-test that private & public keys form a valid Ed25519 pair
+        byte[] probe = "yq-arena-hq-keypair-self-test".getBytes(StandardCharsets.UTF_8);
+        Signature signer = Signature.getInstance("Ed25519");
+        signer.initSign(priv);
+        signer.update(probe);
+        byte[] sig = signer.sign();
+        Signature verifier = Signature.getInstance("Ed25519");
+        verifier.initVerify(pub);
+        verifier.update(probe);
+        if (!verifier.verify(sig)) {
+            throw new IllegalStateException("Configured Ed25519 signing private key does not match public key");
+        }
+        String normalizedPriv = toPem("PRIVATE KEY", priv.getEncoded());
+        String normalizedPub = toPem("PUBLIC KEY", pub.getEncoded());
+        DataSourceRoutingContext.executeOnPrimary(() -> {
+            fileVault.storeEncryptedFile(
+                    PRIV_KEY_FILE_ID, "signing_key", null, "hq_signing_private",
+                    "hq_signing_private.pem", "application/x-pem-file",
+                    normalizedPriv.getBytes(StandardCharsets.UTF_8)
+            );
+            fileVault.storeEncryptedFile(
+                    PUB_KEY_FILE_ID, "signing_key", null, "hq_signing_public",
+                    "hq_signing_public.pem", "application/x-pem-file",
+                    normalizedPub.getBytes(StandardCharsets.UTF_8)
+            );
+            return Boolean.TRUE;
+        });
+        this.edPrivateKey = priv;
+        this.edPublicKey = pub;
+        this.publicKeyPem = normalizedPub;
+        return true;
     }
 
     private boolean tryLoadStoredKeypairOnPrimary() throws Exception {

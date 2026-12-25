@@ -104,7 +104,7 @@ import { useI18n } from '../../i18n';
 
 
 export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
-  const { tx, tGrade, tOutcome, tUnit, tDyn } = useI18n();
+  const { tx, tGrade, tOutcome, tUnit, tScene, tRobot, tDyn } = useI18n();
   const localizeRubricItem = (item: string): string => {
     if (item === '能说清机器人要去哪里') {
       return tx('能说清机器人要去哪里', 'Explica o destino do robô', 'Can explain where the robot is going', '能說清機器人要去哪裡');
@@ -118,9 +118,11 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
     return tDyn(item);
   };
   const {
+    allCatalogUnits,
     classes,
     evalComment,
     evalUnitId,
+    handleTeacherAuthErr,
     loadPortfolio,
     normalClasses,
     notify,
@@ -419,19 +421,25 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           type="button"
                           disabled={portfolio.archived}
                           onClick={async () => {
-                            await apiRequest('/api/v1/evaluations', {
-                              method: 'POST',
-                              role: 'teacher',
-                              body: {
-                                student_no: portfolio.student_no,
-                                class_id: portfolio.class_id,
-                                unit_id: evalUnitId || 'BASE-XQ-03',
-                                rubric_scores: rubricScores,
-                                comment: evalComment,
-                              },
-                            });
-                            await loadPortfolio(portfolio.student_no);
-                            notify(tx('教师评价已保存并同步到学习档案', 'Avaliação guardada e sincronizada com o portefólio', 'Evaluation saved and synced to portfolio', '教師評價已儲存並同步到學習檔案'));
+                            try {
+                              await apiRequest('/api/v1/evaluations', {
+                                method: 'POST',
+                                role: 'teacher',
+                                body: {
+                                  student_no: portfolio.student_no,
+                                  class_id: portfolio.class_id,
+                                  unit_id: evalUnitId || 'BASE-XQ-03',
+                                  rubric_scores: rubricScores,
+                                  comment: evalComment,
+                                },
+                              });
+                              await loadPortfolio(portfolio.student_no);
+                              notify(tx('教师评价已保存并同步到学习档案', 'Avaliação guardada e sincronizada com o portefólio', 'Evaluation saved and synced to portfolio', '教師評價已儲存並同步到學習檔案'));
+                            } catch (err) {
+                              if (!handleTeacherAuthErr(err)) {
+                                notify(err instanceof Error ? err.message : tx('保存评价失败', 'Falha ao guardar avaliação', 'Failed to save evaluation', '儲存評價失敗'), 'warn');
+                              }
+                            }
                           }}
                           className="yq-btn-primary rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#EA5B18] disabled:opacity-40 cursor-pointer"
                         >
@@ -440,25 +448,54 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         <button
                           type="button"
                           onClick={() => {
-                            const lastRun = portfolio.timeline.find((it) => it.kind === 'run');
+                            const fallbackRun = portfolio.timeline.find((it) => it.kind === 'run');
+                            const targetUnitId = evalUnitId || fallbackRun?.unit_id || portfolio.units[0]?.unit_id || 'BASE-XQ-03';
+                            const unitRow = portfolio.units.find((u) => u.unit_id === targetUnitId);
+                            const unitRuns = portfolio.timeline.filter((it) => it.kind === 'run' && it.unit_id === targetUnitId);
+                            const matchedRun =
+                              unitRuns.find((r) => r.outcome === 'completed') ?? unitRuns[0] ?? (evalUnitId ? undefined : fallbackRun);
+                            const catUnit = allCatalogUnits.find((c) => c.unit_id === targetUnitId);
                             const curClass = classes.find((c) => c.class_id === portfolio.class_id);
                             const rubricMap: Record<string, number> = {};
                             const gradeScore = (g: RubricGrade) => (g === 'excellent' ? 96 : g === 'good' ? 84 : 70);
                             for (const rs of rubricScores) rubricMap[rs.item] = gradeScore(rs.grade);
+                            const rawOutcome = unitRow?.best_outcome ?? matchedRun?.outcome ?? 'draft';
+                            const posterOutcome =
+                              rawOutcome === 'completed'
+                                ? 'completed'
+                                : rawOutcome === 'collision'
+                                  ? 'collision'
+                                  : rawOutcome === 'timeout'
+                                    ? 'timeout'
+                                    : 'draft';
+                            const resolvedScore =
+                              typeof unitRow?.auto_score_ref === 'number'
+                                ? unitRow.auto_score_ref
+                                : typeof matchedRun?.auto_score === 'number'
+                                  ? matchedRun.auto_score
+                                  : posterOutcome === 'completed'
+                                    ? 100
+                                    : 0;
                             void downloadStudentReportPng({
                               schoolName: portfolio.school_name || tx('YQ Arena 具身智能教育实训平台', 'YQ Arena Plataforma de Robótica Incorporada', 'YQ Arena Embodied Robotics Platform', 'YQ Arena 具身智能教育實訓平台'),
                               className: curClass?.name ?? portfolio.class_name ?? '',
-                              seatNo: lastRun?.seat_no ?? 1,
+                              seatNo: matchedRun?.seat_no ?? fallbackRun?.seat_no ?? 1,
                               studentNames: [portfolio.name],
-                              unitId: evalUnitId || lastRun?.unit_id || 'BASE-XQ-03',
-                              unitTitle: lastRun ? tUnit(lastRun.unit_id, lastRun.unit_title) : (evalUnitId ? tUnit(evalUnitId, evalUnitId) : tx('实训任务', 'Tarefa Prática', 'Lab Task', '實訓任務')),
-                              sceneName: tx('实训仿真场景', 'Cenário de Simulação', 'Simulation Scene', '實訓仿真場景'),
-                              robotName: tx('具身智能机器人', 'Robô Incorporado', 'Embodied Robot', '具身智能機器人'),
-                              outcome: lastRun?.outcome === 'completed' ? 'completed' : lastRun?.outcome === 'collision' ? 'collision' : lastRun?.outcome === 'timeout' ? 'timeout' : 'draft',
-                              durationS: lastRun?.duration_s ?? 0,
-                              autoScore: lastRun?.outcome === 'completed' ? 92 : 76,
-                              attempts: portfolio.timeline.filter((it) => it.kind === 'run').length || 1,
-                              blockCount: 6,
+                              unitId: targetUnitId,
+                              unitTitle: tUnit(targetUnitId, unitRow?.title ?? catUnit?.title ?? matchedRun?.unit_title ?? targetUnitId),
+                              sceneName: catUnit
+                                ? tScene(catUnit.scene_id, catUnit.scene_name)
+                                : unitRow?.scene_name
+                                  ? tDyn(unitRow.scene_name)
+                                  : tx('实训仿真场景', 'Cenário de Simulação', 'Simulation Scene', '實訓仿真場景'),
+                              robotName: catUnit
+                                ? tRobot(catUnit.model_id).name
+                                : tx('具身智能机器人', 'Robô Incorporado', 'Embodied Robot', '具身智能機器人'),
+                              outcome: posterOutcome,
+                              durationS: unitRow?.best_duration_s ?? matchedRun?.duration_s ?? 0,
+                              autoScore: resolvedScore,
+                              attempts: unitRow?.run_count ?? unitRuns.length,
+                              blockCount: catUnit?.whitelist?.length ?? 0,
                               teacherComment: evalComment,
                               rubricScores: rubricMap,
                             });

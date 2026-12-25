@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::OnceLock;
 
-pub(super) async fn list_teachers(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin"]) {
+pub(super) async fn list_teachers(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["admin"]) {
         return r;
     }
     let teachers: Vec<Value> = state.db.with_conn(|c| {
@@ -229,11 +229,12 @@ pub(super) async fn update_teacher(
     }
 }
 
-pub(super) async fn list_seats(State(state): State<AppState>, headers: HeaderMap, Query(q): Query<AdminQ>) -> Response {
-    if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["admin", "teacher"]) {
+pub(super) async fn list_seats(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = state.require_role(&headers, None, &["admin", "teacher"]) {
         return r;
     }
     let cfg = state.db.get_config();
+    let expected_client_ver = cfg.client_version.clone();
     let mut online_agents: Vec<i64> = state.get_online_agent_seats().into_iter().collect();
     online_agents.sort();
     let seats: Vec<Value> = state.db.with_conn(|c| {
@@ -245,6 +246,11 @@ pub(super) async fn list_seats(State(state): State<AppState>, headers: HeaderMap
                     let ip: Option<String> = r.get(2)?;
                     let dt: Option<String> = r.get(3)?;
                     let bs: Option<String> = r.get(4)?;
+                    let cv: Option<String> = r.get(7)?;
+                    let mismatch = cv
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|v| !v.is_empty() && v != expected_client_ver);
                     let src = bs.unwrap_or_else(|| if ip.is_some() { "ip" } else if mac.is_some() { "mac" } else { "browser" }.to_string());
                     Ok(json!({
                         "seat_no": sno,
@@ -254,10 +260,10 @@ pub(super) async fn list_seats(State(state): State<AppState>, headers: HeaderMap
                         "binding_source": src,
                         "label": r.get::<_, Option<String>>(5)?,
                         "last_seen_at": r.get::<_, Option<String>>(6)?,
-                        "client_version": r.get::<_, Option<String>>(7)?,
+                        "client_version": cv,
                         "cache_synced": r.get::<_, i64>(8)? != 0,
                         "agent_online": online_agents.contains(&sno),
-                        "version_mismatch": false,
+                        "version_mismatch": mismatch,
                     }))
                 })
                 .map(|rows| rows.flatten().collect())

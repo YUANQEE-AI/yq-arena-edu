@@ -893,7 +893,7 @@ const BASE_LIVING_UNITS: UnitBundle[] = [
     modelId: 'ARM-SO101',
     level: 2,
     domain: '家庭服务',
-    summary: '将积木、橡皮和魔方依次放进对应的三个收纳盒并拍照。',
+    summary: '将积木、橡皮和魔方依次放进对应的三个收纳盒并回到初始姿态。',
     objectives: ['规划多物品整理顺序', '精准控制抓取与放下高度'],
     safety: '每次只抓一件物品',
     anchors: [

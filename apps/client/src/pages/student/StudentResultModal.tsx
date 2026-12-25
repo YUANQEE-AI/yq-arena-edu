@@ -122,7 +122,7 @@ export interface StudentResultModalProps {
   isPreview: boolean;
   showScore: boolean;
   lockedBySubmit: boolean;
-  simResult: SimExecutionResult;
+  simResult: SimExecutionResult | null;
   recentRuns: RunRecord[];
   bestRun: RunRecord | null;
   capturedPhotos: CapturedPhoto[];

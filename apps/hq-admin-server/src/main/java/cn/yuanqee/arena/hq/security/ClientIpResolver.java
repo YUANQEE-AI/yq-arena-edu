@@ -114,6 +114,12 @@ public class ClientIpResolver {
             }
         }
 
+        // P3-12: Consult X-Real-IP ONLY when X-Forwarded-For is absent so a spoofed X-Real-IP
+        // cannot override an all-trusted-proxy X-Forwarded-For chain.
+        if (!xffHops.isEmpty()) {
+            return xffHops.get(0);
+        }
+
         // Fallback to X-Real-IP (e.g., single-hop Nginx proxy_set_header X-Real-IP $remote_addr without XFF)
         String realIp = normalizeIp(req.getHeader("X-Real-IP"));
         byte[] realIpBytes = !realIp.isEmpty() ? parseIpBytes(realIp) : null;
@@ -121,9 +127,6 @@ public class ClientIpResolver {
             return formatCanonicalIp(realIpBytes);
         }
 
-        if (!xffHops.isEmpty()) {
-            return xffHops.get(0);
-        }
         return canonicalizeOrOriginal(remoteAddr);
     }
 

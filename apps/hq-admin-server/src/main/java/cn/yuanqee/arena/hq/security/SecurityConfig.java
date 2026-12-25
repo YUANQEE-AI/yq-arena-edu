@@ -71,6 +71,7 @@ public class SecurityConfig {
                                     "/api/v1/public-key",
                                     "/api/v1/auth/login",
                                     "/api/v1/auth/refresh",
+                                    "/api/v1/auth/logout",
                                     "/api/v1/online/**"
                             ).permitAll();
                     // OpenAPI / Swagger UI documentation (restricted by default in production, including .yaml)

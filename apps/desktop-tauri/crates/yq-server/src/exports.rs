@@ -444,8 +444,9 @@ pub fn build_lab_policy_kit_zip(
             "echo ============================================================",
             &format!("echo  YQ Arena 机房系统级策略部署（{safe_school} · {safe_venue}）"),
             &format!("echo  校内服务器地址：{safe_url}"),
+            "echo  提示：支持附加参数，例如 -TargetUser Student01 或 -ServerUrl http://...",
             "echo ============================================================",
-            &format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0apply-lab-policy.ps1\" -ServerUrl \"{safe_url}\" -LockTaskManager -DisableWinKeys -InstallWatchdogService"),
+            &format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0apply-lab-policy.ps1\" -ServerUrl \"{safe_url}\" -LockTaskManager -DisableWinKeys -InstallWatchdogService %*"),
             "pause",
             "",
         ]
@@ -453,7 +454,7 @@ pub fn build_lab_policy_kit_zip(
         let verify_cmd = [
             "@echo off",
             "chcp 65001 >nul",
-            &format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0verify-lab-policy.ps1\" -ServerUrl \"{safe_url}\""),
+            &format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0verify-lab-policy.ps1\" -ServerUrl \"{safe_url}\" %*"),
             "pause",
             "",
         ]
@@ -462,7 +463,7 @@ pub fn build_lab_policy_kit_zip(
             "@echo off",
             "chcp 65001 >nul",
             "echo 正在一键还原 Windows 机房策略（恢复任务管理器、Win 键与常规桌面）...",
-            "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0revert-lab-policy.ps1\"",
+            "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0revert-lab-policy.ps1\" %*",
             "pause",
             "",
         ]
