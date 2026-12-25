@@ -103,10 +103,165 @@ export function isAllowedCorsOrigin(origin: string | undefined): boolean {
   return isRfc1918Ipv4(host) || isPrivateLanIpv6(host);
 }
 
+export type TrustProxyConfig = boolean | string[];
+
+interface ParsedIp {
+  ipv4: bigint | null;
+  ipv6: bigint | null;
+}
+
+function parseIpv4BigInt(raw: string): bigint | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(raw);
+  if (!m) return null;
+  const o0 = Number(m[1]);
+  const o1 = Number(m[2]);
+  const o2 = Number(m[3]);
+  const o3 = Number(m[4]);
+  if (o0 > 255 || o1 > 255 || o2 > 255 || o3 > 255) return null;
+  return (BigInt(o0) << 24n) | (BigInt(o1) << 16n) | (BigInt(o2) << 8n) | BigInt(o3);
+}
+
+function parseIpv6BigInt(raw: string): bigint | null {
+  let s = raw.split('%')[0].trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  if (!s || !s.includes(':')) return null;
+
+  const lastColon = s.lastIndexOf(':');
+  if (lastColon !== -1 && s.slice(lastColon + 1).includes('.')) {
+    const v4 = parseIpv4BigInt(s.slice(lastColon + 1));
+    if (v4 === null) return null;
+    const hi = Number((v4 >> 16n) & 0xffffn).toString(16);
+    const lo = Number(v4 & 0xffffn).toString(16);
+    s = `${s.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const dblIdx = s.indexOf('::');
+  let parts: string[];
+  if (dblIdx !== -1) {
+    if (s.indexOf('::', dblIdx + 2) !== -1) return null;
+    const leftRaw = s.slice(0, dblIdx);
+    const rightRaw = s.slice(dblIdx + 2);
+    const left = leftRaw ? leftRaw.split(':') : [];
+    const right = rightRaw ? rightRaw.split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    parts = [...left, ...Array<string>(missing).fill('0'), ...right];
+  } else {
+    parts = s.split(':');
+    if (parts.length !== 8) return null;
+  }
+
+  let acc = 0n;
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    acc = (acc << 16n) | BigInt(parseInt(part, 16));
+  }
+  return acc;
+}
+
+function parseIpForProxyMatch(raw: string | undefined | null): ParsedIp | null {
+  if (!raw) return null;
+  const cleaned = raw.split('%')[0].trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  if (!cleaned) return null;
+  const v4 = parseIpv4BigInt(cleaned);
+  if (v4 !== null) {
+    return { ipv4: v4, ipv6: (0xffffn << 32n) | v4 };
+  }
+  const v6 = parseIpv6BigInt(cleaned);
+  if (v6 === null) return null;
+  const isV4Mapped = (v6 >> 32n) === 0xffffn;
+  return { ipv4: isV4Mapped ? (v6 & 0xffffffffn) : null, ipv6: v6 };
+}
+
+function matchesCidrBits(value: bigint, network: bigint, totalBits: number, prefixBits: number): boolean {
+  if (prefixBits < 0 || prefixBits > totalBits) return false;
+  if (prefixBits === 0) return true;
+  const shift = BigInt(totalBits - prefixBits);
+  return (value >> shift) === (network >> shift);
+}
+
+function matchesProxyEntry(peer: ParsedIp, entryRaw: string): boolean {
+  const entry = entryRaw.trim().toLowerCase();
+  if (!entry) return false;
+  if (entry === 'loopback') {
+    return (
+      (peer.ipv4 !== null && matchesCidrBits(peer.ipv4, 0x7f000000n, 32, 8)) ||
+      peer.ipv6 === 1n
+    );
+  }
+  if (entry === 'linklocal') {
+    return (
+      (peer.ipv4 !== null && matchesCidrBits(peer.ipv4, 0xa9fe0000n, 32, 16)) ||
+      (peer.ipv6 !== null && matchesCidrBits(peer.ipv6, 0xfe80n << 112n, 128, 10))
+    );
+  }
+  if (entry === 'uniquelocal') {
+    return (
+      (peer.ipv4 !== null &&
+        (matchesCidrBits(peer.ipv4, 0x0a000000n, 32, 8) ||
+          matchesCidrBits(peer.ipv4, 0xac100000n, 32, 12) ||
+          matchesCidrBits(peer.ipv4, 0xc0a80000n, 32, 16))) ||
+      (peer.ipv6 !== null && matchesCidrBits(peer.ipv6, 0xfc00n << 112n, 128, 7))
+    );
+  }
+
+  const slashIdx = entry.indexOf('/');
+  if (slashIdx !== -1) {
+    const netStr = entry.slice(0, slashIdx).trim();
+    const prefixNum = Number(entry.slice(slashIdx + 1).trim());
+    if (!Number.isInteger(prefixNum)) return false;
+    const netV4 = parseIpv4BigInt(netStr);
+    if (netV4 !== null) {
+      return peer.ipv4 !== null && matchesCidrBits(peer.ipv4, netV4, 32, prefixNum);
+    }
+    const netV6 = parseIpv6BigInt(netStr);
+    if (netV6 !== null) {
+      return peer.ipv6 !== null && matchesCidrBits(peer.ipv6, netV6, 128, prefixNum);
+    }
+    return false;
+  }
+
+  const parsedEntry = parseIpForProxyMatch(entry);
+  if (!parsedEntry) return false;
+  if (parsedEntry.ipv4 !== null && peer.ipv4 !== null) {
+    return parsedEntry.ipv4 === peer.ipv4;
+  }
+  return parsedEntry.ipv6 !== null && peer.ipv6 !== null && parsedEntry.ipv6 === peer.ipv6;
+}
+
+export function isPeerTrustedByProxyConfig(
+  remoteAddress: string | undefined | null,
+  trustProxyConfig: TrustProxyConfig = false,
+): boolean {
+  if (trustProxyConfig === false) return false;
+  if (trustProxyConfig === true) return true;
+  if (!Array.isArray(trustProxyConfig) || trustProxyConfig.length === 0) return false;
+  const peer = parseIpForProxyMatch(remoteAddress);
+  if (!peer) return false;
+  return trustProxyConfig.some((entry) => matchesProxyEntry(peer, entry));
+}
+
+function extractRightmostForwardedHost(headerValue: string | string[] | undefined): string {
+  if (!headerValue) return '';
+  const values = Array.isArray(headerValue) ? headerValue : [headerValue];
+  let rightmost = '';
+  for (const rawVal of values) {
+    if (typeof rawVal !== 'string') continue;
+    for (const seg of rawVal.split(',')) {
+      const trimmed = seg.trim();
+      if (trimmed) rightmost = trimmed;
+    }
+  }
+  return rightmost;
+}
+
 export function isSameOriginWs(
   originHeader: string | undefined,
-  req: { headers: Record<string, string | string[] | undefined> },
-  trustProxyEnabled = false,
+  req: {
+    headers: Record<string, string | string[] | undefined>;
+    socket?: { remoteAddress?: string };
+    raw?: { socket?: { remoteAddress?: string } };
+  },
+  trustProxyConfig: TrustProxyConfig = false,
 ): boolean {
   if (!originHeader || !originHeader.trim()) return false;
   let parsedOrigin: URL;
@@ -118,17 +273,15 @@ export function isSameOriginWs(
   if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
     return false;
   }
-  const rawForwardedHost = trustProxyEnabled ? req.headers['x-forwarded-host'] : undefined;
-  const forwardedHostStr = Array.isArray(rawForwardedHost) ? rawForwardedHost[0] : rawForwardedHost;
+  const remoteAddress = req.socket?.remoteAddress ?? req.raw?.socket?.remoteAddress;
+  const trustForwardedHost = isPeerTrustedByProxyConfig(remoteAddress, trustProxyConfig);
+  const forwardedHost = trustForwardedHost
+    ? extractRightmostForwardedHost(req.headers['x-forwarded-host'])
+    : '';
   const rawHost = req.headers.host;
   const hostStr = Array.isArray(rawHost) ? rawHost[0] : rawHost;
-  const effectiveHost =
-    typeof forwardedHostStr === 'string' && forwardedHostStr.trim()
-      ? forwardedHostStr.split(',')[0].trim()
-      : typeof hostStr === 'string'
-        ? hostStr.split(',')[0].trim()
-        : '';
-  if (!effectiveHost || /[\s/@?#\\]/.test(effectiveHost)) {
+  const effectiveHost = forwardedHost || (typeof hostStr === 'string' ? hostStr.trim() : '');
+  if (!effectiveHost || /[\s/@?#\\,]/.test(effectiveHost)) {
     return false;
   }
   let parsedHost: URL;
@@ -185,8 +338,23 @@ export function apiError(
   });
 }
 
-export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnabled?: boolean }) {
-  const trustProxyEnabled = Boolean(opts?.trustProxyEnabled);
+export interface SessionControlState {
+  focusLocked: boolean;
+  lockedSeats: Set<number>;
+  blackScreenAll: boolean;
+  blackScreenAllMessage: string | null;
+  blackScreenSeats: Map<number, string | null>;
+  inputLockedAll: boolean;
+  inputLockedSeats: Set<number>;
+}
+
+export function createServerContext(
+  db: ArenaDatabase,
+  opts?: { trustProxyEnabled?: boolean; trustProxyConfig?: TrustProxyConfig },
+) {
+  const trustProxyConfig: TrustProxyConfig =
+    opts?.trustProxyConfig !== undefined ? opts.trustProxyConfig : Boolean(opts?.trustProxyEnabled);
+  const trustProxyEnabled = Boolean(trustProxyConfig);
   // 实时在线连接与状态追踪
   const wsClients = new Set<WsClient>();
   /** 一次性大屏投屏短期换票存储（P1-7：单次消费、60 秒有效、上限 256 条） */
@@ -258,6 +426,132 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
   const focusStateBySession = new Map<string, Map<number, { focused: boolean; awayCount: number }>>();
   /** 学生端底层系统护航状态追踪（sessionId -> seatNo -> { osGuardActive, clientPlatform }） */
   const guardStateBySession = new Map<string, Map<number, { osGuardActive: boolean; clientPlatform: 'desktop' | 'web' | null }>>();
+  /** P1-13：权威每堂课管控态内存快照（含肃静黑屏提示文案，用于学生 WS 重连即刻重同步） */
+  const sessionControlStateBySession = new Map<string, SessionControlState>();
+
+  const hydrateSessionControlState = (
+    sessionId: string,
+    sesRow?: Record<string, unknown>,
+  ): SessionControlState => {
+    const existing = sessionControlStateBySession.get(sessionId);
+    if (existing) return existing;
+    const row =
+      sesRow ??
+      (db.db
+        .prepare(
+          `SELECT focus_locked, locked_seats_json, black_screen, black_screen_seats_json,
+                  input_locked, input_locked_seats_json
+           FROM sessions WHERE session_id = ?`,
+        )
+        .get(sessionId) as Record<string, unknown> | undefined);
+    const lockedSeats = new Set<number>(
+      row ? (JSON.parse(String(row.locked_seats_json || '[]')) as number[]) : [],
+    );
+    const blackScreenSeatsArr = row
+      ? (JSON.parse(String(row.black_screen_seats_json || '[]')) as number[])
+      : [];
+    const blackScreenSeats = new Map<number, string | null>();
+    for (const sno of blackScreenSeatsArr) {
+      blackScreenSeats.set(sno, '请抬头看老师 · 教师已单独肃静黑屏');
+    }
+    const inputLockedSeats = new Set<number>(
+      row ? (JSON.parse(String(row.input_locked_seats_json || '[]')) as number[]) : [],
+    );
+    const blackScreenAll = Boolean(row?.black_screen);
+    const state: SessionControlState = {
+      focusLocked: Boolean(row?.focus_locked),
+      lockedSeats,
+      blackScreenAll,
+      blackScreenAllMessage: blackScreenAll ? '请抬头看老师 · 课堂肃静模式' : null,
+      blackScreenSeats,
+      inputLockedAll: Boolean(row?.input_locked),
+      inputLockedSeats,
+    };
+    sessionControlStateBySession.set(sessionId, state);
+    return state;
+  };
+
+  const updateSessionControlState = (
+    sessionId: string,
+    updater: (state: SessionControlState) => void,
+    sesRow?: Record<string, unknown>,
+  ): void => {
+    const st = hydrateSessionControlState(sessionId, sesRow);
+    updater(st);
+  };
+
+  const buildStudentSessionStateSync = (
+    sessionId: string,
+    seatNo: number,
+  ): Extract<ClassroomPushEvent, { event: 'session_state_sync' }> | null => {
+    const row = db.db
+      .prepare(
+        `SELECT session_id, status, active_unit_index, paused,
+                focus_locked, locked_seats_json,
+                black_screen, black_screen_seats_json,
+                input_locked, input_locked_seats_json
+         FROM sessions WHERE session_id = ?`,
+      )
+      .get(sessionId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const status = String(row.status ?? 'ended');
+    const activeUnitIndex = Number(row.active_unit_index) || 0;
+    if (status !== 'active') {
+      return {
+        event: 'session_state_sync',
+        payload: {
+          session_id: String(row.session_id),
+          status,
+          active_unit_index: activeUnitIndex,
+          paused: false,
+          focus_locked: false,
+          seat_locked: false,
+          black_screen: false,
+          black_screen_message: null,
+          input_locked: false,
+        },
+      };
+    }
+
+    const mem = sessionControlStateBySession.get(sessionId);
+    const dbLockedSeats = new Set<number>(JSON.parse(String(row.locked_seats_json || '[]')) as number[]);
+    const dbBlackSeats = new Set<number>(JSON.parse(String(row.black_screen_seats_json || '[]')) as number[]);
+    const dbInputSeats = new Set<number>(JSON.parse(String(row.input_locked_seats_json || '[]')) as number[]);
+
+    const focusLocked = mem ? mem.focusLocked : Boolean(row.focus_locked);
+    const seatLocked = mem ? mem.lockedSeats.has(seatNo) : dbLockedSeats.has(seatNo);
+    const blackScreenAll = mem ? mem.blackScreenAll : Boolean(row.black_screen);
+    const blackScreenSeat = mem ? mem.blackScreenSeats.has(seatNo) : dbBlackSeats.has(seatNo);
+    const blackScreen = blackScreenAll || blackScreenSeat;
+    let blackScreenMessage: string | null = null;
+    if (blackScreen) {
+      if (mem?.blackScreenSeats.has(seatNo)) {
+        blackScreenMessage = mem.blackScreenSeats.get(seatNo) ?? '请抬头看老师 · 教师已单独肃静黑屏';
+      } else if (blackScreenAll) {
+        blackScreenMessage = mem?.blackScreenAllMessage ?? '请抬头看老师 · 课堂肃静模式';
+      } else {
+        blackScreenMessage = '请抬头看老师 · 教师已单独肃静黑屏';
+      }
+    }
+    const inputLocked =
+      (mem ? mem.inputLockedAll : Boolean(row.input_locked)) ||
+      (mem ? mem.inputLockedSeats.has(seatNo) : dbInputSeats.has(seatNo));
+
+    return {
+      event: 'session_state_sync',
+      payload: {
+        session_id: String(row.session_id),
+        status,
+        active_unit_index: activeUnitIndex,
+        paused: Boolean(row.paused),
+        focus_locked: focusLocked,
+        seat_locked: seatLocked,
+        black_screen: blackScreen,
+        black_screen_message: blackScreenMessage,
+        input_locked: inputLocked,
+      },
+    };
+  };
   /** 班级码防暴力破解锁定（ST-02 / E106：按客户端 IP 连续输错 5 次锁定 1 分钟，有界自动清理） */
   const MAX_CLASS_CODE_FAILURE_ENTRIES = 2048;
   const CLASS_CODE_FAILURE_STALE_MS = 15 * 60 * 1000;
@@ -403,6 +697,7 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
     runningSeatsBySession.delete(sessionId);
     focusStateBySession.delete(sessionId);
     guardStateBySession.delete(sessionId);
+    sessionControlStateBySession.delete(sessionId);
     // P0-6：结课后保留 seat_claims 24 小时宽限期以支持离线队列安全补传，仅清理超过 24 小时的历史结课记录
     pruneExpiredSeatClaims();
   };
@@ -412,6 +707,7 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
     runningSeatsBySession.clear();
     focusStateBySession.clear();
     guardStateBySession.clear();
+    sessionControlStateBySession.clear();
     classCodeFailures.clear();
     conflictHelpCooldowns.clear();
     showcaseHandoffTickets.clear();
@@ -506,6 +802,18 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
       client.socket.send(raw);
     } catch {
       wsClients.delete(client);
+    }
+  };
+
+  const sendStudentSessionStateSync = (client: WsClient) => {
+    if (client.role !== 'student' || !client.sessionId || client.seatNo === undefined) return;
+    try {
+      const syncMsg = buildStudentSessionStateSync(client.sessionId, client.seatNo);
+      if (syncMsg) {
+        safeWsSend(client, JSON.stringify(syncMsg));
+      }
+    } catch {
+      // ignore transient db error during close/restore
     }
   };
 
@@ -637,10 +945,13 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
   const tryAuthenticateStaff = (
     request: FastifyRequest,
     allowedRoles: Array<'teacher' | 'admin'> = ['teacher', 'admin'],
+    opts?: { allowQueryToken?: boolean },
   ): AuthTokenPayload | null => {
     const header = request.headers.authorization;
-    const queryToken = (request.query as Record<string, string | undefined>)?.token;
-    const rawToken = header?.startsWith('Bearer ') ? header.slice(7) : queryToken;
+    const queryToken = opts?.allowQueryToken
+      ? (request.query as Record<string, string | undefined>)?.token
+      : undefined;
+    const rawToken = header?.startsWith('Bearer ') ? header.slice(7).trim() : (queryToken ?? '').trim();
     if (!rawToken) return null;
     const user = verifyAuthToken(rawToken, db.getConfig().token_secret_hex);
     if (!user || !allowedRoles.includes(user.role)) return null;
@@ -652,11 +963,14 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
     return user;
   };
 
-  const requireRole = (roles: Array<'teacher' | 'admin'>) => {
+  const requireRole = (roles: Array<'teacher' | 'admin'>, opts?: { allowQueryToken?: boolean }) => {
+    const allowQueryToken = Boolean(opts?.allowQueryToken);
     return async (request: FastifyRequest, reply: FastifyReply) => {
       const header = request.headers.authorization;
-      const queryToken = (request.query as Record<string, string | undefined>)?.token;
-      const rawToken = header?.startsWith('Bearer ') ? header.slice(7) : queryToken;
+      const queryToken = allowQueryToken
+        ? (request.query as Record<string, string | undefined>)?.token
+        : undefined;
+      const rawToken = header?.startsWith('Bearer ') ? header.slice(7).trim() : (queryToken ?? '').trim();
       if (!rawToken) {
         return reply.code(401).send({ ok: false, code: 'E107', message: '请先登录' });
       }
@@ -853,6 +1167,7 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
       meter_security_locked: meterState?.security_locked ?? false,
       country_code: evalLic.country_code,
       locale: evalLic.locale,
+      default_locale: cfg.default_locale || 'zh-CN',
       occupied_seats: occupiedSeats,
       active_session: sanitizedActiveSession,
       cloud_policy: cloudControl.getState(),
@@ -861,6 +1176,7 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
 
   return {
     db,
+    trustProxyConfig,
     trustProxyEnabled,
     cloudControl,
     wsClients,
@@ -868,6 +1184,10 @@ export function createServerContext(db: ArenaDatabase, opts?: { trustProxyEnable
     runningSeatsBySession,
     focusStateBySession,
     guardStateBySession,
+    sessionControlStateBySession,
+    updateSessionControlState,
+    buildStudentSessionStateSync,
+    sendStudentSessionStateSync,
     classCodeFailures,
     pruneClassCodeFailures,
     checkAndRecordConflictHelpRateLimit,

@@ -1211,7 +1211,8 @@ describe('Wave 4 Security Hardening, Cross-Layer Contracts & Deployment Hygiene'
 
     const dockerfile = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
     const prodDepsStage = dockerfile.split('AS prod-deps')[1]?.split('FROM node:')[0] ?? '';
-    expect(prodDepsStage).not.toContain('apps/client/package.json');
+    expect(prodDepsStage).toContain('apps/client/package.json');
+    expect(prodDepsStage).toContain('apps/tools/package.json');
     expect(prodDepsStage).toContain('--filter "@yq-edu/server..."');
 
     // 6. P1-18 Windows deploy script Unicode ScheduledTaskAction & XML quoting/escaping

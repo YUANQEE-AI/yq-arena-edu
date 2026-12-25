@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -187,6 +187,17 @@ export const HqAdminApp: React.FC = () => {
 
   const [newPackModal, setNewPackModal] = useState<HqNewPackModalState | null>(null);
 
+  const postApproveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (postApproveTimerRef.current !== null) {
+        window.clearTimeout(postApproveTimerRef.current);
+        postApproveTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const notify = useCallback((text: string, tone: 'ok' | 'warn' | 'info' = 'ok') => {
     setToast({ text, tone });
     window.setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 3600);
@@ -204,7 +215,64 @@ export const HqAdminApp: React.FC = () => {
     setForcedPwdErr(null);
   }, []);
 
+  const resetSessionUiState = useCallback(() => {
+    if (postApproveTimerRef.current !== null) {
+      window.clearTimeout(postApproveTimerRef.current);
+      postApproveTimerRef.current = null;
+    }
+    clearSensitivePasswordState();
+    setDeviceSecretModal(null);
+    setMfaModal(null);
+    setPasswordModal(null);
+    setTeacherModal(null);
+    setConfirmState(null);
+    setOrgModal(null);
+    setLicModal(null);
+    setVoucherModal(null);
+    setGrantPackModal(null);
+    setNewPackModal(null);
+    setShowKeyModal(false);
+    setToast(null);
+
+    setOverview(null);
+    setOrgs([]);
+    setLicenses([]);
+    setLicenseApplications([]);
+    setVouchers([]);
+    setLedger([]);
+    setTeachers([]);
+    setPacks([]);
+    setAuditLogs([]);
+    setControlData(null);
+    setVaultData(null);
+    setPubKeyPem('');
+  }, [clearSensitivePasswordState]);
+
+  const handleLogout = useCallback(() => {
+    const capturedToken = getHqToken();
+    const capturedRefreshToken = getHqRefreshToken();
+    setHqSession(null);
+    setMustChangePassword(false);
+    setAuthed(false);
+    resetSessionUiState();
+    setLoginErr(null);
+    setLoginNotice(null);
+    if (capturedToken || capturedRefreshToken) {
+      void hqRequest('/auth/logout', {
+        method: 'POST',
+        auth: false,
+        tokenOverride: capturedToken,
+        body: { refresh_token: capturedRefreshToken },
+      }).catch(() => {
+        // Best-effort remote session revocation after local state is already cleared
+      });
+    }
+  }, [resetSessionUiState]);
+
   const handleAuthErr = useCallback((err: unknown): boolean => {
+    if (err instanceof HqApiError && err.staleEpoch) {
+      return true;
+    }
     if (err instanceof HqApiError && err.code === 'PASSWORD_CHANGE_REQUIRED') {
       setMustChangePassword(true);
       setAdminUser((prev) => {
@@ -218,26 +286,25 @@ export const HqAdminApp: React.FC = () => {
       setHqSession(null);
       setMustChangePassword(false);
       setAuthed(false);
-      clearSensitivePasswordState();
+      resetSessionUiState();
       setLoginNotice(null);
       setLoginErr('登录状态已过期，请重新登录总部管理后台');
       return true;
     }
     return false;
-  }, [clearSensitivePasswordState]);
+  }, [resetSessionUiState]);
 
   const handlePasswordChangeCompleted = useCallback(() => {
     setHqSession(null);
     setMustChangePassword(false);
     setAuthed(false);
-    setPasswordModal(null);
-    clearSensitivePasswordState();
+    resetSessionUiState();
     setLoginErr(null);
     setLoginNotice('管理员密码修改成功！全部旧会话已安全注销，请使用新密码重新登录。');
-  }, [clearSensitivePasswordState]);
+  }, [resetSessionUiState]);
 
   const refreshAll = useCallback(async (opts?: { silent?: boolean }) => {
-    if (mustChangePassword) return;
+    if (mustChangePassword || !getHqToken()) return;
     try {
       const [ov, oRes, lRes, appRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
         hqRequest<HqOverviewResp>('/dashboard/overview'),
@@ -252,6 +319,7 @@ export const HqAdminApp: React.FC = () => {
         hqRequest<HqVaultStatusResp>('/vault/status'),
         hqRequest<{ public_key_pem: string }>('/public-key', { auth: false }),
       ]);
+      if (!getHqToken()) return;
       setOverview(ov);
       setOrgs(oRes.organizations);
       setLicenses(lRes.licenses);
@@ -450,20 +518,7 @@ export const HqAdminApp: React.FC = () => {
           rightSlot={
             <button
               type="button"
-              onClick={async () => {
-                try {
-                  await hqRequest('/auth/logout', {
-                    method: 'POST',
-                    body: { refresh_token: getHqRefreshToken() },
-                  });
-                } catch {
-                  // Clear session regardless
-                }
-                setHqSession(null);
-                setMustChangePassword(false);
-                clearSensitivePasswordState();
-                setAuthed(false);
-              }}
+              onClick={handleLogout}
               className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
@@ -690,20 +745,7 @@ export const HqAdminApp: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={async () => {
-                try {
-                  await hqRequest('/auth/logout', {
-                    method: 'POST',
-                    body: { refresh_token: getHqRefreshToken() },
-                  });
-                } catch {
-                  // Clear local session regardless of transient network errors
-                }
-                setHqSession(null);
-                setMustChangePassword(false);
-                clearSensitivePasswordState();
-                setAuthed(false);
-              }}
+              onClick={handleLogout}
               className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
@@ -923,8 +965,16 @@ export const HqAdminApp: React.FC = () => {
                         });
                       }
                       // Follow-up refresh after the school desktop's 5s poll checks in and activates
-                      window.setTimeout(() => void refreshAll({ silent: true }), 6000);
+                      if (postApproveTimerRef.current !== null) {
+                        window.clearTimeout(postApproveTimerRef.current);
+                      }
+                      postApproveTimerRef.current = window.setTimeout(() => {
+                        postApproveTimerRef.current = null;
+                        if (!getHqToken()) return;
+                        void refreshAll({ silent: true });
+                      }, 6000);
                     } catch (err) {
+                      setConfirmState(null);
                       if (!handleAuthErr(err)) {
                         notify(err instanceof Error ? err.message : '审批失败', 'warn');
                       }

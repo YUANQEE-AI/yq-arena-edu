@@ -42,7 +42,7 @@ import { ShowcaseSeatMatrix } from './ShowcaseSeatMatrix';
 import {
   AUTO_ROTATE_MS,
   classifySeatHeat,
-  clearShowcaseHandoffCache,
+  clearShowcaseHandoffStorage,
   consumeShowcaseHandoffTicketFromUrl,
   exchangeShowcaseHandoffTicket,
   extractShowcaseToken,
@@ -189,8 +189,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       const status = (err as { status?: number })?.status;
       const code = (err as { code?: string })?.code;
       if (status === 401 || (status === 403 && code === 'E107')) {
-        sessionStorage.removeItem(SHOWCASE_TOKEN_KEY);
-        clearShowcaseHandoffCache();
+        clearShowcaseHandoffStorage();
         setToken(null);
         setLoginPass('');
         setLoadError('登录已失效，请重新验证教师或管理员身份。');
@@ -238,6 +237,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       onMessage: (msg) => {
         const ev = String(msg.event ?? '');
         if (ev === 'session_started' || ev === 'session_ended' || ev === 'unit_changed') {
+          pinnedSeatNoRef.current = null;
           setPinnedSeatNo(null);
           setPinnedReplay(null);
           setAutoRotateIdx(0);
@@ -295,15 +295,19 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => window.clearInterval(tick);
   }, [pinnedSeatNo, data?.featured_runs?.length, autoRotateIdx]);
 
-  const handleSelectSeat = useCallback(async (seatNo: number) => {
+  const handleSelectSeat = useCallback(async (seatNo: number, opts?: { forceSelect?: boolean }) => {
     const sid = data?.session?.session_id;
     if (!token || !sid) return;
-    if (pinnedSeatNo === seatNo) {
+    if (!opts?.forceSelect && pinnedSeatNoRef.current === seatNo) {
+      pinnedSeatNoRef.current = null;
       setPinnedSeatNo(null);
       setPinnedReplay(null);
+      setPinnedLoading(false);
       return;
     }
+    pinnedSeatNoRef.current = seatNo;
     setPinnedSeatNo(seatNo);
+    setPinnedReplay((cur) => (cur?.seat_no === seatNo ? cur : null));
     setPinnedLoading(true);
     setReplayT(0);
     try {
@@ -311,47 +315,54 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
         `/api/v1/sessions/${sid}/replay?seat_no=${seatNo}`,
         { tokenOverride: token },
       );
-      setPinnedReplay(res);
+      if (pinnedSeatNoRef.current === seatNo) {
+        setPinnedReplay(res);
+      }
     } catch {
-      setPinnedReplay(null);
+      if (pinnedSeatNoRef.current === seatNo) {
+        setPinnedReplay(null);
+      }
     } finally {
-      setPinnedLoading(false);
+      if (pinnedSeatNoRef.current === seatNo) {
+        setPinnedLoading(false);
+      }
     }
-  }, [token, data?.session?.session_id, pinnedSeatNo, setReplayT]);
+  }, [token, data?.session?.session_id, setReplayT]);
 
   // Resolve active 3D showcase subject
   const activeSubject = useMemo(() => {
     if (!data?.session || !data.task || !data.scene) return null;
     if (pinnedSeatNo !== null) {
-      if (pinnedReplay?.selected_run) {
+      const matchedReplay = pinnedReplay && pinnedReplay.seat_no === pinnedSeatNo ? pinnedReplay : null;
+      if (matchedReplay?.selected_run) {
         return {
-          key: `pin_${pinnedReplay.selected_run.run_id}`,
-          seatNo: pinnedReplay.seat_no,
-          displayNames: pinnedReplay.display_names,
-          durationS: pinnedReplay.selected_run.duration_s,
-          autoScore: pinnedReplay.selected_run.auto_score,
-          outcome: pinnedReplay.selected_run.outcome,
-          program: pinnedReplay.selected_run.program,
-          params: pinnedReplay.selected_run.params,
-          seed: pinnedReplay.selected_run.seed,
-          task: pinnedReplay.task,
-          scene: pinnedReplay.scene,
+          key: `pin_${matchedReplay.selected_run.run_id}`,
+          seatNo: matchedReplay.seat_no,
+          displayNames: matchedReplay.display_names,
+          durationS: matchedReplay.selected_run.duration_s,
+          autoScore: matchedReplay.selected_run.auto_score,
+          outcome: matchedReplay.selected_run.outcome,
+          program: matchedReplay.selected_run.program,
+          params: matchedReplay.selected_run.params,
+          seed: matchedReplay.selected_run.seed,
+          task: matchedReplay.task,
+          scene: matchedReplay.scene,
           isPinned: true,
         };
       }
-      if (pinnedReplay?.work) {
+      if (matchedReplay?.work) {
         return {
-          key: `pin_work_${pinnedReplay.seat_no}`,
-          seatNo: pinnedReplay.seat_no,
-          displayNames: pinnedReplay.display_names,
+          key: `pin_work_${matchedReplay.seat_no}`,
+          seatNo: matchedReplay.seat_no,
+          displayNames: matchedReplay.display_names,
           durationS: null as number | null,
           autoScore: null as number | null,
-          outcome: pinnedReplay.work.status,
-          program: pinnedReplay.work.program,
-          params: pinnedReplay.work.params,
+          outcome: matchedReplay.work.status,
+          program: matchedReplay.work.program,
+          params: matchedReplay.work.params,
           seed: 42,
-          task: pinnedReplay.task,
-          scene: pinnedReplay.scene,
+          task: matchedReplay.task,
+          scene: matchedReplay.scene,
           isPinned: true,
         };
       }
@@ -574,7 +585,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
 
 
   const handleExitShowcase = useCallback(() => {
-    clearShowcaseHandoffCache();
+    clearShowcaseHandoffStorage();
     setLoginPass('');
     onGoHome();
   }, [onGoHome]);
@@ -941,7 +952,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setPinnedSeatNo(s.seat_no);
+                                  void handleSelectSeat(s.seat_no, { forceSelect: true });
                                   setShowcaseMode('live');
                                 }}
                                 className="rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 text-xs font-bold text-sky-300 transition hover:border-sky-400 hover:bg-sky-400/15 cursor-pointer"
@@ -1030,6 +1041,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                   <button
                     type="button"
                     onClick={() => {
+                      pinnedSeatNoRef.current = null;
                       setPinnedSeatNo(null);
                       setPinnedReplay(null);
                     }}

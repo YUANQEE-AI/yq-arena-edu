@@ -5,8 +5,8 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import websocket from '@fastify/websocket';
 import staticPlugin from '@fastify/static';
-import { createServerContext, isAllowedCorsOrigin, isSameOriginWs } from './context.js';
-export { isAllowedCorsOrigin, isSameOriginWs };
+import { createServerContext, isAllowedCorsOrigin, isPeerTrustedByProxyConfig, isSameOriginWs } from './context.js';
+export { isAllowedCorsOrigin, isPeerTrustedByProxyConfig, isSameOriginWs };
 import { ArenaDatabase } from './db.js';
 import { registerWsRoutes } from './routes/ws.js';
 import { registerDiscoverySeatRoutes } from './routes/discovery-seats.js';
@@ -69,8 +69,11 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
   await app.register(multipart, { limits: { fileSize: 30 * 1024 * 1024 } });
   await app.register(websocket);
 
-  // PRD V2.0 2.1：自动静默热更新版本头，消除客户端版本漂移与 E501 历史包袱
+  // PRD V2.0 2.1：自动静默热更新版本头 + P3 基线安全响应头
   app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('X-Frame-Options', 'SAMEORIGIN');
     try {
       const ver = db.getConfig().server_version;
       reply.header('X-App-Version', ver);
@@ -80,7 +83,7 @@ export async function createArenaServer(opts: CreateServerOptions): Promise<Serv
     return payload;
   });
 
-  const ctx = createServerContext(db, { trustProxyEnabled: Boolean(trustProxyConfig) });
+  const ctx = createServerContext(db, { trustProxyConfig });
 
   // 校端联网时定期向 Spring Boot 总部云控中心拉取策略与待执行指令（支持后台配置动态生效，纯离线模式自动静默跳过）
   let cloudSyncTimer: ReturnType<typeof setInterval> | null = null;

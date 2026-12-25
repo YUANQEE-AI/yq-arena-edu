@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.dto.HqDtos.IssueLicenseRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.IssueVoucherRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
@@ -422,7 +423,7 @@ public class LicenseVoucherService {
     }
 
     public LicenseRecord getLicenseRecord(String licenseId) {
-        return licenseRepo.findById(licenseId)
+        return DataSourceRoutingContext.executeOnPrimary(() -> licenseRepo.findById(licenseId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "授权记录不存在"));
     }
 
@@ -647,7 +648,7 @@ public class LicenseVoucherService {
     }
 
     public PointVoucher getVoucherRecord(String voucherId) {
-        return voucherRepo.findById(voucherId)
+        return DataSourceRoutingContext.executeOnPrimary(() -> voucherRepo.findById(voucherId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "点卡记录不存在"));
     }
 

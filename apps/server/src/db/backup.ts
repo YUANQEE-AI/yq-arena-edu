@@ -2,9 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { computeMeterLedgerHash, decryptBuffer, encryptBuffer } from '../crypto.js';
+import { decryptBuffer, encryptBuffer, verifySignedLicenseSignatureAndRegion } from '../crypto.js';
 import type { ArenaDatabase } from '../db.js';
-import { CLOCK_ROLLBACK_TOLERANCE_MS, readAndVerifyMeterGuard, writeMeterGuardFile } from './metering.js';
+import {
+  CLOCK_ROLLBACK_TOLERANCE_MS,
+  readAndVerifyMeterGuard,
+  timingSafeHexEqual,
+  verifyMeterVouchersAndLedger,
+  writeMeterGuardFile,
+} from './metering.js';
 
 const RETENTION_BY_KIND: Record<'auto' | 'manual' | 'pre_upgrade', number> = {
   auto: 30,
@@ -141,8 +147,19 @@ export function createEncryptedBackup(
   return { backup_id, filename, filePath, size_bytes: encrypted.length, created_at };
 }
 
+interface InspectStagingOptions {
+  trustedKeys: string[];
+  localSerial: string;
+  regionCode: string;
+  productionMode: boolean;
+  keyChanged: boolean;
+  preMaxLedgerId: number;
+  preVoucherHashes: ReadonlySet<string>;
+}
+
 function inspectStagingDatabase(
   stagingPath: string,
+  opts: InspectStagingOptions,
 ): {
   masterKeyHex: string;
   lastMonotonicTs: string | null;
@@ -150,6 +167,7 @@ function inspectStagingDatabase(
   maxLedgerId: number;
   ledgerHashById: Map<number, string>;
   highWaterMs: number;
+  deactivateMigratedLicense: boolean;
 } {
   const stagingDb = new DatabaseSync(stagingPath);
   try {
@@ -168,70 +186,85 @@ function inspectStagingDatabase(
     const stagingMonoTs = cfgRow.last_monotonic_ts ? String(cfgRow.last_monotonic_ts) : null;
     let highWaterMs = stagingMonoTs ? Date.parse(stagingMonoTs) : Number.NaN;
 
-    let voucherCount = 0;
-    let maxLedgerId = 0;
-    const ledgerHashById = new Map<number, string>();
-
     const tables = new Set(
       (stagingDb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map(
         (t) => t.name,
       ),
     );
-    if (tables.has('meter_vouchers')) {
-      voucherCount = Number(
-        (stagingDb.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c ?? 0,
-      );
-    }
-    if (tables.has('meter_ledger')) {
-      const ledgerRows = stagingDb.prepare('SELECT * FROM meter_ledger ORDER BY id ASC').all() as Array<Record<string, unknown>>;
-      let prevHash = 'GENESIS';
-      let runningBalance = 0;
-      for (const row of ledgerRows) {
-        const delta = Number(row.delta_points);
-        runningBalance += delta;
-        const createdAt = String(row.created_at);
-        const createdMs = Date.parse(createdAt);
-        if (Number.isFinite(createdMs) && (!Number.isFinite(highWaterMs) || createdMs > highWaterMs)) {
-          highWaterMs = createdMs;
+
+    // P0-1：重验备份中全部 is_current = 1 的授权文件 Ed25519 签名、区域码与硬件序列号（仅信任内置厂商根公钥 + 恢复前已固定总部公钥）
+    let deactivateMigratedLicense = false;
+    if (tables.has('licenses')) {
+      const activeLicRows = stagingDb
+        .prepare('SELECT id, license_id, signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC')
+        .all() as Array<{ id: number; license_id: string; signed_json: string }>;
+      for (const licRow of activeLicRows) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(String(licRow.signed_json ?? ''));
+        } catch {
+          throw new Error('E408: 备份中的授权文件签名校验失败，拒绝恢复');
         }
-        const expected = computeMeterLedgerHash(
-          prevHash,
-          {
-            entry_type: String(row.entry_type),
-            delta_points: delta,
-            balance_after: Number(row.balance_after),
-            billing_mode: row.billing_mode ? String(row.billing_mode) : null,
-            class_id: row.class_id ? String(row.class_id) : null,
-            session_id: row.session_id ? String(row.session_id) : null,
-            seat_no: row.seat_no !== null && row.seat_no !== undefined ? Number(row.seat_no) : null,
-            student_key: row.student_key ? String(row.student_key) : null,
-            voucher_id: row.voucher_id ? String(row.voucher_id) : null,
-            detail: String(row.detail),
-            created_at: createdAt,
-          },
-          stagingMasterKey,
-        );
-        if (
-          String(row.prev_hash) !== prevHash ||
-          String(row.entry_hash) !== expected ||
-          Number(row.balance_after) !== runningBalance
-        ) {
-          throw new Error(`E408: 备份中的计次账本第 #${row.id} 条校验哈希异常，拒绝恢复`);
+        const rawObj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+        if (rawObj?.signature === 'DEMO_LOCAL_SEED') {
+          if (opts.productionMode) {
+            throw new Error('E408: 正式生产模式禁止恢复未签名的演示种子授权（DEMO_LOCAL_SEED），拒绝恢复');
+          }
+          continue;
         }
-        prevHash = expected;
-        const idNum = Number(row.id);
-        maxLedgerId = idNum;
-        ledgerHashById.set(idNum, expected);
+        const sigCheck = verifySignedLicenseSignatureAndRegion(parsed, opts.trustedKeys, opts.regionCode);
+        if (!sigCheck.ok) {
+          throw new Error(`E408: 备份中的授权文件签名校验失败，拒绝恢复（${sigCheck.reason}）`);
+        }
+        if (sigCheck.license.payload.server_serial !== opts.localSerial) {
+          if (opts.keyChanged) {
+            // 合法换机迁移（使用源机主密钥恢复教学数据）：置位标记，恢复后取消旧机硬件绑定授权激活状态
+            deactivateMigratedLicense = true;
+          } else {
+            throw new Error(
+              `E408: 备份中的授权文件序列号（${sigCheck.license.payload.server_serial}）与本机（${opts.localSerial}）不符，拒绝恢复`,
+            );
+          }
+        }
       }
+    }
+
+    // P0-2：联合校验 meter_vouchers 厂商 Ed25519 签名与 meter_ledger 链式哈希及正向入账守恒
+    const voucherRows = tables.has('meter_vouchers')
+      ? (stagingDb.prepare('SELECT * FROM meter_vouchers').all() as Array<Record<string, unknown>>)
+      : [];
+    const ledgerRows = tables.has('meter_ledger')
+      ? (stagingDb.prepare('SELECT * FROM meter_ledger ORDER BY id ASC').all() as Array<Record<string, unknown>>)
+      : [];
+
+    const meterVerify = verifyMeterVouchersAndLedger({
+      voucherRows,
+      ledgerRows,
+      masterKeyHex: stagingMasterKey,
+      expectedSerial: opts.localSerial,
+      trustedKeys: opts.trustedKeys,
+      productionMode: opts.productionMode,
+      preMaxLedgerId: opts.preMaxLedgerId,
+      preVoucherHashes: opts.preVoucherHashes,
+    });
+    if (!meterVerify.ok) {
+      throw new Error(`E408: ${meterVerify.reason}，拒绝恢复`);
+    }
+    if (
+      Number.isFinite(meterVerify.highestLedgerTsMs) &&
+      (!Number.isFinite(highWaterMs) || meterVerify.highestLedgerTsMs > highWaterMs)
+    ) {
+      highWaterMs = meterVerify.highestLedgerTsMs;
     }
 
     return {
       masterKeyHex: stagingMasterKey,
       lastMonotonicTs: stagingMonoTs,
-      voucherCount,
-      maxLedgerId,
-      ledgerHashById,
+      voucherCount: meterVerify.voucherCount,
+      maxLedgerId: meterVerify.maxLedgerId,
+      ledgerHashById: meterVerify.ledgerHashById,
       highWaterMs,
+      deactivateMigratedLicense,
     };
   } finally {
     try {
@@ -292,28 +325,46 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
     }
 
     const useKey = (keyHex ?? cfg.master_key_hex).trim();
+    const keyChanged = Boolean(keyHex && keyHex.trim() && keyHex.trim() !== cfg.master_key_hex);
+    const localSerial = cfg.server_serial;
+    const preTrustedKeys = host.getTrustedPublicKeys();
+    const regionCode = (process.env.YQ_REGION_CODE || 'CN').trim().toUpperCase();
+
     const plain = decryptBuffer(blob, useKey);
     // 校验 SQLite 文件头
     if (plain.subarray(0, 16).toString('ascii') !== 'SQLite format 3\0') {
       throw new Error('解密后的文件不是有效的 SQLite 数据库');
     }
 
-    // 1. 替换 live DB 之前，先在临时文件验证完整性、账本哈希链与恢复前 .meter_guard.json 高水位线（P1-11）
-    fs.writeFileSync(stagingPath, plain);
-    const stagingInfo = inspectStagingDatabase(stagingPath);
-
-    const preGuard = readAndVerifyMeterGuard(host.meterGuardPath, cfg.master_key_hex, cfg.server_serial);
+    const preGuard = readAndVerifyMeterGuard(host.meterGuardPath, cfg.master_key_hex, localSerial);
     if (preGuard.status === 'tampered') {
       throw new Error(`E408: ${preGuard.reason}，拒绝执行备份恢复`);
     }
 
-    const preVCount = Number(
-      (host.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c ?? 0,
+    const preVoucherHashes = new Set(
+      (host.db.prepare('SELECT voucher_hash FROM meter_vouchers').all() as Array<{ voucher_hash: string }>).map((r) =>
+        String(r.voucher_hash),
+      ),
     );
-    const preMaxLedger = Number(
-      (host.db.prepare('SELECT COALESCE(MAX(id), 0) as m FROM meter_ledger').get() as { m: number }).m ?? 0,
-    );
+    const preVCount = preVoucherHashes.size;
+    const preLastLedgerRow = host.db
+      .prepare('SELECT id, entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1')
+      .get() as { id: number; entry_hash: string } | undefined;
+    const preMaxLedger = Number(preLastLedgerRow?.id ?? 0);
+    const preLastHash = preLastLedgerRow?.entry_hash ? String(preLastLedgerRow.entry_hash) : null;
     const preMonoMs = cfg.last_monotonic_ts ? Date.parse(cfg.last_monotonic_ts) : Number.NaN;
+
+    // 1. 替换 live DB 之前，先在临时文件验证完整性、授权签名、点卡签名、账本哈希链与恢复前安全高水位线（P0-1 / P0-2 / P1-3）
+    fs.writeFileSync(stagingPath, plain);
+    const stagingInfo = inspectStagingDatabase(stagingPath, {
+      trustedKeys: preTrustedKeys,
+      localSerial,
+      regionCode,
+      productionMode: host.productionMode,
+      keyChanged,
+      preMaxLedgerId: preMaxLedger,
+      preVoucherHashes,
+    });
 
     const requiredVoucherCount = Math.max(preVCount, preGuard.status === 'ok' ? preGuard.state.voucher_count : 0);
     const requiredMaxLedgerId = Math.max(preMaxLedger, preGuard.status === 'ok' ? preGuard.state.max_ledger_id : 0);
@@ -329,9 +380,18 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
     }
     if (preGuard.status === 'ok' && preGuard.state.max_ledger_id > 0) {
       const anchorHash = stagingInfo.ledgerHashById.get(preGuard.state.max_ledger_id);
-      if (!anchorHash || anchorHash !== preGuard.state.last_entry_hash) {
+      if (!anchorHash || !timingSafeHexEqual(anchorHash, preGuard.state.last_entry_hash)) {
         throw new Error(
           `E408: 备份计次账本锚点哈希与当前安全哨兵（水位 #${preGuard.state.max_ledger_id}）不一致，疑似跨密钥或分叉回滚，已拒绝恢复`,
+        );
+      }
+    }
+    // P1-3：即使 .meter_guard.json 缺失或滞后，仍以实时数据库末条 entry_hash 做恒定时间双重锚定校验
+    if (preMaxLedger > 0 && preLastHash) {
+      const liveAnchorHash = stagingInfo.ledgerHashById.get(preMaxLedger);
+      if (!liveAnchorHash || !timingSafeHexEqual(liveAnchorHash, preLastHash)) {
+        throw new Error(
+          `E408: 备份计次账本锚点哈希与当前实时数据库（水位 #${preMaxLedger}）不一致，疑似跨密钥或分叉回滚，已拒绝恢复`,
         );
       }
     }
@@ -343,7 +403,6 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
       throw new Error('E408: 备份单调时钟水位早于当前计次安全哨兵，已拒绝回滚恢复');
     }
 
-    const localSerial = cfg.server_serial;
     // P1-15：在触碰/重签 .meter_guard.json 之前快照原哨兵文件字节，若后续校验失败触发回滚则一并还原
     const hadPreGuardFile = fs.existsSync(host.meterGuardPath);
     const preGuardBytes = hadPreGuardFile ? fs.readFileSync(host.meterGuardPath) : null;
@@ -366,10 +425,12 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
         PRAGMA busy_timeout = 5000;
       `);
 
-      // 换机恢复时保留本机硬件序列号（SV-10）
-      const keyChanged = Boolean(keyHex && keyHex.trim() && keyHex.trim() !== cfg.master_key_hex);
-      if (keyChanged) {
-        host.db.prepare('UPDATE server_config SET server_serial = ? WHERE id = 1').run(localSerial);
+      // P1-1：无论是否换密钥恢复，无条件保留本机硬件序列号，彻底封堵通过同密钥改库克隆他校序列号
+      host.db.prepare('UPDATE server_config SET server_serial = ? WHERE id = 1').run(localSerial);
+
+      // P0-1：合法换机迁移恢复教学数据时，取消旧机硬件绑定授权的激活状态，新机需导入本机专属授权
+      if (stagingInfo.deactivateMigratedLicense) {
+        host.db.prepare('UPDATE licenses SET is_current = 0').run();
       }
 
       // 恢复后平滑补齐字段，确保外键约束开启，保持单调时钟与安全云控状态永不倒退
@@ -418,7 +479,8 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
         preSec.hq_public_key_pem && preSec.hq_public_key_pem.includes('BEGIN PUBLIC KEY')
           ? preSec.hq_public_key_pem.trim()
           : null;
-      const finalHqPubKey = prePinnedPub ?? restoredSec.hq_public_key_pem ?? null;
+      // P0-1：严禁采纳备份中的 hq_public_key_pem（防止攻击者注入自有总部公钥绕过验签），始终仅保留恢复前已固定公钥（为空则置 NULL）
+      const finalHqPubKey = prePinnedPub;
       const preHqUrl = preSec.hq_api_url && preSec.hq_api_url.trim() ? preSec.hq_api_url.trim() : null;
       const finalHqApiUrl = preHqUrl ?? restoredSec.hq_api_url ?? null;
       const finalHqSyncEnabled = preSec.hq_sync_enabled || restoredSec.hq_sync_enabled ? 1 : 0;
@@ -503,11 +565,13 @@ export function restoreFromEncryptedBackup(host: ArenaDatabase, blob: Buffer, ke
       throw err;
     }
   } finally {
-    if (fs.existsSync(stagingPath)) {
-      try {
-        fs.unlinkSync(stagingPath);
-      } catch {
-        // ignore
+    for (const tmpPath of [stagingPath, preRestore]) {
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore
+        }
       }
     }
     restoringDbPaths.delete(dbKey);

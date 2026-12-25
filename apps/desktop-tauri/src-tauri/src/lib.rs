@@ -72,8 +72,49 @@ struct LockFlags {
     black_screen_message: String,
     input_locked_active: bool,
     is_quitting: bool,
+    watchdog_boot_guard: bool,
     watchdog_relaunch_count: u32,
     watchdog_child: Option<Child>,
+}
+
+fn apply_classroom_lock_flags(lf: &mut LockFlags, locked: bool, confirmed: Option<bool>) -> bool {
+    // P1-8: Ignore unconfirmed unlock fired by initial React mount right after a watchdog relaunch
+    if !locked && lf.watchdog_boot_guard && confirmed != Some(true) {
+        lf.classroom_locked = true;
+        return true;
+    }
+    if locked || confirmed == Some(true) {
+        lf.watchdog_boot_guard = false;
+    }
+    lf.classroom_locked = locked;
+    locked
+}
+
+fn should_reset_watchdog_relaunch_count(lf: &LockFlags) -> bool {
+    !lf.watchdog_boot_guard && !lf.any_lock_active()
+}
+
+fn resolve_initial_webview_url(
+    configured_client_url: &str,
+    allow_external_dev_url: bool,
+) -> WebviewUrl {
+    // P2-9: Restrict --client-url / YQ_CLIENT_URL external navigation strictly to debug builds
+    if allow_external_dev_url && !configured_client_url.is_empty() {
+        if let Ok(parsed) = configured_client_url.parse::<Url>() {
+            if matches!(parsed.scheme(), "http" | "https") {
+                return WebviewUrl::External(parsed);
+            }
+        }
+    }
+    WebviewUrl::App("index.html".into())
+}
+
+#[cfg(windows)]
+fn windows_explorer_exe() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map(|root| PathBuf::from(root).join("explorer.exe"))
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\explorer.exe"))
 }
 
 impl LockFlags {
@@ -153,7 +194,7 @@ impl DesktopState {
                 lf.black_screen_message.clone(),
                 lf.input_locked_active,
             );
-            if !(res.0 || res.1 || res.3) {
+            if should_reset_watchdog_relaunch_count(&lf) {
                 lf.watchdog_relaunch_count = 0;
             }
             res
@@ -345,14 +386,18 @@ fn yq_set_classroom_lock(
     app: AppHandle,
     state: State<'_, Arc<DesktopState>>,
     locked: bool,
+    confirmed: Option<bool>,
 ) -> Result<Value, String> {
     if state.edition == DesktopEdition::Teacher {
         return Err("教师端不允许执行学生机锁堂指令".to_string());
     }
-    state.locks.lock().unwrap().classroom_locked = locked;
+    let effective_locked = {
+        let mut lf = state.locks.lock().unwrap();
+        apply_classroom_lock_flags(&mut lf, locked, confirmed)
+    };
     state.sync_all_layers(&app);
-    let _ = app.emit("yq:classroom-lock-changed", locked);
-    Ok(json!({ "locked": locked, "guard": state.guard_status() }))
+    let _ = app.emit("yq:classroom-lock-changed", effective_locked);
+    Ok(json!({ "locked": effective_locked, "guard": state.guard_status() }))
 }
 
 #[tauri::command]
@@ -563,7 +608,7 @@ fn yq_reveal_in_folder(
     let ok = {
         use std::os::windows::process::CommandExt;
         let display_target = strip_windows_verbatim_prefix(&target);
-        let mut cmd = Command::new("explorer.exe");
+        let mut cmd = Command::new(windows_explorer_exe());
         if target.is_file() {
             cmd.raw_arg(format!("/select,\"{}\"", display_target.to_string_lossy()));
         } else {
@@ -653,7 +698,7 @@ fn open_in_system_browser(url: &Url) {
     }
     #[cfg(windows)]
     {
-        let _ = Command::new("explorer.exe").arg(url.as_str()).spawn();
+        let _ = Command::new(windows_explorer_exe()).arg(url.as_str()).spawn();
     }
     #[cfg(target_os = "macos")]
     {
@@ -750,6 +795,7 @@ pub fn run(args: Vec<String>) {
                                     lf.classroom_locked = false;
                                     lf.black_screen_active = false;
                                     lf.input_locked_active = false;
+                                    lf.watchdog_boot_guard = false;
                                     lf.is_quitting
                                 };
                                 if !quitting {
@@ -796,12 +842,13 @@ pub fn run(args: Vec<String>) {
                     locks: Mutex::new(LockFlags::default()),
                     recent_downloads: Mutex::new(HashSet::new()),
                 });
-                // P1-12 & P2-13: Preserve classroom lockdown and relaunch counter when relaunched by watchdog in Student edition
+                // P1-8 / P1-12 / P2-13: Preserve classroom lockdown, boot guard, and relaunch counter when relaunched by watchdog in Student edition
                 let reengage_watchdog_lock = edition == DesktopEdition::Student && watchdog_relaunched;
                 if reengage_watchdog_lock {
                     {
                         let mut lf = desktop_state.locks.lock().unwrap();
                         lf.classroom_locked = true;
+                        lf.watchdog_boot_guard = true;
                         lf.watchdog_relaunch_count = watchdog_relaunch_count;
                     }
                     watchdog::write_watchdog_lock_file(&desktop_state.lock_file_path(), true, false);
@@ -829,16 +876,7 @@ pub fn run(args: Vec<String>) {
                 });
                 let init_js = format!("window.__YQ_TAURI_BOOT__ = {boot_json};");
 
-                let url = if !configured_client_url.is_empty() {
-                    match configured_client_url.parse::<Url>() {
-                        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
-                            WebviewUrl::External(parsed)
-                        }
-                        _ => WebviewUrl::App("index.html".into()),
-                    }
-                } else {
-                    WebviewUrl::App("index.html".into())
-                };
+                let url = resolve_initial_webview_url(&configured_client_url, cfg!(debug_assertions));
 
                 let parsed_configured_server = (!configured_server_url.is_empty())
                     .then(|| configured_server_url.parse::<Url>().ok())
@@ -1050,12 +1088,76 @@ pub fn run(args: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_new_window_url, is_safe_reveal_path, strip_windows_verbatim_prefix,
-        NewWindowAction,
+        apply_classroom_lock_flags, classify_new_window_url, is_safe_reveal_path,
+        resolve_initial_webview_url, should_reset_watchdog_relaunch_count,
+        strip_windows_verbatim_prefix, LockFlags, NewWindowAction,
     };
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
-    use tauri::Url;
+    use tauri::{Url, WebviewUrl};
+
+    #[test]
+    fn watchdog_boot_guard_blocks_unconfirmed_initial_unlock_and_preserves_relaunch_count() {
+        let mut lf = LockFlags {
+            classroom_locked: true,
+            watchdog_boot_guard: true,
+            watchdog_relaunch_count: 3,
+            ..Default::default()
+        };
+
+        // Initial React mount fires setClassroomLock(false) without confirmed=true -> ignored!
+        assert!(apply_classroom_lock_flags(&mut lf, false, None));
+        assert!(lf.classroom_locked);
+        assert!(lf.watchdog_boot_guard);
+        assert!(!should_reset_watchdog_relaunch_count(&lf));
+        assert_eq!(lf.watchdog_relaunch_count, 3);
+
+        // Explicit confirmed=false is also ignored while boot guard is active
+        assert!(apply_classroom_lock_flags(&mut lf, false, Some(false)));
+        assert!(lf.classroom_locked);
+        assert!(lf.watchdog_boot_guard);
+        assert_eq!(lf.watchdog_relaunch_count, 3);
+
+        // Reconnect confirming active lock clears boot guard while keeping lock & relaunch count
+        assert!(apply_classroom_lock_flags(&mut lf, true, None));
+        assert!(lf.classroom_locked);
+        assert!(!lf.watchdog_boot_guard);
+        assert!(!should_reset_watchdog_relaunch_count(&lf));
+        assert_eq!(lf.watchdog_relaunch_count, 3);
+
+        // Once boot guard is cleared, genuine teacher unlock succeeds and allows count reset
+        assert!(!apply_classroom_lock_flags(&mut lf, false, None));
+        assert!(!lf.classroom_locked);
+        assert!(should_reset_watchdog_relaunch_count(&lf));
+
+        // Confirmed unlock directly from boot guard clears guard and allows count reset
+        let mut lf2 = LockFlags {
+            classroom_locked: true,
+            watchdog_boot_guard: true,
+            watchdog_relaunch_count: 5,
+            ..Default::default()
+        };
+        assert!(!apply_classroom_lock_flags(&mut lf2, false, Some(true)));
+        assert!(!lf2.classroom_locked);
+        assert!(!lf2.watchdog_boot_guard);
+        assert!(should_reset_watchdog_relaunch_count(&lf2));
+    }
+
+    #[test]
+    fn release_build_ignores_external_client_url_override() {
+        match resolve_initial_webview_url("https://evil.example.com/phish", false) {
+            WebviewUrl::App(p) => assert_eq!(p, PathBuf::from("index.html")),
+            other => panic!("expected App(index.html) in release mode, got {other:?}"),
+        }
+        match resolve_initial_webview_url("http://127.0.0.1:5173", true) {
+            WebviewUrl::External(u) => assert_eq!(u.as_str(), "http://127.0.0.1:5173/"),
+            other => panic!("expected External url in debug mode, got {other:?}"),
+        }
+        match resolve_initial_webview_url("file:///C:/evil.html", true) {
+            WebviewUrl::App(p) => assert_eq!(p, PathBuf::from("index.html")),
+            other => panic!("non-http(s) url must fall back to App(index.html), got {other:?}"),
+        }
+    }
 
     #[test]
     fn strip_windows_verbatim_prefix_handles_local_and_unc() {

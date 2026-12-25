@@ -117,6 +117,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (apiPath.endsWith("/export")
                 || apiPath.endsWith("/export-xlsx")
                 || apiPath.endsWith("/download")
+                || apiPath.equals("/api/v1/audit-logs/verify-chain")
                 || apiPath.equals("/api/v1/vault/rotate-encryption")
                 || apiPath.equals("/api/v1/vault/migrate-storage")) {
             return RateLimitService.Tier.HEAVY;

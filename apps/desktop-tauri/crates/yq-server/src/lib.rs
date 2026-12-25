@@ -74,7 +74,7 @@ pub fn is_allowed_cors_origin(origin: &HeaderValue) -> bool {
     let Ok(raw) = origin.to_str() else {
         return false;
     };
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return false;
     }
@@ -82,7 +82,7 @@ pub fn is_allowed_cors_origin(origin: &HeaderValue) -> bool {
         if let Ok(extra) = std::env::var(env_key) {
             if extra
                 .split(',')
-                .map(str::trim)
+                .map(|s| s.trim().trim_end_matches('/'))
                 .any(|allowed| !allowed.is_empty() && allowed.eq_ignore_ascii_case(trimmed))
             {
                 return true;
@@ -137,15 +137,22 @@ pub fn build_router(
     static_client_dir: Option<PathBuf>,
     embedded_asset_resolver: Option<EmbeddedAssetFn>,
 ) -> Router {
-    let db_for_ver = state.db.clone();
+    let server_version_cache = state.server_version.clone();
     let app_ver_mw = move |req: Request<axum::body::Body>, next: Next| {
-        let db = db_for_ver.clone();
+        let ver_cache = server_version_cache.clone();
         async move {
             let mut resp: Response = next.run(req).await;
-            let ver = db.get_server_version();
+            let ver = ver_cache.read().unwrap().clone();
+            let hdrs = resp.headers_mut();
             if let Ok(hv) = HeaderValue::from_str(&ver) {
-                resp.headers_mut().insert("x-app-version", hv);
+                hdrs.insert("x-app-version", hv);
             }
+            hdrs.insert(
+                "x-content-type-options",
+                HeaderValue::from_static("nosniff"),
+            );
+            hdrs.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+            hdrs.insert("x-frame-options", HeaderValue::from_static("SAMEORIGIN"));
             resp
         }
     };
@@ -374,5 +381,9 @@ mod tests {
                 "should reject {bad}"
             );
         }
+        // Trailing slash normalization in allowlist
+        assert!(is_allowed_cors_origin(
+            &HeaderValue::from_static("http://localhost:5173/")
+        ));
     }
 }

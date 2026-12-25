@@ -1,18 +1,19 @@
-use crate::crypto::{compute_meter_ledger_hash, decrypt_buffer, encrypt_buffer};
+use crate::crypto::{decrypt_buffer, encrypt_buffer, verify_signed_license_file};
+use crate::db::metering::{ct_hash_eq, read_config_in_conn, verify_meter_ledger_and_vouchers};
 use crate::db::{ArenaDb, ServerConfigRow};
 use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::time::SystemTime;
-use subtle::ConstantTimeEq;
 
 const MAX_RETAINED_BACKUPS: usize = 60;
 const MAX_RETAINED_AUTO_BACKUPS: i64 = 30;
-const MAX_RETAINED_MANUAL_BACKUPS: i64 = 30;
+const MAX_RETAINED_MANUAL_BACKUPS: i64 = 20;
+const MAX_RETAINED_PRE_UPGRADE_BACKUPS: i64 = 10;
 const CLOCK_ROLLBACK_TOLERANCE_MS: i64 = 10 * 60 * 1000;
 
 #[derive(Debug, Clone)]
@@ -79,8 +80,30 @@ fn read_security_snapshot(conn: &Connection) -> PreRestoreSecuritySnapshot {
     })
 }
 
-fn ct_hash_eq(a: &str, b: &str) -> bool {
-    !a.is_empty() && a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+fn read_live_meter_watermarks(conn: &Connection) -> (i64, i64, Option<String>, HashSet<String>) {
+    let vc: i64 = conn
+        .query_row("SELECT COUNT(*) FROM meter_vouchers", [], |r| r.get(0))
+        .unwrap_or(0);
+    let mid: i64 = conn
+        .query_row("SELECT COALESCE(MAX(id), 0) FROM meter_ledger", [], |r| r.get(0))
+        .unwrap_or(0);
+    let lh: Option<String> = conn
+        .query_row(
+            "SELECT entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let hashes: HashSet<String> = conn
+        .prepare("SELECT voucher_hash FROM meter_vouchers")
+        .and_then(|mut s| {
+            s.query_map([], |r| r.get::<_, String>(0))
+                .map(|rows| rows.flatten().map(|h| h.trim().to_string()).collect())
+        })
+        .unwrap_or_default();
+    (vc, mid, lh, hashes)
 }
 
 fn max_rfc3339_opt(a: Option<&str>, b: Option<&str>) -> Option<String> {
@@ -162,6 +185,9 @@ pub fn is_valid_backup_filename(name: &str) -> bool {
 
 impl ArenaDb {
     pub fn create_encrypted_backup(&self, kind: &str) -> Result<Value, String> {
+        let Ok(_backup_guard) = self.restore_lock.try_lock() else {
+            return Err("正在执行加密备份或恢复操作，请勿并发重复操作".to_string());
+        };
         let cfg = self.get_config();
         let created_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let stamp = created_at.replace([':', '.'], "-");
@@ -219,14 +245,22 @@ impl ArenaDb {
                     let _ = conn.execute("DELETE FROM backups WHERE backup_id = ?1", params![bid]);
                 }
             }
-            // Protect 'auto' backups from being evicted by repeated manual backup requests
+            // Protect auto / manual / pre_upgrade backups in separate retention buckets (matching Node)
             for (sql, limit) in [
                 (
-                    "SELECT backup_id, filename FROM backups WHERE kind = 'auto' ORDER BY created_at DESC LIMIT -1 OFFSET ?1",
+                    "SELECT backup_id, filename FROM backups WHERE kind = 'auto' ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?1",
                     MAX_RETAINED_AUTO_BACKUPS,
                 ),
                 (
-                    "SELECT backup_id, filename FROM backups WHERE kind != 'auto' ORDER BY created_at DESC LIMIT -1 OFFSET ?1",
+                    "SELECT backup_id, filename FROM backups WHERE kind = 'manual' ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?1",
+                    MAX_RETAINED_MANUAL_BACKUPS,
+                ),
+                (
+                    "SELECT backup_id, filename FROM backups WHERE kind = 'pre_upgrade' ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?1",
+                    MAX_RETAINED_PRE_UPGRADE_BACKUPS,
+                ),
+                (
+                    "SELECT backup_id, filename FROM backups WHERE kind NOT IN ('auto', 'manual', 'pre_upgrade') ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?1",
                     MAX_RETAINED_MANUAL_BACKUPS,
                 ),
             ] {
@@ -314,11 +348,20 @@ impl ArenaDb {
                 }),
             ));
         }
+        if pre_sec.meter_security_locked {
+            return Err(BackupRestoreError::SecurityViolation(format!(
+                "E408: {}，禁止通过备份恢复清除安全锁定",
+                pre_sec
+                    .meter_security_reason
+                    .unwrap_or_else(|| "计次账本或时钟校验异常已锁定".to_string())
+            )));
+        }
 
         let use_key = key_hex
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .unwrap_or(&cfg.master_key_hex);
+        let key_changed = use_key != cfg.master_key_hex;
         let plain = decrypt_buffer(blob, use_key).map_err(BackupRestoreError::Invalid)?;
         if plain.len() < 16 || &plain[..16] != b"SQLite format 3\0" {
             return Err(BackupRestoreError::Invalid(
@@ -326,7 +369,7 @@ impl ArenaDb {
             ));
         }
 
-        // Snapshot pre-restore .meter_guard.json raw bytes for atomic rollback
+        // Snapshot pre-restore .meter_guard.json raw bytes for atomic rollback and TOCTOU check
         let pre_guard_bytes = fs::read(&self.meter_guard_path).ok();
 
         // Verify .meter_guard.json against the PRE-RESTORE master key before touching DB
@@ -336,24 +379,9 @@ impl ArenaDb {
                 BackupRestoreError::SecurityViolation(format!("E408: {reason}，拒绝执行备份恢复"))
             })?;
 
-        let (pre_vc, pre_mid, pre_last_hash): (i64, i64, Option<String>) = {
+        let (pre_vc, pre_mid, pre_last_hash, pre_voucher_hashes) = {
             let conn = self.conn.lock().unwrap();
-            let vc: i64 = conn
-                .query_row("SELECT COUNT(*) FROM meter_vouchers", [], |r| r.get(0))
-                .unwrap_or(0);
-            let mid: i64 = conn
-                .query_row("SELECT COALESCE(MAX(id), 0) FROM meter_ledger", [], |r| r.get(0))
-                .unwrap_or(0);
-            let lh: Option<String> = conn
-                .query_row(
-                    "SELECT entry_hash FROM meter_ledger ORDER BY id DESC LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-                .ok()
-                .flatten();
-            (vc, mid, lh)
+            read_live_meter_watermarks(&conn)
         };
         let req_vc = pre_vc.max(pre_guard.as_ref().map(|g| g.voucher_count).unwrap_or(0));
         let req_mid = pre_mid.max(pre_guard.as_ref().map(|g| g.max_ledger_id).unwrap_or(0));
@@ -366,6 +394,21 @@ impl ArenaDb {
             .and_then(|g| g.last_ts.as_deref())
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|dt| dt.timestamp_millis());
+
+        // Trusted public keys for staging verification: compiled-in vendor root + pre-restore pinned HQ pubkey ONLY!
+        let mut pre_trusted_keys = vec![self.public_key_pem.clone()];
+        if let Some(pinned) = pre_sec
+            .hq_public_key_pem
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.contains("BEGIN PUBLIC KEY"))
+        {
+            if !pre_trusted_keys.iter().any(|k| k == pinned) {
+                pre_trusted_keys.push(pinned.to_string());
+            }
+        }
+        let local_serial = cfg.server_serial.clone();
+        let expected_region = Self::expected_region_code();
 
         // Pre-validate decrypted SQLite file on an isolated temporary connection BEFORE touching self.conn
         let mut rnd = [0u8; 4];
@@ -390,7 +433,7 @@ impl ArenaDb {
             return Err(BackupRestoreError::Invalid(format!("写入校验临时库失败：{e}")));
         }
 
-        let precheck: Result<(), BackupRestoreError> = (|| {
+        let precheck: Result<bool, BackupRestoreError> = (|| {
             let probe = Connection::open(&temp_validate)
                 .map_err(|e| BackupRestoreError::Invalid(format!("无法打开备份数据库：{e}")))?;
             let integrity_rows: Vec<String> = probe
@@ -432,98 +475,114 @@ impl ArenaDb {
                 })
                 .unwrap_or_default();
 
+            // P0-1: Cryptographically verify every active license row in the backup against pre-restore trusted keys ONLY
+            let mut deactivate_foreign_license = false;
+            if tables.contains("licenses") {
+                let mut lic_stmt = probe
+                    .prepare("SELECT signed_json FROM licenses WHERE is_current = 1")
+                    .map_err(|e| {
+                        BackupRestoreError::SecurityViolation(format!(
+                            "E408: 读取备份授权表失败：{e}"
+                        ))
+                    })?;
+                let lic_rows = lic_stmt
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(|e| {
+                        BackupRestoreError::SecurityViolation(format!(
+                            "E408: 遍历备份授权表失败：{e}"
+                        ))
+                    })?;
+                for raw_res in lic_rows {
+                    let raw_json = raw_res.map_err(|e| {
+                        BackupRestoreError::SecurityViolation(format!(
+                            "E408: 读取备份授权记录失败：{e}"
+                        ))
+                    })?;
+                    let parsed: Value = serde_json::from_str(&raw_json).map_err(|_| {
+                        BackupRestoreError::SecurityViolation(
+                            "E408: 备份中的授权文件签名校验失败，拒绝恢复".to_string(),
+                        )
+                    })?;
+                    let sig = parsed
+                        .get("signature")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if sig == "DEMO_LOCAL_SEED" {
+                        if self.production_mode {
+                            return Err(BackupRestoreError::SecurityViolation(
+                                "E408: 正式商业版禁止恢复演示种子授权，拒绝恢复".to_string(),
+                            ));
+                        }
+                        if !parsed.get("payload").is_some_and(|p| p.is_object()) {
+                            return Err(BackupRestoreError::SecurityViolation(
+                                "E408: 备份中的授权文件签名校验失败，拒绝恢复".to_string(),
+                            ));
+                        }
+                        continue;
+                    }
+                    let file_serial = parsed
+                        .pointer("/payload/server_serial")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            BackupRestoreError::SecurityViolation(
+                                "E408: 备份中的授权文件签名校验失败，拒绝恢复".to_string(),
+                            )
+                        })?;
+                    // First verify Ed25519 signature, format, locale, and region against pre-restore trusted keys ONLY
+                    verify_signed_license_file(
+                        &parsed,
+                        file_serial,
+                        &pre_trusted_keys,
+                        Some(&expected_region),
+                    )
+                    .map_err(|_| {
+                        BackupRestoreError::SecurityViolation(
+                            "E408: 备份中的授权文件签名校验失败，拒绝恢复".to_string(),
+                        )
+                    })?;
+                    // Now enforce hardware serial binding
+                    if file_serial != local_serial {
+                        if key_changed {
+                            // Legitimate cross-machine migration: preserve teaching data, deactivate foreign license post-swap
+                            deactivate_foreign_license = true;
+                        } else {
+                            return Err(BackupRestoreError::SecurityViolation(format!(
+                                "E408: 备份中的授权文件绑定序列号（{file_serial}）与本机（{local_serial}）不符，拒绝恢复"
+                            )));
+                        }
+                    }
+                }
+            }
+
             let mut staging_high_water_ms: Option<i64> = staging_mono_ts
                 .as_deref()
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.timestamp_millis());
 
-            let cand_vc: i64 = if tables.contains("meter_vouchers") {
-                probe
-                    .query_row("SELECT COUNT(*) FROM meter_vouchers", [], |r| r.get(0))
-                    .unwrap_or(0)
-            } else {
-                0
-            };
+            // P0-2: Verify meter_vouchers Ed25519 signatures and meter_ledger HMAC chain + provenance
+            let summary = verify_meter_ledger_and_vouchers(
+                &probe,
+                &staging_master_key,
+                &local_serial,
+                &pre_trusted_keys,
+                self.production_mode,
+                Some((pre_mid, &pre_voucher_hashes)),
+                true,
+            )
+            .map_err(|reason| BackupRestoreError::SecurityViolation(format!("E408: {reason}")))?;
 
-            let mut cand_mid: i64 = 0;
-            let mut ledger_hash_by_id: HashMap<i64, String> = HashMap::new();
-            if tables.contains("meter_ledger") {
-                let mut stmt = probe
-                    .prepare(
-                        "SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, prev_hash, entry_hash, created_at FROM meter_ledger ORDER BY id ASC",
-                    )
-                    .map_err(|e| {
-                        BackupRestoreError::SecurityViolation(format!(
-                            "E408: 读取备份计次账本失败：{e}"
-                        ))
-                    })?;
-                let rows = stmt
-                    .query_map([], |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, i64>(2)?,
-                            r.get::<_, i64>(3)?,
-                            r.get::<_, Option<String>>(4)?,
-                            r.get::<_, Option<String>>(5)?,
-                            r.get::<_, Option<String>>(6)?,
-                            r.get::<_, Option<i64>>(7)?,
-                            r.get::<_, Option<String>>(8)?,
-                            r.get::<_, Option<String>>(9)?,
-                            r.get::<_, String>(10)?,
-                            r.get::<_, String>(11)?,
-                            r.get::<_, String>(12)?,
-                            r.get::<_, String>(13)?,
-                        ))
-                    })
-                    .map_err(|e| {
-                        BackupRestoreError::SecurityViolation(format!(
-                            "E408: 遍历备份计次账本失败：{e}"
-                        ))
-                    })?;
-
-                let mut prev_hash = "GENESIS".to_string();
-                let mut running_balance = 0i64;
-                for row_res in rows {
-                    let row = row_res.map_err(|e| {
-                        BackupRestoreError::SecurityViolation(format!(
-                            "E408: 备份计次账本字段异常：{e}"
-                        ))
-                    })?;
-                    running_balance += row.2;
-                    if let Ok(dt) = DateTime::parse_from_rfc3339(&row.13) {
-                        let ms = dt.timestamp_millis();
-                        if staging_high_water_ms.is_none_or(|cur| ms > cur) {
-                            staging_high_water_ms = Some(ms);
-                        }
+            let cand_vc = summary.voucher_count;
+            let cand_mid = summary.max_ledger_id;
+            let ledger_hash_by_id = summary.ledger_hash_by_id;
+            if let Some(ref ts) = summary.max_ledger_ts {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(ts) {
+                    let ms = dt.timestamp_millis();
+                    if staging_high_water_ms.is_none_or(|cur| ms > cur) {
+                        staging_high_water_ms = Some(ms);
                     }
-                    let entry = json!({
-                        "entry_type": row.1,
-                        "delta_points": row.2,
-                        "balance_after": row.3,
-                        "billing_mode": row.4,
-                        "class_id": row.5,
-                        "session_id": row.6,
-                        "seat_no": row.7,
-                        "student_key": row.8,
-                        "voucher_id": row.9,
-                        "detail": row.10,
-                        "created_at": row.13,
-                    });
-                    let expected =
-                        compute_meter_ledger_hash(&prev_hash, &entry, &staging_master_key);
-                    if !ct_hash_eq(&row.11, &prev_hash)
-                        || !ct_hash_eq(&row.12, &expected)
-                        || row.3 != running_balance
-                    {
-                        return Err(BackupRestoreError::SecurityViolation(format!(
-                            "E408: 备份中的计次账本第 #{} 条校验哈希异常，拒绝恢复",
-                            row.0
-                        )));
-                    }
-                    prev_hash = expected.clone();
-                    cand_mid = row.0;
-                    ledger_hash_by_id.insert(row.0, expected);
                 }
             }
 
@@ -567,12 +626,11 @@ impl ArenaDb {
                     ));
                 }
             }
-            Ok(())
+            Ok(deactivate_foreign_license)
         })();
         cleanup_validate();
-        precheck?;
+        let deactivate_foreign_license = precheck?;
 
-        let local_serial = cfg.server_serial.clone();
         let pre_restore = self.backup_dir.join(format!(
             ".pre_restore_{}_{}.sqlite",
             Utc::now().timestamp_millis(),
@@ -580,6 +638,44 @@ impl ArenaDb {
         ));
 
         let mut conn_guard = self.conn.lock().unwrap();
+
+        // P1-2: Close TOCTOU window between precheck and live DB swap by re-verifying live security state & watermarks under conn_guard
+        {
+            let live_sec = read_security_snapshot(&conn_guard);
+            if live_sec.cloud_locked {
+                return Err(BackupRestoreError::CloudLocked(
+                    live_sec.cloud_lock_reason.unwrap_or_else(|| {
+                        "当前节点处于总部远程锁定状态，禁止执行备份恢复".to_string()
+                    }),
+                ));
+            }
+            if live_sec.meter_security_locked {
+                return Err(BackupRestoreError::SecurityViolation(format!(
+                    "E408: {}，禁止通过备份恢复清除安全锁定",
+                    live_sec
+                        .meter_security_reason
+                        .unwrap_or_else(|| "计次账本或时钟校验异常已锁定".to_string())
+                )));
+            }
+            let live_guard_bytes = fs::read(&self.meter_guard_path).ok();
+            let (live_vc, live_mid, live_last_hash, _) = read_live_meter_watermarks(&conn_guard);
+            let live_cfg = read_config_in_conn(&conn_guard)
+                .map_err(|e| BackupRestoreError::Invalid(format!("重读本机配置失败：{e}")))?;
+            let guard_changed = live_guard_bytes != pre_guard_bytes;
+            let watermark_changed =
+                live_vc != pre_vc || live_mid != pre_mid || live_last_hash != pre_last_hash;
+            let security_changed = live_sec.hq_public_key_pem != pre_sec.hq_public_key_pem
+                || live_sec.cloud_last_signed_policy_at != pre_sec.cloud_last_signed_policy_at
+                || live_cfg.master_key_hex != cfg.master_key_hex
+                || live_cfg.server_serial != cfg.server_serial;
+            if guard_changed || watermark_changed || security_changed {
+                return Err(BackupRestoreError::SecurityViolation(
+                    "E408: 备份恢复预检期间检测到系统安全状态或计次水位发生变更，已中止恢复，请重试"
+                        .to_string(),
+                ));
+            }
+        }
+
         let _ = fs::remove_file(&pre_restore);
         let pre_restore_str = pre_restore.to_string_lossy().to_string();
         if let Err(err) = conn_guard.execute("VACUUM INTO ?1", params![&pre_restore_str]) {
@@ -595,9 +691,7 @@ impl ArenaDb {
         let old = std::mem::replace(&mut *conn_guard, dummy);
         drop(old);
 
-        let key_changed = use_key != cfg.master_key_hex;
-
-        let restore_result: Result<(), BackupRestoreError> = (|| {
+        let restore_result: Result<String, BackupRestoreError> = (|| {
             for ext in ["-wal", "-shm"] {
                 let p = self.db_path.with_file_name(format!("arena_edu.sqlite{ext}"));
                 let _ = fs::remove_file(p);
@@ -613,12 +707,15 @@ impl ArenaDb {
                  PRAGMA busy_timeout = 5000;",
             )
             .map_err(|e| BackupRestoreError::Invalid(e.to_string()))?;
-            if key_changed {
-                next.execute(
-                    "UPDATE server_config SET server_serial = ?1 WHERE id = 1",
-                    params![&local_serial],
-                )
-                .map_err(|e| BackupRestoreError::Invalid(e.to_string()))?;
+            // P1-1: Unconditionally preserve this machine's hardware server_serial on EVERY restore (regardless of key_changed)
+            next.execute(
+                "UPDATE server_config SET server_serial = ?1 WHERE id = 1",
+                params![&local_serial],
+            )
+            .map_err(|e| BackupRestoreError::Invalid(e.to_string()))?;
+            if deactivate_foreign_license {
+                next.execute("UPDATE licenses SET is_current = 0", [])
+                    .map_err(|e| BackupRestoreError::Invalid(e.to_string()))?;
             }
             crate::db::schema::init_schema(&next)
                 .map_err(|e| BackupRestoreError::Invalid(e.to_string()))?;
@@ -641,7 +738,7 @@ impl ArenaDb {
                 );
             }
 
-            // P0-3: Monotonically preserve pre-restore cloud & meter security fields
+            // P0-1 & P0-3: Monotonically preserve pre-restore cloud & meter security fields; NEVER adopt hq_public_key_pem from backup!
             let restored_sec = read_security_snapshot(&next);
             let merged_cloud_locked = pre_sec.cloud_locked || restored_sec.cloud_locked;
             let merged_cloud_lock_reason = if pre_sec.cloud_locked {
@@ -655,15 +752,12 @@ impl ArenaDb {
                 pre_sec.cloud_last_signed_policy_at.as_deref(),
                 restored_sec.cloud_last_signed_policy_at.as_deref(),
             );
-            let merged_hq_pub = match pre_sec
+            let merged_hq_pub = pre_sec
                 .hq_public_key_pem
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| s.contains("BEGIN PUBLIC KEY"))
-            {
-                Some(pinned) => Some(pinned.to_string()),
-                None => restored_sec.hq_public_key_pem,
-            };
+                .map(str::to_string);
             let merged_hq_url = match pre_sec
                 .hq_api_url
                 .as_deref()
@@ -712,7 +806,7 @@ impl ArenaDb {
 
             // P1-4: Re-sign .meter_guard.json WHILE STILL HOLDING conn_guard (eliminates TOCTOU window)
             if key_changed && (pre_guard.is_some() || req_vc > 0 || req_mid > 0 || self.meter_guard_path.exists()) {
-                let next_cfg = crate::db::metering::read_config_in_conn(&next)
+                let next_cfg = read_config_in_conn(&next)
                     .map_err(|e| BackupRestoreError::Invalid(e.to_string()))?;
                 self.write_meter_guard_file_locked(&next, &next_cfg);
             }
@@ -726,45 +820,58 @@ impl ArenaDb {
                 )));
             }
 
+            let next_ver = next
+                .query_row(
+                    "SELECT server_version FROM server_config WHERE id = 1",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap_or_else(|_| crate::catalog::catalog().app_version.clone());
+
             *conn_guard = next;
-            Ok(())
+            Ok(next_ver)
         })();
 
-        if let Err(err) = restore_result {
-            // Roll back BOTH .meter_guard.json AND arena_edu.sqlite atomically while still holding conn_guard
-            match pre_guard_bytes {
-                Some(ref bytes) => {
-                    let _ = fs::write(&self.meter_guard_path, bytes);
+        let restored_version = match restore_result {
+            Ok(ver) => ver,
+            Err(err) => {
+                // Roll back BOTH .meter_guard.json AND arena_edu.sqlite atomically while still holding conn_guard
+                match pre_guard_bytes {
+                    Some(ref bytes) => {
+                        let _ = fs::write(&self.meter_guard_path, bytes);
+                    }
+                    None => {
+                        let _ = fs::remove_file(&self.meter_guard_path);
+                    }
                 }
-                None => {
-                    let _ = fs::remove_file(&self.meter_guard_path);
+                for ext in ["-wal", "-shm"] {
+                    let p = self.db_path.with_file_name(format!("arena_edu.sqlite{ext}"));
+                    let _ = fs::remove_file(p);
                 }
+                let copy_ok = fs::copy(&pre_restore, &self.db_path).is_ok();
+                let reopened = if copy_ok {
+                    Connection::open(&self.db_path).ok()
+                } else {
+                    None
+                };
+                if let Some(reopen) = reopened {
+                    let _ = reopen.execute_batch(
+                        "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
+                    );
+                    *conn_guard = reopen;
+                    let _ = fs::remove_file(&pre_restore);
+                } else if let Ok(fallback_pre) = Connection::open(&pre_restore) {
+                    // Double-failure recovery: keep serving from intact pre_restore snapshot instead of panicking
+                    let _ = fallback_pre
+                        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+                    *conn_guard = fallback_pre;
+                }
+                return Err(err);
             }
-            for ext in ["-wal", "-shm"] {
-                let p = self.db_path.with_file_name(format!("arena_edu.sqlite{ext}"));
-                let _ = fs::remove_file(p);
-            }
-            let copy_ok = fs::copy(&pre_restore, &self.db_path).is_ok();
-            let reopened = if copy_ok {
-                Connection::open(&self.db_path).ok()
-            } else {
-                None
-            };
-            if let Some(reopen) = reopened {
-                let _ = reopen.execute_batch(
-                    "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
-                );
-                *conn_guard = reopen;
-                let _ = fs::remove_file(&pre_restore);
-            } else if let Ok(fallback_pre) = Connection::open(&pre_restore) {
-                // Double-failure recovery: keep serving from intact pre_restore snapshot instead of panicking
-                let _ = fallback_pre
-                    .execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-                *conn_guard = fallback_pre;
-            }
-            return Err(err);
-        }
+        };
 
+        drop(conn_guard);
+        self.set_cached_server_version(&restored_version);
         let _ = fs::remove_file(&pre_restore);
         Ok(())
     }

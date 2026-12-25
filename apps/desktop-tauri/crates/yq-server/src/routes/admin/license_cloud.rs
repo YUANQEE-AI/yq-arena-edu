@@ -279,6 +279,7 @@ pub(super) async fn import_pack(State(state): State<AppState>, headers: HeaderMa
                     params![&prev_ver, &prev_cv, &prev_cur],
                 );
             });
+            state.db.set_cached_server_version(&prev_ver);
             state.db.log_audit(&user.username, "admin", "upgrade_rollback", &format!("升级失败已自动回滚至 {prev_ver}（E404）"));
             return api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -297,6 +298,7 @@ pub(super) async fn import_pack(State(state): State<AppState>, headers: HeaderMa
                 params![next_ver, next_cv, next_cur],
             );
         });
+        state.db.set_cached_server_version(next_ver);
         let active_running: bool = state.db.with_conn(|c| {
             c.query_row("SELECT 1 FROM sessions WHERE status = 'active' LIMIT 1", [], |r| r.get::<_, i64>(0))
                 .optional()

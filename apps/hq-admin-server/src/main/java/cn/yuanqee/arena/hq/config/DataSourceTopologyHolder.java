@@ -82,8 +82,8 @@ public class DataSourceTopologyHolder {
 
     public void markReplicaHealthy() {
         if (replicaEnabled) {
-            replicaHealthy.set(true);
             replicaUnhealthySinceMs.set(0L);
+            replicaHealthy.set(true);
         }
     }
 

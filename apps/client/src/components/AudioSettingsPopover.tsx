@@ -35,33 +35,46 @@ export const AudioSettingsPopover: React.FC = () => {
   const [sysVoices, setSysVoices] = useState<RankedSystemVoice[]>(() => getRankedSystemVoices(locale, false));
   const [previewing, setPreviewing] = useState(false);
   const [voiceUnavailable, setVoiceUnavailable] = useState(false);
-  const previewingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeRequestRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    previewingRef.current = previewing;
-  }, [previewing]);
-
-  useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (previewingRef.current) stopSpeaking();
+      mountedRef.current = false;
+      if (activeRequestRef.current) {
+        activeRequestRef.current = false;
+        stopSpeaking();
+      }
     };
   }, []);
 
   useEffect(() => subscribeAudioPrefs(setPrefs), []);
 
   useEffect(() => {
+    let cancelled = false;
     setVoiceUnavailable(false);
+    setSysVoices(getRankedSystemVoices(locale, false));
     void loadVoiceManifest().then((m) => {
-      if (m) setManifest(m);
+      if (!cancelled && m) setManifest(m);
     });
-    void waitForSystemVoices(500, locale).then((list) => setSysVoices(list));
+    void waitForSystemVoices(500, locale).then((list) => {
+      if (!cancelled) setSysVoices(list);
+    });
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      const onChanged = () => setSysVoices(getRankedSystemVoices(locale, false));
+      const onChanged = () => {
+        if (!cancelled) setSysVoices(getRankedSystemVoices(locale, false));
+      };
       window.speechSynthesis.addEventListener?.('voiceschanged', onChanged);
-      return () => window.speechSynthesis.removeEventListener?.('voiceschanged', onChanged);
+      return () => {
+        cancelled = true;
+        window.speechSynthesis.removeEventListener?.('voiceschanged', onChanged);
+      };
     }
-    return undefined;
+    return () => {
+      cancelled = true;
+    };
   }, [locale]);
 
   useEffect(() => {
@@ -111,21 +124,34 @@ export const AudioSettingsPopover: React.FC = () => {
     systemVoiceUri?: string;
     rate?: number;
   }) => {
-    if (previewing && !override) {
+    if ((previewing || activeRequestRef.current) && !override) {
+      activeRequestRef.current = false;
       stopSpeaking();
       setPreviewing(false);
       return;
     }
     setVoiceUnavailable(false);
+    activeRequestRef.current = true;
     speakOffline(t('audio.previewText'), {
       ...override,
       locale,
       onStart: () => {
+        if (!mountedRef.current) {
+          activeRequestRef.current = false;
+          stopSpeaking();
+          return;
+        }
         setVoiceUnavailable(false);
         setPreviewing(true);
       },
-      onEnd: () => setPreviewing(false),
+      onEnd: () => {
+        activeRequestRef.current = false;
+        if (!mountedRef.current) return;
+        setPreviewing(false);
+      },
       onUnavailable: () => {
+        activeRequestRef.current = false;
+        if (!mountedRef.current) return;
         setPreviewing(false);
         setVoiceUnavailable(true);
       },

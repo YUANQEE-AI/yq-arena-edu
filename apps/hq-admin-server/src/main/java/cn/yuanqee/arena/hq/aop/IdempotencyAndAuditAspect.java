@@ -5,6 +5,7 @@ import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.security.AuthRequestContext;
 import cn.yuanqee.arena.hq.security.ClientIpResolver;
+import cn.yuanqee.arena.hq.security.RequestPathSupport;
 import cn.yuanqee.arena.hq.security.TraceIdFilter;
 import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
@@ -68,6 +69,7 @@ public class IdempotencyAndAuditAspect {
         String actorKey = claims != null ? claims.uid() : clientIpResolver.resolve(req);
         String explicitKey = req.getHeader(HEADER_IDEMPOTENCY_KEY);
 
+        String normalizedPath = RequestPathSupport.normalizeApplicationPath(req);
         String lockKey;
         if (explicitKey != null && !explicitKey.isBlank()) {
             String sanitized = explicitKey.trim();
@@ -75,7 +77,7 @@ public class IdempotencyAndAuditAspect {
             lockKey = idempotent.prefix() + ":" + actorKey + ":hdr:" + sanitized;
         } else {
             String argsDigest = digestPayloadArgs(pjp.getArgs());
-            lockKey = idempotent.prefix() + ":" + actorKey + ":fp:" + req.getMethod() + ":" + req.getRequestURI() + ":" + argsDigest;
+            lockKey = idempotent.prefix() + ":" + actorKey + ":fp:" + req.getMethod() + ":" + normalizedPath + ":" + argsDigest;
         }
 
         boolean acquired = redisMiddleware.acquireIdempotencyLock(lockKey, Duration.ofSeconds(Math.max(1, idempotent.ttlSeconds())));

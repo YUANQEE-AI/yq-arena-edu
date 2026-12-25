@@ -34,6 +34,9 @@ public class ClientIpResolver {
                     candidate = unwrapIpv4Mapped(candidate);
                     if (candidate == null) return false;
                 } else if (networkBytes.length == 16 && candidate.length == 4) {
+                    if (prefixBits < 96 || unwrapIpv4Mapped(networkBytes) == null) {
+                        return false;
+                    }
                     candidate = toIpv4MappedIpv6(candidate);
                 } else {
                     return false;
@@ -135,16 +138,9 @@ public class ClientIpResolver {
             return true;
         }
         if (!trustedPrefixes.isEmpty()) {
-            String lower = norm.toLowerCase();
-            String mappedIpv4 = null;
-            if (addrBytes.length == 16) {
-                byte[] unwrapped = unwrapIpv4Mapped(addrBytes);
-                if (unwrapped != null) {
-                    mappedIpv4 = formatIpv4(unwrapped);
-                }
-            }
+            String canonical = formatCanonicalIp(addrBytes);
             for (String prefix : trustedPrefixes) {
-                if (lower.startsWith(prefix) || (mappedIpv4 != null && mappedIpv4.startsWith(prefix))) {
+                if (canonical.startsWith(prefix)) {
                     return true;
                 }
             }

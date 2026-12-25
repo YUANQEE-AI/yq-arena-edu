@@ -445,7 +445,11 @@ async fn metering_status(State(state): State<AppState>, headers: HeaderMap, Quer
     if let Err(r) = state.require_role(&headers, q.token.as_deref(), &["teacher", "admin"]) {
         return r;
     }
-    let integrity_ok = state.db.check_and_touch_monotonic_clock(Utc::now()).is_ok();
+    let integrity_ok = state
+        .db
+        .check_and_touch_monotonic_clock_async(Utc::now())
+        .await
+        .is_ok();
     let mut m = state.db.get_meter_state();
     let club_rows: Vec<Value> = state.db.with_conn(|c| {
         c.prepare(

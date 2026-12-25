@@ -109,7 +109,13 @@ export const PhotoLightbox: React.FC<{
       className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6 backdrop-blur-xs"
       onClick={onClose}
     >
-      <div className="yq-scale-in max-w-2xl overflow-hidden rounded-3xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        className="yq-scale-in max-w-2xl overflow-hidden rounded-3xl bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <img src={photo.url} alt={label} className="max-h-[70vh] w-full object-contain bg-[#0F172A]" />
         <div className="flex items-center justify-between px-5 py-3">
           <span className="text-base font-extrabold text-[#0F172A]">
@@ -136,7 +142,12 @@ export const ExitConfirmModal: React.FC<{
   const { tx } = useI18n();
   return (
     <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
-      <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={tx('要离开当前座位吗？', 'Queres sair deste lugar?', 'Leave this seat?')}
+        className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl"
+      >
         <h3 className="text-[22px] font-black text-[#0F172A]">
           {tx('要离开当前座位吗？', 'Queres sair deste lugar?', 'Leave this seat?')}
         </h3>

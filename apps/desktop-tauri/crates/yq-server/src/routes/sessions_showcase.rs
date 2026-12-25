@@ -138,7 +138,7 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
     }
     let eval_lic = state.db.evaluate_current_license();
     if matches!(eval_lic.license_type.as_str(), "subscription" | "demo") || eval_lic.meter_enabled {
-        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
             return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
         }
     }
@@ -331,6 +331,13 @@ async fn control_session(
         "focus_lock" | "focus_unlock" => {
             let locked = action == "focus_lock";
             state.db.with_conn(|c| { let _ = c.execute("UPDATE sessions SET focus_locked = ?1 WHERE session_id = ?2", params![if locked { 1 } else { 0 }, &session_id]); });
+            {
+                let mut t = state.trackers.lock().unwrap();
+                t.session_control_state
+                    .entry(session_id.clone())
+                    .or_default()
+                    .focus_locked = locked;
+            }
             let ev = json!({ "event": "focus_lock", "session_id": session_id, "locked": locked });
             state.broadcast_to_students(&session_id, &ev, None);
             state.broadcast_to_agents(&ev, None);
@@ -348,6 +355,18 @@ async fn control_session(
             let msg = body.get("message").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
                 if enabled { Some("请抬头看老师 · 课堂肃静模式".to_string()) } else { None }
             });
+            {
+                let mut t = state.trackers.lock().unwrap();
+                let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
+                ctrl.black_screen = enabled;
+                if enabled {
+                    ctrl.black_screen_message = msg.clone();
+                } else {
+                    ctrl.black_screen_message = None;
+                    ctrl.black_screen_seats.clear();
+                    ctrl.black_screen_seat_messages.clear();
+                }
+            }
             let ev = json!({ "event": "black_screen", "session_id": session_id, "enabled": enabled, "message": msg });
             state.broadcast_to_students(&session_id, &ev, None);
             state.broadcast_to_agents(&ev, None);
@@ -364,6 +383,19 @@ async fn control_session(
             let msg = body.get("message").and_then(|v| v.as_str()).map(|s| s.to_string()).or_else(|| {
                 if enabled { Some("请抬头看老师 · 教师已单独肃静黑屏".to_string()) } else { None }
             });
+            {
+                let mut t = state.trackers.lock().unwrap();
+                let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
+                if enabled {
+                    ctrl.black_screen_seats.insert(seat_no);
+                    if let Some(ref m) = msg {
+                        ctrl.black_screen_seat_messages.insert(seat_no, m.clone());
+                    }
+                } else {
+                    ctrl.black_screen_seats.remove(&seat_no);
+                    ctrl.black_screen_seat_messages.remove(&seat_no);
+                }
+            }
             let ev = json!({ "event": "black_screen", "session_id": session_id, "seat_no": seat_no, "enabled": enabled, "message": msg });
             state.broadcast_to_students(&session_id, &ev, Some(seat_no));
             state.broadcast_to_agents(&ev, Some(seat_no));
@@ -378,6 +410,14 @@ async fn control_session(
                     let _ = c.execute("UPDATE sessions SET input_locked = 0, input_locked_seats_json = '[]' WHERE session_id = ?1", params![&session_id]);
                 }
             });
+            {
+                let mut t = state.trackers.lock().unwrap();
+                let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
+                ctrl.input_locked = locked;
+                if !locked {
+                    ctrl.input_locked_seats.clear();
+                }
+            }
             let ev = json!({ "event": "input_lock", "session_id": session_id, "locked": locked });
             state.broadcast_to_students(&session_id, &ev, None);
             state.broadcast_to_agents(&ev, None);
@@ -391,6 +431,15 @@ async fn control_session(
             state.db.with_conn(|c| {
                 let _ = c.execute("UPDATE sessions SET input_locked_seats_json = ?1 WHERE session_id = ?2", params![serde_json::to_string(&set).unwrap(), &session_id]);
             });
+            {
+                let mut t = state.trackers.lock().unwrap();
+                let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
+                if locked {
+                    ctrl.input_locked_seats.insert(seat_no);
+                } else {
+                    ctrl.input_locked_seats.remove(&seat_no);
+                }
+            }
             let ev = json!({ "event": "input_lock", "session_id": session_id, "seat_no": seat_no, "locked": locked });
             state.broadcast_to_students(&session_id, &ev, Some(seat_no));
             state.broadcast_to_agents(&ev, Some(seat_no));
@@ -430,6 +479,15 @@ async fn control_session(
             state.db.with_conn(|c| {
                 let _ = c.execute("UPDATE sessions SET locked_seats_json = ?1 WHERE session_id = ?2", params![serde_json::to_string(&set).unwrap(), &session_id]);
             });
+            {
+                let mut t = state.trackers.lock().unwrap();
+                let ctrl = t.session_control_state.entry(session_id.clone()).or_default();
+                if locking {
+                    ctrl.locked_seats.insert(seat_no);
+                } else {
+                    ctrl.locked_seats.remove(&seat_no);
+                }
+            }
             state.broadcast_to_students(&session_id, &json!({ "event": "seat_lock", "session_id": session_id, "seat_no": seat_no, "locked": locking }), Some(seat_no));
             state.db.log_audit(&user.username, "teacher", action, &format!("{} {seat_no:02} 号机位（课堂 {session_id}）", if locking { "单独锁定" } else { "解除锁定" }));
         }
@@ -486,7 +544,7 @@ async fn control_session(
         "dispatch_unit" => {
             let eval_lic = state.db.evaluate_current_license();
             if matches!(eval_lic.license_type.as_str(), "subscription" | "demo") || eval_lic.meter_enabled {
-                if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+                if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
                     return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
                 }
             }

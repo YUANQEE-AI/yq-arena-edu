@@ -104,7 +104,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   const TELEMETRY_MAX_PER_WINDOW = 60;
   const TELEMETRY_MAX_TRACKED_IPS = 2048;
 
-  const checkTelemetryRateLimit = (ip: string, nowMs = Date.now()): boolean => {
+  const checkTelemetryRateLimit = (
+    ip: string,
+    nowMs = Date.now(),
+  ): { allowed: true } | { allowed: false; retryAfterS: number } => {
     for (const [k, v] of telemetryRateLimits.entries()) {
       if (nowMs - v.windowStart >= TELEMETRY_WINDOW_MS) {
         telemetryRateLimits.delete(k);
@@ -118,13 +121,16 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
         telemetryRateLimits.delete(oldest);
       }
       telemetryRateLimits.set(ip, { count: 1, windowStart: nowMs });
-      return true;
+      return { allowed: true };
     }
     if (existing.count >= TELEMETRY_MAX_PER_WINDOW) {
-      return false;
+      return {
+        allowed: false,
+        retryAfterS: Math.max(1, Math.ceil((TELEMETRY_WINDOW_MS - (nowMs - existing.windowStart)) / 1000)),
+      };
     }
     existing.count += 1;
-    return true;
+    return { allowed: true };
   };
 
   // ============================================================================
@@ -158,7 +164,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
       return apiError(reply, 400, res.code, 'staff', undefined, { detail: res.reason });
     }
 
-    db.applyVerifiedLicense(res.license);
+    db.applyVerifiedLicense(res.license, res.raw);
 
     db.logAudit(
       req.authUser!.username,
@@ -434,7 +440,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   /**
    * 方案 2：一键下载 Windows 原生 Kiosk / 组策略 / 还原卡母盘策略包（ZIP，动态注入校内服务器地址）
    */
-  app.get('/api/v1/admin/lab-policy-kit', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+  app.get('/api/v1/admin/lab-policy-kit', { preHandler: requireRole(['admin', 'teacher'], { allowQueryToken: true }) }, async (req, reply) => {
     const cfg = db.getConfig();
     const q = req.query as { server_url?: string };
     const lanIps = getLanIpAddresses();
@@ -586,7 +592,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return { ok: true };
   });
 
-  app.get('/api/v1/admin/seats/export', { preHandler: requireRole(['admin', 'teacher']) }, async (_req, reply) => {
+  app.get('/api/v1/admin/seats/export', { preHandler: requireRole(['admin', 'teacher'], { allowQueryToken: true }) }, async (_req, reply) => {
     const rows = db.db.prepare('SELECT seat_no, ip_address, mac_address, binding_source, label, client_version FROM seat_registry ORDER BY seat_no ASC').all() as Array<Record<string, unknown>>;
     const csv =
       '\uFEFF' +
@@ -613,7 +619,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return { ok: true, backup: b };
   });
 
-  app.get('/api/v1/admin/backups/:filename/download', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.get('/api/v1/admin/backups/:filename/download', { preHandler: requireRole(['admin'], { allowQueryToken: true }) }, async (req, reply) => {
     const { filename } = req.params as { filename: string };
     if (!isSafeBackupFilename(filename)) {
       return reply.code(400).send({ ok: false, message: '仅允许下载合法的 .yqbak 加密备份文件' });
@@ -628,7 +634,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
     return reply.send(fs.readFileSync(full));
   });
 
-  app.get('/api/v1/admin/master-key/export', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.get('/api/v1/admin/master-key/export', { preHandler: requireRole(['admin'], { allowQueryToken: true }) }, async (req, reply) => {
     const cfg = db.getConfig();
     db.logAudit(req.authUser!.username, req.authUser!.role, 'export_master_key', '导出数据库加密主密钥备份');
     const payload = JSON.stringify(
@@ -704,7 +710,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   // ============================================================================
   // IF-18 诊断包（严格脱敏，不含学生姓名、学号与作品 SV-12）
   // ============================================================================
-  app.get('/api/v1/admin/diagnostics', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+  app.get('/api/v1/admin/diagnostics', { preHandler: requireRole(['admin', 'teacher'], { allowQueryToken: true }) }, async (req, reply) => {
     const cfg = db.getConfig();
     const lic = db.getCurrentLicense()?.payload ?? null;
     const logs = db.db.prepare('SELECT id, actor, role, action, detail, created_at FROM audit_logs ORDER BY id DESC LIMIT 500').all() as Array<Record<string, unknown>>;
@@ -784,7 +790,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   // ============================================================================
   // IF-29 脱敏指标统计与导出（SV-17）
   // ============================================================================
-  app.get('/api/v1/admin/metrics', { preHandler: requireRole(['admin', 'teacher']) }, async (req, reply) => {
+  app.get('/api/v1/admin/metrics', { preHandler: requireRole(['admin', 'teacher'], { allowQueryToken: true }) }, async (req, reply) => {
     const download = (req.query as { download?: string }).download === '1';
     const data = db.computeAnonymizedMetrics();
     if (download) {
@@ -833,8 +839,14 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: ServerContext) {
   // 遥测上报（崩溃/加载/帧率，严格限制负载大小、字段白名单、每 IP 速率限制与表行数上限）
   app.post('/api/v1/telemetry', { bodyLimit: 4096 }, async (req, reply) => {
     const clientIp = getRequestClientIp(req) || 'unknown';
-    if (!checkTelemetryRateLimit(clientIp)) {
-      return reply.code(429).send({ ok: false, message: '遥测上报频率过高，请稍后再试' });
+    const rl = checkTelemetryRateLimit(clientIp);
+    if (!rl.allowed) {
+      return reply.code(429).send({
+        ok: false,
+        code: 'E106',
+        message: '遥测上报频率过高，请稍后再试',
+        retry_after_s: rl.retryAfterS,
+      });
     }
     const parsed = TelemetryPayloadSchema.safeParse(req.body ?? {});
     if (!parsed.success) {

@@ -80,12 +80,14 @@ public class DataSeeder implements CommandLineRunner {
         }
         SimpleLock lock = lockOpt.get();
         try {
-            seedAdmins();
-            seedCoursePacks();
-            if (seedDemo && orgRepo.count() == 0) {
-                seedSampleOrganizations();
-            }
-            backfillMissingDeviceSecrets();
+            DataSourceRoutingContext.runOnPrimary(() -> {
+                seedAdmins();
+                seedCoursePacks();
+                if (seedDemo && orgRepo.count() == 0) {
+                    seedSampleOrganizations();
+                }
+                backfillMissingDeviceSecrets();
+            });
         } finally {
             lock.unlock();
         }

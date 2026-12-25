@@ -10,6 +10,9 @@ import io.github.bucket4j.ConsumptionProbe;
 import io.github.bucket4j.distributed.ExpirationAfterWriteStrategy;
 import io.github.bucket4j.distributed.proxy.ProxyManager;
 import io.github.bucket4j.redis.lettuce.Bucket4jLettuce;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.lettuce.core.AbstractRedisClient;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisURI;
@@ -34,6 +37,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Distributed token-bucket rate limiter backed by Bucket4j + Spring-managed Lettuce RedisConnectionFactory
@@ -44,6 +48,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class RateLimitService {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimitService.class);
+    static final long LAZY_REINIT_COOLDOWN_MS = 30_000L;
 
     public enum Tier {
         AUTH,
@@ -55,6 +60,7 @@ public class RateLimitService {
     public record RateLimitResult(boolean allowed, long remainingTokens, long retryAfterSeconds, Tier tier) {}
 
     private final ObjectProvider<RedisConnectionFactory> redisConnectionFactoryProvider;
+    private final CircuitBreaker redisCircuitBreaker;
     private final boolean enabled;
     private final boolean redisEnabled;
     private final long authPerMin;
@@ -62,9 +68,12 @@ public class RateLimitService {
     private final long generalPerMin;
     private final long deviceOnlinePerMin;
 
-    private StatefulRedisConnection<byte[], byte[]> standaloneConn;
-    private StatefulRedisClusterConnection<byte[], byte[]> clusterConn;
-    private ProxyManager<byte[]> redisProxyManager;
+    private final ReentrantLock initLock = new ReentrantLock();
+    private final AtomicLong lastInitAttemptMs = new AtomicLong(0L);
+    private volatile boolean shuttingDown = false;
+    private volatile StatefulRedisConnection<byte[], byte[]> standaloneConn;
+    private volatile StatefulRedisClusterConnection<byte[], byte[]> clusterConn;
+    private volatile ProxyManager<byte[]> redisProxyManager;
     private volatile String activeBackend = "bucket4j-local";
 
     private final Cache<String, Bucket> localBuckets = Caffeine.newBuilder()
@@ -75,6 +84,7 @@ public class RateLimitService {
 
     public RateLimitService(
             ObjectProvider<RedisConnectionFactory> redisConnectionFactoryProvider,
+            CircuitBreakerRegistry circuitBreakerRegistry,
             @Value("${yq.hq.rate-limit.enabled:true}") boolean enabled,
             @Value("${yq.hq.redis-enabled:true}") boolean redisEnabled,
             @Value("${yq.hq.rate-limit.auth-per-min:25}") long authPerMin,
@@ -83,6 +93,7 @@ public class RateLimitService {
             @Value("${yq.hq.rate-limit.device-online-per-min:180}") long deviceOnlinePerMin
     ) {
         this.redisConnectionFactoryProvider = redisConnectionFactoryProvider;
+        this.redisCircuitBreaker = circuitBreakerRegistry.circuitBreaker("redis");
         this.enabled = enabled;
         this.redisEnabled = redisEnabled;
         this.authPerMin = Math.max(1, authPerMin);
@@ -96,55 +107,134 @@ public class RateLimitService {
         if (!enabled || !redisEnabled) {
             return;
         }
+        attemptRedisInit(currentTimeMillis(), true);
+    }
+
+    private void maybeLazyReinit() {
+        if (!enabled || !redisEnabled || shuttingDown || redisProxyManager != null) {
+            return;
+        }
+        long nowMs = currentTimeMillis();
+        long lastAttempt = lastInitAttemptMs.get();
+        if (lastAttempt > 0L && (nowMs - lastAttempt) < LAZY_REINIT_COOLDOWN_MS) {
+            return;
+        }
+        attemptRedisInit(nowMs, false);
+    }
+
+    private void attemptRedisInit(long nowMs, boolean startup) {
+        if (shuttingDown || redisProxyManager != null) {
+            return;
+        }
+        if (!initLock.tryLock()) {
+            return;
+        }
         try {
-            RedisConnectionFactory factory = redisConnectionFactoryProvider.getIfAvailable();
-            if (!(factory instanceof LettuceConnectionFactory lcf)) {
-                log.info("Bucket4j rate limiter: LettuceConnectionFactory unavailable, using local fallback");
+            if (shuttingDown || redisProxyManager != null) {
                 return;
             }
-            AbstractRedisClient nativeClient = lcf.getNativeClient();
-            if (nativeClient == null) {
-                log.info("Bucket4j rate limiter: native Lettuce client unavailable, using local fallback");
+            long prevAttempt = lastInitAttemptMs.get();
+            if (!startup && prevAttempt > 0L && (nowMs - prevAttempt) < LAZY_REINIT_COOLDOWN_MS) {
                 return;
             }
-            ExpirationAfterWriteStrategy expiration = ExpirationAfterWriteStrategy
-                    .basedOnTimeForRefillingBucketUpToMax(Duration.ofMinutes(2));
-            if (nativeClient instanceof RedisClusterClient rcc) {
-                this.clusterConn = rcc.connect(ByteArrayCodec.INSTANCE);
-                this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.clusterConn)
+            lastInitAttemptMs.set(Math.max(1L, nowMs));
+            ProxyManager<byte[]> initialized = initRedisProxyManager();
+            if (initialized != null) {
+                this.redisProxyManager = initialized;
+            }
+        } catch (CallNotPermittedException open) {
+            log.debug("Bucket4j Redis lazy re-init deferred while Redis circuit breaker is OPEN");
+        } catch (Exception e) {
+            closeDedicatedConnections();
+            this.redisProxyManager = null;
+            this.activeBackend = "bucket4j-local";
+            log.warn("Bucket4j Redis {} failed, using local memory fallback: {}",
+                    startup ? "init" : "lazy re-init", e.getMessage());
+        } finally {
+            initLock.unlock();
+        }
+    }
+
+    /**
+     * Connects Bucket4j to the Spring-managed Lettuce Redis client under CircuitBreaker protection.
+     * Protected for deterministic unit testing of lazy re-initialization and failover.
+     */
+    protected ProxyManager<byte[]> initRedisProxyManager() {
+        RedisConnectionFactory factory = redisConnectionFactoryProvider.getIfAvailable();
+        if (!(factory instanceof LettuceConnectionFactory lcf)) {
+            log.info("Bucket4j rate limiter: LettuceConnectionFactory unavailable, using local fallback");
+            return null;
+        }
+        AbstractRedisClient nativeClient = lcf.getNativeClient();
+        if (nativeClient == null) {
+            log.info("Bucket4j rate limiter: native Lettuce client unavailable, using local fallback");
+            return null;
+        }
+        ExpirationAfterWriteStrategy expiration = ExpirationAfterWriteStrategy
+                .basedOnTimeForRefillingBucketUpToMax(Duration.ofMinutes(2));
+        if (nativeClient instanceof RedisClusterClient rcc) {
+            return redisCircuitBreaker.executeSupplier(() -> {
+                StatefulRedisClusterConnection<byte[], byte[]> conn = rcc.connect(ByteArrayCodec.INSTANCE);
+                this.clusterConn = conn;
+                ProxyManager<byte[]> pm = Bucket4jLettuce.casBasedBuilder(conn)
                         .expirationAfterWrite(expiration)
                         .build();
                 this.activeBackend = "bucket4j-redis-cluster";
                 log.info("Bucket4j distributed Redis rate limiter initialized (cluster topology)");
-            } else if (nativeClient instanceof RedisClient rc) {
-                RedisSentinelConfiguration sentinelCfg = lcf.getSentinelConfiguration();
-                if (sentinelCfg != null && sentinelCfg.getMaster() != null && !sentinelCfg.getSentinels().isEmpty()) {
-                    String fallbackPwd = lcf.getStandaloneConfiguration() != null
-                            && lcf.getStandaloneConfiguration().getPassword().isPresent()
-                            ? new String(lcf.getStandaloneConfiguration().getPassword().get())
-                            : null;
-                    RedisURI sentinelUri = buildSentinelUri(sentinelCfg, sentinelCfg.getDatabase(), fallbackPwd);
-                    this.standaloneConn = rc.connect(ByteArrayCodec.INSTANCE, sentinelUri);
-                    this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.standaloneConn)
+                return pm;
+            });
+        }
+        if (nativeClient instanceof RedisClient rc) {
+            RedisSentinelConfiguration sentinelCfg = lcf.getSentinelConfiguration();
+            if (sentinelCfg != null && sentinelCfg.getMaster() != null && !sentinelCfg.getSentinels().isEmpty()) {
+                String fallbackPwd = lcf.getStandaloneConfiguration() != null
+                        && lcf.getStandaloneConfiguration().getPassword().isPresent()
+                        ? new String(lcf.getStandaloneConfiguration().getPassword().get())
+                        : null;
+                RedisURI sentinelUri = buildSentinelUri(sentinelCfg, sentinelCfg.getDatabase(), fallbackPwd);
+                return redisCircuitBreaker.executeSupplier(() -> {
+                    StatefulRedisConnection<byte[], byte[]> conn = rc.connect(ByteArrayCodec.INSTANCE, sentinelUri);
+                    this.standaloneConn = conn;
+                    ProxyManager<byte[]> pm = Bucket4jLettuce.casBasedBuilder(conn)
                             .expirationAfterWrite(expiration)
                             .build();
                     this.activeBackend = "bucket4j-redis-sentinel";
                     log.info("Bucket4j distributed Redis rate limiter initialized (sentinel topology, master={})",
                             sentinelCfg.getMaster().getName());
-                } else {
-                    this.standaloneConn = rc.connect(ByteArrayCodec.INSTANCE);
-                    this.redisProxyManager = Bucket4jLettuce.casBasedBuilder(this.standaloneConn)
-                            .expirationAfterWrite(expiration)
-                            .build();
-                    this.activeBackend = "bucket4j-redis-lettuce-shared";
-                    log.info("Bucket4j distributed Redis rate limiter initialized (reusing Spring Lettuce client)");
-                }
+                    return pm;
+                });
             }
-        } catch (Exception e) {
-            log.warn("Bucket4j Redis init failed, using local memory fallback: {}", e.getMessage());
-            this.redisProxyManager = null;
-            this.activeBackend = "bucket4j-local";
+            return redisCircuitBreaker.executeSupplier(() -> {
+                StatefulRedisConnection<byte[], byte[]> conn = rc.connect(ByteArrayCodec.INSTANCE);
+                this.standaloneConn = conn;
+                ProxyManager<byte[]> pm = Bucket4jLettuce.casBasedBuilder(conn)
+                        .expirationAfterWrite(expiration)
+                        .build();
+                this.activeBackend = "bucket4j-redis-lettuce-shared";
+                log.info("Bucket4j distributed Redis rate limiter initialized (reusing Spring Lettuce client)");
+                return pm;
+            });
         }
+        return null;
+    }
+
+    protected long currentTimeMillis() {
+        return System.currentTimeMillis();
+    }
+
+    protected void markActiveBackend(String backend) {
+        if (backend != null && !backend.isBlank()) {
+            this.activeBackend = backend;
+        }
+    }
+
+    private void closeDedicatedConnections() {
+        StatefulRedisConnection<byte[], byte[]> sc = this.standaloneConn;
+        this.standaloneConn = null;
+        try { if (sc != null) sc.close(); } catch (Exception ignored) {}
+        StatefulRedisClusterConnection<byte[], byte[]> cc = this.clusterConn;
+        this.clusterConn = null;
+        try { if (cc != null) cc.close(); } catch (Exception ignored) {}
     }
 
     private RedisURI buildSentinelUri(RedisSentinelConfiguration cfg, int database, String fallbackPassword) {
@@ -174,8 +264,14 @@ public class RateLimitService {
     @PreDestroy
     public void shutdown() {
         // Close only our dedicated ByteArrayCodec connections; Spring owns the shared AbstractRedisClient lifecycle.
-        try { if (standaloneConn != null) standaloneConn.close(); } catch (Exception ignored) {}
-        try { if (clusterConn != null) clusterConn.close(); } catch (Exception ignored) {}
+        this.shuttingDown = true;
+        initLock.lock();
+        try {
+            this.redisProxyManager = null;
+            closeDedicatedConnections();
+        } finally {
+            initLock.unlock();
+        }
     }
 
     public RateLimitResult tryConsume(Tier tier, String clientKey) {
@@ -186,11 +282,22 @@ public class RateLimitService {
         BucketConfiguration cfg = configFor(tier);
         ConsumptionProbe probe;
 
-        if (redisProxyManager != null) {
+        ProxyManager<byte[]> activeProxy = this.redisProxyManager;
+        if (activeProxy == null && redisEnabled) {
+            maybeLazyReinit();
+            activeProxy = this.redisProxyManager;
+        }
+
+        if (activeProxy != null) {
+            final ProxyManager<byte[]> pm = activeProxy;
             try {
                 byte[] redisKey = ("yq:hq:b4j:" + tier.name().toLowerCase() + ":" + keyHash).getBytes(StandardCharsets.UTF_8);
-                Bucket bucket = redisProxyManager.builder().build(redisKey, () -> cfg);
-                probe = bucket.tryConsumeAndReturnRemaining(1);
+                probe = redisCircuitBreaker.executeSupplier(() -> {
+                    Bucket bucket = pm.builder().build(redisKey, () -> cfg);
+                    return bucket.tryConsumeAndReturnRemaining(1);
+                });
+            } catch (CallNotPermittedException open) {
+                probe = consumeLocal(keyHash, cfg);
             } catch (Exception e) {
                 log.warn("Bucket4j Redis consume fallback to local memory: {}", e.getMessage());
                 probe = consumeLocal(keyHash, cfg);
@@ -240,6 +347,7 @@ public class RateLimitService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("enabled", enabled);
         m.put("backend", redisProxyManager != null ? activeBackend : "bucket4j-local");
+        m.put("circuit_breaker_state", redisCircuitBreaker.getState().name());
         m.put("blocked_total", blockedTotal.get());
         m.put("policies", Map.of(
                 "auth_per_min", authPerMin,

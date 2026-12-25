@@ -105,17 +105,19 @@ export const SpeakButton: React.FC<{
   const { t, tx, messages } = useI18n();
   const [speaking, setSpeaking] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
-  const speakingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeRequestRef = useRef(false);
   const unavailableTimerRef = useRef<number | null>(null);
   const resolvedLabel = label ?? messages.student.readAloud;
 
   useEffect(() => {
-    speakingRef.current = speaking;
-  }, [speaking]);
-
-  useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (speakingRef.current) stopSpeaking();
+      mountedRef.current = false;
+      if (activeRequestRef.current) {
+        activeRequestRef.current = false;
+        stopSpeaking();
+      }
       if (unavailableTimerRef.current !== null) window.clearTimeout(unavailableTimerRef.current);
     };
   }, []);
@@ -131,24 +133,39 @@ export const SpeakButton: React.FC<{
     <button
       type="button"
       onClick={() => {
-        if (speaking) {
+        if (speaking || activeRequestRef.current) {
+          activeRequestRef.current = false;
           stopSpeaking();
           setSpeaking(false);
           return;
         }
         setUnavailable(false);
+        activeRequestRef.current = true;
         speakOffline(text, {
           audioUrl,
           onStart: () => {
+            if (!mountedRef.current) {
+              activeRequestRef.current = false;
+              stopSpeaking();
+              return;
+            }
             setUnavailable(false);
             setSpeaking(true);
           },
-          onEnd: () => setSpeaking(false),
+          onEnd: () => {
+            activeRequestRef.current = false;
+            if (!mountedRef.current) return;
+            setSpeaking(false);
+          },
           onUnavailable: () => {
+            activeRequestRef.current = false;
+            if (!mountedRef.current) return;
             setSpeaking(false);
             setUnavailable(true);
             if (unavailableTimerRef.current !== null) window.clearTimeout(unavailableTimerRef.current);
-            unavailableTimerRef.current = window.setTimeout(() => setUnavailable(false), 3500);
+            unavailableTimerRef.current = window.setTimeout(() => {
+              if (mountedRef.current) setUnavailable(false);
+            }, 3500);
           },
         });
       }}

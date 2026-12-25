@@ -100,7 +100,11 @@ export function initTauriDesktopBridge(): void {
     getAutoLaunch: () => invoke('yq_get_auto_launch'),
     setAutoLaunch: (enabled) => invoke('yq_set_auto_launch', { enabled: Boolean(enabled) }),
     getHostStatus: () => invoke('yq_get_host_status'),
-    setClassroomLock: (locked) => invoke('yq_set_classroom_lock', { locked: Boolean(locked) }),
+    setClassroomLock: (locked, confirmed) =>
+      invoke('yq_set_classroom_lock', {
+        locked: Boolean(locked),
+        ...(confirmed !== undefined ? { confirmed: Boolean(confirmed) } : {}),
+      }),
     setBlackScreen: (enabled, message) =>
       invoke('yq_set_black_screen', { enabled: Boolean(enabled), message: message || '' }),
     setInputLock: (locked) => invoke('yq_set_input_lock', { locked: Boolean(locked) }),

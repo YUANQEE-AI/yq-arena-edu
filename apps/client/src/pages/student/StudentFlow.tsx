@@ -368,6 +368,13 @@ export const StudentFlow: React.FC<{
     blackScreen: false,
     inputLocked: false,
   });
+  const bootSyncSettledRef = useRef(!Boolean(getDesktopBridge()?.watchdogRelaunched));
+  const wasClassroomLockedRef = useRef(false);
+  const confirmedUnlockRef = useRef(false);
+  const [bootSyncVersion, setBootSyncVersion] = useState(0);
+  const focusLockedRef = useRef(focusLocked);
+  focusLockedRef.current = focusLocked;
+  const lastClassCodeRef = useRef<string>('');
   const [powerNotice, setPowerNotice] = useState<{ mode: 'reboot' | 'shutdown'; delayS: number } | null>(null);
   const [showPython, setShowPython] = useState(() => Boolean(preview && (preview.enablePythonView || preview.level >= 3)));
   const [showWeights, setShowWeights] = useState(false);
@@ -513,6 +520,29 @@ export const StudentFlow: React.FC<{
     setIsPlaying(false);
     setIsPausedRun(false);
     setShowExitConfirm(false);
+    lockFlagsRef.current = {
+      classPaused: false,
+      seatLocked: false,
+      blackScreen: false,
+      inputLocked: false,
+    };
+    setFocusLocked(false);
+    setSeatLocked(false);
+    setBlackScreen(false);
+    setBlackScreenMsg('');
+    setInputLocked(false);
+    setClassPaused(false);
+    setPowerNotice(null);
+    setHelpActive(false);
+    bootSyncSettledRef.current = true;
+    confirmedUnlockRef.current = true;
+    wasClassroomLockedRef.current = false;
+    if (!isPreview) {
+      const desktop = getDesktopBridge();
+      void desktop?.setClassroomLock?.(false, true).catch(() => {});
+      void desktop?.setBlackScreen?.(false).catch(() => {});
+      void desktop?.setInputLock?.(false).catch(() => {});
+    }
     wsRef.current?.close();
     wsRef.current = null;
     if (activeClaimRef.current?.session_id) {
@@ -526,7 +556,7 @@ export const StudentFlow: React.FC<{
     releaseActiveSeat(false);
     setCtx(null);
     setScreen('start');
-  }, [releaseActiveSeat]);
+  }, [isPreview, releaseActiveSeat]);
 
   const splitCleanupRef = useRef<(() => void) | null>(null);
 
@@ -587,6 +617,7 @@ export const StudentFlow: React.FC<{
               : 7;
           setDemoQuickLogin({ enabled: true, student_class_code: code, student_seat_no: seatNo });
           if (code) {
+            lastClassCodeRef.current = code;
             setClassCodeInput((prev) => (prev ? prev : code));
           }
           setPickedSeat((prev) => (prev >= 1 ? prev : seatNo));
@@ -706,6 +737,11 @@ export const StudentFlow: React.FC<{
         setOccupiedSeats(resp.occupied_seats);
       }
       if (resp.seat_no) setPickedSeat(resp.seat_no);
+      if (!resp.active_session && !bootSyncSettledRef.current) {
+        bootSyncSettledRef.current = true;
+        confirmedUnlockRef.current = true;
+        setBootSyncVersion((v) => v + 1);
+      }
     } catch {
       setIdentify(null);
       setStartError(tErrLive('E101'));
@@ -790,7 +826,10 @@ export const StudentFlow: React.FC<{
                       ? d.demo_quick_login.student_seat_no
                       : 7;
                   setDemoQuickLogin({ enabled: true, student_class_code: code, student_seat_no: seatNo });
-                  if (code) setClassCodeInput(code);
+                  if (code) {
+                    lastClassCodeRef.current = code;
+                    setClassCodeInput(code);
+                  }
                 }
               })
               .catch(() => {});
@@ -802,6 +841,8 @@ export const StudentFlow: React.FC<{
   }, [isPreview, screen, simSeatMac, simMacManual, refreshIdentify]);
 
   const applyJoinPayload = useCallback(async (data: JoinResponse, jumpToTaskCard = true) => {
+    const wasUnsettled = !bootSyncSettledRef.current;
+    bootSyncSettledRef.current = true;
     setCtx(data);
     lockFlagsRef.current = {
       classPaused: Boolean(data.paused),
@@ -817,6 +858,10 @@ export const StudentFlow: React.FC<{
     setInputLocked(Boolean(data.input_locked));
     setPowerNotice(null);
     setHelpActive(data.help_active);
+    if (!data.focus_locked && !data.seat_locked && (wasUnsettled || wasClassroomLockedRef.current)) {
+      confirmedUnlockRef.current = true;
+      setBootSyncVersion((v) => v + 1);
+    }
     setRecentRuns(data.recent_runs);
     setSimResult(null);
     setIsPlaying(false);
@@ -928,6 +973,9 @@ export const StudentFlow: React.FC<{
       const effectiveClassCode =
         opts.classCode ??
         (demoQuickLogin?.enabled && demoQuickLogin.student_class_code ? demoQuickLogin.student_class_code : undefined);
+      if (effectiveClassCode?.trim()) {
+        lastClassCodeRef.current = effectiveClassCode.trim();
+      }
       const effectiveForceReclaim =
         opts.forceReclaim ?? (demoQuickLogin?.enabled ? true : !opts.classCode);
       const resp = await apiRequest<JoinResponse>('/api/v1/student/join', {
@@ -962,6 +1010,11 @@ export const StudentFlow: React.FC<{
     } catch (err) {
       setSwipeResetKey((k) => k + 1);
       if (err instanceof ApiError) {
+        if (err.status === 404 && !bootSyncSettledRef.current) {
+          bootSyncSettledRef.current = true;
+          confirmedUnlockRef.current = true;
+          setBootSyncVersion((v) => v + 1);
+        }
         if (err.code === 'E106' && err.data?.retry_after_s) {
           setLockCountdown(Number(err.data.retry_after_s));
         }
@@ -1398,7 +1451,99 @@ export const StudentFlow: React.FC<{
         const curCtx = ctxRef.current;
         if (!curCtx) return;
         const ev = String(msg.event ?? '');
-        if (ev === 'pause_all') {
+        if (ev === 'session_state_sync') {
+          const payload =
+            msg.payload && typeof msg.payload === 'object'
+              ? (msg.payload as Record<string, unknown>)
+              : msg;
+          if (payload.session_id && String(payload.session_id) !== curCtx.session_id) {
+            return;
+          }
+          const wasUnsettled = !bootSyncSettledRef.current;
+          bootSyncSettledRef.current = true;
+          if (payload.status === 'ended') {
+            lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
+            confirmedUnlockRef.current = true;
+            try {
+              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+            } catch {
+              // ignore storage errors
+            }
+            setIsPlaying(false);
+            setClassPaused(false);
+            setFocusLocked(false);
+            setSeatLocked(false);
+            setBlackScreen(false);
+            setBlackScreenMsg('');
+            setInputLocked(false);
+            setPowerNotice(null);
+            setSessionEnded(true);
+            setWorkStatus('submitted');
+            setSavedStatus({ kind: 'ended_auto_submit' });
+            setShowResultModal(false);
+            setScreen('submitted');
+            setBootSyncVersion((v) => v + 1);
+            showToast(
+              txLive(
+                '下课啦，作品已自动提交并保存',
+                'Aula terminada! Trabalho submetido e guardado automaticamente.',
+                'Class ended — your work was auto-submitted and saved.',
+                '下課啦，作品已自動提交並儲存',
+              ),
+              'ok',
+            );
+            return;
+          }
+          const nextPaused = typeof payload.paused === 'boolean' ? payload.paused : lockFlagsRef.current.classPaused;
+          const nextFocusLocked =
+            typeof payload.focus_locked === 'boolean' ? payload.focus_locked : focusLockedRef.current;
+          const nextSeatLocked =
+            typeof payload.seat_locked === 'boolean' ? payload.seat_locked : lockFlagsRef.current.seatLocked;
+          const nextBlackScreen =
+            typeof payload.black_screen === 'boolean' ? payload.black_screen : lockFlagsRef.current.blackScreen;
+          const nextInputLocked =
+            typeof payload.input_locked === 'boolean' ? payload.input_locked : lockFlagsRef.current.inputLocked;
+          lockFlagsRef.current = {
+            classPaused: nextPaused,
+            seatLocked: nextSeatLocked,
+            blackScreen: nextBlackScreen,
+            inputLocked: nextInputLocked,
+          };
+          setClassPaused(nextPaused);
+          setFocusLocked(nextFocusLocked);
+          setSeatLocked(nextSeatLocked);
+          setBlackScreen(nextBlackScreen);
+          setBlackScreenMsg(nextBlackScreen ? String(payload.black_screen_message ?? '') : '');
+          setInputLocked(nextInputLocked);
+          if (typeof payload.help_active === 'boolean') {
+            setHelpActive(payload.help_active);
+          }
+          setIsPausedRun(nextPaused || nextSeatLocked || nextBlackScreen || nextInputLocked);
+          if (
+            !nextFocusLocked &&
+            !nextSeatLocked &&
+            (wasUnsettled || wasClassroomLockedRef.current || antiEscapeActiveRef.current)
+          ) {
+            confirmedUnlockRef.current = true;
+            setBootSyncVersion((v) => v + 1);
+          }
+          const syncUnitIndex =
+            typeof payload.active_unit_index === 'number'
+              ? payload.active_unit_index
+              : typeof payload.unit_index === 'number'
+                ? payload.unit_index
+                : undefined;
+          if (typeof syncUnitIndex === 'number' && syncUnitIndex !== curCtx.unit_index) {
+            const saveBeforeSwitch =
+              workStatusRef.current === 'submitted'
+                ? Promise.resolve()
+                : persistWorkRef.current(latestProgRef.current, latestParamsRef.current, false);
+            void saveBeforeSwitch.finally(() => {
+              if (ctxRef.current?.session_id !== curCtx.session_id || sessionEndedRef.current) return;
+              void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
+            });
+          }
+        } else if (ev === 'pause_all') {
           const p = Boolean(msg.paused);
           lockFlagsRef.current.classPaused = p;
           setClassPaused(p);
@@ -1410,6 +1555,11 @@ export const StudentFlow: React.FC<{
           setIsPausedRun(anyLocked);
         } else if (ev === 'focus_lock') {
           const locked = Boolean(msg.locked);
+          bootSyncSettledRef.current = true;
+          if (!locked && !lockFlagsRef.current.seatLocked && (antiEscapeActiveRef.current || wasClassroomLockedRef.current)) {
+            confirmedUnlockRef.current = true;
+            setBootSyncVersion((v) => v + 1);
+          }
           setFocusLocked(locked);
           showToast(
             locked
@@ -1419,7 +1569,12 @@ export const StudentFlow: React.FC<{
           );
         } else if (ev === 'seat_lock' && Number(msg.seat_no) === curCtx.seat_no) {
           const locked = Boolean(msg.locked);
+          bootSyncSettledRef.current = true;
           lockFlagsRef.current.seatLocked = locked;
+          if (!locked && !focusLockedRef.current && (antiEscapeActiveRef.current || wasClassroomLockedRef.current)) {
+            confirmedUnlockRef.current = true;
+            setBootSyncVersion((v) => v + 1);
+          }
           setSeatLocked(locked);
           const anyLocked =
             lockFlagsRef.current.classPaused ||
@@ -1546,12 +1701,15 @@ export const StudentFlow: React.FC<{
               ? Promise.resolve()
               : persistWorkRef.current(latestProgRef.current, latestParamsRef.current, false);
           void saveBeforeSwitch.finally(() => {
+            if (ctxRef.current?.session_id !== curCtx.session_id || sessionEndedRef.current) return;
             void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
             showToast(txLive('老师下发了新任务！', 'O professor enviou uma nova tarefa!', 'New task dispatched by teacher!'), 'ok');
           });
         } else if (ev === 'session_started') {
           if (sessionEndedRef.current || (msg.session_id && String(msg.session_id) !== curCtx.session_id)) {
             lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
+            bootSyncSettledRef.current = true;
+            confirmedUnlockRef.current = true;
             try {
               localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
             } catch {
@@ -1562,12 +1720,14 @@ export const StudentFlow: React.FC<{
             setFocusLocked(false);
             setSeatLocked(false);
             setBlackScreen(false);
+            setBlackScreenMsg('');
             setInputLocked(false);
             setPowerNotice(null);
             setHelpActive(false);
             latestWorkWriteRef.current = null;
             setCtx(null);
             setScreen('start');
+            setBootSyncVersion((v) => v + 1);
             void refreshIdentifyRef.current();
             showToast(
               txLive('老师已开启新课堂，请进入新任务', 'O professor iniciou uma nova aula. Entra na nova tarefa.', 'Teacher started a new class. Join the new task.'),
@@ -1576,6 +1736,8 @@ export const StudentFlow: React.FC<{
           }
         } else if (ev === 'session_ended') {
           lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
+          bootSyncSettledRef.current = true;
+          confirmedUnlockRef.current = true;
           try {
             localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
           } catch {
@@ -1586,6 +1748,7 @@ export const StudentFlow: React.FC<{
           setFocusLocked(false);
           setSeatLocked(false);
           setBlackScreen(false);
+          setBlackScreenMsg('');
           setInputLocked(false);
           setPowerNotice(null);
           setSessionEnded(true);
@@ -1593,6 +1756,7 @@ export const StudentFlow: React.FC<{
           setSavedStatus({ kind: 'ended_auto_submit' });
           setShowResultModal(false);
           setScreen('submitted');
+          setBootSyncVersion((v) => v + 1);
           showToast(
             txLive(
               '下课啦，作品已自动提交并保存',
@@ -1623,7 +1787,9 @@ export const StudentFlow: React.FC<{
             'ok',
           );
         } else if (ev === 'seating_updated') {
-          void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
+          if (ctxRef.current?.session_id === curCtx.session_id && !sessionEndedRef.current) {
+            void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
+          }
         }
       },
     });
@@ -1636,11 +1802,61 @@ export const StudentFlow: React.FC<{
 
   // 课堂防脱离与 Windows 系统级管控联动（Kiosk + WH_KEYBOARD_LL + 黑屏 + 锁键鼠 + 防强杀守护）
   const antiEscapeActive = !isPreview && Boolean(ctx) && (focusLocked || seatLocked || blackScreen || inputLocked);
+  const antiEscapeActiveRef = useRef(antiEscapeActive);
+  antiEscapeActiveRef.current = antiEscapeActive;
+  const classroomLockDesired = !isPreview && Boolean(ctx) && (focusLocked || seatLocked);
+
+  const handleEmergencyUnlock = useCallback(() => {
+    bootSyncSettledRef.current = true;
+    confirmedUnlockRef.current = true;
+    wasClassroomLockedRef.current = false;
+    lockFlagsRef.current = { ...lockFlagsRef.current, seatLocked: false, blackScreen: false, inputLocked: false };
+    setFocusLocked(false);
+    setSeatLocked(false);
+    setBlackScreen(false);
+    setBlackScreenMsg('');
+    setInputLocked(false);
+    const anyLocked =
+      lockFlagsRef.current.classPaused ||
+      lockFlagsRef.current.seatLocked ||
+      lockFlagsRef.current.blackScreen ||
+      lockFlagsRef.current.inputLocked;
+    if (!anyLocked) setIsPausedRun(false);
+    if (!isPreview) {
+      const desktop = getDesktopBridge();
+      void desktop?.setClassroomLock?.(false, true).catch(() => {});
+      void desktop?.setBlackScreen?.(false).catch(() => {});
+      void desktop?.setInputLock?.(false).catch(() => {});
+    }
+    setBootSyncVersion((v) => v + 1);
+    showToast(
+      txLive(
+        '已通过教师现场应急组合键解除全部系统级锁定',
+        'Bloqueio do sistema desativado pela combinação de emergência',
+        'All system locks released via emergency shortcut',
+      ),
+      'info',
+    );
+  }, [isPreview, showToast]);
+  const handleEmergencyUnlockRef = useRef(handleEmergencyUnlock);
+  handleEmergencyUnlockRef.current = handleEmergencyUnlock;
+
   useEffect(() => {
     onClassroomLockChange?.(antiEscapeActive);
-    const desktop = getDesktopBridge();
-    if (desktop?.setClassroomLock) {
-      void desktop.setClassroomLock(focusLocked || seatLocked).catch(() => {});
+    if (!isPreview) {
+      const desktop = getDesktopBridge();
+      if (desktop?.setClassroomLock) {
+        if (classroomLockDesired) {
+          wasClassroomLockedRef.current = true;
+          confirmedUnlockRef.current = false;
+          void desktop.setClassroomLock(true).catch(() => {});
+        } else if (bootSyncSettledRef.current) {
+          const confirmed = confirmedUnlockRef.current || wasClassroomLockedRef.current;
+          confirmedUnlockRef.current = false;
+          wasClassroomLockedRef.current = false;
+          void desktop.setClassroomLock(false, confirmed ? true : undefined).catch(() => {});
+        }
+      }
     }
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!antiEscapeActive) return;
@@ -1653,25 +1869,29 @@ export const StudentFlow: React.FC<{
     return () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
     };
-  }, [antiEscapeActive, focusLocked, seatLocked, onClassroomLockChange]);
+  }, [isPreview, antiEscapeActive, classroomLockDesired, bootSyncVersion, onClassroomLockChange]);
 
   useEffect(() => {
     if (isPreview) return;
     const desktop = getDesktopBridge();
     if (desktop?.setBlackScreen) {
-      void desktop.setBlackScreen(Boolean(ctx) && blackScreen, blackScreenMsg).catch(() => {});
+      const desired = Boolean(ctx) && blackScreen;
+      if (!desired && !bootSyncSettledRef.current) return;
+      void desktop.setBlackScreen(desired, blackScreenMsg).catch(() => {});
     }
-  }, [isPreview, ctx, blackScreen, blackScreenMsg]);
+  }, [isPreview, ctx, blackScreen, blackScreenMsg, bootSyncVersion]);
 
   useEffect(() => {
     if (isPreview) return;
     const desktop = getDesktopBridge();
     if (desktop?.setInputLock) {
-      void desktop.setInputLock(Boolean(ctx) && inputLocked).catch(() => {});
+      const desired = Boolean(ctx) && inputLocked;
+      if (!desired && !bootSyncSettledRef.current) return;
+      void desktop.setInputLock(desired).catch(() => {});
     }
-  }, [isPreview, ctx, inputLocked]);
+  }, [isPreview, ctx, inputLocked, bootSyncVersion]);
 
-  // 退出学生端组件时务必释放 Kiosk 锁屏、黑屏、锁键鼠与底层钩子
+  // 退出学生端组件时务必释放 Kiosk 锁屏、黑屏、锁键鼠与底层钩子（尊重看门狗启动保护直至服务端同步收敛）
   useEffect(() => {
     const desktop = getDesktopBridge();
     const unsubLock = desktop?.onClassroomLockChanged?.((locked) => {
@@ -1689,36 +1909,20 @@ export const StudentFlow: React.FC<{
     });
     const unsubGuard = desktop?.onSystemGuardEvent?.((ev) => {
       if (ev && ev.event === 'emergency_unlock') {
-        lockFlagsRef.current = { ...lockFlagsRef.current, seatLocked: false, blackScreen: false, inputLocked: false };
-        setFocusLocked(false);
-        setSeatLocked(false);
-        setBlackScreen(false);
-        setInputLocked(false);
-        const anyLocked =
-          lockFlagsRef.current.classPaused ||
-          lockFlagsRef.current.seatLocked ||
-          lockFlagsRef.current.blackScreen ||
-          lockFlagsRef.current.inputLocked;
-        if (!anyLocked) setIsPausedRun(false);
-        showToast(
-          txLive(
-            '已通过教师现场应急组合键解除全部系统级锁定',
-            'Bloqueio do sistema desativado pela combinação de emergência',
-            'All system locks released via emergency shortcut',
-          ),
-          'info',
-        );
+        handleEmergencyUnlockRef.current();
       }
     });
     return () => {
       unsubLock?.();
       unsubGuard?.();
       onClassroomLockChange?.(false);
-      void desktop?.setClassroomLock?.(false).catch(() => {});
-      void desktop?.setBlackScreen?.(false).catch(() => {});
-      void desktop?.setInputLock?.(false).catch(() => {});
+      if (!isPreview && bootSyncSettledRef.current) {
+        void desktop?.setClassroomLock?.(false, wasClassroomLockedRef.current ? true : undefined).catch(() => {});
+        void desktop?.setBlackScreen?.(false).catch(() => {});
+        void desktop?.setInputLock?.(false).catch(() => {});
+      }
     };
-  }, [onClassroomLockChange, showToast]);
+  }, [isPreview, onClassroomLockChange]);
 
   // 向教师端上报客户端平台类型与 Windows 底层系统护航状态
   useEffect(() => {
@@ -1804,6 +2008,13 @@ export const StudentFlow: React.FC<{
     }
     try {
       const claimToken = ctx?.claim_token ?? (sno ? sessionStorage.getItem(`yq_claim_${sno}`) ?? undefined : undefined);
+      if (!ctx && !claimToken && !next) {
+        showToast(txLive('已取消举手', 'Pedido de ajuda cancelado', 'Hand lowered'), 'info');
+        return;
+      }
+      const preJoinClassCode = !ctx
+        ? classCodeInput.trim() || demoQuickLogin?.student_class_code?.trim() || lastClassCodeRef.current || undefined
+        : undefined;
       await apiRequest('/api/v1/student/help', {
         method: 'POST',
         body: {
@@ -1813,6 +2024,7 @@ export const StudentFlow: React.FC<{
           unit_id: ctx?.task.unit_id,
           claim_token: claimToken,
           ...(isConflictAlert ? { conflict_alert: true } : {}),
+          ...(preJoinClassCode ? { class_code: preJoinClassCode } : {}),
         },
       });
       showToast(
@@ -1965,30 +2177,29 @@ export const StudentFlow: React.FC<{
         method: 'POST',
         body: { ...newRec, claim_token: ctx.claim_token },
       });
-      setRecentRuns(resp.recent_runs);
+      if (ctxRef.current?.session_id === newRec.session_id && ctxRef.current?.task.unit_id === newRec.unit_id) {
+        setRecentRuns(resp.recent_runs);
+      }
     } catch (err) {
-      setRecentRuns((prev) => [...prev, newRec]);
-      if (err instanceof ApiError && err.status === 403) {
-        if (err.code === 'E102') {
-          try {
-            localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
-          } catch {
-            // ignore storage errors
-          }
-          setSavedStatus({ kind: 'seat_reclaimed' });
-          showToast(
-            txLive(
-              '当前座位已被接管或凭据已失效，请重新入座后再继续保存',
-              'Este lugar foi assumido ou a sessão expirou. Volta a entrar no lugar para guardar.',
-              'This seat was reclaimed or your session expired. Please rejoin your seat to continue saving.',
-              '目前座位已被接管或憑證已失效，請重新入座後再繼續儲存',
-            ),
-            'warn',
-          );
-        } else {
-          setSavedStatus({ kind: 'service_locked' });
-          showToast(localizeApiErrorLive(err), 'warn');
+      if (ctxRef.current?.session_id === newRec.session_id && ctxRef.current?.task.unit_id === newRec.unit_id) {
+        setRecentRuns((prev) => [...prev, newRec]);
+      }
+      if (err instanceof ApiError && err.status === 403 && err.code === 'E102') {
+        try {
+          localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
+        } catch {
+          // ignore storage errors
         }
+        setSavedStatus({ kind: 'seat_reclaimed' });
+        showToast(
+          txLive(
+            '当前座位已被接管或凭据已失效，请重新入座后再继续保存',
+            'Este lugar foi assumido ou a sessão expirou. Volta a entrar no lugar para guardar.',
+            'This seat was reclaimed or your session expired. Please rejoin your seat to continue saving.',
+            '目前座位已被接管或憑證已失效，請重新入座後再繼續儲存',
+          ),
+          'warn',
+        );
         return;
       }
       if (err instanceof ApiError && (err.status === 404 || err.status === 409 || err.status === 400)) {
@@ -2000,12 +2211,17 @@ export const StudentFlow: React.FC<{
         showToast(localizeApiErrorLive(err), 'warn');
         return;
       }
+      if (err instanceof ApiError && err.status === 403) {
+        setSavedStatus({ kind: 'service_locked' });
+        showToast(localizeApiErrorLive(err), 'warn');
+      }
       await enqueuePendingRun({
         ...newRec,
         speed_multiplier: speedMult,
       }).catch(() => {});
       const pending = await getPendingRuns().catch(() => []);
-      setPendingCount((c) => Math.max(c, pending.length));
+      const unsynced = await getUnsyncedDrafts().catch(() => []);
+      setPendingCount(unsynced.length + pending.length);
     }
   };
 
@@ -2368,9 +2584,23 @@ export const StudentFlow: React.FC<{
   const inputBlockedRef = useRef(isInputBlocked);
   inputBlockedRef.current = isInputBlocked;
 
-  // 快捷键盘操作：导学卡支持左右键翻页，实训页支持 Ctrl/Cmd+Enter 运行、空格暂停/继续
+  // 快捷键盘操作：导学卡支持左右键翻页，实训页支持 Ctrl/Cmd+Enter 运行、空格暂停/继续，应急解锁 Ctrl+Shift+Alt+U
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (
+        !isPreview &&
+        ev.ctrlKey &&
+        ev.shiftKey &&
+        ev.altKey &&
+        (ev.key === 'u' || ev.key === 'U' || ev.code === 'KeyU')
+      ) {
+        if (antiEscapeActiveRef.current || !bootSyncSettledRef.current) {
+          ev.preventDefault();
+          handleEmergencyUnlockRef.current();
+        }
+        return;
+      }
+
       if (inputBlockedRef.current) return;
       const target = ev.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase() ?? '';
@@ -2394,12 +2624,34 @@ export const StudentFlow: React.FC<{
       }
 
       if (screen === 'workspace') {
+        const hasOpenModal =
+          showResultModal ||
+          showClearConfirm ||
+          showSubmitConfirm ||
+          showLessonDrawer ||
+          showExitConfirm ||
+          Boolean(lightboxPhoto) ||
+          Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'));
+        if (hasOpenModal) return;
+
         if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
           ev.preventDefault();
           if (!isPlaying || isPausedRun) void handleRunRef.current();
           return;
         }
-        if (ev.key === ' ' && !showResultModal && !showClearConfirm && !showSubmitConfirm && !showLessonDrawer) {
+        if (ev.key === ' ') {
+          const activeEl = (document.activeElement as HTMLElement | null) ?? target;
+          const activeTag = activeEl?.tagName?.toUpperCase() ?? '';
+          if (
+            activeTag === 'BUTTON' ||
+            activeTag === 'A' ||
+            activeTag === 'INPUT' ||
+            activeTag === 'TEXTAREA' ||
+            activeTag === 'SELECT' ||
+            Boolean(activeEl?.closest('button, a, [role="button"]'))
+          ) {
+            return;
+          }
           ev.preventDefault();
           if (isPlaying && !isPausedRun) setIsPausedRun(true);
           else void handleRunRef.current();
@@ -2408,11 +2660,38 @@ export const StudentFlow: React.FC<{
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, ctx?.task.meta.lesson, isPlaying, isPausedRun, showResultModal, showClearConfirm, showSubmitConfirm, showLessonDrawer]);
+  }, [
+    isPreview,
+    screen,
+    ctx?.task.meta.lesson,
+    isPlaying,
+    isPausedRun,
+    showResultModal,
+    showClearConfirm,
+    showSubmitConfirm,
+    showLessonDrawer,
+    showExitConfirm,
+    lightboxPhoto,
+  ]);
 
+
+  const renderWithToast = (content: React.ReactNode) => (
+    <>
+      {content}
+      {toast && (
+        <ToastBanner
+          text={toast.text}
+          tone={toast.tone}
+          position="bottom-center"
+          large
+          onClose={() => setToast(null)}
+        />
+      )}
+    </>
+  );
 
   if (screen === 'start') {
-    return (
+    return renderWithToast(
       <StudentStartScreen
         onGoHome={onGoHome}
         wsConnected={wsConnected}
@@ -2437,12 +2716,12 @@ export const StudentFlow: React.FC<{
         setCodeConflictSeat={setCodeConflictSeat}
         setCodeStep={setCodeStep}
         setScreen={setScreen}
-      />
+      />,
     );
   }
 
   if (screen === 'code_entry') {
-    return (
+    return renderWithToast(
       <StudentCodeEntryScreen
         onGoHome={onGoHome}
         wsConnected={wsConnected}
@@ -2466,12 +2745,12 @@ export const StudentFlow: React.FC<{
         lockCountdown={lockCountdown}
         joinSeat={joinSeat}
         setScreen={setScreen}
-      />
+      />,
     );
   }
 
   if (screen === 'task_card' && ctx) {
-    return (
+    return renderWithToast(
       <StudentTaskCardScreen
         ctx={ctx}
         isPreview={isPreview}
@@ -2502,12 +2781,12 @@ export const StudentFlow: React.FC<{
         antiEscapeActive={antiEscapeActive}
         showExitConfirm={showExitConfirm}
         returnToStart={returnToStart}
-      />
+      />,
     );
   }
 
   if (screen === 'submitted' && ctx) {
-    return (
+    return renderWithToast(
       <StudentSubmittedScreen
         ctx={ctx}
         isPreview={isPreview}
@@ -2540,12 +2819,12 @@ export const StudentFlow: React.FC<{
         inputLocked={inputLocked}
         powerNotice={powerNotice}
         antiEscapeActive={antiEscapeActive}
-      />
+      />,
     );
   }
 
   if (screen === 'replay' && ctx) {
-    return (
+    return renderWithToast(
       <StudentReplayScreen
         ctx={ctx}
         isPreview={isPreview}
@@ -2569,11 +2848,11 @@ export const StudentFlow: React.FC<{
         blackScreenMsg={blackScreenMsg}
         inputLocked={inputLocked}
         powerNotice={powerNotice}
-      />
+      />,
     );
   }
 
-  if (!ctx) return null;
+  if (!ctx) return renderWithToast(null);
 
   // ============================================================================
   // 页面 3：W03 学生端主界面（Blockly + 3D 视窗 + 参数滑块 + P1 Python 对照）
@@ -2581,7 +2860,7 @@ export const StudentFlow: React.FC<{
   const lockedBySubmit = workStatus === 'submitted';
   const showScore = ctx.level >= ctx.task.scoring.visible_from_level;
 
-  return (
+  return renderWithToast(
     <div className="flex h-screen flex-col overflow-hidden yq-page-canvas">
       <AppTopBar
         roleLabel={
@@ -3099,16 +3378,6 @@ export const StudentFlow: React.FC<{
           }}
         />
       )}
-
-      {toast && (
-        <ToastBanner
-          text={toast.text}
-          tone={toast.tone}
-          position="bottom-center"
-          large
-          onClose={() => setToast(null)}
-        />
-      )}
-    </div>
+    </div>,
   );
 };

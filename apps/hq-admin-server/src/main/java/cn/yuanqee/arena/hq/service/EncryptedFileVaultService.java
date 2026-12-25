@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
 import cn.yuanqee.arena.hq.exception.BusinessException;
@@ -64,7 +65,7 @@ public class EncryptedFileVaultService {
         String now = Instant.now().toString();
         String keyVersion = encryptionEngine.getActiveKeyVersion();
         byte[] cipherBlob = encryptionEngine.encryptBytes(plaintextBytes);
-        EncryptedDataFile entity = fileRepo.findById(fileId).orElseGet(() -> {
+        EncryptedDataFile entity = fileRepo.findByIdForUpdate(fileId).orElseGet(() -> {
             EncryptedDataFile f = new EncryptedDataFile();
             f.setFileId(fileId);
             f.setCreatedAt(now);
@@ -224,7 +225,9 @@ public class EncryptedFileVaultService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "外部对象存储未启用，无法执行迁移");
         }
         String now = Instant.now().toString();
-        long skippedSigningKeys = fileRepo.countByFileCategory(CATEGORY_SIGNING_KEY);
+        long skippedSigningKeys = DataSourceRoutingContext.executeOnPrimary(
+                () -> fileRepo.countByFileCategory(CATEGORY_SIGNING_KEY)
+        );
         List<String> candidateIds = txTemplate.execute(status ->
                 fileRepo.findByStorageBackendAndFileCategoryNot(BACKEND_POSTGRES, CATEGORY_SIGNING_KEY)
                         .stream()
@@ -252,11 +255,12 @@ public class EncryptedFileVaultService {
                     int fFiles = 0;
                     List<String> errs = new ArrayList<>();
                     for (String id : chunk) {
-                        EncryptedDataFile entity = fileRepo.findById(id).orElse(null);
+                        EncryptedDataFile entity = fileRepo.findByIdForUpdate(id).orElse(null);
                         if (entity == null || !BACKEND_POSTGRES.equals(entity.getStorageBackend())
                                 || CATEGORY_SIGNING_KEY.equals(entity.getFileCategory())) {
                             continue;
                         }
+                        String uploadedKey = null;
                         try {
                             byte[] cipherBlob = entity.getEncryptedBlob();
                             if (cipherBlob == null || cipherBlob.length == 0) {
@@ -267,6 +271,7 @@ public class EncryptedFileVaultService {
                             );
                             String objectKey = buildVersionedKey(baseKey, entity.getKeyVersion(), null);
                             s3BlobStore.putCiphertextAtKey(objectKey, cipherBlob);
+                            uploadedKey = objectKey;
                             writtenKeysInBatch.add(objectKey);
                             entity.setStorageBackend(BACKEND_S3);
                             entity.setStorageObjectKey(objectKey);
@@ -276,6 +281,10 @@ public class EncryptedFileVaultService {
                             mFiles++;
                             mBytes += cipherBlob.length;
                         } catch (Exception e) {
+                            if (uploadedKey != null) {
+                                writtenKeysInBatch.remove(uploadedKey);
+                                s3BlobStore.deleteCiphertext(uploadedKey);
+                            }
                             fFiles++;
                             errs.add(entity.getFileId() + ": " + e.getMessage());
                         }

@@ -254,7 +254,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         points INTEGER NOT NULL,
         tier_label TEXT,
         imported_at TEXT NOT NULL,
-        actor TEXT NOT NULL
+        actor TEXT NOT NULL,
+        signed_json TEXT
       );
 
       CREATE TABLE IF NOT EXISTS meter_ledger (
@@ -361,6 +362,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     add_col("seat_registry", "binding_source", "binding_source TEXT DEFAULT 'ip'")?;
     add_col("classes", "billing_mode", "billing_mode TEXT")?;
     add_col("classes", "meter_settled", "meter_settled INTEGER NOT NULL DEFAULT 0")?;
+    add_col("meter_vouchers", "signed_json", "signed_json TEXT")?;
 
     conn.execute_batch(
         r#"

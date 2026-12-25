@@ -317,22 +317,59 @@ async fn change_password(
     if old_pw.is_empty() || new_pw.len() < 6 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "新密码至少 6 位" }))).into_response();
     }
-    let stored: Option<String> = state.db.with_conn(|c| {
-        c.query_row("SELECT password_hash FROM users WHERE uid = ?1", params![&user.uid], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
+    let stored_row: Option<(String, Option<String>)> = state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT password_hash, locked_until FROM users WHERE uid = ?1",
+            params![&user.uid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()
     });
-    let Some(stored_hash) = stored else {
+    let Some((stored_hash, locked_until)) = stored_row else {
         return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
     };
+    if let Some(retry_s) = remaining_lock_seconds(locked_until.as_deref(), Utc::now().timestamp_millis()) {
+        return api_error(
+            StatusCode::LOCKED,
+            "E107",
+            "staff",
+            &[],
+            Some(json!({ "locked": true, "remaining_attempts": 0, "retry_after_s": retry_s })),
+        );
+    }
     if !verify_password_async(old_pw.to_string(), stored_hash).await {
+        let outcome = record_auth_failure_atomic(&state, &user.uid);
+        let reason = if outcome.locked {
+            "修改密码连续输错 5 次当前密码，锁定 5 分钟".to_string()
+        } else {
+            format!("修改密码当前密码错误（第 {} 次）", outcome.fails_recorded)
+        };
+        state
+            .db
+            .log_audit(&user.username, &user.role, "change_password_failed", &reason);
+        if outcome.locked {
+            return api_error(
+                StatusCode::LOCKED,
+                "E107",
+                "staff",
+                &[],
+                Some(json!({
+                    "locked": true,
+                    "remaining_attempts": 0,
+                    "retry_after_s": outcome.retry_after_s.unwrap_or(300),
+                })),
+            );
+        }
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "ok": false,
                 "code": "INVALID_CURRENT_PASSWORD",
                 "message": "当前密码不正确",
+                "locked": false,
+                "remaining_attempts": outcome.remaining_attempts,
             })),
         )
             .into_response();
@@ -344,7 +381,7 @@ async fn change_password(
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let next_tv: i64 = state.db.with_conn(|c| {
         let _ = c.execute(
-            "UPDATE users SET password_hash = ?1, token_version = COALESCE(token_version, 1) + 1, updated_at = ?2 WHERE uid = ?3",
+            "UPDATE users SET password_hash = ?1, failed_attempts = 0, locked_until = NULL, token_version = COALESCE(token_version, 1) + 1, updated_at = ?2 WHERE uid = ?3",
             params![&new_hash, &now, &user.uid],
         );
         c.query_row(
@@ -461,12 +498,28 @@ async fn setup_wizard(
         );
     }
 
-    // P3: Re-check active & locked_until inside BEGIN IMMEDIATE after async scrypt verification
-    let post_verify_check: Result<i64, Option<i64>> = state.db.with_conn(|c| {
+    // P3: Re-check active, locked_until, and setup_completed inside BEGIN IMMEDIATE after async scrypt verification
+    enum SetupPostVerifyErr {
+        Locked(i64),
+        SetupAlreadyCompleted,
+        Forbidden,
+    }
+    let was_setup_completed = cfg.setup_completed;
+    let post_verify_check: Result<i64, SetupPostVerifyErr> = state.db.with_conn(|c| {
         let now_ms = Utc::now().timestamp_millis();
         let Ok(tx) = Transaction::new_unchecked(c, TransactionBehavior::Immediate) else {
-            return Err(None);
+            return Err(SetupPostVerifyErr::Forbidden);
         };
+        let cur_setup_completed: i64 = tx
+            .query_row(
+                "SELECT setup_completed FROM server_config WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if !was_setup_completed && cur_setup_completed != 0 {
+            return Err(SetupPostVerifyErr::SetupAlreadyCompleted);
+        }
         let row: Option<(i64, Option<String>, i64)> = tx
             .query_row(
                 "SELECT active, locked_until, COALESCE(token_version, 1) FROM users WHERE uid = ?1 AND role = 'admin'",
@@ -477,13 +530,13 @@ async fn setup_wizard(
             .ok()
             .flatten();
         let Some((cur_active, cur_locked_until, cur_tv)) = row else {
-            return Err(None);
+            return Err(SetupPostVerifyErr::Forbidden);
         };
         if cur_active == 0 {
-            return Err(None);
+            return Err(SetupPostVerifyErr::Forbidden);
         }
         if let Some(retry_s) = remaining_lock_seconds(cur_locked_until.as_deref(), now_ms) {
-            return Err(Some(retry_s));
+            return Err(SetupPostVerifyErr::Locked(retry_s));
         }
         let _ = tx.execute(
             "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?1",
@@ -494,7 +547,7 @@ async fn setup_wizard(
     });
     let mut token_version = match post_verify_check {
         Ok(cur_tv) => cur_tv,
-        Err(Some(retry_s)) => {
+        Err(SetupPostVerifyErr::Locked(retry_s)) => {
             return api_error(
                 StatusCode::LOCKED,
                 "E107",
@@ -503,7 +556,12 @@ async fn setup_wizard(
                 Some(json!({ "locked": true, "remaining_attempts": 0, "retry_after_s": retry_s })),
             );
         }
-        Err(None) => return api_error(StatusCode::FORBIDDEN, "E107", "staff", &[], None),
+        Err(SetupPostVerifyErr::SetupAlreadyCompleted) => {
+            return api_error(StatusCode::UNAUTHORIZED, "E107", "staff", &[], None);
+        }
+        Err(SetupPostVerifyErr::Forbidden) => {
+            return api_error(StatusCode::FORBIDDEN, "E107", "staff", &[], None);
+        }
     };
 
     let school_name = body.get("school_name").and_then(|v| v.as_str()).unwrap_or("").trim();

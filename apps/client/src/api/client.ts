@@ -106,7 +106,10 @@ export interface DesktopBridge {
   getAutoLaunch?: () => Promise<DesktopAutoLaunchStatus>;
   setAutoLaunch?: (enabled: boolean) => Promise<DesktopAutoLaunchStatus>;
   getHostStatus?: () => Promise<DesktopHostStatus>;
-  setClassroomLock?: (locked: boolean) => Promise<{ locked: boolean; guard?: DesktopSystemGuardStatus }>;
+  setClassroomLock?: (
+    locked: boolean,
+    confirmed?: boolean,
+  ) => Promise<{ locked: boolean; guard?: DesktopSystemGuardStatus }>;
   setBlackScreen?: (enabled: boolean, message?: string) => Promise<{ enabled: boolean; guard?: DesktopSystemGuardStatus }>;
   setInputLock?: (locked: boolean) => Promise<{ locked: boolean; guard?: DesktopSystemGuardStatus }>;
   executePowerAction?: (mode: 'reboot' | 'shutdown' | 'cancel', delayS?: number) => Promise<{ ok: boolean }>;
@@ -415,6 +418,13 @@ export async function downloadApiFile(
     );
   }
   const pendingWin = options?.openInNewTab ? window.open('', '_blank') : null;
+  if (pendingWin) {
+    try {
+      pendingWin.opener = null;
+    } catch {
+      // ignore read-only opener
+    }
+  }
   const base = getServerBaseUrl();
   const headers: Record<string, string> = {};
   const token = getAuthToken(role);

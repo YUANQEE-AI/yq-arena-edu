@@ -135,10 +135,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     if (!cfg.setup_completed || !lic) {
       return apiError(reply, 403, 'E109', 'staff');
     }
-    const evalLic = db.evaluateCurrentLicense();
-    if (evalLic.expired) {
-      return apiError(reply, 403, 'E405', 'staff');
-    }
+    // P1-7：统一授权/风控校验优先级 E410 -> E408 -> E405
     const cloudPolicy = ctx.cloudControl.getState();
     if (cloudPolicy.locked) {
       return reply.code(403).send({
@@ -146,6 +143,21 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         code: 'E410',
         message: cloudPolicy.lock_reason || '总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实',
       });
+    }
+    const evalLic = db.evaluateCurrentLicense();
+    if (
+      cfg.meter_security_locked ||
+      evalLic.meter_enabled ||
+      evalLic.license_type === 'subscription' ||
+      evalLic.license_type === 'demo'
+    ) {
+      const integrity = db.checkAndTouchMonotonicClock();
+      if (!integrity.ok) {
+        return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
+      }
+    }
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'staff');
     }
 
     const body = (req.body ?? {}) as { class_id: string; plan_id: string; billing_mode?: MeterBillingMode };
@@ -160,13 +172,6 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
           : 'study_tour')
       : (body.billing_mode ?? (cls.billing_mode ? (String(cls.billing_mode) as MeterBillingMode) : null));
 
-    // P1-11：对计次、年租及演示授权统一执行单调时钟防回拨校验
-    if (evalLic.meter_enabled || evalLic.license_type === 'subscription' || evalLic.license_type === 'demo') {
-      const integrity = db.checkAndTouchMonotonicClock();
-      if (!integrity.ok) {
-        return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
-      }
-    }
     if (evalLic.meter_enabled && db.getMeterState().balance <= 0) {
       return apiError(reply, 403, 'E406', 'staff');
     }
@@ -300,12 +305,14 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       }
       case 'focus_lock':
         db.db.prepare('UPDATE sessions SET focus_locked = 1 WHERE session_id = ?').run(sessionId);
+        ctx.updateSessionControlState(sessionId, (st) => { st.focusLocked = true; }, ses);
         broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: true });
         broadcastToAgents({ event: 'focus_lock', session_id: sessionId, locked: true });
         db.logAudit(req.authUser!.username, 'teacher', 'focus_lock', `开启全班防脱离专注锁定：${sessionId}`);
         break;
       case 'focus_unlock':
         db.db.prepare('UPDATE sessions SET focus_locked = 0 WHERE session_id = ?').run(sessionId);
+        ctx.updateSessionControlState(sessionId, (st) => { st.focusLocked = false; }, ses);
         broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: false });
         broadcastToAgents({ event: 'focus_lock', session_id: sessionId, locked: false });
         db.logAudit(req.authUser!.username, 'teacher', 'focus_unlock', `解除全班防脱离专注锁定：${sessionId}`);
@@ -313,14 +320,20 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       case 'black_screen_all':
       case 'unblack_screen_all': {
         const enabled = body.action === 'black_screen_all';
+        const message = enabled ? (body.message || '请抬头看老师 · 课堂肃静模式') : undefined;
         db.db
           .prepare(enabled ? 'UPDATE sessions SET black_screen = 1 WHERE session_id = ?' : "UPDATE sessions SET black_screen = 0, black_screen_seats_json = '[]' WHERE session_id = ?")
           .run(sessionId);
+        ctx.updateSessionControlState(sessionId, (st) => {
+          st.blackScreenAll = enabled;
+          st.blackScreenAllMessage = enabled ? (message ?? null) : null;
+          if (!enabled) st.blackScreenSeats.clear();
+        }, ses);
         const ev: ClassroomPushEvent = {
           event: 'black_screen',
           session_id: sessionId,
           enabled,
-          message: body.message || (enabled ? '请抬头看老师 · 课堂肃静模式' : undefined),
+          message,
         };
         broadcastToStudents(sessionId, ev);
         broadcastToAgents(ev);
@@ -336,17 +349,22 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         }
         const blkSet = new Set(JSON.parse(String(ses.black_screen_seats_json || '[]')) as number[]);
         const enabled = body.action === 'black_screen_seat';
+        const message = enabled ? (body.message || '请抬头看老师 · 教师已单独肃静黑屏') : undefined;
         if (enabled) blkSet.add(seatNo);
         else blkSet.delete(seatNo);
         db.db
           .prepare('UPDATE sessions SET black_screen_seats_json = ? WHERE session_id = ?')
           .run(JSON.stringify(Array.from(blkSet).sort((a, b) => a - b)), sessionId);
+        ctx.updateSessionControlState(sessionId, (st) => {
+          if (enabled) st.blackScreenSeats.set(seatNo, message ?? null);
+          else st.blackScreenSeats.delete(seatNo);
+        }, ses);
         const ev: ClassroomPushEvent = {
           event: 'black_screen',
           session_id: sessionId,
           seat_no: seatNo,
           enabled,
-          message: body.message || (enabled ? '请抬头看老师 · 教师已单独肃静黑屏' : undefined),
+          message,
         };
         broadcastToStudents(sessionId, ev, seatNo);
         broadcastToAgents(ev, seatNo);
@@ -364,6 +382,10 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         db.db
           .prepare(locked ? 'UPDATE sessions SET input_locked = 1 WHERE session_id = ?' : "UPDATE sessions SET input_locked = 0, input_locked_seats_json = '[]' WHERE session_id = ?")
           .run(sessionId);
+        ctx.updateSessionControlState(sessionId, (st) => {
+          st.inputLockedAll = locked;
+          if (!locked) st.inputLockedSeats.clear();
+        }, ses);
         const ev: ClassroomPushEvent = { event: 'input_lock', session_id: sessionId, locked };
         broadcastToStudents(sessionId, ev);
         broadcastToAgents(ev);
@@ -384,6 +406,10 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         db.db
           .prepare('UPDATE sessions SET input_locked_seats_json = ? WHERE session_id = ?')
           .run(JSON.stringify(Array.from(inpSet).sort((a, b) => a - b)), sessionId);
+        ctx.updateSessionControlState(sessionId, (st) => {
+          if (locked) st.inputLockedSeats.add(seatNo);
+          else st.inputLockedSeats.delete(seatNo);
+        }, ses);
         const ev: ClassroomPushEvent = { event: 'input_lock', session_id: sessionId, seat_no: seatNo, locked };
         broadcastToStudents(sessionId, ev, seatNo);
         broadcastToAgents(ev, seatNo);
@@ -465,6 +491,10 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         db.db
           .prepare('UPDATE sessions SET locked_seats_json = ? WHERE session_id = ?')
           .run(JSON.stringify(Array.from(lockedSet).sort((a, b) => a - b)), sessionId);
+        ctx.updateSessionControlState(sessionId, (st) => {
+          if (locking) st.lockedSeats.add(seatNo);
+          else st.lockedSeats.delete(seatNo);
+        }, ses);
         broadcastToStudents(sessionId, { event: 'seat_lock', session_id: sessionId, seat_no: seatNo, locked: locking }, seatNo);
         db.logAudit(
           req.authUser!.username,
@@ -524,10 +554,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         break;
       }
       case 'dispatch_unit': {
-        const evalLic = db.evaluateCurrentLicense();
-        if (evalLic.expired) {
-          return apiError(reply, 403, 'E405', 'staff');
-        }
+        // P1-7：统一授权/风控校验优先级 E410 -> E408 -> E405
         const cloudPolicy = ctx.cloudControl.getState();
         if (cloudPolicy.locked) {
           return reply.code(403).send({
@@ -536,11 +563,21 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
             message: cloudPolicy.lock_reason || '总部云控中心已暂时暂停本校开课服务，请联系元企科技客服核实',
           });
         }
-        if (evalLic.meter_enabled || evalLic.license_type === 'subscription' || evalLic.license_type === 'demo') {
+        const cfg = db.getConfig();
+        const evalLic = db.evaluateCurrentLicense();
+        if (
+          cfg.meter_security_locked ||
+          evalLic.meter_enabled ||
+          evalLic.license_type === 'subscription' ||
+          evalLic.license_type === 'demo'
+        ) {
           const integrity = db.checkAndTouchMonotonicClock();
           if (!integrity.ok) {
             return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
           }
+        }
+        if (evalLic.expired) {
+          return apiError(reply, 403, 'E405', 'staff');
         }
         const { planUnits } = buildUnitContextForSession(ses);
         const targetIdx = body.unit_index !== undefined ? Number(body.unit_index) : Math.min(Number(ses.active_unit_index) + 1, planUnits.length - 1);
@@ -827,10 +864,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
   // ============================================================================
   app.post('/api/v1/showcase/handoff', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
     const authHeader = req.headers.authorization;
-    const queryToken = (req.query as Record<string, string | undefined>)?.token;
-    const rawBearerToken = authHeader?.startsWith('Bearer ')
-      ? authHeader.slice(7).trim()
-      : (queryToken ?? '').trim();
+    const rawBearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!rawBearerToken) {
       return reply.code(401).send({ ok: false, code: 'E107', message: '请先登录' });
     }

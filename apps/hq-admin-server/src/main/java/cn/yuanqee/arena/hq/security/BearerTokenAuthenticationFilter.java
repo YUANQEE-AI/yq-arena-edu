@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.security;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.entity.HqAdminUser;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
@@ -71,7 +72,9 @@ public class BearerTokenAuthenticationFilter extends OncePerRequestFilter {
             Optional<CryptoService.TokenClaims> claimsOpt = cryptoService.verifyToken(token);
             if (claimsOpt.isPresent() && redisMiddleware.isSessionActive(token)) {
                 CryptoService.TokenClaims claims = claimsOpt.get();
-                Optional<HqAdminUser> userOpt = adminUserRepository.findById(claims.uid());
+                Optional<HqAdminUser> userOpt = DataSourceRoutingContext.executeOnPrimary(
+                        () -> adminUserRepository.findById(claims.uid())
+                );
                 if (userOpt.isPresent()) {
                     HqAdminUser user = userOpt.get();
                     if (user.isActive() && !isRevokedByTokenVersionOrWatermark(claims, user)) {

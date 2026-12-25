@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface EncryptedDataFileRepository extends JpaRepository<EncryptedDataFile, String> {
     List<EncryptedDataFile> findAllByOrderByUpdatedAtDesc();
@@ -16,6 +17,10 @@ public interface EncryptedDataFileRepository extends JpaRepository<EncryptedData
     long countByFileCategory(String fileCategory);
     long countByStorageBackend(String storageBackend);
     List<EncryptedDataFile> findByStorageBackendAndFileCategoryNot(String storageBackend, String excludedCategory);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT f FROM EncryptedDataFile f WHERE f.fileId = :fileId")
+    Optional<EncryptedDataFile> findByIdForUpdate(@Param("fileId") String fileId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT f FROM EncryptedDataFile f ORDER BY f.fileId ASC")

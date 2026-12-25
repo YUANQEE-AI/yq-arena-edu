@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.dto.HqDtos.DispatchCommandRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.MeterConsumeRequest;
@@ -204,7 +205,8 @@ public class DeviceHeartbeatService {
         } else if (body.orgId() != null && !body.orgId().isBlank()) {
             targetOrgIds.add(body.orgId().trim());
         } else if (Boolean.TRUE.equals(body.allOrgs())) {
-            orgRepo.findAll().forEach(o -> targetOrgIds.add(o.getOrgId()));
+            DataSourceRoutingContext.executeOnPrimary(orgRepo::findAll)
+                    .forEach(o -> targetOrgIds.add(o.getOrgId()));
         }
 
         if (targetOrgIds.isEmpty()) {
@@ -216,7 +218,7 @@ public class DeviceHeartbeatService {
         for (String orgId : targetOrgIds) {
             try {
                 Map<String, Object> serialized = txTemplate.execute(status -> {
-                    Organization org = orgRepo.findById(orgId).orElse(null);
+                    Organization org = orgRepo.findByIdForUpdate(orgId).orElse(null);
                     if (org == null) {
                         return null;
                     }
@@ -371,7 +373,7 @@ public class DeviceHeartbeatService {
             return Map.of("ok", false, "message", "设备序列号不匹配，拒绝回执");
         }
         String serialHash = cryptoService.blindIndex("server_serial", serverSerial);
-        Organization org = orgRepo.findById(cmd.getOrgId()).orElse(null);
+        Organization org = orgRepo.findByIdForUpdate(cmd.getOrgId()).orElse(null);
         if (org == null) {
             return Map.of("ok", false, "command_id", cmd.getCommandId(), "message", "控制指令所属单位不存在，拒绝回执");
         }

@@ -13,7 +13,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::sync::mpsc::error::TrySendError;
@@ -90,6 +90,18 @@ impl WsClientEntry {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SessionControlState {
+    pub focus_locked: bool,
+    pub locked_seats: HashSet<i64>,
+    pub black_screen: bool,
+    pub black_screen_seats: HashSet<i64>,
+    pub black_screen_message: Option<String>,
+    pub black_screen_seat_messages: HashMap<i64, String>,
+    pub input_locked: bool,
+    pub input_locked_seats: HashSet<i64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeTrackers {
     pub next_ws_id: u64,
@@ -98,6 +110,7 @@ pub struct RuntimeTrackers {
     pub running_seats_by_session: HashMap<String, HashSet<i64>>,
     pub focus_state_by_session: HashMap<String, HashMap<i64, FocusState>>,
     pub guard_state_by_session: HashMap<String, HashMap<i64, GuardState>>,
+    pub session_control_state: HashMap<String, SessionControlState>,
     pub class_code_failures: HashMap<String, ClassCodeFailure>,
     pub conflict_help_last_ms: HashMap<String, i64>,
     pub showcase_handoffs: HashMap<String, ShowcaseHandoffEntry>,
@@ -115,6 +128,7 @@ impl Default for RuntimeTrackers {
             running_seats_by_session: HashMap::new(),
             focus_state_by_session: HashMap::new(),
             guard_state_by_session: HashMap::new(),
+            session_control_state: HashMap::new(),
             class_code_failures: HashMap::new(),
             conflict_help_last_ms: HashMap::new(),
             showcase_handoffs: HashMap::new(),
@@ -153,6 +167,7 @@ impl RuntimeTrackers {
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<ArenaDb>,
+    pub server_version: Arc<RwLock<String>>,
     pub trackers: Arc<Mutex<RuntimeTrackers>>,
     pub cloud_control: CloudControlClient,
 }
@@ -345,7 +360,10 @@ fn broadcast_dashboard_with(
                             tr.pending_dashboard_sessions.remove(&sid)
                         };
                         if should_flush {
-                            flush_dashboard_now_with(&db_c, &tr_c, &sid);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                flush_dashboard_now_with(&db_c, &tr_c, &sid);
+                            })
+                            .await;
                         }
                     });
                     return;
@@ -360,7 +378,16 @@ fn broadcast_dashboard_with(
         true
     };
     if should_run_now {
-        flush_dashboard_now_with(db, trackers, session_id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let db_c = db.clone();
+            let tr_c = trackers.clone();
+            let sid = session_id.to_string();
+            handle.spawn_blocking(move || {
+                flush_dashboard_now_with(&db_c, &tr_c, &sid);
+            });
+        } else {
+            flush_dashboard_now_with(db, trackers, session_id);
+        }
     }
 }
 
@@ -492,11 +519,118 @@ impl AppState {
             }),
         );
 
+        let server_version = db.cached_server_version.clone();
         Self {
             db,
+            server_version,
             trackers,
             cloud_control,
         }
+    }
+
+    pub fn build_session_state_sync_event(&self, session_id: &str, seat_no: i64) -> Option<Value> {
+        type SessionSyncRow = (String, i64, i64, i64, String, i64, String, i64, String);
+        let row: Option<SessionSyncRow> = self.db.with_conn(|c| {
+            c.query_row(
+                "SELECT status, active_unit_index, paused, focus_locked, locked_seats_json, black_screen, black_screen_seats_json, input_locked, input_locked_seats_json FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+        });
+        let (
+            status,
+            active_unit_index,
+            paused,
+            db_focus_locked,
+            locked_j,
+            db_black_screen,
+            black_j,
+            db_input_locked,
+            input_j,
+        ) = row?;
+
+        let is_active = status == "active";
+        let locked_seats: Vec<i64> = serde_json::from_str(&locked_j).unwrap_or_default();
+        let black_seats: Vec<i64> = serde_json::from_str(&black_j).unwrap_or_default();
+        let input_seats: Vec<i64> = serde_json::from_str(&input_j).unwrap_or_default();
+
+        let ctrl_opt = self
+            .trackers
+            .lock()
+            .unwrap()
+            .session_control_state
+            .get(session_id)
+            .cloned();
+
+        let focus_locked = is_active
+            && (db_focus_locked != 0 || ctrl_opt.as_ref().is_some_and(|c| c.focus_locked));
+        let seat_locked = is_active
+            && (locked_seats.contains(&seat_no)
+                || ctrl_opt
+                    .as_ref()
+                    .is_some_and(|c| c.locked_seats.contains(&seat_no)));
+        let seat_black = black_seats.contains(&seat_no)
+            || ctrl_opt
+                .as_ref()
+                .is_some_and(|c| c.black_screen_seats.contains(&seat_no));
+        let all_black =
+            db_black_screen != 0 || ctrl_opt.as_ref().is_some_and(|c| c.black_screen);
+        let black_screen = is_active && (all_black || seat_black);
+        let black_screen_message = if black_screen {
+            ctrl_opt
+                .as_ref()
+                .and_then(|c| {
+                    c.black_screen_seat_messages
+                        .get(&seat_no)
+                        .cloned()
+                        .or_else(|| c.black_screen_message.clone())
+                })
+                .or_else(|| {
+                    Some(if seat_black && !all_black {
+                        "请抬头看老师 · 教师已单独肃静黑屏".to_string()
+                    } else {
+                        "请抬头看老师 · 课堂肃静模式".to_string()
+                    })
+                })
+        } else {
+            None
+        };
+        let input_locked = is_active
+            && (db_input_locked != 0
+                || input_seats.contains(&seat_no)
+                || ctrl_opt
+                    .as_ref()
+                    .is_some_and(|c| c.input_locked || c.input_locked_seats.contains(&seat_no)));
+
+        Some(json!({
+            "event": "session_state_sync",
+            "payload": {
+                "session_id": session_id,
+                "status": status,
+                "active_unit_index": active_unit_index,
+                "paused": is_active && paused != 0,
+                "focus_locked": focus_locked,
+                "seat_locked": seat_locked,
+                "black_screen": black_screen,
+                "black_screen_message": black_screen_message,
+                "input_locked": input_locked,
+            }
+        }))
     }
 
     pub fn set_seat_claim(
@@ -638,6 +772,7 @@ impl AppState {
             t.running_seats_by_session.remove(session_id);
             t.focus_state_by_session.remove(session_id);
             t.guard_state_by_session.remove(session_id);
+            t.session_control_state.remove(session_id);
             t.class_code_failures.clear();
             t.last_dashboard_push.remove(session_id);
             t.pending_dashboard_sessions.remove(session_id);
@@ -667,6 +802,7 @@ impl AppState {
         t.running_seats_by_session.clear();
         t.focus_state_by_session.clear();
         t.guard_state_by_session.clear();
+        t.session_control_state.clear();
         t.class_code_failures.clear();
         t.conflict_help_last_ms.clear();
         t.showcase_handoffs.clear();
@@ -1236,8 +1372,15 @@ pub fn extract_client_ip_with_config(
     if trust_proxy {
         let trusted = parse_trusted_proxy_entries(trusted_proxies_csv);
         if ip_matches_trusted(peer_ip, &trusted) {
-            if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-                let hops: Vec<&str> = xff.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            let hops: Vec<&str> = headers
+                .get_all("x-forwarded-for")
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|s| s.split(','))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !hops.is_empty() {
                 let mut last_valid: Option<IpAddr> = None;
                 for hop in hops.iter().rev() {
                     let Some(hop_ip) = parse_ip_token(hop) else {

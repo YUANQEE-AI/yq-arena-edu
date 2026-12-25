@@ -681,7 +681,10 @@ export function createCloudControlClient(
 
       if (!resp.ok || data.ok === false) {
         state.hq_connected = true;
-        state.registered = Boolean(data.registered);
+        // P3：非 2xx（如 429 限流）或 { ok: false } 响应未显式携带布尔 registered 字段时，绝不误清已注册状态
+        if (typeof data.registered === 'boolean') {
+          state.registered = data.registered;
+        }
         state.synced_at = now;
         persistState();
         return {
@@ -860,7 +863,7 @@ export function createCloudControlClient(
                 ackStatus = 'failed';
                 ackMsg = `授权验签拒绝（${verified.code}）：${verified.reason}`;
               } else {
-                db.applyVerifiedLicense(verified.license);
+                db.applyVerifiedLicense(verified.license, verified.raw);
                 licenseUpdated = true;
                 const p = verified.license.payload;
                 ackMsg = `校端已验签并激活授权 ${p.license_id}（${p.student_seats} 席位，${p.packs.length} 个课程包）`;
@@ -928,7 +931,7 @@ export function createCloudControlClient(
               expectedRegion,
             );
             if (verified.ok) {
-              db.applyVerifiedLicense(verified.license);
+              db.applyVerifiedLicense(verified.license, verified.raw);
               licenseUpdated = true;
               const p = verified.license.payload;
               db.logAudit(

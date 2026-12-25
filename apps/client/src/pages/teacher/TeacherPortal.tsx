@@ -113,7 +113,7 @@ import {
   setAuthToken,
   setRuntimeMode,
 } from '../../api/client';
-import { SHOWCASE_HANDOFF_KEY, SHOWCASE_TOKEN_KEY } from '../showcase/showcase-types';
+import { clearShowcaseHandoffStorage } from '../showcase/showcase-types';
 import type { SecondarySimTrack, VirtualRobotSpec } from '@yq-edu/curriculum';
 import {
   CAT_ORDER,
@@ -421,19 +421,6 @@ function useTeacherPortalState(onGoHome: () => void) {
     }
   };
 
-  const clearShowcaseHandoffStorage = useCallback(() => {
-    try {
-      localStorage.removeItem(SHOWCASE_HANDOFF_KEY);
-    } catch {
-      // ignore storage errors
-    }
-    try {
-      sessionStorage.removeItem(SHOWCASE_TOKEN_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
   const handleTeacherAuthErr = useCallback((err: unknown): boolean => {
     if (err instanceof ApiError && (err.status === 401 || (err.status === 403 && err.code === 'E107'))) {
       setAuthToken('teacher', null);
@@ -458,7 +445,7 @@ function useTeacherPortalState(onGoHome: () => void) {
       return true;
     }
     return false;
-  }, [clearShowcaseHandoffStorage, demoTeacherCreds, tx]);
+  }, [demoTeacherCreds, tx]);
 
   const handleTeacherPasswordChanged = useCallback(
     (nextToken?: string) => {
@@ -482,7 +469,7 @@ function useTeacherPortalState(onGoHome: () => void) {
         );
       }
     },
-    [clearShowcaseHandoffStorage, tx],
+    [tx],
   );
 
   const loadClasses = useCallback(async () => {

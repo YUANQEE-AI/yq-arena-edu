@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.dto.HqDtos.CreateTeacherRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.GrantPackRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
@@ -259,29 +260,31 @@ public class TeacherAndPackService {
     }
 
     public Map<String, Object> grantPackToOrgs(String packId, GrantPackRequest body, CryptoService.TokenClaims actor) {
-        CoursePackRelease pack = packRepo.findById(packId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "课程包不存在"));
+        return DataSourceRoutingContext.executeOnPrimary(() -> {
+            CoursePackRelease pack = packRepo.findById(packId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "课程包不存在"));
 
-        int updated = 0;
-        for (String orgId : body.orgIds()) {
-            LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId).orElse(null);
-            if (lic == null) continue;
-            List<Map<String, String>> packs = new ArrayList<>(licenseVoucherService.parsePacksJson(lic.getAuthorizedPacksJson()));
-            boolean exists = packs.stream().anyMatch(x -> packId.equals(x.get("pack_id")));
-            if (!exists) {
-                Map<String, String> item = new LinkedHashMap<>();
-                item.put("pack_id", pack.getPackId());
-                item.put("version", pack.getVersion());
-                item.put("name", pack.getName());
-                packs.add(item);
-                try {
-                    lic.setAuthorizedPacksJson(objectMapper.writeValueAsString(packs));
-                } catch (Exception ignored) {}
-                licenseVoucherService.resignLicense(lic, actor.username(), actor.role(), "grant_pack",
-                        "向「" + lic.getSchoolName() + "」追加授权课程包：" + pack.getName() + "（v" + pack.getVersion() + "）");
-                updated++;
+            int updated = 0;
+            for (String orgId : body.orgIds()) {
+                LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId).orElse(null);
+                if (lic == null) continue;
+                List<Map<String, String>> packs = new ArrayList<>(licenseVoucherService.parsePacksJson(lic.getAuthorizedPacksJson()));
+                boolean exists = packs.stream().anyMatch(x -> packId.equals(x.get("pack_id")));
+                if (!exists) {
+                    Map<String, String> item = new LinkedHashMap<>();
+                    item.put("pack_id", pack.getPackId());
+                    item.put("version", pack.getVersion());
+                    item.put("name", pack.getName());
+                    packs.add(item);
+                    try {
+                        lic.setAuthorizedPacksJson(objectMapper.writeValueAsString(packs));
+                    } catch (Exception ignored) {}
+                    licenseVoucherService.resignLicense(lic, actor.username(), actor.role(), "grant_pack",
+                            "向「" + lic.getSchoolName() + "」追加授权课程包：" + pack.getName() + "（v" + pack.getVersion() + "）");
+                    updated++;
+                }
             }
-        }
-        return Map.of("ok", true, "updated_orgs", updated, "message", "已成功为 " + updated + " 所单位开通课程包权限并重签授权");
+            return Map.of("ok", true, "updated_orgs", updated, "message", "已成功为 " + updated + " 所单位开通课程包权限并重签授权");
+        });
     }
 }

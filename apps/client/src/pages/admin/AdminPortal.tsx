@@ -198,24 +198,54 @@ export const AdminPortal: React.FC<{
     if (patch.hasValidLicense !== undefined) setHasValidLicense(patch.hasValidLicense);
   }, []);
 
+  const resetAdminSessionState = useCallback(() => {
+    setWizOtp('');
+    setWizNewPass('');
+    setWizLicText('');
+    setRestoreKeyHex('');
+    setCloudSecretInput('');
+    setNewTUser('');
+    setNewTName('');
+    setNewTPass('');
+    setConfirmState(null);
+    setBanner(null);
+    setStudentQuery('');
+    setLogSearch('');
+
+    setStatus(null);
+    setTeachers([]);
+    setMaxTeachers(1);
+    setSeats([]);
+    setOnlineAgentsCount(0);
+    setLabClaimMode(false);
+    setCatalogPacks([]);
+    setBackups([]);
+    setStudentList([]);
+    setMetrics(null);
+    setAuditLogs([]);
+    setRemoteLogs([]);
+    setCloudCfg(null);
+    setCloudUrlInput('');
+    setRosterRequiresHmacHint(false);
+
+    if (demoAdminCreds) {
+      setUsername(demoAdminCreds.username);
+      setPassword(demoAdminCreds.password);
+    } else {
+      setPassword('');
+    }
+  }, [demoAdminCreds]);
+
   const handleAuthExpired = useCallback((err: unknown): boolean => {
     if (err instanceof ApiError && (err.status === 401 || (err.status === 403 && err.code === 'E107'))) {
       setAuthToken('admin', null);
       setAuthed(false);
-      setStatus(null);
-      setWizOtp('');
-      setWizNewPass('');
-      if (demoAdminCreds) {
-        setUsername(demoAdminCreds.username);
-        setPassword(demoAdminCreds.password);
-      } else {
-        setPassword('');
-      }
+      resetAdminSessionState();
       setLoginErr('登录状态已失效或密钥已更新，请重新登录管理员账号。');
       return true;
     }
     return false;
-  }, [demoAdminCreds]);
+  }, [resetAdminSessionState]);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -336,6 +366,7 @@ export const AdminPortal: React.FC<{
       window.dispatchEvent(new Event('yq:license-updated'));
       flash('离线授权文件已生效', 'ok');
     } catch (err) {
+      if (handleAuthExpired(err)) return;
       const e = err as ApiError;
       flash(`${e.message}${e.data?.detail ? `（${e.data.detail}）` : ''}`, 'err');
     }
@@ -366,6 +397,7 @@ export const AdminPortal: React.FC<{
         'ok',
       );
     } catch (err) {
+      if (handleAuthExpired(err)) return;
       const e = err as ApiError;
       flash(`${e.code ? `${e.code}：` : ''}${e.message}${e.data?.detail ? `（${e.data.detail}）` : ''}`, 'err');
     }
@@ -401,6 +433,7 @@ export const AdminPortal: React.FC<{
         flash(String(resp.note ?? '课程包导入成功'), resp.authorized ? 'ok' : 'warn');
       }
     } catch (err) {
+      if (handleAuthExpired(err)) return;
       const e = err as ApiError;
       await refreshAll().catch(() => {});
       flash(`${e.message}${e.data?.detail ? `（${e.data.detail}）` : ''}`, 'err');
@@ -513,14 +546,8 @@ export const AdminPortal: React.FC<{
             onClick={() => {
               setAuthToken('admin', null);
               setAuthed(false);
-              setWizOtp('');
-              setWizNewPass('');
-              if (demoAdminCreds) {
-                setUsername(demoAdminCreds.username);
-                setPassword(demoAdminCreds.password);
-              } else {
-                setPassword('');
-              }
+              resetAdminSessionState();
+              setLoginErr(null);
             }}
             className="inline-flex items-center gap-1 rounded-lg bg-[#EFF3F8] px-2.5 py-1 text-xs font-semibold text-[#475569] ring-1 ring-[#E2E8F0] transition hover:bg-[#FFF3EC] hover:text-[#EA5B18] cursor-pointer"
           >
@@ -682,6 +709,7 @@ export const AdminPortal: React.FC<{
             {(tab === 'packs' || tab === 'backup' || tab === 'data' || tab === 'logs') && (
               <AdminOpsTabs
                 tab={tab}
+                runtimeMode={status?.runtime_mode ?? (demoMode ? 'demo' : 'production')}
                 status={status}
                 catalogPacks={catalogPacks}
                 packFileRef={packFileRef}

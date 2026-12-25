@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { MeterBillingMode, SignedVoucherFile } from '@yq-edu/shared';
-import { computeMeterLedgerHash, hashVoucherId, signMeterGuardState } from '../crypto.js';
+import { computeMeterLedgerHash, hashVoucherId, signMeterGuardState, verifySignedVoucherFile } from '../crypto.js';
 import type { ArenaDatabase } from '../db.js';
 
 export const CLOCK_ROLLBACK_TOLERANCE_MS = 10 * 60 * 1000;
@@ -15,11 +15,216 @@ export interface MeterGuardState {
   last_ts: string;
 }
 
-function timingSafeHexEqual(a: string, b: string): boolean {
+export function timingSafeHexEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export interface VerifyMeterParams {
+  voucherRows: Array<Record<string, unknown>>;
+  ledgerRows: Array<Record<string, unknown>>;
+  masterKeyHex: string;
+  expectedSerial: string;
+  trustedKeys: string[];
+  productionMode: boolean;
+  /** 备份恢复场景：大于恢复前水位的账本行或新增点卡行即使在演示模式也必须携带有效厂商签名 */
+  preMaxLedgerId?: number;
+  preVoucherHashes?: ReadonlySet<string>;
+}
+
+/**
+ * P0-2：计次点卡与账本全量防篡改校验（同时用于 checkAndTouchMonotonicClock 与备份恢复 staging 预检）
+ * 1. 校验每张 meter_vouchers 的 voucher_hash、面额及 Ed25519 签名（含 server_serial 与 trustedKeys）
+ * 2. 校验 meter_ledger 链式 HMAC 哈希与逐条余额守恒
+ * 3. 校验每条正向入账（recharge 必须 1:1 匹配唯一已验点卡；study_tour_grace_refund 仅允许 +1 且不超过同座扣次；禁止其他正向 entry_type）
+ */
+export function verifyMeterVouchersAndLedger(
+  params: VerifyMeterParams,
+):
+  | {
+      ok: true;
+      voucherCount: number;
+      maxLedgerId: number;
+      ledgerHashById: Map<number, string>;
+      highestLedgerTsMs: number;
+    }
+  | { ok: false; code: 'E408'; reason: string } {
+  const {
+    voucherRows,
+    ledgerRows,
+    masterKeyHex,
+    expectedSerial,
+    trustedKeys,
+    productionMode,
+    preMaxLedgerId,
+    preVoucherHashes,
+  } = params;
+
+  const vouchersById = new Map<
+    string,
+    { voucherHash: string; voucherId: string; points: number; hasVerifiedSignedJson: boolean }
+  >();
+
+  for (const row of voucherRows) {
+    const voucherHash = String(row.voucher_hash ?? '').trim();
+    const voucherId = String(row.voucher_id ?? '').trim();
+    const points = Number(row.points);
+    if (!voucherHash || !voucherId || !Number.isInteger(points) || points <= 0) {
+      return { ok: false, code: 'E408', reason: `点卡记录（${voucherId || 'unknown'}）字段非法，疑似数据库篡改` };
+    }
+    if (!timingSafeHexEqual(hashVoucherId(voucherId), voucherHash)) {
+      return { ok: false, code: 'E408', reason: `点卡 ${voucherId} 哈希校验不匹配，疑似数据库篡改` };
+    }
+    if (vouchersById.has(voucherId)) {
+      return { ok: false, code: 'E408', reason: `点卡 ${voucherId} 存在重复记录，疑似数据库篡改` };
+    }
+
+    const rawSigned = typeof row.signed_json === 'string' ? row.signed_json.trim() : '';
+    let hasVerifiedSignedJson = false;
+    if (rawSigned.length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawSigned);
+      } catch {
+        return { ok: false, code: 'E408', reason: `点卡 ${voucherId} 签名原文 JSON 损坏，疑似数据库篡改` };
+      }
+      const verified = verifySignedVoucherFile(parsed, expectedSerial, trustedKeys);
+      if (!verified.ok) {
+        return { ok: false, code: 'E408', reason: `点卡 ${voucherId} 签名校验失败：${verified.reason}` };
+      }
+      if (
+        verified.voucher.payload.voucher_id !== voucherId ||
+        verified.voucher.payload.points !== points ||
+        verified.voucher.payload.server_serial !== expectedSerial ||
+        !timingSafeHexEqual(hashVoucherId(verified.voucher.payload.voucher_id), voucherHash)
+      ) {
+        return { ok: false, code: 'E408', reason: `点卡 ${voucherId} 签名载荷与数据库记录不一致，疑似篡改` };
+      }
+      hasVerifiedSignedJson = true;
+    } else if (productionMode || (preVoucherHashes !== undefined && !preVoucherHashes.has(voucherHash))) {
+      return {
+        ok: false,
+        code: 'E408',
+        reason: `点卡 ${voucherId} 缺少有效厂商数字签名（signed_json），拒绝信任`,
+      };
+    }
+
+    vouchersById.set(voucherId, { voucherHash, voucherId, points, hasVerifiedSignedJson });
+  }
+
+  let prevHash = 'GENESIS';
+  let runningBalance = 0;
+  let maxLedgerId = 0;
+  let highestLedgerTsMs = Number.NaN;
+  const ledgerHashById = new Map<number, string>();
+  const creditedVoucherIds = new Set<string>();
+  const studyTourDeductCounts = new Map<string, number>();
+  const studyTourRefundCounts = new Map<string, number>();
+
+  for (const row of ledgerRows) {
+    const idNum = Number(row.id);
+    const delta = Number(row.delta_points);
+    if (!Number.isInteger(delta)) {
+      return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条点数变更值非法，疑似数据库篡改` };
+    }
+    runningBalance += delta;
+    const createdAt = String(row.created_at ?? '');
+    const createdMs = Date.parse(createdAt);
+    if (Number.isFinite(createdMs) && (!Number.isFinite(highestLedgerTsMs) || createdMs > highestLedgerTsMs)) {
+      highestLedgerTsMs = createdMs;
+    }
+    const expected = computeMeterLedgerHash(
+      prevHash,
+      {
+        entry_type: String(row.entry_type),
+        delta_points: delta,
+        balance_after: Number(row.balance_after),
+        billing_mode: row.billing_mode ? String(row.billing_mode) : null,
+        class_id: row.class_id ? String(row.class_id) : null,
+        session_id: row.session_id ? String(row.session_id) : null,
+        seat_no: row.seat_no !== null && row.seat_no !== undefined ? Number(row.seat_no) : null,
+        student_key: row.student_key ? String(row.student_key) : null,
+        voucher_id: row.voucher_id ? String(row.voucher_id) : null,
+        detail: String(row.detail),
+        created_at: createdAt,
+      },
+      masterKeyHex,
+    );
+    if (
+      !timingSafeHexEqual(String(row.prev_hash ?? ''), prevHash) ||
+      !timingSafeHexEqual(String(row.entry_hash ?? ''), expected) ||
+      Number(row.balance_after) !== runningBalance
+    ) {
+      return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条校验哈希异常，疑似数据库篡改` };
+    }
+
+    const entryType = String(row.entry_type ?? '');
+    if (entryType === 'recharge') {
+      if (delta <= 0) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条充值点数必须大于 0` };
+      }
+      const vId = typeof row.voucher_id === 'string' ? row.voucher_id.trim() : '';
+      const vInfo = vId ? vouchersById.get(vId) : undefined;
+      if (!vInfo) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条充值记录缺少对应的已核销点卡，疑似伪造点数` };
+      }
+      if (vInfo.points !== delta) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条充值点数（${delta}）与点卡面额（${vInfo.points}）不一致` };
+      }
+      if (creditedVoucherIds.has(vId)) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条存在重复核销同一张点卡（${vId}）` };
+      }
+      const isNewlyIntroduced =
+        (preMaxLedgerId !== undefined && idNum > preMaxLedgerId) ||
+        (preVoucherHashes !== undefined && !preVoucherHashes.has(vInfo.voucherHash));
+      if ((productionMode || isNewlyIntroduced) && !vInfo.hasVerifiedSignedJson) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条充值对应点卡 ${vId} 缺少有效厂商签名` };
+      }
+      creditedVoucherIds.add(vId);
+    } else if (entryType === 'study_tour_deduct') {
+      if (delta >= 0) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条研学扣次记录必须为负数` };
+      }
+      const sid = typeof row.session_id === 'string' ? row.session_id.trim() : '';
+      const sno = row.seat_no !== null && row.seat_no !== undefined ? Number(row.seat_no) : Number.NaN;
+      if (sid && Number.isInteger(sno) && sno >= 1) {
+        const key = `${sid}#${sno}`;
+        studyTourDeductCounts.set(key, (studyTourDeductCounts.get(key) ?? 0) + 1);
+      }
+    } else if (entryType === 'study_tour_grace_refund') {
+      if (delta !== 1) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条研学宽限退次仅允许 +1 点` };
+      }
+      const sid = typeof row.session_id === 'string' ? row.session_id.trim() : '';
+      const sno = row.seat_no !== null && row.seat_no !== undefined ? Number(row.seat_no) : Number.NaN;
+      if (!sid || !Number.isInteger(sno) || sno < 1) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条研学退次缺少有效的课堂或座位标识` };
+      }
+      const key = `${sid}#${sno}`;
+      const nextRefunds = (studyTourRefundCounts.get(key) ?? 0) + 1;
+      const priorDeducts = studyTourDeductCounts.get(key) ?? 0;
+      if (nextRefunds > priorDeducts) {
+        return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条研学退次次数超过此前扣次记录，疑似伪造退点` };
+      }
+      studyTourRefundCounts.set(key, nextRefunds);
+    } else if (delta > 0) {
+      return { ok: false, code: 'E408', reason: `计次账本第 #${row.id} 条存在未授权正向点数类型（${entryType}）` };
+    }
+
+    prevHash = expected;
+    maxLedgerId = idNum;
+    ledgerHashById.set(idNum, expected);
+  }
+
+  return {
+    ok: true,
+    voucherCount: voucherRows.length,
+    maxLedgerId,
+    ledgerHashById,
+    highestLedgerTsMs,
+  };
 }
 
 export function readAndVerifyMeterGuard(
@@ -125,42 +330,28 @@ export function checkAndTouchMonotonicClock(
   const nowMs = now.getTime();
   let highWaterMs = cfg.last_monotonic_ts ? Date.parse(cfg.last_monotonic_ts) : Number.NaN;
 
+  const voucherRows = host.db.prepare('SELECT * FROM meter_vouchers').all() as Array<Record<string, unknown>>;
   const ledgerRows = host.db.prepare('SELECT * FROM meter_ledger ORDER BY id ASC').all() as Array<Record<string, unknown>>;
-  let prevHash = 'GENESIS';
-  let runningBalance = 0;
-  for (const row of ledgerRows) {
-    const delta = Number(row.delta_points);
-    runningBalance += delta;
-    const createdAt = String(row.created_at);
-    const createdMs = Date.parse(createdAt);
-    if (Number.isFinite(createdMs) && (!Number.isFinite(highWaterMs) || createdMs > highWaterMs)) {
-      highWaterMs = createdMs;
-    }
-    const expected = computeMeterLedgerHash(
-      prevHash,
-      {
-        entry_type: String(row.entry_type),
-        delta_points: delta,
-        balance_after: Number(row.balance_after),
-        billing_mode: row.billing_mode ? String(row.billing_mode) : null,
-        class_id: row.class_id ? String(row.class_id) : null,
-        session_id: row.session_id ? String(row.session_id) : null,
-        seat_no: row.seat_no !== null && row.seat_no !== undefined ? Number(row.seat_no) : null,
-        student_key: row.student_key ? String(row.student_key) : null,
-        voucher_id: row.voucher_id ? String(row.voucher_id) : null,
-        detail: String(row.detail),
-        created_at: createdAt,
-      },
-      cfg.master_key_hex,
-    );
-    if (String(row.prev_hash) !== prevHash || String(row.entry_hash) !== expected || Number(row.balance_after) !== runningBalance) {
-      return lockMeterSecurity(host, `计次账本第 #${row.id} 条校验哈希异常，疑似数据库篡改`);
-    }
-    prevHash = expected;
+  const verifyRes = verifyMeterVouchersAndLedger({
+    voucherRows,
+    ledgerRows,
+    masterKeyHex: cfg.master_key_hex,
+    expectedSerial: cfg.server_serial,
+    trustedKeys: host.getTrustedPublicKeys(),
+    productionMode: host.productionMode,
+  });
+  if (!verifyRes.ok) {
+    return lockMeterSecurity(host, verifyRes.reason);
+  }
+  if (
+    Number.isFinite(verifyRes.highestLedgerTsMs) &&
+    (!Number.isFinite(highWaterMs) || verifyRes.highestLedgerTsMs > highWaterMs)
+  ) {
+    highWaterMs = verifyRes.highestLedgerTsMs;
   }
 
-  const vCount = (host.db.prepare('SELECT COUNT(*) as c FROM meter_vouchers').get() as { c: number }).c;
-  const maxLedgerId = ledgerRows.length > 0 ? Number(ledgerRows[ledgerRows.length - 1].id) : 0;
+  const vCount = verifyRes.voucherCount;
+  const maxLedgerId = verifyRes.maxLedgerId;
 
   const guardCheck = readAndVerifyMeterGuard(host.meterGuardPath, cfg.master_key_hex, cfg.server_serial);
   if (guardCheck.status === 'tampered') {
@@ -176,8 +367,8 @@ export function checkAndTouchMonotonicClock(
     }
     // 校验历史水位锚点处的 entry_hash，防止回滚旧库后伪造同长度账本分叉
     if (g.max_ledger_id > 0) {
-      const anchorRow = ledgerRows.find((r) => Number(r.id) === g.max_ledger_id);
-      if (!anchorRow || !timingSafeHexEqual(String(anchorRow.entry_hash), g.last_entry_hash)) {
+      const anchorHash = verifyRes.ledgerHashById.get(g.max_ledger_id);
+      if (!anchorHash || !timingSafeHexEqual(anchorHash, g.last_entry_hash)) {
         return lockMeterSecurity(
           host,
           `计次账本哨兵哈希不匹配（水位 #${g.max_ledger_id}），疑似账本被回滚或分叉篡改`,
@@ -326,9 +517,11 @@ export function importVerifiedVoucher(
   host: ArenaDatabase,
   voucher: SignedVoucherFile,
   actor: string,
+  rawVoucherJson?: unknown,
 ): { ok: true; balance: number; points: number; voucher_id: string } | { ok: false; code: 'E407' | 'E408'; reason: string } {
   const vHash = hashVoucherId(voucher.payload.voucher_id);
   const now = new Date().toISOString();
+  const signedJson = JSON.stringify(rawVoucherJson ?? voucher);
 
   const outcome = host.writeTransaction(
     (): { ok: true; balance: number; points: number; voucher_id: string } | { ok: false; code: 'E407' | 'E408'; reason: string } => {
@@ -341,8 +534,10 @@ export function importVerifiedVoucher(
       }
 
       host.db
-        .prepare('INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, imported_at, actor) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(vHash, voucher.payload.voucher_id, voucher.payload.points, voucher.payload.tier_label, now, actor);
+        .prepare(
+          'INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, signed_json, imported_at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(vHash, voucher.payload.voucher_id, voucher.payload.points, voucher.payload.tier_label, signedJson, now, actor);
       const balance = appendMeterLedger(host, {
         entry_type: 'recharge',
         delta_points: voucher.payload.points,
@@ -422,10 +617,10 @@ export function refundStudyTourGraceSeat(host: ArenaDatabase, sessionId: string,
     const integrity = checkAndTouchMonotonicClock(host);
     if (!integrity.ok) return false;
 
-    const ses = host.db.prepare('SELECT started_at FROM sessions WHERE session_id = ?').get(sessionId) as
-      | { started_at: string }
+    const ses = host.db.prepare('SELECT started_at, status FROM sessions WHERE session_id = ?').get(sessionId) as
+      | { started_at: string; status: string }
       | undefined;
-    if (!ses) return false;
+    if (!ses || ses.status !== 'active') return false;
     const elapsedMs = Date.now() - Date.parse(ses.started_at);
     if (!Number.isFinite(elapsedMs) || elapsedMs < 0 || elapsedMs > STUDY_TOUR_GRACE_WINDOW_MS) return false;
 

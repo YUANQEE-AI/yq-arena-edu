@@ -71,8 +71,8 @@ async fn resource_unit(
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "单元不存在" }))).into_response();
     };
     let eval_lic = state.db.evaluate_current_license();
-    if matches!(eval_lic.license_type.as_str(), "demo" | "subscription") {
-        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+    if matches!(eval_lic.license_type.as_str(), "demo" | "subscription") || eval_lic.meter_enabled {
+        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
             return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
         }
     }

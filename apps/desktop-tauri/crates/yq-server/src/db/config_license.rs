@@ -1,8 +1,11 @@
 use crate::catalog::catalog;
-use crate::crypto::{decrypt_string, encrypt_string, evaluate_license_status, LicenseEvaluation};
+use crate::crypto::{
+    decrypt_string, encrypt_string, evaluate_license_status, verify_signed_license_file,
+    LicenseEvaluation,
+};
 use crate::db::{ArenaDb, ServerConfigRow};
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -78,6 +81,23 @@ impl ArenaDb {
                 |r| r.get::<_, String>(0),
             )
             .unwrap_or_else(|_| catalog().app_version.clone())
+    }
+
+    pub fn get_cached_server_version(&self) -> String {
+        self.cached_server_version.read().unwrap().clone()
+    }
+
+    pub fn set_cached_server_version(&self, version: &str) {
+        let trimmed = version.trim();
+        if !trimmed.is_empty() {
+            *self.cached_server_version.write().unwrap() = trimmed.to_string();
+        }
+    }
+
+    pub fn refresh_server_version(&self) -> String {
+        let ver = self.get_server_version();
+        self.set_cached_server_version(&ver);
+        ver
     }
 
     pub fn get_config(&self) -> ServerConfigRow {
@@ -164,9 +184,37 @@ impl ArenaDb {
         self.get_config()
     }
 
-    pub fn get_current_license(&self) -> Option<Value> {
-        let conn = self.conn.lock().unwrap();
-        let raw: Option<String> = conn
+    pub(crate) fn expected_region_code() -> String {
+        std::env::var("YQ_REGION_CODE")
+            .unwrap_or_else(|_| "CN".to_string())
+            .trim()
+            .to_uppercase()
+    }
+
+    pub(crate) fn trusted_public_keys_in_conn(&self, conn: &Connection) -> Vec<String> {
+        let mut keys = vec![self.public_key_pem.clone()];
+        let hq_pub = conn
+            .query_row(
+                "SELECT hq_public_key_pem FROM server_config WHERE id = 1",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.contains("BEGIN PUBLIC KEY"));
+        if let Some(trimmed) = hq_pub {
+            if !keys.iter().any(|x| x == &trimmed) {
+                keys.push(trimmed);
+            }
+        }
+        keys
+    }
+
+    pub(crate) fn get_current_license_in_conn(&self, conn: &Connection) -> Option<Value> {
+        let raw: String = conn
             .query_row(
                 "SELECT signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1",
                 [],
@@ -174,8 +222,34 @@ impl ArenaDb {
             )
             .optional()
             .ok()
-            .flatten();
-        raw.and_then(|s| serde_json::from_str(&s).ok())
+            .flatten()?;
+        let parsed: Value = serde_json::from_str(&raw).ok()?;
+        let sig = parsed
+            .get("signature")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if sig == "DEMO_LOCAL_SEED" {
+            if self.production_mode {
+                return None;
+            }
+            return parsed.get("payload").is_some_and(|p| p.is_object()).then_some(parsed);
+        }
+        let local_serial: String = conn
+            .query_row(
+                "SELECT server_serial FROM server_config WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok()?;
+        let trusted_keys = self.trusted_public_keys_in_conn(conn);
+        let region = Self::expected_region_code();
+        verify_signed_license_file(&parsed, &local_serial, &trusted_keys, Some(&region)).ok()
+    }
+
+    pub fn get_current_license(&self) -> Option<Value> {
+        let conn = self.conn.lock().unwrap();
+        self.get_current_license_in_conn(&conn)
     }
 
     pub fn get_seat_capacity(&self) -> i64 {

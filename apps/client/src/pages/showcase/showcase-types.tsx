@@ -91,11 +91,12 @@ export const AUTO_ROTATE_MS = 14000;
 
 const pendingTicketExchanges = new Map<string, Promise<string | null>>();
 let capturedInitialTicket: string | null = null;
+let handoffEpoch = 0;
 
 /**
  * Extract any one-time `ticket` parameter from URL search or hash and immediately strip
- * it from the address bar via `history.replaceState`. Caches the captured ticket at module
- * scope so React 19 StrictMode double-init never loses it after the first URL strip.
+ * it from the address bar via `history.replaceState`. Caches the captured ticket briefly
+ * at module scope so React 19 StrictMode double-init never loses it before exchange starts.
  */
 export function consumeShowcaseHandoffTicketFromUrl(): string | null {
   let ticket: string | null = null;
@@ -136,20 +137,27 @@ export function consumeShowcaseHandoffTicketFromUrl(): string | null {
 
 /**
  * Exchange a one-time showcase handoff ticket for a showcase bearer token.
- * Deduplicated per ticket via a module-level Map so React 19 StrictMode double-mount
- * shares the single POST exchange cleanly without double-consuming the one-time ticket.
+ * Deduplicated per in-flight ticket so React 19 StrictMode double-mount shares the single
+ * POST exchange without double-consuming the ticket; deletes the entry and clears
+ * `capturedInitialTicket` once settled so resolved tokens are never retained at module scope.
  */
 export function exchangeShowcaseHandoffTicket(ticket: string): Promise<string | null> {
   const clean = ticket.trim();
   if (!clean) return Promise.resolve(null);
+  if (capturedInitialTicket === clean) {
+    capturedInitialTicket = null;
+  }
   const existing = pendingTicketExchanges.get(clean);
   if (existing) return existing;
-  const req = apiRequest<{ ok?: boolean; token?: string }>('/api/v1/showcase/handoff/exchange', {
+  const epoch = handoffEpoch;
+  let req!: Promise<string | null>;
+  req = apiRequest<{ ok?: boolean; token?: string }>('/api/v1/showcase/handoff/exchange', {
     method: 'POST',
     body: { ticket: clean },
     allowWhenSimOffline: true,
   })
     .then((res) => {
+      if (epoch !== handoffEpoch) return null;
       if (res.ok && res.token) {
         try {
           sessionStorage.setItem(SHOWCASE_TOKEN_KEY, res.token);
@@ -160,14 +168,37 @@ export function exchangeShowcaseHandoffTicket(ticket: string): Promise<string | 
       }
       return null;
     })
-    .catch(() => null);
+    .catch(() => null)
+    .finally(() => {
+      if (capturedInitialTicket === clean) {
+        capturedInitialTicket = null;
+      }
+      if (pendingTicketExchanges.get(clean) === req) {
+        pendingTicketExchanges.delete(clean);
+      }
+    });
   pendingTicketExchanges.set(clean, req);
   return req;
 }
 
 export function clearShowcaseHandoffCache(): void {
+  handoffEpoch += 1;
   capturedInitialTicket = null;
   pendingTicketExchanges.clear();
+}
+
+export function clearShowcaseHandoffStorage(): void {
+  clearShowcaseHandoffCache();
+  try {
+    localStorage.removeItem(SHOWCASE_HANDOFF_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    sessionStorage.removeItem(SHOWCASE_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function extractShowcaseToken(): string | null {

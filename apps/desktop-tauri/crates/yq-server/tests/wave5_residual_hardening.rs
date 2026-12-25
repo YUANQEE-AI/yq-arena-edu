@@ -596,10 +596,16 @@ async fn p1_5_wrong_current_password_returns_400_invalid_current_password() {
 #[tokio::test]
 async fn p0_3_p1_4_backup_restore_lockdown_concurrency_staging_chain_and_security_preservation() {
     let dir = make_temp_dir("p0-3-p1-4-bak");
-    let srv = spawn_test_server(dir.clone(), false, false, None, None).await;
+    let sk = SigningKey::from_bytes(&[74u8; 32]);
+    let pub_pem = sk
+        .verifying_key()
+        .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+        .unwrap();
+    let srv = spawn_test_server(dir.clone(), false, false, Some(pub_pem.clone()), None).await;
     let base = format!("http://{}", srv.local_addr);
     let client = Client::new();
     let admin_tok = login_staff(&client, &base, "admin", "admin123", "admin").await;
+    let serial = srv.db.get_config().server_serial;
 
     // Take baseline clean backup before pinning security fields
     let base_bak = srv.db.create_encrypted_backup("manual").unwrap();
@@ -684,9 +690,18 @@ async fn p0_3_p1_4_backup_restore_lockdown_concurrency_staging_chain_and_securit
             .unwrap();
     });
 
-    // 4. P1-4: Import voucher -> watermark (1, 1), then test staging E408 mapping (403 E408)
+    // 4. P1-4: Import signed voucher -> watermark (1, 1), then test staging E408 mapping (403 E408)
+    let v_payload = json!({
+        "voucher_id": "VCH-W5-001",
+        "server_serial": &serial,
+        "points": 50,
+        "tier_label": "W5测试"
+    });
+    let v_sig = B64.encode(sk.sign(canonical_json(&v_payload).as_bytes()).to_bytes());
     let voucher = json!({
-        "payload": { "voucher_id": "VCH-W5-001", "points": 50, "tier_label": "W5测试" }
+        "format": "yq-voucher-v1",
+        "payload": v_payload,
+        "signature": v_sig
     });
     srv.db.import_verified_voucher(&voucher, "admin").unwrap();
     let guard_before = std::fs::read(&srv.db.meter_guard_path).unwrap();
@@ -710,8 +725,8 @@ async fn p0_3_p1_4_backup_restore_lockdown_concurrency_staging_chain_and_securit
         backup_dir: None,
         fresh_install: false,
         production_mode: false,
-        vendor_public_key_pem: None,
-        server_serial: None,
+        vendor_public_key_pem: Some(pub_pem.clone()),
+        server_serial: Some(serial.clone()),
         default_hq_api_url: None,
     })
     .unwrap();
@@ -941,30 +956,39 @@ async fn p2_7_p2_8_p2_17_cloud_control_unsigned_lock_timestamp_dns_resolver_and_
 async fn p2_10_p2_11_p2_12_and_p3_redaction_guard_startup_rate_limit_ended_session_and_claim_unbind() {
     // P2-11: subscription/demo license persists .meter_guard.json on ArenaDb::open
     let dir_sub = make_temp_dir("p2-11-sub");
+    let sub_sk = SigningKey::from_bytes(&[75u8; 32]);
+    let sub_pub = sub_sk
+        .verifying_key()
+        .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+        .unwrap();
     {
         let db = ArenaDb::open(ArenaDbOptions {
             data_dir: dir_sub.clone(),
             backup_dir: None,
             fresh_install: false,
             production_mode: false,
-            vendor_public_key_pem: None,
+            vendor_public_key_pem: Some(sub_pub.clone()),
             server_serial: None,
             default_hq_api_url: None,
         })
         .unwrap();
+        let sub_serial = db.get_config().server_serial;
+        let sub_payload = json!({
+            "license_id": "SUB-W5-001",
+            "license_type": "subscription",
+            "server_serial": sub_serial,
+            "school_name": "年租测试校",
+            "venue_name": "教室 1",
+            "student_seats": 45,
+            "teacher_accounts": 5,
+            "expire_at": (Utc::now() + ChronoDuration::days(180)).to_rfc3339(),
+            "packs": [{ "pack_id": "base_v2" }]
+        });
+        let sub_sig = B64.encode(sub_sk.sign(canonical_json(&sub_payload).as_bytes()).to_bytes());
         let sub_lic = json!({
             "format": "yq-license-v2",
-            "payload": {
-                "license_id": "SUB-W5-001",
-                "license_type": "subscription",
-                "school_name": "年租测试校",
-                "venue_name": "教室 1",
-                "student_seats": 45,
-                "teacher_accounts": 5,
-                "expire_at": (Utc::now() + ChronoDuration::days(180)).to_rfc3339(),
-                "packs": [{ "pack_id": "base_v2" }]
-            },
-            "signature": "TEST"
+            "payload": sub_payload,
+            "signature": sub_sig
         });
         db.apply_verified_license(&sub_lic, None).unwrap();
         let _ = std::fs::remove_file(&db.meter_guard_path);
@@ -977,7 +1001,7 @@ async fn p2_10_p2_11_p2_12_and_p3_redaction_guard_startup_rate_limit_ended_sessi
             backup_dir: None,
             fresh_install: false,
             production_mode: false,
-            vendor_public_key_pem: None,
+            vendor_public_key_pem: Some(sub_pub),
             server_serial: None,
             default_hq_api_url: None,
         })

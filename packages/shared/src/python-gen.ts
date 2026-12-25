@@ -21,13 +21,47 @@ function cloneEmitState(state: EmitState): EmitState {
 }
 
 const VALID_PY_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_PY_IDENT_LEN = 32;
+const PYTHON_RESERVED_IDENTS = new Set([
+  'False', 'None', 'True',
+  'and', 'as', 'assert', 'async', 'await',
+  'break', 'class', 'continue',
+  'def', 'del',
+  'elif', 'else', 'except',
+  'finally', 'for', 'from',
+  'global',
+  'if', 'import', 'in', 'is',
+  'lambda',
+  'nonlocal', 'not',
+  'or',
+  'pass',
+  'raise', 'return',
+  'try',
+  'while', 'with',
+  'yield',
+  // 运行时保留对象名，防止用户变量遮蔽 robot / arm
+  'robot', 'arm',
+]);
 
 function pyStr(s: string): string {
   return JSON.stringify(s);
 }
 
+function sanitizeCommentText(s: unknown): string {
+  return String(s ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
 function pyIdent(name: string, fallback = 'count'): string {
-  return VALID_PY_IDENT.test(name) ? name : fallback;
+  if (
+    typeof name !== 'string' ||
+    name.length === 0 ||
+    name.length > MAX_PY_IDENT_LEN ||
+    !VALID_PY_IDENT.test(name) ||
+    PYTHON_RESERVED_IDENTS.has(name)
+  ) {
+    return fallback;
+  }
+  return name;
 }
 
 function conditionToPython(condition: string, safetyDistance: number, state: EmitState): string {
@@ -330,7 +364,7 @@ function emitBlockLines(
       push(`${indent}robot.set_cruise_mode(True)`);
       break;
     default:
-      push(`${indent}# 未知积木: ${node.type}`);
+      push(`${indent}# 未知积木: ${sanitizeCommentText(node.type)}`);
   }
   return lines;
 }
@@ -344,7 +378,7 @@ export function programToPythonLines(
   globalParams: Record<string, number> = {},
 ): PythonCodeLine[] {
   const lines: PythonCodeLine[] = [
-    { line: `# YQ Arena 具身智能教育实训平台 · 单元 ${program.unit_id}` },
+    { line: `# YQ Arena 具身智能教育实训平台 · 单元 ${sanitizeCommentText(program.unit_id)}` },
     { line: '# 根据左侧积木实时同步生成的 Python 只读对照代码' },
     { line: '' },
   ];

@@ -81,7 +81,7 @@ async fn create_class(State(state): State<AppState>, headers: HeaderMap, Json(bo
     let is_batch = body.get("is_batch").and_then(|v| v.as_bool()).unwrap_or(false);
     let eval_lic = state.db.evaluate_current_license();
     if is_batch && eval_lic.meter_enabled {
-        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock(Utc::now()) {
+        if let Err((code, reason)) = state.db.check_and_touch_monotonic_clock_async(Utc::now()).await {
             return api_error(StatusCode::FORBIDDEN, code, "staff", &[], Some(json!({ "detail": reason })));
         }
         if state.db.get_meter_state()["balance"].as_i64().unwrap_or(0) <= 0 {

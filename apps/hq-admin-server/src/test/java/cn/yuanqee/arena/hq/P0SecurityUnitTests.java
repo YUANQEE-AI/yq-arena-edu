@@ -856,7 +856,7 @@ class P0SecurityUnitTests {
         when(cmdRepo.findByIdForUpdate("CMD-ORPHAN-1")).thenReturn(Optional.of(orphanCmd));
         when(crypto.blindIndexCandidates("server_serial", "YQSRV-ORPHAN-1")).thenReturn(List.of("serial_hash_orphan"));
         when(crypto.blindIndex("server_serial", "YQSRV-ORPHAN-1")).thenReturn("serial_hash_orphan");
-        when(orgRepo.findById("org_deleted")).thenReturn(Optional.empty());
+        when(orgRepo.findByIdForUpdate("org_deleted")).thenReturn(Optional.empty());
 
         DeviceHeartbeatService hbSvc = new DeviceHeartbeatService(
                 orgRepo, mock(LicenseRecordRepository.class), mock(SchoolTeacherRepository.class),

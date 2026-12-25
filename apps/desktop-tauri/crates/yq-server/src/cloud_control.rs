@@ -241,6 +241,9 @@ pub fn verify_signed_cloud_policy(
     if !policy.is_object() || sig.trim().is_empty() {
         return Err("missing_policy_signature");
     }
+    if policy.get("locked").and_then(|v| v.as_bool()).is_none() {
+        return Err("missing_policy_locked_bool");
+    }
     if !verify_with_any_key(policy, sig, public_keys) {
         return Err("invalid_policy_signature");
     }
@@ -364,12 +367,35 @@ pub struct CloudConfigSummary {
 
 pub type OnTeachersRevokedFn = Arc<dyn Fn(&[String]) + Send + Sync>;
 
+struct CloudRuntimeState {
+    policy: CloudPolicyState,
+    last_signed_policy_at: Option<String>,
+    reload_epoch: u64,
+}
+
+fn advance_last_signed_ts(slot: &mut Option<String>, candidate_ts: &str) {
+    let candidate = candidate_ts.trim();
+    let Ok(cand_dt) = DateTime::parse_from_rfc3339(candidate) else {
+        return;
+    };
+    let should_advance = match slot
+        .as_deref()
+        .and_then(|prev| DateTime::parse_from_rfc3339(prev.trim()).ok())
+    {
+        Some(prev_dt) => cand_dt.timestamp_millis() > prev_dt.timestamp_millis(),
+        None => true,
+    };
+    if should_advance {
+        *slot = Some(candidate.to_string());
+    }
+}
+
 #[derive(Clone)]
 pub struct CloudControlClient {
     db: Arc<ArenaDb>,
     client: Client,
-    state: Arc<Mutex<CloudPolicyState>>,
-    last_signed_policy_at: Arc<Mutex<Option<String>>>,
+    state: Arc<Mutex<CloudRuntimeState>>,
+    sync_lock: Arc<tokio::sync::Mutex<()>>,
     login_sync_cooldown_until: Arc<Mutex<Option<Instant>>>,
     login_sync_lock: Arc<tokio::sync::Mutex<()>>,
     get_online_seats: Arc<dyn Fn() -> usize + Send + Sync>,
@@ -403,12 +429,16 @@ impl CloudControlClient {
             .timeout(Duration::from_secs(10))
             .dns_resolver(resolver)
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .expect("failed to build hardened CloudControlClient HTTP client");
         Self {
             db,
             client,
-            state: Arc::new(Mutex::new(initial)),
-            last_signed_policy_at: Arc::new(Mutex::new(p.last_signed_policy_at)),
+            state: Arc::new(Mutex::new(CloudRuntimeState {
+                policy: initial,
+                last_signed_policy_at: p.last_signed_policy_at,
+                reload_epoch: 0,
+            })),
+            sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             login_sync_cooldown_until: Arc::new(Mutex::new(None)),
             login_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             get_online_seats,
@@ -419,24 +449,30 @@ impl CloudControlClient {
     }
 
     pub fn get_state(&self) -> CloudPolicyState {
-        self.state.lock().unwrap().clone()
+        self.state.lock().unwrap().policy.clone()
     }
 
     pub fn reload_from_db(&self) {
         let p = self.db.get_persisted_cloud_policy();
         {
-            let mut st = self.state.lock().unwrap();
-            st.hq_connected = false;
-            st.registered = p.registered;
-            st.locked = p.locked;
-            st.lock_reason = p.lock_reason;
-            st.announcement = p.announcement;
-            st.synced_at = p.synced_at;
-            st.last_command_ack = p.last_command_ack;
-            st.roster_requires_hmac = false;
+            let mut rt = self.state.lock().unwrap();
+            rt.reload_epoch = rt.reload_epoch.wrapping_add(1);
+            rt.policy.hq_connected = false;
+            rt.policy.registered = p.registered;
+            rt.policy.locked = p.locked;
+            rt.policy.lock_reason = p.lock_reason;
+            rt.policy.announcement = p.announcement;
+            rt.policy.synced_at = p.synced_at;
+            rt.policy.last_command_ack = p.last_command_ack;
+            rt.policy.roster_requires_hmac = false;
+            rt.last_signed_policy_at = p.last_signed_policy_at;
         }
-        *self.last_signed_policy_at.lock().unwrap() = p.last_signed_policy_at;
         *self.login_sync_cooldown_until.lock().unwrap() = None;
+    }
+
+    pub async fn reload_from_db_async(&self) {
+        let _sync_guard = self.sync_lock.lock().await;
+        self.reload_from_db();
     }
 
     pub fn get_config_summary(&self) -> CloudConfigSummary {
@@ -456,23 +492,7 @@ impl CloudControlClient {
         cfg.hq_sync_enabled && !cfg.hq_api_url.is_empty()
     }
 
-    fn advance_last_signed_policy_at(&self, candidate_ts: &str) {
-        let candidate = candidate_ts.trim();
-        let Ok(cand_dt) = DateTime::parse_from_rfc3339(candidate) else {
-            return;
-        };
-        let mut guard = self.last_signed_policy_at.lock().unwrap();
-        let should_advance = match guard.as_deref().and_then(|prev| DateTime::parse_from_rfc3339(prev.trim()).ok()) {
-            Some(prev_dt) => cand_dt.timestamp_millis() > prev_dt.timestamp_millis(),
-            None => true,
-        };
-        if should_advance {
-            *guard = Some(candidate.to_string());
-        }
-    }
-
-    fn persist_state(&self, s: &CloudPolicyState) {
-        let last_signed = self.last_signed_policy_at.lock().unwrap().clone();
+    fn persist_state(&self, s: &CloudPolicyState, last_signed: Option<String>) {
         self.db.save_persisted_cloud_policy(&PersistedCloudPolicy {
             registered: s.registered,
             locked: s.locked,
@@ -656,15 +676,19 @@ impl CloudControlClient {
         role: Option<&str>,
         timeout: Duration,
     ) -> Value {
+        // P1-4: Serialize all HQ heartbeat / sync calls so older responses can never race newer lockdowns or duplicate command ACKs
+        let _sync_guard = self.sync_lock.lock().await;
+        let start_epoch = self.state.lock().unwrap().reload_epoch;
+
         let conn = self.db.get_cloud_config();
         let mut executed: Vec<Value> = Vec::new();
         let now_fallback = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
         if !conn.hq_sync_enabled {
             let snapshot = {
-                let mut st = self.state.lock().unwrap();
-                st.hq_connected = false;
-                st.clone()
+                let mut rt = self.state.lock().unwrap();
+                rt.policy.hq_connected = false;
+                rt.policy.clone()
             };
             return json!({
                 "ok": true,
@@ -681,9 +705,9 @@ impl CloudControlClient {
         }
         if conn.hq_api_url.is_empty() {
             let snapshot = {
-                let mut st = self.state.lock().unwrap();
-                st.hq_connected = false;
-                st.clone()
+                let mut rt = self.state.lock().unwrap();
+                rt.policy.hq_connected = false;
+                rt.policy.clone()
             };
             return json!({
                 "ok": true,
@@ -705,9 +729,9 @@ impl CloudControlClient {
             Ok(_) => String::new(),
             Err(reason) => {
                 let snapshot = {
-                    let mut st = self.state.lock().unwrap();
-                    st.hq_connected = false;
-                    st.clone()
+                    let mut rt = self.state.lock().unwrap();
+                    rt.policy.hq_connected = false;
+                    rt.policy.clone()
                 };
                 self.db.log_audit(
                     "hq_cloud",
@@ -731,9 +755,9 @@ impl CloudControlClient {
         };
         if hq_base.is_empty() {
             let snapshot = {
-                let mut st = self.state.lock().unwrap();
-                st.hq_connected = false;
-                st.clone()
+                let mut rt = self.state.lock().unwrap();
+                rt.policy.hq_connected = false;
+                rt.policy.clone()
             };
             return json!({
                 "ok": true,
@@ -752,7 +776,7 @@ impl CloudControlClient {
             .and_then(|license| license["signature"].as_str().map(str::to_string))
             .unwrap_or_default();
         let online_seats = (self.get_online_seats)();
-        let was_locked = self.state.lock().unwrap().locked;
+        let was_locked = self.state.lock().unwrap().policy.locked;
         let mut license_updated = false;
         let mut teachers_synced_by_cmd = false;
         let mut teachers_changed: usize = 0;
@@ -787,9 +811,9 @@ impl CloudControlClient {
             Ok(r) => r,
             Err(err) => {
                 let snapshot = {
-                    let mut st = self.state.lock().unwrap();
-                    st.hq_connected = false;
-                    st.clone()
+                    let mut rt = self.state.lock().unwrap();
+                    rt.policy.hq_connected = false;
+                    rt.policy.clone()
                 };
                 if let Some(reason) = extract_dns_policy_rejection(&err) {
                     self.db.log_audit(
@@ -829,9 +853,9 @@ impl CloudControlClient {
         let status_ok = resp.status().is_success();
         let Ok(data) = resp.json::<Value>().await else {
             let snapshot = {
-                let mut st = self.state.lock().unwrap();
-                st.hq_connected = false;
-                st.clone()
+                let mut rt = self.state.lock().unwrap();
+                rt.policy.hq_connected = false;
+                rt.policy.clone()
             };
             return json!({
                 "ok": true,
@@ -847,6 +871,26 @@ impl CloudControlClient {
             });
         };
 
+        // Guard against a synchronous reload_from_db() (e.g., backup restore) having occurred during the network roundtrip
+        {
+            let rt = self.state.lock().unwrap();
+            if rt.reload_epoch != start_epoch {
+                let snapshot = rt.policy.clone();
+                return json!({
+                    "ok": true,
+                    "hq_connected": snapshot.hq_connected,
+                    "registered": snapshot.registered,
+                    "synced_at": now_fallback,
+                    "message": "本机状态已重载，已放弃过期的云端同步响应",
+                    "executed_commands": executed,
+                    "license_updated": false,
+                    "teachers_changed": 0,
+                    "cloud_policy": snapshot,
+                    "hq_data": null,
+                });
+            }
+        }
+
         let synced_at = data
             .get("synced_at")
             .and_then(|v| v.as_str())
@@ -854,14 +898,17 @@ impl CloudControlClient {
             .to_string();
 
         if !status_ok || data.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-            let snapshot = {
-                let mut st = self.state.lock().unwrap();
-                st.hq_connected = true;
-                st.registered = data.get("registered").and_then(|v| v.as_bool()).unwrap_or(false);
-                st.synced_at = Some(synced_at.clone());
-                st.clone()
+            let (snapshot, last_signed) = {
+                let mut rt = self.state.lock().unwrap();
+                rt.policy.hq_connected = true;
+                // P3: Only update `registered` when HQ explicitly returned a boolean `registered` field
+                if let Some(reg) = data.get("registered").and_then(|v| v.as_bool()) {
+                    rt.policy.registered = reg;
+                }
+                rt.policy.synced_at = Some(synced_at.clone());
+                (rt.policy.clone(), rt.last_signed_policy_at.clone())
             };
-            self.persist_state(&snapshot);
+            self.persist_state(&snapshot, last_signed);
             let msg = data
                 .get("message")
                 .and_then(|v| v.as_str())
@@ -943,28 +990,7 @@ impl CloudControlClient {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .unwrap_or("");
-        let prev_signed_policy_at = self.last_signed_policy_at.lock().unwrap().clone();
         let trusted_keys = self.db.get_trusted_public_keys();
-        let verified_policy_synced_at = policy_val.and_then(|pol| {
-            verify_signed_cloud_policy(
-                pol,
-                policy_sig,
-                &cfg.server_serial,
-                &trusted_keys,
-                prev_signed_policy_at.as_deref(),
-            )
-            .ok()
-        });
-        let signed_policy_valid = verified_policy_synced_at.is_some();
-        if let Some(ref next_signed_ts) = verified_policy_synced_at {
-            self.advance_last_signed_policy_at(next_signed_ts);
-        }
-        let signed_policy_allows_unlock = signed_policy_valid
-            && policy_val
-                .and_then(|p| p.get("locked").and_then(|v| v.as_bool()))
-                == Some(false);
-
-        let mut rejected_unsigned_unlock = false;
         let incoming_locked = policy_val
             .and_then(|p| p.get("locked").and_then(|v| v.as_bool()))
             .or_else(|| data.get("org_suspended").and_then(|v| v.as_bool()))
@@ -983,35 +1009,58 @@ impl CloudControlClient {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
         };
-        {
-            let mut st = self.state.lock().unwrap();
-            st.hq_connected = true;
-            st.registered = true;
-            st.roster_requires_hmac = roster_requires_hmac;
-            if st.locked && !incoming_locked && enforce_signed_unlock && !signed_policy_allows_unlock {
+
+        // P1-4: Hold a single lock across monotonic `last_signed_policy_at` verification, advance, and `policy.locked` mutation
+        let (signed_policy_valid, signed_policy_allows_unlock, rejected_unsigned_unlock) = {
+            let mut rt = self.state.lock().unwrap();
+            let verified_policy_synced_at = policy_val.and_then(|pol| {
+                verify_signed_cloud_policy(
+                    pol,
+                    policy_sig,
+                    &cfg.server_serial,
+                    &trusted_keys,
+                    rt.last_signed_policy_at.as_deref(),
+                )
+                .ok()
+            });
+            let sp_valid = verified_policy_synced_at.is_some();
+            if let Some(ref next_signed_ts) = verified_policy_synced_at {
+                advance_last_signed_ts(&mut rt.last_signed_policy_at, next_signed_ts);
+            }
+            let sp_allows_unlock = sp_valid
+                && policy_val
+                    .and_then(|p| p.get("locked").and_then(|v| v.as_bool()))
+                    == Some(false);
+
+            let mut rejected_unlock = false;
+            rt.policy.hq_connected = true;
+            rt.policy.registered = true;
+            rt.policy.roster_requires_hmac = roster_requires_hmac;
+            if rt.policy.locked && !incoming_locked && enforce_signed_unlock && !sp_allows_unlock {
                 // Keep lockdown engaged when unlock policy lacks valid Ed25519 signature, serial match, or monotonic timestamp
-                rejected_unsigned_unlock = true;
+                rejected_unlock = true;
             } else {
-                st.locked = incoming_locked;
-                st.lock_reason = if incoming_locked {
+                rt.policy.locked = incoming_locked;
+                rt.policy.lock_reason = if incoming_locked {
                     policy_val
                         .and_then(|p| p.get("lock_reason").and_then(|v| v.as_str()))
                         .map(|s| s.to_string())
-                        .or_else(|| st.lock_reason.clone())
+                        .or_else(|| rt.policy.lock_reason.clone())
                 } else {
                     None
                 };
             }
-            st.announcement = policy_val
+            rt.policy.announcement = policy_val
                 .and_then(|p| p.get("announcement").and_then(|v| v.as_str()))
                 .map(|s| s.to_string());
-            st.synced_at = Some(synced_at.clone());
-        }
-        // P2-7: Never trust an untrusted/unsigned response's synced_at to poison last_signed_policy_at;
-        // advance at most to local Utc::now() when locking without a verified Ed25519 policy signature.
-        if incoming_locked && !signed_policy_valid {
-            self.advance_last_signed_policy_at(&now_fallback);
-        }
+            rt.policy.synced_at = Some(synced_at.clone());
+            // P2-7: Never trust an untrusted/unsigned response's synced_at to poison last_signed_policy_at;
+            // advance at most to local Utc::now() when locking without a verified Ed25519 policy signature.
+            if incoming_locked && !sp_valid {
+                advance_last_signed_ts(&mut rt.last_signed_policy_at, &now_fallback);
+            }
+            (sp_valid, sp_allows_unlock, rejected_unlock)
+        };
         if rejected_unsigned_unlock {
             self.db.log_audit(
                 "hq_cloud",
@@ -1046,35 +1095,37 @@ impl CloudControlClient {
                         .unwrap_or("总部已远程暂停本校服务")
                         .to_string();
                     {
-                        let mut st = self.state.lock().unwrap();
-                        st.locked = true;
-                        st.lock_reason = Some(reason.clone());
-                    }
-                    // P2-7: Only use verified signed policy timestamp (already applied above);
-                    // otherwise advance at most to local Utc::now().
-                    if !signed_policy_valid {
-                        let local_now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                        self.advance_last_signed_policy_at(&local_now);
+                        let mut rt = self.state.lock().unwrap();
+                        rt.policy.locked = true;
+                        rt.policy.lock_reason = Some(reason.clone());
+                        // P2-7: Only use verified signed policy timestamp (already applied above);
+                        // otherwise advance at most to local Utc::now().
+                        if !signed_policy_valid {
+                            let local_now =
+                                Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                            advance_last_signed_ts(&mut rt.last_signed_policy_at, &local_now);
+                        }
                     }
                     ack_msg = format!("校端已立即生效远程锁定：{reason}");
                 }
                 "RELEASE_LOCKDOWN" => {
-                    let currently_locked = self.state.lock().unwrap().locked;
+                    let keys = self.db.get_trusted_public_keys();
+                    let mut rt = self.state.lock().unwrap();
+                    let currently_locked = rt.policy.locked;
                     let cmd_signed_unlock = payload
                         .and_then(|p| {
                             let cp = p.get("cloud_policy")?;
                             let sig = p.get("cloud_policy_sig").and_then(|v| v.as_str())?;
-                            let last_ts = self.last_signed_policy_at.lock().unwrap().clone();
                             let next_ts = verify_signed_cloud_policy(
                                 cp,
                                 sig,
                                 &cfg.server_serial,
-                                &self.db.get_trusted_public_keys(),
-                                last_ts.as_deref(),
+                                &keys,
+                                rt.last_signed_policy_at.as_deref(),
                             )
                             .ok()?;
                             if cp.get("locked").and_then(|v| v.as_bool()) == Some(false) {
-                                *self.last_signed_policy_at.lock().unwrap() = Some(next_ts);
+                                advance_last_signed_ts(&mut rt.last_signed_policy_at, &next_ts);
                                 Some(true)
                             } else {
                                 None
@@ -1089,9 +1140,8 @@ impl CloudControlClient {
                         ack_status = "failed";
                         ack_msg = "生产模式拒绝未携带有效签名的解除远程锁定指令".to_string();
                     } else {
-                        let mut st = self.state.lock().unwrap();
-                        st.locked = false;
-                        st.lock_reason = None;
+                        rt.policy.locked = false;
+                        rt.policy.lock_reason = None;
                         ack_msg = "校端已解除远程锁定，恢复正常开课".to_string();
                     }
                 }
@@ -1100,14 +1150,14 @@ impl CloudControlClient {
                         .and_then(|p| p.get("message").and_then(|v| v.as_str()))
                         .unwrap_or("")
                         .to_string();
-                    let mut st = self.state.lock().unwrap();
-                    st.announcement = Some(msg.clone());
+                    let mut rt = self.state.lock().unwrap();
+                    rt.policy.announcement = Some(msg.clone());
                     let preview: String = msg.chars().take(48).collect();
                     ack_msg = format!("校端已发布总部公告：{preview}");
                 }
                 "CLEAR_ANNOUNCEMENT" => {
-                    let mut st = self.state.lock().unwrap();
-                    st.announcement = None;
+                    let mut rt = self.state.lock().unwrap();
+                    rt.policy.announcement = None;
                     ack_msg = "校端已清除总部公告横幅".to_string();
                 }
                 "PUSH_LICENSE" => {
@@ -1179,7 +1229,7 @@ impl CloudControlClient {
                                     }
                                     teachers_changed += changed;
                                     teachers_synced_by_cmd = true;
-                                    self.state.lock().unwrap().roster_requires_hmac = false;
+                                    self.state.lock().unwrap().policy.roster_requires_hmac = false;
                                     ack_msg = format!("校端已同步总部教师账号（共 {total} 位，变更 {changed} 位）");
                                 }
                             }
@@ -1208,8 +1258,8 @@ impl CloudControlClient {
 
             let acked_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             {
-                let mut st = self.state.lock().unwrap();
-                st.last_command_ack = Some(CommandAck {
+                let mut rt = self.state.lock().unwrap();
+                rt.policy.last_command_ack = Some(CommandAck {
                     command_id: cmd_id.clone(),
                     command_type: cmd_type.clone(),
                     acked_at,
@@ -1230,8 +1280,11 @@ impl CloudControlClient {
             );
         }
 
-        let snapshot = self.get_state();
-        self.persist_state(&snapshot);
+        let (snapshot, last_signed) = {
+            let rt = self.state.lock().unwrap();
+            (rt.policy.clone(), rt.last_signed_policy_at.clone())
+        };
+        self.persist_state(&snapshot, last_signed);
 
         // Renewals keep the same license ID but have a different signature.
         if !license_updated {

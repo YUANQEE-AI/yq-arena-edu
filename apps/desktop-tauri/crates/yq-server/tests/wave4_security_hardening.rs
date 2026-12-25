@@ -729,6 +729,7 @@ async fn p1_5_p1_6_p1_10_p2_and_p3_server_hardening_regression() {
     srv.db.with_conn(|c| {
         let _ = c.execute("UPDATE server_config SET server_version = '2.9.9' WHERE id = 1", []);
     });
+    srv.db.refresh_server_version();
     let ver_res = client.get(format!("{base}/api/v1/discovery")).send().await.unwrap();
     assert_eq!(ver_res.headers().get("x-app-version").unwrap(), "2.9.9");
 
@@ -969,23 +970,34 @@ async fn p0_3_cloud_config_locked_refusal_and_hmac_body_sha256_and_signed_policy
 #[tokio::test]
 async fn p2_backup_filename_random_suffix_auto_protection_and_meter_guard_anti_rollback() {
     let dir = make_temp_dir("backup-p2");
-    let srv = spawn_test_server(dir.clone(), false, None, None).await;
+    let sk = SigningKey::from_bytes(&[73u8; 32]);
+    let pub_pem = sk
+        .verifying_key()
+        .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
+        .unwrap();
+    let srv = spawn_test_server(dir.clone(), false, Some(pub_pem), None).await;
+    let serial = srv.db.get_config().server_serial;
 
     // Create 2 backups in the same millisecond -> distinct filenames due to random suffix
     let b1 = srv.db.create_encrypted_backup("auto").unwrap();
     let b2 = srv.db.create_encrypted_backup("auto").unwrap();
     assert_ne!(b1["filename"], b2["filename"]);
 
-    // Record a voucher + ledger entry so .meter_guard.json has watermark (1, 1)
+    // Record a signed voucher + ledger entry so .meter_guard.json has watermark (1, 1)
     let before_bak = srv.db.create_encrypted_backup("manual").unwrap();
     let before_bytes = std::fs::read(srv.db.backup_dir().join(before_bak["filename"].as_str().unwrap())).unwrap();
 
+    let v_payload = json!({
+        "voucher_id": "VCH-W4-001",
+        "server_serial": serial,
+        "points": 100,
+        "tier_label": "测试点卡"
+    });
+    let v_sig = B64.encode(sk.sign(canonical_json(&v_payload).as_bytes()).to_bytes());
     let voucher = json!({
-        "payload": {
-            "voucher_id": "VCH-W4-001",
-            "points": 100,
-            "tier_label": "测试点卡"
-        }
+        "format": "yq-voucher-v1",
+        "payload": v_payload,
+        "signature": v_sig
     });
     let (bal, _, _) = srv.db.import_verified_voucher(&voucher, "admin").unwrap();
     assert_eq!(bal, 100);

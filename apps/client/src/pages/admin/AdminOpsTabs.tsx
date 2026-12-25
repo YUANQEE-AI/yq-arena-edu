@@ -17,7 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { ConfirmDialogProps } from '../../components/ConfirmModal';
-import { ApiError, apiRequest, downloadApiFile, setAuthToken } from '../../api/client';
+import { apiRequest, downloadApiFile } from '../../api/client';
 import type {
   AdminTab,
   AuditLogRow,
@@ -30,6 +30,7 @@ import type {
 
 export interface AdminOpsTabsProps {
   tab: AdminTab;
+  runtimeMode?: 'production' | 'demo';
   status: LicenseStatusResp | null;
   catalogPacks: CatalogPackRow[];
   packFileRef: React.RefObject<HTMLInputElement | null>;
@@ -63,6 +64,7 @@ export interface AdminOpsTabsProps {
 
 export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
   tab,
+  runtimeMode,
   status,
   catalogPacks,
   packFileRef,
@@ -93,6 +95,8 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
   setLoginErr,
   flash,
 }) => {
+  const effectiveRuntimeMode = runtimeMode ?? status?.runtime_mode ?? 'production';
+  const showSampleButtons = effectiveRuntimeMode !== 'production';
   const handleDownload = (path: string, fallbackFilename?: string) => {
     void downloadApiFile(path, 'admin', fallbackFilename).catch((err) => {
       if (!handleAuthExpired(err)) {
@@ -134,22 +138,22 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                     </div>
                     <div className="mt-4 flex items-center justify-between border-t border-[#E2E8F0] pt-3 text-xs">
                       <span>含 {p.unit_count} 个单元 · 包文件：{p.installed ? '已入库' : '未导入'}</span>
-                      {!p.installed && p.pack_id === 'PACK-SCN-PARK-1.0' && (
+                      {showSampleButtons && !p.installed && p.pack_id === 'PACK-SCN-PARK-1.0' && (
                         <button type="button" onClick={() => void handleImportPackOrUpdate('pack_park_1.0.yqpack.json')} className="font-bold text-[#0E3386] hover:underline cursor-pointer">
                           导入示例包
                         </button>
                       )}
-                      {!p.installed && p.pack_id === 'PACK-BOT-MICRODUCK-1.0' && (
+                      {showSampleButtons && !p.installed && p.pack_id === 'PACK-BOT-MICRODUCK-1.0' && (
                         <button type="button" onClick={() => void handleImportPackOrUpdate('pack_microduck_1.0.yqpack.json')} className="font-bold text-[#0E3386] hover:underline cursor-pointer">
                           导入示例包
                         </button>
                       )}
-                      {!p.installed && p.pack_id === 'PACK-BOT-FENGHUOLUN-1.0' && (
+                      {showSampleButtons && !p.installed && p.pack_id === 'PACK-BOT-FENGHUOLUN-1.0' && (
                         <button type="button" onClick={() => void handleImportPackOrUpdate('pack_fenghuolun_1.0.yqpack.json')} className="font-bold text-[#0E3386] hover:underline cursor-pointer">
                           导入示例包
                         </button>
                       )}
-                      {!p.installed && p.pack_id === 'PACK-CAMPUS-CUSTOM-1.0' && (
+                      {showSampleButtons && !p.installed && p.pack_id === 'PACK-CAMPUS-CUSTOM-1.0' && (
                         <button type="button" onClick={() => void handleImportPackOrUpdate('pack_campus_custom_1.0.yqpack.json')} className="font-bold text-[#0E3386] hover:underline cursor-pointer">
                           导入示例包
                         </button>
@@ -225,15 +229,13 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                         if (restoreKeyHex.trim()) fd.append('master_key_hex', restoreKeyHex.trim());
                         try {
                           await apiRequest('/api/v1/admin/backups/restore', { method: 'POST', role: 'admin', body: fd, isFormData: true });
+                          setRestoreKeyHex('');
                           setConfirmState(null);
                           try {
                             await refreshAll();
                             flash('已从加密备份成功恢复数据库！');
                           } catch (reErr) {
-                            if (reErr instanceof ApiError && (reErr.status === 401 || (reErr.status === 403 && reErr.code === 'E107'))) {
-                              setAuthToken('admin', null);
-                              setAuthed(false);
-                              setStatus(null);
+                            if (handleAuthExpired(reErr)) {
                               setLoginErr('数据库已从加密备份成功恢复！因签名密钥已随备份更新，请重新登录。');
                             } else {
                               flash('数据库已恢复，刷新状态时出错，请手动刷新页面。', 'warn');
@@ -241,7 +243,9 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                           }
                         } catch (err) {
                           setConfirmState(null);
-                          flash(err instanceof Error ? err.message : '恢复失败', 'err');
+                          if (!handleAuthExpired(err)) {
+                            flash(err instanceof Error ? err.message : '恢复失败', 'err');
+                          }
                         }
                       },
                     });
@@ -296,21 +300,26 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                                 confirmLabel: '确认本机恢复',
                                 tone: 'warn',
                                 onConfirm: async () => {
-                                  await apiRequest('/api/v1/admin/backups/restore', {
-                                    method: 'POST',
-                                    role: 'admin',
-                                    body: { filename: b.filename },
-                                  });
-                                  setConfirmState(null);
                                   try {
-                                    await refreshAll();
-                                    flash(`已成功恢复至备份 ${b.filename}`);
-                                  } catch (reErr) {
-                                    if (reErr instanceof ApiError && (reErr.status === 401 || (reErr.status === 403 && reErr.code === 'E107'))) {
-                                      setAuthToken('admin', null);
-                                      setAuthed(false);
-                                      setStatus(null);
-                                      setLoginErr(`已恢复至备份 ${b.filename}，请重新登录。`);
+                                    await apiRequest('/api/v1/admin/backups/restore', {
+                                      method: 'POST',
+                                      role: 'admin',
+                                      body: { filename: b.filename },
+                                    });
+                                    setRestoreKeyHex('');
+                                    setConfirmState(null);
+                                    try {
+                                      await refreshAll();
+                                      flash(`已成功恢复至备份 ${b.filename}`);
+                                    } catch (reErr) {
+                                      if (handleAuthExpired(reErr)) {
+                                        setLoginErr(`已恢复至备份 ${b.filename}，请重新登录。`);
+                                      }
+                                    }
+                                  } catch (err) {
+                                    setConfirmState(null);
+                                    if (!handleAuthExpired(err)) {
+                                      flash(err instanceof Error ? err.message : '本机恢复失败', 'err');
                                     }
                                   }
                                 },

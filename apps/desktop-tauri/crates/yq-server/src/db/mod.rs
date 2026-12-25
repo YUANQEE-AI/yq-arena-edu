@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 pub const DEFAULT_SERVER_SERIAL: &str = "YQSRV-24A7-0091";
 pub const DEFAULT_DEMO_SCHOOL: &str = "香洲区暨大未来小学";
@@ -63,6 +63,7 @@ pub struct ArenaDbOptions {
 pub struct ArenaDb {
     pub conn: Mutex<Connection>,
     pub restore_lock: Mutex<()>,
+    pub cached_server_version: Arc<RwLock<String>>,
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
     pub backup_dir: PathBuf,
@@ -117,6 +118,7 @@ impl ArenaDb {
         let db = Self {
             conn: Mutex::new(conn),
             restore_lock: Mutex::new(()),
+            cached_server_version: Arc::new(RwLock::new(catalog().app_version.clone())),
             data_dir,
             db_path,
             backup_dir,
@@ -154,6 +156,8 @@ impl ArenaDb {
 
         // Ensure master_key / token_secret exist even for migrated DBs
         let _ = generate_master_key_hex();
+
+        db.refresh_server_version();
 
         // P2-11: Run startup monotonic clock & guard-file check for subscription / demo / metered licenses
         let startup_eval = db.evaluate_current_license();

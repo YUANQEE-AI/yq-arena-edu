@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.dto.HqDtos.*;
 import cn.yuanqee.arena.hq.entity.HqAdminUser;
 import cn.yuanqee.arena.hq.exception.BusinessException;
@@ -44,7 +45,7 @@ public class AdminAuthService {
             AuditChainService auditChainService,
             LocalL1CacheService localL1Cache,
             @Value("${yq.hq.version:3.0.0}") String version,
-            @Value("${yq.hq.seed-demo:true}") boolean seedDemo
+            @Value("${yq.hq.seed-demo:false}") boolean seedDemo
     ) {
         this.adminRepo = adminRepo;
         this.cryptoService = cryptoService;
@@ -85,7 +86,9 @@ public class AdminAuthService {
             throw new BusinessException(ErrorCode.ACCOUNT_LOCKED, "密码连续输错次数过多，请 " + redisLockSec + " 秒后再试");
         }
 
-        HqAdminUser user = adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username))
+        HqAdminUser user = DataSourceRoutingContext.executeOnPrimary(
+                () -> adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username))
+        )
                 .filter(HqAdminUser::isActive)
                 .orElseThrow(() -> {
                     // Constant-time PBKDF2 work + generic message prevents username enumeration
@@ -137,7 +140,7 @@ public class AdminAuthService {
         if (updated == 0) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "账号状态已变更，请重新登录");
         }
-        HqAdminUser freshUser = adminRepo.findById(user.getUid())
+        HqAdminUser freshUser = DataSourceRoutingContext.executeOnPrimary(() -> adminRepo.findById(user.getUid()))
                 .filter(HqAdminUser::isActive)
                 .filter(f -> Objects.equals(f.getPasswordHash(), user.getPasswordHash())
                         && f.isMfaEnabled() == user.isMfaEnabled()
@@ -180,7 +183,7 @@ public class AdminAuthService {
         String now = auditChainService.nowIso();
         String lockUntil = ISO_MILLIS_UTC.format(Instant.now().plusSeconds(300));
         adminRepo.incrementLoginFailure(user.getUid(), lockUntil, now);
-        int fails = adminRepo.findById(user.getUid())
+        int fails = DataSourceRoutingContext.executeOnPrimary(() -> adminRepo.findById(user.getUid()))
                 .map(HqAdminUser::getFailedAttempts)
                 .orElse(user.getFailedAttempts() + 1);
         redisMiddleware.recordLoginFailure(usernameHash);
@@ -195,7 +198,7 @@ public class AdminAuthService {
         Map<String, String> sessionData = redisMiddleware.consumeRefreshToken(rt)
                 .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "刷新令牌已失效或已被使用，请重新登录"));
 
-        HqAdminUser user = adminRepo.findById(claims.uid())
+        HqAdminUser user = DataSourceRoutingContext.executeOnPrimary(() -> adminRepo.findById(claims.uid()))
                 .filter(HqAdminUser::isActive)
                 .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "账号已被停用，请重新登录"));
 
@@ -253,7 +256,7 @@ public class AdminAuthService {
 
     public Map<String, Object> me(CryptoService.TokenClaims c) {
         HqRole role = HqRole.fromCode(c.role());
-        Optional<HqAdminUser> optUser = adminRepo.findById(c.uid());
+        Optional<HqAdminUser> optUser = DataSourceRoutingContext.executeOnPrimary(() -> adminRepo.findById(c.uid()));
         boolean mfaEnabled = optUser.map(HqAdminUser::isMfaEnabled).orElse(false);
         boolean mustChangePwd = optUser.map(HqAdminUser::isMustChangePassword).orElse(false);
         Map<String, Object> userMap = new LinkedHashMap<>();
@@ -268,7 +271,7 @@ public class AdminAuthService {
     }
 
     public Map<String, Object> setupMfa(CryptoService.TokenClaims c) {
-        HqAdminUser user = adminRepo.findById(c.uid())
+        HqAdminUser user = DataSourceRoutingContext.executeOnPrimary(() -> adminRepo.findById(c.uid()))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "账号不存在"));
         String secret = totpService.generateSecret();
         if (!user.isMfaEnabled()) {
@@ -381,7 +384,7 @@ public class AdminAuthService {
     }
 
     public Map<String, Object> listAdminUsers() {
-        List<Map<String, Object>> users = adminRepo.findAll().stream()
+        List<Map<String, Object>> users = DataSourceRoutingContext.executeOnPrimary(adminRepo::findAll).stream()
                 .sorted(Comparator.comparing(HqAdminUser::getCreatedAt))
                 .map(u -> {
                     HqRole r = HqRole.fromCode(u.getRole());

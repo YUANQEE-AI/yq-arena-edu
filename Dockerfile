@@ -29,12 +29,14 @@ RUN bun run --filter @yq-edu/shared build \
 FROM oven/bun:1.5-debian AS prod-deps
 WORKDIR /app
 
-# P2-5：仅安装服务端及共享库运行期依赖，严禁将 apps/client（three/blockly/@sparkjsdev/spark/react 等纯前端依赖）打入生产镜像
+# P2-5 / P2-14：复制全部 workspace package.json 以确保 bun.lock 完整性，同时用 --filter 仅安装服务端及共享库运行期依赖，严禁将 apps/client（three/blockly/@sparkjsdev/spark/react 等纯前端依赖）打入生产镜像
 COPY package.json bun.lock ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/sim-engine/package.json packages/sim-engine/
 COPY packages/curriculum/package.json packages/curriculum/
 COPY apps/server/package.json apps/server/
+COPY apps/client/package.json apps/client/
+COPY apps/tools/package.json apps/tools/
 
 RUN bun install --frozen-lockfile --production --linker=hoisted --filter "@yq-edu/server..."
 

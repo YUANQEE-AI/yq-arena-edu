@@ -99,20 +99,25 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     if (!cfg.setup_completed || !lic) {
       return apiError(reply, 403, 'E109', 'student');
     }
-    const evalLic = db.evaluateCurrentLicense();
-    if (evalLic.expired) {
-      return apiError(reply, 403, 'E405', 'student');
-    }
+    // P1-7：统一授权/风控校验优先级 E410 -> E408 -> E405
     const cloudPolicy = cloudControl.getState();
     if (cloudPolicy.locked) {
       return apiError(reply, 403, 'E410', 'student');
     }
-    // P1-11：对计次、年租及演示授权统一执行单调时钟防回拨校验
-    if (evalLic.meter_enabled || evalLic.license_type === 'subscription' || evalLic.license_type === 'demo') {
+    const evalLic = db.evaluateCurrentLicense();
+    if (
+      cfg.meter_security_locked ||
+      evalLic.meter_enabled ||
+      evalLic.license_type === 'subscription' ||
+      evalLic.license_type === 'demo'
+    ) {
       const integrity = db.checkAndTouchMonotonicClock();
       if (!integrity.ok) {
         return apiError(reply, 403, 'E408', 'student', undefined, { detail: integrity.reason });
       }
+    }
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'student');
     }
 
     const nowMs = Date.now();
@@ -299,27 +304,28 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     if (
       typeof body.session_id === 'string' &&
       body.session_id.trim() &&
-      body.seat_no &&
+      body.seat_no !== undefined &&
       typeof providedToken === 'string' &&
       providedToken.trim()
     ) {
+      const sessionId = body.session_id.trim();
       const seatNo = Number(body.seat_no);
-      const ex = ctx.getActiveSeatClaim(body.session_id, seatNo);
-      if (ex && timingSafeStringEqual(ex.claimToken, providedToken.trim())) {
-        ctx.deleteSeatClaim(body.session_id, seatNo);
-        ctx.closeSocketsForSeat(body.session_id, seatNo, undefined, 'Seat left');
-        runningSeatsBySession.get(body.session_id)?.delete(seatNo);
-        // 研学体验模式 10 分钟内误入退座不扣点（自动退回）
+      // P2-5：通过 verifySeatClaimToken 统一校验 24 小时宽限期与凭据一致性，且仅允许进行中课堂退回研学宽限点数
+      if (Number.isInteger(seatNo) && seatNo >= 1 && ctx.verifySeatClaimToken(sessionId, seatNo, providedToken)) {
+        ctx.deleteSeatClaim(sessionId, seatNo);
+        ctx.closeSocketsForSeat(sessionId, seatNo, undefined, 'Seat left');
+        runningSeatsBySession.get(sessionId)?.delete(seatNo);
+        // 研学体验模式 10 分钟内误入退座不扣点（自动退回，仅限进行中课堂）
         const evalLic = db.evaluateCurrentLicense();
         if (evalLic.meter_enabled) {
           const ses = db.db
-            .prepare('SELECT class_id, billing_mode FROM sessions WHERE session_id = ?')
-            .get(body.session_id) as { class_id: string; billing_mode: string | null } | undefined;
-          if (ses && (ses.billing_mode ?? 'study_tour') === 'study_tour') {
-            graceRefunded = db.refundStudyTourGraceSeat(body.session_id, ses.class_id, seatNo);
+            .prepare('SELECT class_id, billing_mode, status FROM sessions WHERE session_id = ?')
+            .get(sessionId) as { class_id: string; billing_mode: string | null; status: string } | undefined;
+          if (ses && ses.status === 'active' && (ses.billing_mode ?? 'study_tour') === 'study_tour') {
+            graceRefunded = db.refundStudyTourGraceSeat(sessionId, ses.class_id, seatNo);
           }
         }
-        broadcastDashboard(body.session_id);
+        broadcastDashboard(sessionId);
       }
     }
     return { ok: true, grace_refunded: graceRefunded };
@@ -336,12 +342,12 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     if (evalLic.license_type !== 'demo') {
       return reply.code(403).send({ ok: false, message: '仅便携演示盒（DEMO-KIT）授权支持学生端演示快切' });
     }
-    if (evalLic.expired) {
-      return apiError(reply, 403, 'E405', 'student');
-    }
     const integrity = db.checkAndTouchMonotonicClock();
     if (!integrity.ok) {
       return apiError(reply, 403, 'E408', 'student', undefined, { detail: integrity.reason });
+    }
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'student');
     }
     const items = ALL_UNITS.map((u) => ({
       unit_id: u.task.unit_id,
@@ -364,12 +370,12 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     if (evalLic.license_type !== 'demo') {
       return reply.code(403).send({ ok: false, message: '仅便携演示盒（DEMO-KIT）授权支持学生端演示快切' });
     }
-    if (evalLic.expired) {
-      return apiError(reply, 403, 'E405', 'student');
-    }
     const integrity = db.checkAndTouchMonotonicClock();
     if (!integrity.ok) {
       return apiError(reply, 403, 'E408', 'student', undefined, { detail: integrity.reason });
+    }
+    if (evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'student');
     }
     const { unitId } = req.params as { unitId: string };
     const bundle = getUnitBundle(unitId);
@@ -641,6 +647,7 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       session_id: string;
       seat_no: number;
       claim_token?: string;
+      class_code?: string;
       active: boolean;
       conflict_alert?: boolean;
       unit_id?: string;
@@ -660,12 +667,28 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     const providedToken = body.claim_token ?? (req.headers['x-yq-claim-token'] as string | undefined);
     const hasValidClaim = ctx.verifySeatClaimToken(body.session_id, seatNo, providedToken);
     if (!hasValidClaim) {
-      // P1-5 / P2-14：座位冲突（409 E102）时允许学生无 claim_token 发起限流举手求助（仅限已确有占用的座位且 active=true）
+      // P1-5 / P1-13：座位冲突（409 E102）或入座前核对异常（姓名不符/已登记机位/携带正确课堂码）时允许限流举手求助
       if (body.active === true && body.conflict_alert === true) {
-        if (!ctx.getActiveSeatClaim(body.session_id, seatNo)) {
+        const clientIp = getRequestClientIp(req) || 'unknown';
+        const hasActiveClaim = Boolean(ctx.getActiveSeatClaim(body.session_id, seatNo));
+        const sessionClassCode = typeof ses.class_code === 'string' ? ses.class_code.trim() : '';
+        const providedClassCode = typeof body.class_code === 'string' ? body.class_code.trim() : '';
+        const matchedClassCode = Boolean(
+          sessionClassCode && providedClassCode && timingSafeStringEqual(sessionClassCode, providedClassCode),
+        );
+        const seatReg = db.db
+          .prepare('SELECT ip_address FROM seat_registry WHERE seat_no = ?')
+          .get(seatNo) as { ip_address: string | null } | undefined;
+        const matchedSeatIp = Boolean(
+          seatReg?.ip_address &&
+            clientIp &&
+            clientIp !== '127.0.0.1' &&
+            clientIp !== 'unknown' &&
+            seatReg.ip_address === clientIp,
+        );
+        if (!hasActiveClaim && !matchedClassCode && !matchedSeatIp) {
           return reply.code(403).send({ ok: false, code: 'E102', message: '该座位当前无人占用，请直接进入课堂' });
         }
-        const clientIp = getRequestClientIp(req) || 'unknown';
         const rl = ctx.checkAndRecordConflictHelpRateLimit(`${clientIp}:${body.session_id}:${seatNo}`);
         if (!rl.allowed) {
           return reply.code(429).send({

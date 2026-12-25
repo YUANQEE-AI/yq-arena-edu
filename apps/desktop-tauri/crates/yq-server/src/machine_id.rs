@@ -48,7 +48,46 @@ fn read_unix_machine_id() -> Option<String> {
     None
 }
 
-fn fallback_hardware_fingerprint(data_dir: &Path) -> String {
+pub fn is_running_in_container() -> bool {
+    Path::new("/.dockerenv").exists()
+        || Path::new("/run/.containerenv").exists()
+        || std::env::var("KUBERNETES_SERVICE_HOST")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+}
+
+fn read_existing_persisted_seed(data_dir: &Path) -> Option<String> {
+    let seed_file = data_dir.join(".machine_seed");
+    let existing = fs::read_to_string(&seed_file).ok()?;
+    let trimmed = existing.trim();
+    if trimmed.len() >= 16 {
+        Some(format!("seed:{trimmed}"))
+    } else {
+        None
+    }
+}
+
+fn read_or_create_persisted_seed(data_dir: &Path) -> String {
+    if let Some(existing) = read_existing_persisted_seed(data_dir) {
+        return existing;
+    }
+    let seed_file = data_dir.join(".machine_seed");
+    let _ = fs::create_dir_all(data_dir);
+    let mut rnd = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut rnd);
+    let generated = hex::encode(rnd);
+    let _ = fs::write(&seed_file, &generated);
+    format!("seed:{generated}")
+}
+
+fn fallback_hardware_fingerprint(data_dir: &Path, in_container: bool) -> String {
+    // Prefer an existing persisted .machine_seed to prevent drift across container rebuilds
+    if let Some(existing) = read_existing_persisted_seed(data_dir) {
+        return existing;
+    }
+    if in_container {
+        return read_or_create_persisted_seed(data_dir);
+    }
     if let Ok(adapters) = ipconfig::get_adapters() {
         let mut macs: Vec<String> = adapters
             .into_iter()
@@ -76,22 +115,14 @@ fn fallback_hardware_fingerprint(data_dir: &Path) -> String {
         }
     }
 
-    let seed_file = data_dir.join(".machine_seed");
-    if let Ok(existing) = fs::read_to_string(&seed_file) {
-        let trimmed = existing.trim();
-        if trimmed.len() >= 16 {
-            return format!("seed:{trimmed}");
-        }
-    }
-    let _ = fs::create_dir_all(data_dir);
-    let mut rnd = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut rnd);
-    let generated = hex::encode(rnd);
-    let _ = fs::write(&seed_file, &generated);
-    format!("seed:{generated}")
+    read_or_create_persisted_seed(data_dir)
 }
 
-pub fn get_machine_server_serial(data_dir: &Path, production_mode: bool) -> String {
+pub fn get_machine_server_serial_with_container(
+    data_dir: &Path,
+    production_mode: bool,
+    in_container: bool,
+) -> String {
     if !production_mode {
         if let Ok(ov) = std::env::var("YQ_SERVER_SERIAL") {
             let trimmed = ov.trim();
@@ -99,6 +130,14 @@ pub fn get_machine_server_serial(data_dir: &Path, production_mode: bool) -> Stri
                 return trimmed.to_string();
             }
         }
+    }
+
+    if in_container {
+        return derive_server_serial(&fallback_hardware_fingerprint(data_dir, true));
+    }
+
+    if let Some(existing) = read_existing_persisted_seed(data_dir) {
+        return derive_server_serial(&existing);
     }
 
     #[cfg(windows)]
@@ -114,7 +153,11 @@ pub fn get_machine_server_serial(data_dir: &Path, production_mode: bool) -> Stri
         }
     }
 
-    derive_server_serial(&fallback_hardware_fingerprint(data_dir))
+    derive_server_serial(&fallback_hardware_fingerprint(data_dir, false))
+}
+
+pub fn get_machine_server_serial(data_dir: &Path, production_mode: bool) -> String {
+    get_machine_server_serial_with_container(data_dir, production_mode, is_running_in_container())
 }
 
 pub fn generate_one_time_setup_password() -> String {

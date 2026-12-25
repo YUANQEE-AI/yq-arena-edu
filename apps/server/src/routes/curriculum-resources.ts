@@ -106,17 +106,23 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
       return reply.code(404).send({ ok: false, message: '目标场景不存在' });
     }
 
+    const cfg = db.getConfig();
     const evalLic = db.evaluateCurrentLicense();
-    // P2-1：过期演示授权（DEMO-KIT）不得绕过课程包权限匿名拉取单元资源
-    if (evalLic.license_type === 'demo' && evalLic.expired) {
-      return apiError(reply, 403, 'E405', 'staff');
-    }
-    // P2-14：对演示/年租（及计次）授权执行单调时钟防回拨校验
-    if (evalLic.license_type === 'demo' || evalLic.license_type === 'subscription' || evalLic.meter_enabled) {
+    // P1-7 / P2-14：先检单调时钟/哨兵防篡改（E408），再检演示授权过期（E405），与 Rust 端一致
+    if (
+      cfg.meter_security_locked ||
+      evalLic.license_type === 'demo' ||
+      evalLic.license_type === 'subscription' ||
+      evalLic.meter_enabled
+    ) {
       const integrity = db.checkAndTouchMonotonicClock();
       if (!integrity.ok) {
         return apiError(reply, 403, 'E408', 'staff', undefined, { detail: integrity.reason });
       }
+    }
+    // P2-1：过期演示授权（DEMO-KIT）不得绕过课程包权限匿名拉取单元资源
+    if (evalLic.license_type === 'demo' && evalLic.expired) {
+      return apiError(reply, 403, 'E405', 'staff');
     }
     if (!(evalLic.license_type === 'demo' && !evalLic.expired)) {
       const authPacks = db.getAuthorizedPackIds();
@@ -357,7 +363,7 @@ export function registerCurriculumRoutes(app: FastifyInstance, ctx: ServerContex
     return { ok: true, imported_count: createdIds.length, plan_ids: createdIds, template: tpl };
   });
 
-  app.get('/api/v1/exports/syllabus', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
+  app.get('/api/v1/exports/syllabus', { preHandler: requireRole(['teacher', 'admin'], { allowQueryToken: true }) }, async (req, reply) => {
     const q = req.query as { template_id?: string; class_id?: string; format?: 'html' | 'doc' };
     const tpl = getSemesterPlanTemplate(q.template_id || 'grade_3_4') ?? SEMESTER_PLAN_TEMPLATES[0];
     const cls = q.class_id

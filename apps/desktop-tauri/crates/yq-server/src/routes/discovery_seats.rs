@@ -319,10 +319,29 @@ async fn seats_claim(
     let save_res: rusqlite::Result<()> = state.db.with_conn(|c| {
         let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
         if let Some(old_tok) = prev_device_token {
-            tx.execute(
-                "UPDATE seat_registry SET device_token = NULL WHERE device_token = ?1",
-                params![old_tok],
-            )?;
+            // P3: Constant-time comparison when clearing previous device_token binding
+            let matching_seats: Vec<i64> = {
+                let mut stmt = tx.prepare(
+                    "SELECT seat_no, device_token FROM seat_registry WHERE device_token IS NOT NULL AND device_token != ''",
+                )?;
+                let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+                let mut matched = Vec::new();
+                for row in rows.flatten() {
+                    let stored = row.1.trim();
+                    if old_tok.len() == stored.len()
+                        && bool::from(old_tok.as_bytes().ct_eq(stored.as_bytes()))
+                    {
+                        matched.push(row.0);
+                    }
+                }
+                matched
+            };
+            for old_seat in matching_seats {
+                tx.execute(
+                    "UPDATE seat_registry SET device_token = NULL WHERE seat_no = ?1",
+                    params![old_seat],
+                )?;
+            }
         }
         tx.execute(
             r#"INSERT INTO seat_registry (seat_no, ip_address, device_token, binding_source, label, last_seen_at, client_version, cache_synced)

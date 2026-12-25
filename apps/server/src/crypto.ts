@@ -128,6 +128,52 @@ function verifyWithAnyKey(
 }
 
 /**
+ * 仅校验授权文件结构、Ed25519 签名与区域码（不限制 server_serial，供跨机备份恢复预检区分换机与篡改）
+ */
+export function verifySignedLicenseSignatureAndRegion(
+  raw: unknown,
+  publicKeyPem: string | string[],
+  expectedCountryCode?: string | null,
+):
+  | {
+      ok: true;
+      license: SignedLicenseFile;
+      raw: { format: SignedLicenseFile['format']; payload: unknown; signature: string };
+    }
+  | { ok: false; code: ErrorCode; reason: string } {
+  const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const parsed = SignedLicenseFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { ok: false, code: 'E401', reason: '离线授权文件格式不正确' };
+  }
+  const file = parsed.data;
+  const rawPayload = rawObj?.payload ?? file.payload;
+  if (!verifyWithAnyKey(rawPayload, file.payload, file.signature, publicKeyPem)) {
+    return { ok: false, code: 'E401', reason: '硬件绑定加密授权校验未通过，文件可能已损坏或被修改' };
+  }
+  if (
+    expectedCountryCode &&
+    file.payload.country_code &&
+    file.payload.country_code.toUpperCase() !== expectedCountryCode.toUpperCase()
+  ) {
+    return {
+      ok: false,
+      code: 'E409',
+      reason: `离线授权文件绑定区域为 ${file.payload.country_code}，与本机区域 ${expectedCountryCode} 不符`,
+    };
+  }
+  return {
+    ok: true,
+    license: file,
+    raw: {
+      format: file.format,
+      payload: rawPayload,
+      signature: file.signature,
+    },
+  };
+}
+
+/**
  * SV-05：授权文件签名与服务器序列号校验（兼容厂商公钥与官网总部已固定公钥）
  */
 export function verifySignedLicenseFile(
@@ -135,7 +181,13 @@ export function verifySignedLicenseFile(
   expectedSerial: string,
   publicKeyPem: string | string[],
   expectedCountryCode?: string | null,
-): { ok: true; license: SignedLicenseFile } | { ok: false; code: ErrorCode; reason: string } {
+):
+  | {
+      ok: true;
+      license: SignedLicenseFile;
+      raw: { format: SignedLicenseFile['format']; payload: unknown; signature: string };
+    }
+  | { ok: false; code: ErrorCode; reason: string } {
   const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
   const parsed = SignedLicenseFileSchema.safeParse(raw);
   if (!parsed.success) {
@@ -164,7 +216,15 @@ export function verifySignedLicenseFile(
       reason: `离线授权文件绑定区域为 ${file.payload.country_code}，与本机区域 ${expectedCountryCode} 不符`,
     };
   }
-  return { ok: true, license: file };
+  return {
+    ok: true,
+    license: file,
+    raw: {
+      format: file.format,
+      payload: rawPayload,
+      signature: file.signature,
+    },
+  };
 }
 
 /**
@@ -174,7 +234,13 @@ export function verifySignedVoucherFile(
   raw: unknown,
   expectedSerial: string,
   publicKeyPem: string | string[],
-): { ok: true; voucher: SignedVoucherFile } | { ok: false; code: ErrorCode; reason: string } {
+):
+  | {
+      ok: true;
+      voucher: SignedVoucherFile;
+      raw: { format: SignedVoucherFile['format']; payload: unknown; signature: string };
+    }
+  | { ok: false; code: ErrorCode; reason: string } {
   const rawObj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
   const parsed = SignedVoucherFileSchema.safeParse(raw);
   if (!parsed.success) {
@@ -192,7 +258,15 @@ export function verifySignedVoucherFile(
       reason: `点卡绑定的服务器序列号（${file.payload.server_serial}）与本机（${expectedSerial}）不符`,
     };
   }
-  return { ok: true, voucher: file };
+  return {
+    ok: true,
+    voucher: file,
+    raw: {
+      format: file.format,
+      payload: rawPayload,
+      signature: file.signature,
+    },
+  };
 }
 
 export interface LicenseEvaluation {

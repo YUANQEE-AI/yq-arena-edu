@@ -22,12 +22,12 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
   // WebSocket 实时通道（IF-05 课堂事件推送 / IF-08 求助 / IF-09 看板推送）
   // ============================================================================
   app.get('/ws', { websocket: true }, (socket, req) => {
-    // P0-1 / P0-7：WebSocket 升级握手严格校验 Origin，放行同源与白名单来源，阻断跨站 WebSocket 劫持（CSWSH）
+    // P0-1 / P0-7 / P1-5：WebSocket 升级握手严格校验 Origin（仅受信任代理 peer 才读取 X-Forwarded-Host 最右段），阻断跨站 WebSocket 劫持（CSWSH）
     const originHeader = req.headers.origin;
     if (
       typeof originHeader === 'string' &&
       originHeader.trim() !== '' &&
-      !isSameOriginWs(originHeader, req, ctx.trustProxyEnabled) &&
+      !isSameOriginWs(originHeader, req, ctx.trustProxyConfig) &&
       !isAllowedCorsOrigin(originHeader)
     ) {
       socket.close?.(1008, 'Forbidden Origin');
@@ -172,6 +172,8 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
     });
 
     if (role === 'student' && sessionId && resolvedSeatNo) {
+      // P1-13：已认证学生 WS 连接/重连后即刻下发权威课堂管控态快照，防止断网漏收黑屏/锁键鼠/专注锁/切单元/下课事件
+      ctx.sendStudentSessionStateSync(client);
       broadcastDashboard(sessionId);
     } else if (role === 'agent' && resolvedSeatNo) {
       const act = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1").get() as
@@ -229,6 +231,10 @@ export function registerWsRoutes(app: FastifyInstance, ctx: ServerContext) {
               osGuardActive: typeof msg.os_guard_active === 'boolean' ? msg.os_guard_active : prev.osGuardActive,
               clientPlatform: client.clientPlatform ?? prev.clientPlatform,
             });
+          }
+          if (client.sessionId && client.seatNo !== undefined) {
+            // P1-13：register 认证完成后立即下发权威课堂管控态快照
+            ctx.sendStudentSessionStateSync(client);
           }
           if (client.sessionId) broadcastDashboard(client.sessionId);
         } else if (msg.type === 'agent_register') {

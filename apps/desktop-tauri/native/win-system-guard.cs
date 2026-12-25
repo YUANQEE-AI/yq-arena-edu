@@ -473,7 +473,8 @@ namespace YqSystemGuard
 
             try
             {
-                var psi = new ProcessStartInfo("shutdown.exe", args)
+                string shutdownPath = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+                var psi = new ProcessStartInfo(shutdownPath, args)
                 {
                     CreateNoWindow = true,
                     UseShellExecute = false

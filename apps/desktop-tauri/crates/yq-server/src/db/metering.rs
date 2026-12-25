@@ -1,12 +1,354 @@
-use crate::crypto::{compute_meter_ledger_hash, hash_voucher_id, sign_meter_guard_state};
+use crate::crypto::{
+    compute_meter_ledger_hash, hash_voucher_id, sign_meter_guard_state, verify_signed_voucher_file,
+};
 use crate::db::{ArenaDb, ServerConfigRow};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
+use std::sync::Arc;
 use subtle::ConstantTimeEq;
+
+pub(crate) fn ct_hash_eq(a: &str, b: &str) -> bool {
+    !a.is_empty() && a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LedgerProvenanceSummary {
+    pub voucher_count: i64,
+    pub max_ledger_id: i64,
+    pub last_entry_hash: String,
+    pub max_ledger_ts: Option<String>,
+    pub ledger_hash_by_id: HashMap<i64, String>,
+}
+
+struct VerifiedVoucherRow {
+    voucher_hash: String,
+    points: i64,
+    verified_signed: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_meter_ledger_and_vouchers(
+    conn: &Connection,
+    master_key_hex: &str,
+    expected_serial: &str,
+    trusted_keys: &[String],
+    production_mode: bool,
+    restore_baseline: Option<(i64, &HashSet<String>)>,
+    allow_missing_tables: bool,
+) -> Result<LedgerProvenanceSummary, String> {
+    let voucher_cols: Vec<String> = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(meter_vouchers)")
+            .map_err(|e| format!("读取 meter_vouchers 表结构失败：{e}"))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("遍历 meter_vouchers 表结构失败：{e}"))?;
+        let mut cols = Vec::new();
+        for r in rows {
+            cols.push(r.map_err(|e| format!("解析 meter_vouchers 列信息失败：{e}"))?);
+        }
+        cols
+    };
+    let has_vouchers_table = !voucher_cols.is_empty();
+    if !has_vouchers_table && !allow_missing_tables {
+        return Err("缺少 meter_vouchers 计次点卡表，疑似数据库损坏或被篡改".to_string());
+    }
+
+    let mut vouchers_by_id: HashMap<String, VerifiedVoucherRow> = HashMap::new();
+    let mut voucher_count: i64 = 0;
+
+    if has_vouchers_table {
+        let has_signed_json = voucher_cols.iter().any(|c| c == "signed_json");
+        let v_sql = if has_signed_json {
+            "SELECT voucher_hash, voucher_id, points, signed_json FROM meter_vouchers"
+        } else {
+            "SELECT voucher_hash, voucher_id, points, NULL FROM meter_vouchers"
+        };
+        let mut v_stmt = conn
+            .prepare(v_sql)
+            .map_err(|e| format!("读取计次点卡表失败：{e}"))?;
+        let v_rows = v_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(|e| format!("遍历计次点卡记录失败：{e}"))?;
+
+        for row_res in v_rows {
+            let (v_hash, vid, points, signed_json_opt) =
+                row_res.map_err(|e| format!("计次点卡字段解码异常：{e}"))?;
+            voucher_count += 1;
+            let vid_trim = vid.trim();
+            if vid_trim.is_empty() || points <= 0 {
+                return Err(format!("计次点卡 {vid} 存在非法面值或标识，疑似篡改"));
+            }
+            let expected_hash = hash_voucher_id(vid_trim);
+            if !ct_hash_eq(v_hash.trim(), &expected_hash) {
+                return Err(format!("计次点卡 {vid} 哈希标识不匹配，疑似篡改"));
+            }
+            let raw_sj = signed_json_opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let verified_signed = match raw_sj {
+                Some(sj) => {
+                    let parsed: Value = serde_json::from_str(sj)
+                        .map_err(|_| format!("计次点卡 {vid} 签名原文 JSON 格式损坏，疑似篡改"))?;
+                    verify_signed_voucher_file(&parsed, expected_serial, trusted_keys).map_err(
+                        |(_, reason)| format!("计次点卡 {vid} Ed25519 签名校验失败：{reason}"),
+                    )?;
+                    let payload_vid = parsed
+                        .pointer("/payload/voucher_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let payload_pts = parsed
+                        .pointer("/payload/points")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    if payload_vid != vid_trim || payload_pts != points {
+                        return Err(format!(
+                            "计次点卡 {vid} 签名内容与入库字段不一致（点数/编号篡改）"
+                        ));
+                    }
+                    true
+                }
+                None => {
+                    let newly_introduced = restore_baseline
+                        .is_some_and(|(_, pre_hashes)| !pre_hashes.contains(v_hash.trim()));
+                    if production_mode || newly_introduced {
+                        return Err(format!(
+                            "计次点卡 {vid} 缺少有效厂商签名原文，疑似非法伪造或离线篡改"
+                        ));
+                    }
+                    false
+                }
+            };
+            if vouchers_by_id
+                .insert(
+                    vid_trim.to_string(),
+                    VerifiedVoucherRow {
+                        voucher_hash: v_hash.trim().to_string(),
+                        points,
+                        verified_signed,
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!("计次点卡 {vid} 存在重复核销记录，疑似篡改"));
+            }
+        }
+    }
+
+    let has_ledger_table: bool = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(meter_ledger)")
+            .map_err(|e| format!("读取 meter_ledger 表结构失败：{e}"))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("遍历 meter_ledger 表结构失败：{e}"))?;
+        let mut has_any = false;
+        for r in rows {
+            r.map_err(|e| format!("解析 meter_ledger 列信息失败：{e}"))?;
+            has_any = true;
+        }
+        has_any
+    };
+    if !has_ledger_table && !allow_missing_tables {
+        return Err("缺少 meter_ledger 计次账本表，疑似数据库损坏或被篡改".to_string());
+    }
+
+    let mut prev_hash = "GENESIS".to_string();
+    let mut balance = 0i64;
+    let mut max_ledger_id = 0i64;
+    let mut max_ledger_ts: Option<String> = None;
+    let mut ledger_hash_by_id: HashMap<i64, String> = HashMap::new();
+    let mut credited_vouchers: HashSet<String> = HashSet::new();
+    let mut deduct_counts: HashMap<(String, i64), i64> = HashMap::new();
+    let mut refund_counts: HashMap<(String, i64), i64> = HashMap::new();
+
+    if has_ledger_table {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, prev_hash, entry_hash, created_at FROM meter_ledger ORDER BY id ASC",
+            )
+            .map_err(|e| format!("读取计次账本失败：{e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
+                    r.get::<_, String>(12)?,
+                    r.get::<_, String>(13)?,
+                ))
+            })
+            .map_err(|e| format!("遍历计次账本失败：{e}"))?;
+
+        for row_res in rows {
+            let row = row_res.map_err(|e| format!("计次账本字段解码异常：{e}"))?;
+            let (
+                id,
+                entry_type,
+                delta_points,
+                balance_after,
+                billing_mode,
+                class_id,
+                session_id,
+                seat_no,
+                student_key,
+                voucher_id,
+                detail,
+                row_prev_hash,
+                row_entry_hash,
+                created_at,
+            ) = row;
+
+            balance = balance
+                .checked_add(delta_points)
+                .ok_or_else(|| format!("计次账本第 #{id} 条余额发生整数溢出，疑似篡改"))?;
+            max_ledger_ts = Some(monotonic_max_ts(max_ledger_ts.as_deref(), &created_at));
+
+            let entry = json!({
+                "entry_type": &entry_type,
+                "delta_points": delta_points,
+                "balance_after": balance_after,
+                "billing_mode": &billing_mode,
+                "class_id": &class_id,
+                "session_id": &session_id,
+                "seat_no": seat_no,
+                "student_key": &student_key,
+                "voucher_id": &voucher_id,
+                "detail": &detail,
+                "created_at": &created_at,
+            });
+            let expected = compute_meter_ledger_hash(&prev_hash, &entry, master_key_hex);
+            if !ct_hash_eq(&row_prev_hash, &prev_hash)
+                || !ct_hash_eq(&row_entry_hash, &expected)
+                || balance_after != balance
+            {
+                return Err(format!("计次账本第 #{id} 条校验哈希异常，疑似数据库篡改"));
+            }
+
+            // Provenance verification for every positive credit or refund entry
+            match entry_type.as_str() {
+                "recharge" => {
+                    if delta_points <= 0 {
+                        return Err(format!(
+                            "计次账本第 #{id} 条充值记录点数必须为正数，疑似篡改"
+                        ));
+                    }
+                    let vid = voucher_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            format!("计次账本第 #{id} 条充值记录缺少对应点卡编号，疑似篡改")
+                        })?;
+                    let v = vouchers_by_id.get(vid).ok_or_else(|| {
+                        format!(
+                            "计次账本第 #{id} 条充值记录引用的点卡 {vid} 不存在于核销表，疑似伪造点数"
+                        )
+                    })?;
+                    if v.points != delta_points {
+                        return Err(format!(
+                            "计次账本第 #{id} 条充值点数（{delta_points}）与点卡 {vid} 面值（{}）不符，疑似篡改",
+                            v.points
+                        ));
+                    }
+                    if !credited_vouchers.insert(vid.to_string()) {
+                        return Err(format!(
+                            "计次账本第 #{id} 条重复入账点卡 {vid}，疑似伪造点数"
+                        ));
+                    }
+                    let newly_introduced = restore_baseline.is_some_and(|(pre_mid, pre_hashes)| {
+                        id > pre_mid || !pre_hashes.contains(&v.voucher_hash)
+                    });
+                    if (production_mode || newly_introduced) && !v.verified_signed {
+                        return Err(format!(
+                            "计次账本第 #{id} 条充值点卡 {vid} 未通过厂商 Ed25519 签名验证，拒绝放行"
+                        ));
+                    }
+                }
+                "study_tour_deduct" => {
+                    if delta_points > 0 {
+                        return Err(format!(
+                            "计次账本第 #{id} 条扣点记录出现非法正向入账，疑似篡改"
+                        ));
+                    }
+                    if let (Some(sid), Some(sno)) = (
+                        session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                        seat_no.filter(|&n| n > 0),
+                    ) {
+                        *deduct_counts.entry((sid.to_string(), sno)).or_insert(0) += 1;
+                    }
+                }
+                "study_tour_grace_refund" => {
+                    if delta_points != 1 {
+                        return Err(format!(
+                            "计次账本第 #{id} 条研学退点记录点数必须为 +1，疑似篡改"
+                        ));
+                    }
+                    let sid = session_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            format!("计次账本第 #{id} 条研学退点记录缺少 session_id，疑似篡改")
+                        })?;
+                    let sno = seat_no.filter(|&n| n > 0).ok_or_else(|| {
+                        format!("计次账本第 #{id} 条研学退点记录缺少有效 seat_no，疑似篡改")
+                    })?;
+                    let key = (sid.to_string(), sno);
+                    let prior_deducts = deduct_counts.get(&key).copied().unwrap_or(0);
+                    let refunds = refund_counts.entry(key).or_insert(0);
+                    *refunds += 1;
+                    if *refunds > prior_deducts {
+                        return Err(format!(
+                            "计次账本第 #{id} 条研学退点次数超出对应座位先前扣点次数，疑似伪造点数"
+                        ));
+                    }
+                }
+                _ => {
+                    if delta_points > 0 {
+                        return Err(format!(
+                            "计次账本第 #{id} 条存在未授权正向入账类型（{entry_type}），疑似篡改"
+                        ));
+                    }
+                }
+            }
+
+            prev_hash = expected.clone();
+            max_ledger_id = id;
+            ledger_hash_by_id.insert(id, expected);
+        }
+    }
+
+    Ok(LedgerProvenanceSummary {
+        voucher_count,
+        max_ledger_id,
+        last_entry_hash: prev_hash,
+        max_ledger_ts,
+        ledger_hash_by_id,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct VerifiedMeterGuard {
@@ -85,17 +427,8 @@ pub(crate) fn read_config_in_conn(conn: &Connection) -> rusqlite::Result<ServerC
     )
 }
 
-fn evaluate_license_in_conn(conn: &Connection, now: DateTime<Utc>) -> crate::crypto::LicenseEvaluation {
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let lic: Option<Value> = raw.and_then(|s| serde_json::from_str(&s).ok());
+fn evaluate_license_in_conn(db: &ArenaDb, conn: &Connection, now: DateTime<Utc>) -> crate::crypto::LicenseEvaluation {
+    let lic = db.get_current_license_in_conn(conn);
     crate::crypto::evaluate_license_status(lic.as_ref().and_then(|v| v.get("payload")), now)
 }
 
@@ -219,60 +552,26 @@ impl ArenaDb {
             }
         }
 
-        let mut prev_hash = "GENESIS".to_string();
-        let mut balance = 0i64;
-        let mut max_ledger_id = 0i64;
-        let mut max_ledger_ts: Option<String> = None;
-
-        if let Ok(mut stmt) = tx.prepare(
-            "SELECT id, entry_type, delta_points, balance_after, billing_mode, class_id, session_id, seat_no, student_key, voucher_id, detail, prev_hash, entry_hash, created_at FROM meter_ledger ORDER BY id ASC",
+        let trusted_keys = self.trusted_public_keys_in_conn(tx);
+        let summary = match verify_meter_ledger_and_vouchers(
+            tx,
+            &cfg.master_key_hex,
+            &cfg.server_serial,
+            &trusted_keys,
+            self.production_mode,
+            None,
+            false,
         ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<i64>>(7)?,
-                    r.get::<_, Option<String>>(8)?,
-                    r.get::<_, Option<String>>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, String>(11)?,
-                    r.get::<_, String>(12)?,
-                    r.get::<_, String>(13)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    max_ledger_id = row.0;
-                    balance += row.2;
-                    max_ledger_ts = Some(monotonic_max_ts(max_ledger_ts.as_deref(), &row.13));
-                    let entry = json!({
-                        "entry_type": row.1,
-                        "delta_points": row.2,
-                        "balance_after": row.3,
-                        "billing_mode": row.4,
-                        "class_id": row.5,
-                        "session_id": row.6,
-                        "seat_no": row.7,
-                        "student_key": row.8,
-                        "voucher_id": row.9,
-                        "detail": row.10,
-                        "created_at": row.13,
-                    });
-                    let expected = compute_meter_ledger_hash(&prev_hash, &entry, &cfg.master_key_hex);
-                    if row.11 != prev_hash || row.12 != expected || row.3 != balance {
-                        let reason = format!("计次账本第 #{} 条校验哈希异常，疑似数据库篡改", row.0);
-                        persist_meter_security_lock_in_tx(tx, &reason);
-                        return Err(("E408", reason));
-                    }
-                    prev_hash = expected;
-                }
+            Ok(s) => s,
+            Err(reason) => {
+                persist_meter_security_lock_in_tx(tx, &reason);
+                return Err(("E408", reason));
             }
-        }
-        let current_last_hash = prev_hash;
+        };
+        let current_last_hash = summary.last_entry_hash;
+        let max_ledger_id = summary.max_ledger_id;
+        let max_ledger_ts = summary.max_ledger_ts;
+        let v_count = summary.voucher_count;
 
         if let Some(ref ledger_ts) = max_ledger_ts {
             if let Ok(l_dt) = DateTime::parse_from_rfc3339(ledger_ts) {
@@ -285,10 +584,6 @@ impl ArenaDb {
                 }
             }
         }
-
-        let v_count: i64 = tx
-            .query_row("SELECT COUNT(*) FROM meter_vouchers", [], |r| r.get(0))
-            .unwrap_or(0);
 
         let guard_opt = match self.verify_meter_guard_file(&cfg.master_key_hex, &cfg.server_serial) {
             Ok(v) => v,
@@ -320,17 +615,12 @@ impl ArenaDb {
                 ));
             } else if guard.max_ledger_id > 0 && !guard.last_entry_hash.is_empty() {
                 let hash_ok = if max_ledger_id == guard.max_ledger_id {
-                    current_last_hash == guard.last_entry_hash
+                    ct_hash_eq(&current_last_hash, &guard.last_entry_hash)
                 } else {
-                    tx.query_row(
-                        "SELECT entry_hash FROM meter_ledger WHERE id = ?1",
-                        params![guard.max_ledger_id],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()
-                    .ok()
-                    .flatten()
-                    .is_some_and(|h| h == guard.last_entry_hash)
+                    summary
+                        .ledger_hash_by_id
+                        .get(&guard.max_ledger_id)
+                        .is_some_and(|h| ct_hash_eq(h, &guard.last_entry_hash))
                 };
                 if !hash_ok {
                     rollback_reason = Some(format!(
@@ -358,7 +648,7 @@ impl ArenaDb {
             "UPDATE server_config SET last_monotonic_ts = ?1 WHERE id = 1",
             params![&next_mono],
         );
-        let eval_lic = evaluate_license_in_conn(tx, now);
+        let eval_lic = evaluate_license_in_conn(self, tx, now);
         let should_write_guard = v_count > 0
             || max_ledger_id > 0
             || eval_lic.meter_enabled
@@ -392,6 +682,16 @@ impl ArenaDb {
     pub fn check_and_touch_monotonic_clock(&self, now: DateTime<Utc>) -> Result<(), (&'static str, String)> {
         let conn = self.conn.lock().unwrap();
         self.check_and_touch_monotonic_clock_in_conn(&conn, now)
+    }
+
+    pub async fn check_and_touch_monotonic_clock_async(
+        self: &Arc<Self>,
+        now: DateTime<Utc>,
+    ) -> Result<(), (&'static str, String)> {
+        let db = Arc::clone(self);
+        tokio::task::spawn_blocking(move || db.check_and_touch_monotonic_clock(now))
+            .await
+            .unwrap_or_else(|e| Err(("E408", format!("计量安全校验任务异常：{e}"))))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -551,9 +851,12 @@ impl ArenaDb {
             return Err(MeterWriteError::Rejected("E407", format!("点卡 {vid} 已核销使用过，禁止重复充值")));
         }
 
+        let signed_json = serde_json::to_string(voucher)
+            .map_err(|e| MeterWriteError::Rejected("E407", format!("序列化点卡数据失败：{e}")))?;
+
         tx.execute(
-            "INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, imported_at, actor) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![&v_hash, &vid, points, tier_label, &now, actor],
+            "INSERT INTO meter_vouchers (voucher_hash, voucher_id, points, tier_label, imported_at, actor, signed_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![&v_hash, &vid, points, tier_label, &now, actor, &signed_json],
         )?;
         let balance = self.append_meter_ledger_locked(
             &tx, &cfg, "recharge", points, None, None, None, None, None, Some(&vid),
@@ -626,12 +929,19 @@ impl ArenaDb {
                 return false;
             }
         };
-        let started_at: Option<String> = tx
-            .query_row("SELECT started_at FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get(0))
+        let ses_row: Option<(String, String)> = tx
+            .query_row(
+                "SELECT started_at, status FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()
             .ok()
             .flatten();
-        let Some(sa) = started_at else { return false };
+        let Some((sa, ses_status)) = ses_row else { return false };
+        if ses_status != "active" {
+            return false;
+        }
         let Ok(dt) = DateTime::parse_from_rfc3339(&sa) else { return false };
         let elapsed_ms = now_dt.timestamp_millis() - dt.timestamp_millis();
         if !(0..=600_000).contains(&elapsed_ms) {

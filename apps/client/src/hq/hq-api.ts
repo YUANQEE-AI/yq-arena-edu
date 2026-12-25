@@ -18,11 +18,19 @@ export class HqApiError extends Error {
   status: number;
   code?: string;
   traceId?: string;
-  constructor(message: string, status: number, code?: string, traceId?: string) {
+  readonly staleEpoch?: boolean;
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    traceId?: string,
+    staleEpoch?: boolean,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
     this.traceId = traceId;
+    this.staleEpoch = staleEpoch;
   }
 }
 
@@ -144,16 +152,17 @@ export async function hqRequest<T>(
     method?: string;
     body?: unknown;
     auth?: boolean;
+    tokenOverride?: string | null;
     _retried?: boolean;
     priority?: 'high' | 'low' | 'auto';
     timeoutMs?: number;
   } = {},
 ): Promise<T> {
-  const { method = 'GET', body, auth = true, _retried = false, priority, timeoutMs } = options;
+  const { method = 'GET', body, auth = true, tokenOverride, _retried = false, priority, timeoutMs } = options;
   const requestEpoch = sessionEpoch;
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const sentToken = auth ? getHqToken() : null;
+  const sentToken = tokenOverride !== undefined ? tokenOverride : auth ? getHqToken() : null;
   if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
   const init: RequestInit & { priority?: 'high' | 'low' | 'auto' } = {
     method,
@@ -193,11 +202,13 @@ export async function hqRequest<T>(
     parsed = { message: text || `HTTP ${resp.status}` };
   }
   if (!resp.ok || parsed.ok === false) {
+    const staleEpoch = resp.status === 401 && auth && requestEpoch !== sessionEpoch;
     throw new HqApiError(
       String(parsed.message ?? `请求失败（HTTP ${resp.status}）`),
       resp.status,
       parsed.code ? String(parsed.code) : undefined,
       parsed.trace_id ? String(parsed.trace_id) : undefined,
+      staleEpoch,
     );
   }
   return parsed as T;
@@ -245,13 +256,20 @@ export async function downloadHqFile(
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
     let msg = `下载失败（HTTP ${resp.status}）`;
+    let code: string | undefined;
+    let traceId: string | undefined;
     try {
-      const parsed = text ? (JSON.parse(text) as { message?: string }) : {};
+      const parsed = text
+        ? (JSON.parse(text) as { message?: string; code?: string; trace_id?: string })
+        : {};
       if (parsed.message) msg = parsed.message;
+      if (parsed.code) code = String(parsed.code);
+      if (parsed.trace_id) traceId = String(parsed.trace_id);
     } catch {
       // ignore non-JSON error body
     }
-    throw new HqApiError(msg, resp.status);
+    const staleEpoch = resp.status === 401 && requestEpoch !== sessionEpoch;
+    throw new HqApiError(msg, resp.status, code, traceId, staleEpoch);
   }
 
   const blob = await resp.blob();

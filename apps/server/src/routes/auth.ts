@@ -84,24 +84,61 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
   // ============================================================================
   // IF-03 教师登录 & IF-20 管理员登录与首次设置向导
   // ============================================================================
+  const getRemainLockSec = (u: Record<string, unknown>, nowMs: number): number | null => {
+    if (!u.locked_until) return null;
+    const dtMs = new Date(String(u.locked_until)).getTime();
+    if (Number.isFinite(dtMs) && dtMs > nowMs) {
+      return Math.max(1, Math.ceil((dtMs - nowMs) / 1000));
+    }
+    return null;
+  };
+
+  // P2-11 / P3：在 SQLite BEGIN IMMEDIATE 事务内原子重读并累计错密次数，杜绝并发错密登录覆盖计数
+  const recordPasswordFailureAtomic = (uid: string, nowMs = Date.now()) =>
+    db.writeTransaction(() => {
+      const fresh = db.db
+        .prepare('SELECT failed_attempts, locked_until FROM users WHERE uid = ?')
+        .get(uid) as { failed_attempts: number; locked_until: string | null } | undefined;
+      if (!fresh) {
+        return { alreadyLocked: false, locked: false, fails: 1, remainingAttempts: 4, retryAfterS: 0 };
+      }
+      if (fresh.locked_until) {
+        const dtMs = new Date(String(fresh.locked_until)).getTime();
+        if (Number.isFinite(dtMs) && dtMs > nowMs) {
+          return {
+            alreadyLocked: true,
+            locked: true,
+            fails: 5,
+            remainingAttempts: 0,
+            retryAfterS: Math.max(1, Math.ceil((dtMs - nowMs) / 1000)),
+          };
+        }
+      }
+      const fails = Number(fresh.failed_attempts ?? 0) + 1;
+      const isNowLocked = fails >= 5;
+      const lockDurationS = 300;
+      const lockedUntil = isNowLocked ? new Date(nowMs + lockDurationS * 1000).toISOString() : null;
+      db.db
+        .prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE uid = ?')
+        .run(isNowLocked ? 0 : fails, lockedUntil, uid);
+      return {
+        alreadyLocked: false,
+        locked: isNowLocked,
+        fails,
+        remainingAttempts: Math.max(0, 5 - fails),
+        retryAfterS: isNowLocked ? lockDurationS : 0,
+      };
+    });
+
   app.post('/api/v1/auth/login', async (req, reply) => {
-    const body = (req.body ?? {}) as { username?: string; password?: string; role?: 'teacher' | 'admin' };
-    const username = (body.username ?? '').trim();
-    const password = body.password ?? '';
+    const body = (req.body ?? {}) as { username?: unknown; password?: unknown; role?: 'teacher' | 'admin' };
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
 
     const fetchUser = (uname: string) =>
       db.db
         .prepare('SELECT * FROM users WHERE username = ?')
         .get(uname) as Record<string, unknown> | undefined;
-
-    const getRemainLockSec = (u: Record<string, unknown>, nowMs: number): number | null => {
-      if (!u.locked_until) return null;
-      const dtMs = new Date(String(u.locked_until)).getTime();
-      if (Number.isFinite(dtMs) && dtMs > nowMs) {
-        return Math.ceil((dtMs - nowMs) / 1000);
-      }
-      return null;
-    };
 
     const canAuthLocally = (u: Record<string, unknown>, nowMs: number): boolean => {
       if (!u.active || (body.role && u.role !== body.role)) return false;
@@ -159,40 +196,78 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       return apiError(reply, 401, 'E107', 'staff');
     }
 
-    const nowMs = Date.now();
-    const remainSec = getRemainLockSec(user, nowMs);
-    if (remainSec !== null) {
-      return apiError(reply, 423, 'E107', 'staff', undefined, { locked: true, retry_after_s: remainSec });
+    const failRes = recordPasswordFailureAtomic(String(user.uid), Date.now());
+    if (failRes.alreadyLocked) {
+      return apiError(reply, 423, 'E107', 'staff', undefined, {
+        locked: true,
+        remaining_attempts: 0,
+        retry_after_s: failRes.retryAfterS,
+      });
     }
-
-    const fails = Number(user.failed_attempts) + 1;
-    const lockedUntil = fails >= 5 ? new Date(nowMs + 5 * 60 * 1000).toISOString() : null;
-    db.db
-      .prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE uid = ?')
-      .run(fails >= 5 ? 0 : fails, lockedUntil, String(user.uid));
-    db.logAudit(username, String(user.role), 'login_failed', fails >= 5 ? '连续输错 5 次锁定 5 分钟' : `密码错误（第 ${fails} 次）`);
-    return apiError(reply, lockedUntil ? 423 : 401, 'E107', 'staff', undefined, {
-      locked: Boolean(lockedUntil),
-      remaining_attempts: Math.max(0, 5 - fails),
+    db.logAudit(
+      username,
+      String(user.role),
+      'login_failed',
+      failRes.locked ? '连续输错 5 次锁定 5 分钟' : `密码错误（第 ${failRes.fails} 次）`,
+    );
+    if (failRes.locked) {
+      return apiError(reply, 423, 'E107', 'staff', undefined, {
+        locked: true,
+        remaining_attempts: 0,
+        retry_after_s: failRes.retryAfterS,
+      });
+    }
+    return apiError(reply, 401, 'E107', 'staff', undefined, {
+      locked: false,
+      remaining_attempts: failRes.remainingAttempts,
     });
   });
 
   app.post('/api/v1/auth/change-password', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
-    const body = (req.body ?? {}) as { old_password?: string; new_password?: string };
-    const u = db.db.prepare('SELECT * FROM users WHERE uid = ?').get(req.authUser!.uid) as Record<string, unknown>;
-    if (!body.old_password || !body.new_password || body.new_password.length < 6) {
+    const body = (req.body ?? {}) as { old_password?: unknown; new_password?: unknown };
+    if (
+      typeof body.old_password !== 'string' ||
+      typeof body.new_password !== 'string' ||
+      !body.old_password ||
+      body.new_password.length < 6
+    ) {
       return reply.code(400).send({ ok: false, message: '新密码至少 6 位' });
     }
+    const u = db.db.prepare('SELECT * FROM users WHERE uid = ?').get(req.authUser!.uid) as Record<string, unknown>;
+    const remainSec = getRemainLockSec(u, Date.now());
+    if (remainSec !== null) {
+      return apiError(reply, 423, 'E107', 'staff', undefined, {
+        locked: true,
+        remaining_attempts: 0,
+        retry_after_s: remainSec,
+      });
+    }
     if (!verifyPassword(body.old_password, String(u.password_hash))) {
+      const failRes = recordPasswordFailureAtomic(String(u.uid), Date.now());
+      db.logAudit(
+        req.authUser!.username,
+        req.authUser!.role,
+        'change_password_failed',
+        failRes.locked ? '改密连续输错旧密码 5 次锁定 5 分钟' : `改密旧密码错误（第 ${failRes.fails} 次）`,
+      );
+      if (failRes.locked) {
+        return apiError(reply, 423, 'E107', 'staff', undefined, {
+          locked: true,
+          remaining_attempts: 0,
+          retry_after_s: failRes.retryAfterS,
+        });
+      }
       return reply.code(400).send({
         ok: false,
         code: 'INVALID_CURRENT_PASSWORD',
         message: '当前密码不正确',
+        locked: false,
+        remaining_attempts: failRes.remainingAttempts,
       });
     }
     const nextTv = Number(u.token_version ?? 1) + 1;
     db.db
-      .prepare('UPDATE users SET password_hash = ?, token_version = ?, updated_at = ? WHERE uid = ?')
+      .prepare('UPDATE users SET password_hash = ?, token_version = ?, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE uid = ?')
       .run(hashPassword(body.new_password), nextTv, new Date().toISOString(), req.authUser!.uid);
     // P1-13：立即断开该账号存量旧 WebSocket 连接
     ctx.closeSocketsForUser(req.authUser!.uid, 'Password changed');
@@ -215,82 +290,82 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
   // IF-20 首次设置向导（SV-02）
   app.post('/api/v1/admin/setup-wizard', async (req, reply) => {
     const body = (req.body ?? {}) as {
-      initial_password?: string;
-      new_admin_password?: string;
-      school_name?: string;
-      venue_name?: string;
-      network_address?: string;
+      initial_password?: unknown;
+      new_admin_password?: unknown;
+      school_name?: unknown;
+      venue_name?: unknown;
+      network_address?: unknown;
       license_json?: unknown;
     };
     const cfg = db.getConfig();
+
+    // P2-11：已完成初始化后，先验 admin Bearer 鉴权（未认证返 401、非管理员返 403），再查管理员锁定状态，防止未认证探测锁定态
+    if (cfg.setup_completed) {
+      const authResult = await requireRole(['admin'])(req, reply);
+      if (reply.sent) return authResult;
+    }
+
     const adminRow = db.db.prepare("SELECT * FROM users WHERE role = 'admin' LIMIT 1").get() as Record<string, unknown> | undefined;
     if (!adminRow || !adminRow.active) {
       return apiError(reply, 403, 'E107', 'staff');
     }
 
     // 初始化前后均强制校验锁定状态，彻底封堵首次初始化 OTP 与管理员密码爆破
-    const lockedUntil = adminRow.locked_until ? new Date(String(adminRow.locked_until)).getTime() : 0;
-    if (Number.isFinite(lockedUntil) && lockedUntil > Date.now()) {
-      const retryAfter = Math.ceil((lockedUntil - Date.now()) / 1000);
+    const remainSec = getRemainLockSec(adminRow, Date.now());
+    if (remainSec !== null) {
       return reply.code(423).send({
         ok: false,
         code: 'E107',
-        message: `账号已临时锁定，请 ${retryAfter} 秒后重试`,
+        message: `账号已临时锁定，请 ${remainSec} 秒后重试`,
         locked: true,
-        retry_after_s: retryAfter,
+        remaining_attempts: 0,
+        retry_after_s: remainSec,
       });
     }
 
-    // 已完成初始化后再次调用 setup-wizard 必须持有有效且未吊销的 admin Bearer 令牌
-    if (cfg.setup_completed) {
-      const caller = ctx.tryAuthenticateStaff(req, ['admin']);
-      if (!caller || caller.role !== 'admin') {
-        return reply.code(403).send({
-          ok: false,
-          code: 'E107',
-          message: '系统已完成首次初始化，重新执行设置向导需要管理员身份认证',
-        });
-      }
-    }
-
-    // 校验一次性初始密码（或当前管理员密码），失败计入锁定次数
-    if (!body.initial_password || !verifyPassword(body.initial_password, String(adminRow.password_hash))) {
-      const fails = Number(adminRow.failed_attempts ?? 0) + 1;
-      const lockAt = fails >= 5 ? new Date(Date.now() + 5 * 60 * 1000).toISOString() : null;
-      db.db
-        .prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE uid = ?')
-        .run(fails >= 5 ? 0 : fails, lockAt, String(adminRow.uid));
+    // 校验一次性初始密码（或当前管理员密码），失败原子计入锁定次数
+    const initialPassword = typeof body.initial_password === 'string' ? body.initial_password : '';
+    if (!initialPassword || !verifyPassword(initialPassword, String(adminRow.password_hash))) {
+      const failRes = recordPasswordFailureAtomic(String(adminRow.uid), Date.now());
       db.logAudit(
         String(adminRow.username),
         'admin',
         'setup_wizard_failed',
-        fails >= 5 ? '设置向导连续输错 5 次锁定 5 分钟' : `设置向导密码错误（第 ${fails} 次）`,
+        failRes.locked ? '设置向导连续输错 5 次锁定 5 分钟' : `设置向导密码错误（第 ${failRes.fails} 次）`,
       );
-      if (cfg.setup_completed && !lockAt) {
+      if (failRes.locked) {
+        return apiError(reply, 423, 'E107', 'staff', undefined, {
+          locked: true,
+          remaining_attempts: 0,
+          retry_after_s: failRes.retryAfterS,
+        });
+      }
+      if (cfg.setup_completed) {
         return reply.code(400).send({
           ok: false,
           code: 'INVALID_CURRENT_PASSWORD',
           message: '当前管理员密码不正确',
           locked: false,
-          remaining_attempts: Math.max(0, 5 - fails),
+          remaining_attempts: failRes.remainingAttempts,
         });
       }
-      return apiError(reply, lockAt ? 423 : 401, 'E107', 'staff', undefined, {
-        locked: Boolean(lockAt),
-        remaining_attempts: Math.max(0, 5 - fails),
-        ...(lockAt ? { retry_after_s: 300 } : {}),
+      return apiError(reply, 401, 'E107', 'staff', undefined, {
+        locked: false,
+        remaining_attempts: failRes.remainingAttempts,
       });
     }
     db.db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE uid = ?').run(String(adminRow.uid));
-    if (!body.school_name?.trim() || !body.venue_name?.trim()) {
+    const schoolName = typeof body.school_name === 'string' ? body.school_name.trim() : '';
+    const venueName = typeof body.venue_name === 'string' ? body.venue_name.trim() : '';
+    if (!schoolName || !venueName) {
       return reply.code(400).send({ ok: false, message: '请填写学校名称与教学场地' });
     }
-    const newPass = body.new_admin_password?.trim();
+    const newPass = typeof body.new_admin_password === 'string' ? body.new_admin_password.trim() : '';
     if (db.productionMode && !cfg.setup_completed) {
       if (!newPass || newPass.length < 8) {
         return reply.code(400).send({ ok: false, message: '正式版首次初始化请设置至少 8 位管理员新密码' });
       }
-      if (newPass === body.initial_password) {
+      if (newPass === initialPassword) {
         return reply.code(400).send({ ok: false, message: '管理员新密码不能与出厂一次性初始密码相同' });
       }
     } else if (newPass && newPass.length < 6) {
@@ -309,7 +384,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       db.db.prepare('UPDATE licenses SET is_current = 0').run();
       db.db
         .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
-        .run(v.license.payload.license_id, JSON.stringify(v.license), new Date().toISOString());
+        .run(v.license.payload.license_id, JSON.stringify(v.raw), new Date().toISOString());
     }
 
     const now = new Date().toISOString();
@@ -321,6 +396,10 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
         .run(hashPassword(newPass), tokenVersion, now, String(adminRow.uid));
       ctx.closeSocketsForUser(String(adminRow.uid), 'Password changed');
     }
+    const networkAddress =
+      typeof body.network_address === 'string' && body.network_address.trim()
+        ? body.network_address.trim()
+        : cfg.network_address.trim();
     db.db
       .prepare(
         `UPDATE server_config
@@ -328,15 +407,10 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
              default_locale = COALESCE(?, default_locale)
          WHERE id = 1`,
       )
-      .run(
-        body.school_name.trim(),
-        body.venue_name.trim(),
-        (body.network_address ?? cfg.network_address).trim(),
-        licenseLocale,
-      );
+      .run(schoolName, venueName, networkAddress, licenseLocale);
     db.clearFirstRunPasswordFile();
 
-    db.logAudit('admin', 'admin', 'setup_wizard', `完成首次设置向导：${body.school_name} · ${body.venue_name}`);
+    db.logAudit('admin', 'admin', 'setup_wizard', `完成首次设置向导：${schoolName} · ${venueName}`);
     const token = createAuthToken(
       {
         uid: String(adminRow.uid),

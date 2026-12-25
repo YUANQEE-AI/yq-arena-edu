@@ -634,6 +634,11 @@ export function openPrintableStudentReport(
 ): boolean {
   const win = window.open('', '_blank', 'width=920,height=1080');
   if (!win) return false;
+  try {
+    win.opener = null;
+  } catch {
+    // ignore read-only opener
+  }
   const tx = (zh: string, pt: string, en: string, tw?: string) => pickLocaleText(locale, zh, pt, en, tw);
   const scores = computeCapabilityScores(data);
   const badge = outcomeLabel(data.outcome, locale);
@@ -778,10 +783,5 @@ export function openPrintableStudentReport(
     win.addEventListener('load', schedulePrintAfterImages, { once: true });
   }
   window.setTimeout(triggerPrint, 600);
-  try {
-    win.opener = null;
-  } catch {
-    // ignore read-only opener
-  }
   return true;
 }

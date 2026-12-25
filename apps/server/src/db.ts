@@ -20,6 +20,7 @@ import {
   ensureVendorKeyPair,
   evaluateLicenseStatus,
   signLicensePayload,
+  verifySignedLicenseFile,
   type LicenseEvaluation,
 } from './crypto.js';
 import { getMachineServerSerial } from './machine-id.js';
@@ -99,6 +100,7 @@ export class ArenaDatabase {
   public readonly productionMode: boolean;
   public readonly publicKeyPem: string;
   private readonly vendorPrivateKeyPem: string | null;
+  private lastRejectedLicenseKey: string | null = null;
 
   constructor(dataDir: string, options?: ArenaDatabaseOptions) {
     this.dataDir = dataDir;
@@ -152,12 +154,13 @@ export class ArenaDatabase {
       this.ensureSamplePackages();
     }
 
-    // P1-11: 启动时对计次 / 年租 / 演示授权统一执行单调时钟与防篡改校验
+    // P1-11 / P1-7: 启动时对计次 / 年租 / 演示授权，或已存在哨兵文件 .meter_guard.json 时统一执行单调时钟与防篡改校验
     const startupEval = this.evaluateCurrentLicense();
     if (
       startupEval.meter_enabled ||
       startupEval.license_type === 'subscription' ||
-      startupEval.license_type === 'demo'
+      startupEval.license_type === 'demo' ||
+      fs.existsSync(this.meterGuardPath)
     ) {
       this.checkAndTouchMonotonicClock();
     }
@@ -246,10 +249,49 @@ export class ArenaDatabase {
 
   public getCurrentLicense(): SignedLicenseFile | null {
     const row = this.db
-      .prepare('SELECT signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1')
-      .get() as { signed_json: string } | undefined;
+      .prepare('SELECT id, signed_json FROM licenses WHERE is_current = 1 ORDER BY id DESC LIMIT 1')
+      .get() as { id: number; signed_json: string } | undefined;
     if (!row) return null;
-    return JSON.parse(row.signed_json) as SignedLicenseFile;
+
+    const rejectOnce = (reason: string): null => {
+      const key = `${row.id}:${reason}`;
+      if (this.lastRejectedLicenseKey !== key) {
+        this.lastRejectedLicenseKey = key;
+        try {
+          this.logAudit('system', 'admin', 'license_integrity_rejected', `拒绝加载校验失败的当前授权（行 #${row.id}）：${reason}`);
+        } catch {
+          // ignore transient audit error
+        }
+      }
+      return null;
+    };
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.signed_json);
+    } catch {
+      return rejectOnce('授权 JSON 损坏');
+    }
+
+    const rawObj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    if (rawObj?.signature === 'DEMO_LOCAL_SEED') {
+      if (this.productionMode) {
+        return rejectOnce('生产模式禁止加载未签名的演示种子授权（DEMO_LOCAL_SEED）');
+      }
+      return parsed as SignedLicenseFile;
+    }
+
+    const cfgRow = this.db.prepare('SELECT server_serial FROM server_config WHERE id = 1').get() as
+      | { server_serial: string }
+      | undefined;
+    const expectedSerial = cfgRow?.server_serial ? String(cfgRow.server_serial) : '';
+    const expectedRegion = (process.env.YQ_REGION_CODE || 'CN').trim().toUpperCase();
+    const verified = verifySignedLicenseFile(parsed, expectedSerial, this.getTrustedPublicKeys(), expectedRegion);
+    if (!verified.ok) {
+      return rejectOnce(`${verified.code}: ${verified.reason}`);
+    }
+    this.lastRejectedLicenseKey = null;
+    return verified.license;
   }
 
   public getPinnedHqPublicKeyPem(): string | null {
@@ -449,12 +491,12 @@ export class ArenaDatabase {
       );
   }
 
-  public applyVerifiedLicense(license: SignedLicenseFile): void {
+  public applyVerifiedLicense(license: SignedLicenseFile, rawForStorage?: unknown): void {
     this.writeTransaction(() => {
       this.db.prepare('UPDATE licenses SET is_current = 0').run();
       this.db
         .prepare('INSERT INTO licenses (license_id, signed_json, imported_at, is_current) VALUES (?, ?, ?, 1)')
-        .run(license.payload.license_id, JSON.stringify(license), new Date().toISOString());
+        .run(license.payload.license_id, JSON.stringify(rawForStorage ?? license), new Date().toISOString());
       this.db
         .prepare('UPDATE server_config SET school_name = ?, venue_name = ?, default_locale = ? WHERE id = 1')
         .run(license.payload.school_name, license.payload.venue_name, normalizeLocale(license.payload.locale));
@@ -741,8 +783,8 @@ export class ArenaDatabase {
     return getMeterStateImpl(this);
   }
 
-  public importVerifiedVoucher(voucher: SignedVoucherFile, actor: string) {
-    return importVoucherImpl(this, voucher, actor);
+  public importVerifiedVoucher(voucher: SignedVoucherFile, actor: string, rawVoucherJson?: unknown) {
+    return importVoucherImpl(this, voucher, actor, rawVoucherJson);
   }
 
   public deductStudyTourSeat(sessionId: string, classId: string, seatNo: number, studentKey: string) {

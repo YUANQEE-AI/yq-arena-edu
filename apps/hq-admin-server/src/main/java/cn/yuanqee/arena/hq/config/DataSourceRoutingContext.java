@@ -34,4 +34,18 @@ public final class DataSourceRoutingContext {
             }
         }
     }
+
+    public static void runOnPrimary(Runnable action) {
+        Boolean previous = FORCE_PRIMARY.get();
+        FORCE_PRIMARY.set(Boolean.TRUE);
+        try {
+            action.run();
+        } finally {
+            if (previous == null) {
+                FORCE_PRIMARY.remove();
+            } else {
+                FORCE_PRIMARY.set(previous);
+            }
+        }
+    }
 }

@@ -258,7 +258,7 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
   });
 
   // TE-03 下载 Excel 花名册模板
-  app.get('/api/v1/classes/:classId/roster/template', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
+  app.get('/api/v1/classes/:classId/roster/template', { preHandler: requireRole(['teacher', 'admin'], { allowQueryToken: true }) }, async (req, reply) => {
     const { classId } = req.params as { classId: string };
     const cls = db.db.prepare('SELECT name FROM classes WHERE class_id = ?').get(classId) as { name: string } | undefined;
     const buf = await buildRosterTemplateXlsx(cls?.name ?? '示例班级');

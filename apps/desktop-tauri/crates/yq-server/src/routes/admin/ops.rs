@@ -216,7 +216,7 @@ pub(super) async fn restore_backup(State(state): State<AppState>, headers: Heade
     }
     state.disconnect_all_ws();
     state.clear_all_trackers();
-    state.cloud_control.reload_from_db();
+    state.cloud_control.reload_from_db_async().await;
     state.db.log_audit(&user.username, &user.role, "restore_backup", "从加密备份成功恢复数据库");
     Json(json!({ "ok": true, "message": "数据库已成功恢复" })).into_response()
 }

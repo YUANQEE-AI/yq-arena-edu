@@ -141,8 +141,8 @@ export interface StudentSubmittedScreenProps {
   showExitConfirm: boolean;
   setShowExitConfirm: (v: boolean) => void;
   returnToStart: () => void;
-  toast: StudentToast | null;
-  setToast: (t: StudentToast | null) => void;
+  toast?: StudentToast | null;
+  setToast?: (t: StudentToast | null) => void;
   showToast: (text: string, tone?: 'info' | 'ok' | 'warn') => void;
   classPaused: boolean;
   seatLocked: boolean;
@@ -176,8 +176,6 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
   showExitConfirm,
   setShowExitConfirm,
   returnToStart,
-  toast,
-  setToast,
   showToast,
   classPaused,
   seatLocked,
@@ -616,7 +614,12 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
         )}
         {showExitConfirm && (
           <div className="yq-fade-in fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 p-4 backdrop-blur-xs">
-            <div className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={tx('要离开当前座位吗？', 'Queres sair deste lugar?', 'Leave this seat?')}
+              className="yq-scale-in w-full max-w-sm rounded-3xl border border-[#E2E8F0] bg-white p-6 text-center shadow-2xl"
+            >
               <h3 className="text-[22px] font-black text-[#0F172A]">
                 {tx('要离开当前座位吗？', 'Queres sair deste lugar?', 'Leave this seat?')}
               </h3>
@@ -656,7 +659,6 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
             </div>
           </div>
         )}
-        {toast && <ToastBanner text={toast.text} tone={toast.tone} position="bottom-center" large onClose={() => setToast(null)} />}
       </div>
     );
 };

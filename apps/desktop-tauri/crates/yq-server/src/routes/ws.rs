@@ -67,9 +67,12 @@ pub fn is_same_origin_ws_with_config(
         is_trusted_proxy_peer_with_config(peer_addr, trust_proxy, trusted_proxies_csv);
     let raw_host = if trusted_proxy {
         headers
-            .get("x-forwarded-host")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').map(str::trim).find(|seg| !seg.is_empty()))
+            .get_all("x-forwarded-host")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|s| s.split(','))
+            .map(str::trim)
+            .rfind(|seg| !seg.is_empty())
             .or_else(|| {
                 headers
                     .get(header::HOST)
@@ -378,7 +381,12 @@ async fn handle_socket(
     };
 
     if role == "student" {
-        if let (Some(sid), Some(_)) = (&session_id, seat_no) {
+        if let (Some(sid), Some(sno)) = (&session_id, seat_no) {
+            if let Some(sync_ev) = state.build_session_state_sync_event(sid, sno) {
+                if let Ok(raw) = serde_json::to_string(&sync_ev) {
+                    let _ = tx.try_send(WsOutMsg::Text(raw));
+                }
+            }
             state.broadcast_dashboard(sid);
         }
     } else if role == "agent" && seat_no.is_some() {
@@ -387,7 +395,7 @@ async fn handle_socket(
         }
     }
 
-    let send_task = tokio::spawn(async move {
+    let mut send_task = tokio::spawn(async move {
         loop {
             tokio::select! {
                 biased;
@@ -494,10 +502,10 @@ async fn handle_socket(
                     (None, _) => (None, None, None),
                 };
 
-                let notify_sid = {
+                let notify_target = {
                     let mut t = state.trackers.lock().unwrap();
                     let mut guard_update = None;
-                    let mut sid_opt = None;
+                    let mut target_opt = None;
                     if let Some(entry) = t.ws_clients.get_mut(&ws_id) {
                         entry.seat_no = eff_sno;
                         entry.session_id = eff_sid;
@@ -523,7 +531,9 @@ async fn handle_socket(
                                 ));
                             }
                         }
-                        sid_opt = entry.session_id.clone();
+                        if let (Some(ref sid), Some(sno)) = (&entry.session_id, entry.seat_no) {
+                            target_opt = Some((sid.clone(), sno));
+                        }
                     }
                     if let Some((sid, sno, osg, plat)) = guard_update {
                         let gmap = t.guard_state_by_session.entry(sid).or_default();
@@ -539,9 +549,14 @@ async fn handle_socket(
                             },
                         );
                     }
-                    sid_opt
+                    target_opt
                 };
-                if let Some(sid) = notify_sid {
+                if let Some((sid, sno)) = notify_target {
+                    if let Some(sync_ev) = state.build_session_state_sync_event(&sid, sno) {
+                        if let Ok(raw) = serde_json::to_string(&sync_ev) {
+                            let _ = tx.try_send(WsOutMsg::Text(raw));
+                        }
+                    }
                     state.broadcast_dashboard(&sid);
                 }
             }
@@ -562,7 +577,7 @@ async fn handle_socket(
                             entry.mac_address = Some(mac.trim().to_uppercase());
                         }
                         if let Some(hn) = msg.get("hostname").and_then(|v| v.as_str()) {
-                            entry.hostname = Some(hn.to_string());
+                            entry.hostname = Some(hn.chars().take(128).collect());
                         }
                         if entry.seat_no.is_none() && agent_pinned_seat.is_none() {
                             lookup_mac = entry.mac_address.clone();
@@ -703,34 +718,47 @@ async fn handle_socket(
     }
 
     if force_close_unauthorized {
+        // Store the notify permit BEFORE dropping tx clones so biased select! always sends Close(1008)
         force_close.notify_one();
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), send_task).await;
-    } else {
-        drop(tx);
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), send_task).await;
     }
 
-    let removed = {
+    let removed_meta = {
         let mut t = state.trackers.lock().unwrap();
         let entry = t.ws_clients.remove(&ws_id);
-        if let Some(ref e) = entry {
+        entry.map(|e| {
             if e.role == "student" {
                 if let (Some(ref sid), Some(sno)) = (&e.session_id, e.seat_no) {
-                    if let Some(set) = t.running_seats_by_session.get_mut(sid) {
-                        set.remove(&sno);
+                    // P2-6: Do not clear running state if a newer live student WS already owns (sid, sno)
+                    let has_another_live_owner = t.ws_clients.values().any(|o| {
+                        o.role == "student"
+                            && o.session_id.as_deref() == Some(sid.as_str())
+                            && o.seat_no == Some(sno)
+                    });
+                    if !has_another_live_owner {
+                        if let Some(set) = t.running_seats_by_session.get_mut(sid) {
+                            set.remove(&sno);
+                        }
                     }
                 }
             }
-        }
-        entry
+            (e.role, e.session_id, e.seat_no)
+        })
     };
 
-    if let Some(e) = removed {
-        if e.role == "student" {
-            if let (Some(sid), Some(_)) = (e.session_id, e.seat_no) {
+    drop(tx);
+    if tokio::time::timeout(std::time::Duration::from_millis(500), &mut send_task)
+        .await
+        .is_err()
+    {
+        send_task.abort();
+    }
+
+    if let Some((e_role, e_sid, e_sno)) = removed_meta {
+        if e_role == "student" {
+            if let (Some(sid), Some(_)) = (e_sid, e_sno) {
                 state.broadcast_dashboard(&sid);
             }
-        } else if e.role == "agent" && e.seat_no.is_some() {
+        } else if e_role == "agent" && e_sno.is_some() {
             if let Some(sid) = get_latest_active_session(&state) {
                 state.broadcast_dashboard(&sid);
             }

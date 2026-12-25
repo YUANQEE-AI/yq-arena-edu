@@ -569,7 +569,7 @@ describe('Wave 2A Server Security Hardening (P0/P1/P2)', () => {
       fs.rmSync(freshDir, { recursive: true, force: true });
     }
 
-    // 2. Post-setup setup-wizard requires valid admin Bearer token
+    // 2. Post-setup setup-wizard requires valid admin Bearer token (401 unauthenticated, 403 non-admin)
     const unauthPostSetup = await srv.app.inject({
       method: 'POST',
       url: '/api/v1/admin/setup-wizard',
@@ -579,7 +579,7 @@ describe('Wave 2A Server Security Hardening (P0/P1/P2)', () => {
         venue_name: 'Lab',
       },
     });
-    expect(unauthPostSetup.statusCode).toBe(403);
+    expect(unauthPostSetup.statusCode).toBe(401);
 
     const teacherPostSetup = await srv.app.inject({
       method: 'POST',

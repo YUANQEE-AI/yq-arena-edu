@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.entity.AsyncOutboxEvent;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
@@ -246,7 +247,8 @@ public class AlertDispatchService {
 
     @Async
     public void deliverOutboxEventAsync(String eventId) {
-        outboxRepo.findById(eventId).ifPresent(this::deliverOutboxEvent);
+        DataSourceRoutingContext.executeOnPrimary(() -> outboxRepo.findById(eventId))
+                .ifPresent(this::deliverOutboxEvent);
     }
 
     public Map<String, Object> dispatchManualTest(String actor) {
@@ -257,7 +259,7 @@ public class AlertDispatchService {
     }
 
     public Map<String, Object> retryOutboxEvent(String eventId) {
-        AsyncOutboxEvent ev = outboxRepo.findById(eventId)
+        AsyncOutboxEvent ev = DataSourceRoutingContext.executeOnPrimary(() -> outboxRepo.findById(eventId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "Outbox 异步告警记录不存在"));
         ev.setStatus("processing");
         ev.setNextRetryAt(null);

@@ -142,7 +142,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
         }
         return false;
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401 && onAuthExpired(err)) return false;
+        if (onAuthExpired?.(err)) return false;
         if (!silentIfNoLic) {
           flash(err instanceof Error ? err.message : '拉取授权失败', 'err');
         }
@@ -188,7 +188,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
           }
         }
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401 && onAuthExpired(err)) return;
+        if (onAuthExpired?.(err)) return;
         const message = err instanceof Error ? err.message : '查询审批状态失败';
         setPollError(message);
         if (options?.manual) flash(message, 'err');
@@ -231,6 +231,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
       flash('总管理后台地址已更新', 'ok');
       void checkStatus({ manual: false, pullIfApproved: false });
     } catch (err) {
+      if (onAuthExpired?.(err)) return;
       flash(err instanceof Error ? err.message : '保存总管理后台地址失败', 'err');
     } finally {
       setSavingHq(false);
@@ -311,6 +312,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
       flash('离线授权文件验签通过并已激活！', 'ok');
       notifyActivated();
     } catch (err) {
+      if (onAuthExpired?.(err)) return;
       const e = err as ApiError;
       flash(`${e.message}${e.data?.detail ? `（${e.data.detail}）` : ''}`, 'err');
     } finally {

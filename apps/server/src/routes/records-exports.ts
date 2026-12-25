@@ -188,7 +188,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
   // ============================================================================
   // IF-15 导出（Excel / CSV 成绩、可打印 PDF 学习档案）
   // ============================================================================
-  app.get('/api/v1/exports/grades', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+  app.get('/api/v1/exports/grades', { preHandler: requireRole(['teacher'], { allowQueryToken: true }) }, async (req, reply) => {
     const q = req.query as { class_id?: string; format?: 'xlsx' | 'csv' };
     if (!q.class_id) return reply.code(400).send({ ok: false, message: '缺少 class_id' });
     const cls = db.db.prepare('SELECT name, is_batch FROM classes WHERE class_id = ?').get(q.class_id) as { name: string; is_batch: number } | undefined;
@@ -270,7 +270,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     return reply.send(buf);
   });
 
-  app.get('/api/v1/exports/portfolio/:studentNo', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+  app.get('/api/v1/exports/portfolio/:studentNo', { preHandler: requireRole(['teacher'], { allowQueryToken: true }) }, async (req, reply) => {
     const { studentNo } = req.params as { studentNo: string };
     const pf = db.buildStudentPortfolio(studentNo);
     if (!pf) return reply.code(404).send({ ok: false, message: '学生不存在' });
@@ -395,7 +395,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
       db.logAudit(req.authUser!.username, 'admin', 'import_voucher_failed', `${verified.code}: ${verified.reason}`);
       return apiError(reply, 400, verified.code, 'staff', undefined, { detail: verified.reason });
     }
-    const res = db.importVerifiedVoucher(verified.voucher, req.authUser!.username);
+    const res = db.importVerifiedVoucher(verified.voucher, req.authUser!.username, verified.raw);
     if (!res.ok) {
       return apiError(reply, res.code === 'E408' ? 403 : 409, res.code, 'staff', undefined, { detail: res.reason });
     }
@@ -413,7 +413,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     return result;
   });
 
-  app.get('/api/v1/exports/metering-statement', { preHandler: requireRole(['teacher', 'admin']) }, async (req, reply) => {
+  app.get('/api/v1/exports/metering-statement', { preHandler: requireRole(['teacher', 'admin'], { allowQueryToken: true }) }, async (req, reply) => {
     const q = req.query as { format?: 'csv' | 'html' };
     const cfg = db.getConfig();
     const state = db.getMeterState();
@@ -451,7 +451,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     return reply.send(html);
   });
 
-  app.get('/api/v1/exports/certificates', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
+  app.get('/api/v1/exports/certificates', { preHandler: requireRole(['teacher'], { allowQueryToken: true }) }, async (req, reply) => {
     const q = req.query as { class_id?: string };
     if (!q.class_id) return reply.code(400).send({ ok: false, message: '缺少 class_id' });
     const cls = db.db.prepare('SELECT name, is_batch FROM classes WHERE class_id = ?').get(q.class_id) as
@@ -517,7 +517,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
   });
 
   // 下载内置示例签名文件（仅演示模式开放，正式商业版严格关闭）
-  app.get('/api/v1/admin/samples/:filename', { preHandler: requireRole(['admin']) }, async (req, reply) => {
+  app.get('/api/v1/admin/samples/:filename', { preHandler: requireRole(['admin'], { allowQueryToken: true }) }, async (req, reply) => {
     if (db.productionMode) {
       return reply.code(403).send({ ok: false, message: '正式商业版不提供内置测试体验包' });
     }

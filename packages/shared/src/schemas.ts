@@ -577,6 +577,20 @@ export type ClassroomPushEvent =
   | { event: 'help_resolved'; session_id: string; seat_no: number }
   | { event: 'seating_updated'; session_id: string; seat_no: number }
   | {
+      event: 'session_state_sync';
+      payload: {
+        session_id: string;
+        status: string;
+        active_unit_index: number;
+        paused: boolean;
+        focus_locked: boolean;
+        seat_locked: boolean;
+        black_screen: boolean;
+        black_screen_message: string | null;
+        input_locked: boolean;
+      };
+    }
+  | {
       event: 'showcase_celebration';
       session_id: string;
       seat_no: number;

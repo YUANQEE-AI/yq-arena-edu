@@ -4,8 +4,15 @@ import cn.yuanqee.arena.hq.analytics.AnalyticsReportService;
 import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.config.DataSourceTopologyHolder;
 import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
+import cn.yuanqee.arena.hq.entity.LicenseRecord;
+import cn.yuanqee.arena.hq.entity.PointVoucher;
+import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
+import cn.yuanqee.arena.hq.repository.PointVoucherRepository;
+import cn.yuanqee.arena.hq.service.AdminAuthService;
+import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.EncryptedFileVaultService;
 import cn.yuanqee.arena.hq.service.LicenseApplicationService;
+import cn.yuanqee.arena.hq.service.LicenseVoucherService;
 import cn.yuanqee.arena.hq.service.VaultMaintenanceService;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -177,6 +184,18 @@ class P2InfrastructureTests {
 
     @Autowired
     private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private AdminAuthService adminAuthService;
+
+    @Autowired
+    private LicenseVoucherService licenseVoucherService;
+
+    @Autowired
+    private LicenseRecordRepository licenseRecordRepository;
+
+    @Autowired
+    private PointVoucherRepository pointVoucherRepository;
 
     @Test
     void s3VaultOffloadMigrationReEncryptFallbackAndReadWriteRoutingWorkCleanly() {
@@ -351,5 +370,35 @@ class P2InfrastructureTests {
         assertThat(MOCK_OBJECTS).containsKey(BUCKET + "/" + committedKey);
         assertThat(MOCK_OBJECTS).doesNotContainKey(BUCKET + "/" + originalTxKey);
         assertThat(fileVault.loadDecryptedBytes("FILE-P2-TX-SAFE")).contains(committedPayload);
+
+        // 10. Wave 6 P1-9: Security-critical non-@Transactional reads route strictly to PRIMARY (zero replica hits)
+        long replicaBeforeMe = topologyHolder.getRoutedReplicaTotal();
+        long primaryBeforeMe = topologyHolder.getRoutedPrimaryTotal();
+        Map<String, Object> meResp = adminAuthService.me(
+                new CryptoService.TokenClaims("hq_super_01", "admin", "总部超级管理员", "super_admin")
+        );
+        assertThat(meResp.get("ok")).isEqualTo(true);
+        assertThat(topologyHolder.getRoutedPrimaryTotal()).isGreaterThan(primaryBeforeMe);
+        assertThat(topologyHolder.getRoutedReplicaTotal()).isEqualTo(replicaBeforeMe);
+
+        LicenseRecord anyLicense = DataSourceRoutingContext.executeOnPrimary(
+                () -> licenseRecordRepository.findAll().get(0)
+        );
+        long replicaBeforeLic = topologyHolder.getRoutedReplicaTotal();
+        long primaryBeforeLic = topologyHolder.getRoutedPrimaryTotal();
+        assertThat(licenseVoucherService.getLicenseRecord(anyLicense.getLicenseId()).getLicenseId())
+                .isEqualTo(anyLicense.getLicenseId());
+        assertThat(topologyHolder.getRoutedPrimaryTotal()).isGreaterThan(primaryBeforeLic);
+        assertThat(topologyHolder.getRoutedReplicaTotal()).isEqualTo(replicaBeforeLic);
+
+        PointVoucher anyVoucher = DataSourceRoutingContext.executeOnPrimary(
+                () -> pointVoucherRepository.findAll().get(0)
+        );
+        long replicaBeforeVch = topologyHolder.getRoutedReplicaTotal();
+        long primaryBeforeVch = topologyHolder.getRoutedPrimaryTotal();
+        assertThat(licenseVoucherService.getVoucherRecord(anyVoucher.getVoucherId()).getVoucherId())
+                .isEqualTo(anyVoucher.getVoucherId());
+        assertThat(topologyHolder.getRoutedPrimaryTotal()).isGreaterThan(primaryBeforeVch);
+        assertThat(topologyHolder.getRoutedReplicaTotal()).isEqualTo(replicaBeforeVch);
     }
 }

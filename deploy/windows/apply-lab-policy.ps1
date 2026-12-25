@@ -133,6 +133,7 @@ if ($resolvedClient -like "$env:LOCALAPPDATA*" -and ($targetInfo -or (Test-IsAdm
 $userHiveRoot = "HKCU:"
 $tempHiveMountName = $null
 $skipUserPolicies = $false
+$unloadFailed = $false
 
 try {
   if ($targetInfo) {
@@ -265,9 +266,14 @@ try {
       Start-Sleep -Milliseconds 300
     }
     if (-not $unloaded) {
+      $unloadFailed = $true
       Write-Host "[ERROR] 卸载临时用户配置单元 $tempHiveMountName 失败（退出码 $LASTEXITCODE）！请关闭占用句柄并手动执行 reg.exe unload $tempHiveMountName，否则目标学生下次登录可能进入临时配置文件。" -ForegroundColor Red
     }
   }
+}
+
+if ($unloadFailed) {
+  exit 1
 }
 
 Write-Host ""

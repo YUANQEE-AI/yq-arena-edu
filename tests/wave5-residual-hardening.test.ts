@@ -200,14 +200,14 @@ describe('Wave 5 Residual Security Hardening (Node Server, CI, Docker & Windows 
     expect(
       isSameOriginWs(
         'https://edu.arena.yuanqee.cn',
-        { headers: { host: '127.0.0.1:8780', 'x-forwarded-host': 'edu.arena.yuanqee.cn, proxy.local' } },
+        { headers: { host: '127.0.0.1:8780', 'x-forwarded-host': 'spoofed.local, edu.arena.yuanqee.cn' } },
         false,
       ),
     ).toBe(false);
     expect(
       isSameOriginWs(
         'https://edu.arena.yuanqee.cn',
-        { headers: { host: '127.0.0.1:8780', 'x-forwarded-host': 'edu.arena.yuanqee.cn, proxy.local' } },
+        { headers: { host: '127.0.0.1:8780', 'x-forwarded-host': 'spoofed.local, edu.arena.yuanqee.cn' } },
         true,
       ),
     ).toBe(true);

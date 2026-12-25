@@ -149,6 +149,9 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
             onClick={() => setShowLessonDrawer(false)}
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={tx('课程指南', 'Guia da Aula', 'Lesson Guide')}
               className="flex h-full w-full max-w-md flex-col overflow-hidden border-l border-[#E2E8F0] bg-white shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >

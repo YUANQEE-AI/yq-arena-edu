@@ -31,6 +31,7 @@ import java.util.Optional;
 public class VaultMaintenanceService {
 
     public static final int ENCRYPTED_TABLE_COUNT = 11;
+    public static final String VAULT_MAINTENANCE_LOCK_NAME = "hq_vault_maintenance";
 
     private final EncryptedDataFileRepository fileRepo;
     private final DbEncryptionEngine encryptionEngine;
@@ -121,17 +122,28 @@ public class VaultMaintenanceService {
     }
 
     public Map<String, Object> migrateVaultBlobsToExternal(String actor) {
-        Map<String, Object> summary = fileVault.migratePostgresBlobsToExternal();
-        auditChainService.logAudit(null, "总部平台", actor, "super_admin", "migrate_vault_storage",
-                "执行密文文件库外置迁移（迁移 " + summary.get("migrated_files") + " 份，"
-                        + summary.get("migrated_bytes") + " 字节，跳过签名密钥 "
-                        + summary.get("skipped_signing_keys") + " 份，失败 "
-                        + summary.get("failed_files") + " 份）");
-        Map<String, Object> resp = new LinkedHashMap<>(summary);
-        resp.put("ok", true);
-        resp.put("vault_storage", fileVault.getStorageTelemetry());
-        resp.put("message", "已完成 " + summary.get("migrated_files") + " 份密文文件的对象存储迁移");
-        return resp;
+        Optional<SimpleLock> lockOpt = lockProvider.lock(new LockConfiguration(
+                Instant.now(), VAULT_MAINTENANCE_LOCK_NAME, Duration.ofMinutes(15), Duration.ZERO
+        ));
+        if (lockOpt.isEmpty()) {
+            throw new BusinessException(ErrorCode.CONFLICT, "密文文件库维护任务（重加密或对象存储迁移）正在执行中，请勿并发触发");
+        }
+        SimpleLock lock = lockOpt.get();
+        try {
+            Map<String, Object> summary = fileVault.migratePostgresBlobsToExternal();
+            auditChainService.logAudit(null, "总部平台", actor, "super_admin", "migrate_vault_storage",
+                    "执行密文文件库外置迁移（迁移 " + summary.get("migrated_files") + " 份，"
+                            + summary.get("migrated_bytes") + " 字节，跳过签名密钥 "
+                            + summary.get("skipped_signing_keys") + " 份，失败 "
+                            + summary.get("failed_files") + " 份）");
+            Map<String, Object> resp = new LinkedHashMap<>(summary);
+            resp.put("ok", true);
+            resp.put("vault_storage", fileVault.getStorageTelemetry());
+            resp.put("message", "已完成 " + summary.get("migrated_files") + " 份密文文件的对象存储迁移");
+            return resp;
+        } finally {
+            lock.unlock();
+        }
     }
 
     public Map<String, Object> flushRedisCache(CryptoService.TokenClaims actor) {
@@ -148,10 +160,10 @@ public class VaultMaintenanceService {
      */
     public Map<String, Object> rotateAllEncryptedData(String actor) {
         Optional<SimpleLock> lockOpt = lockProvider.lock(new LockConfiguration(
-                Instant.now(), "hq_vault_key_rotation", Duration.ofMinutes(15), Duration.ZERO
+                Instant.now(), VAULT_MAINTENANCE_LOCK_NAME, Duration.ofMinutes(15), Duration.ZERO
         ));
         if (lockOpt.isEmpty()) {
-            throw new BusinessException(ErrorCode.CONFLICT, "全库在线重加密任务正在执行中，请勿并发触发");
+            throw new BusinessException(ErrorCode.CONFLICT, "密文文件库维护任务（重加密或对象存储迁移）正在执行中，请勿并发触发");
         }
         SimpleLock lock = lockOpt.get();
         try {

@@ -89,6 +89,15 @@ public class RedisMiddlewareService {
             Long.class
     );
 
+    private static final DefaultRedisScript<Long> ALLOW_HEARTBEAT_RATE_LIMIT_SCRIPT = new DefaultRedisScript<>(
+            "local c = redis.call('INCR', KEYS[1]); "
+                    + "if c == 1 or redis.call('TTL', KEYS[1]) == -1 then "
+                    + "redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1])) "
+                    + "end; "
+                    + "return c",
+            Long.class
+    );
+
     private final StringRedisTemplate redis;
     private final DbEncryptionEngine encryptionEngine;
     private final ObjectMapper objectMapper;
@@ -438,10 +447,11 @@ public class RedisMiddlewareService {
         try {
             return redisCircuitBreaker.executeSupplier(() -> {
                 String key = PREFIX_HB_RATE + serialHash;
-                Long count = redis.opsForValue().increment(key);
-                if (count != null && count == 1L) {
-                    redis.expire(key, Duration.ofMinutes(1));
-                }
+                Long count = redis.execute(
+                        ALLOW_HEARTBEAT_RATE_LIMIT_SCRIPT,
+                        List.of(key),
+                        "60"
+                );
                 return count == null || count <= HEARTBEAT_MAX_PER_MINUTE;
             });
         } catch (CallNotPermittedException open) {
@@ -950,14 +960,9 @@ public class RedisMiddlewareService {
                 Properties serverInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("server"));
                 Properties memInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("memory"));
                 Properties statsInfo = redis.execute((RedisConnection conn) -> conn.serverCommands().info("stats"));
-                String version = serverInfo != null ? serverInfo.getProperty("redis_version", "7.x") : "7.x";
-                String usedMem = memInfo != null ? memInfo.getProperty("used_memory_human", "—") : "—";
-                long evictedKeys = 0L;
-                if (statsInfo != null) {
-                    try {
-                        evictedKeys = Long.parseLong(statsInfo.getProperty("evicted_keys", "0"));
-                    } catch (NumberFormatException ignored) {}
-                }
+                String version = extractInfoProperty(serverInfo, "redis_version", "7.x");
+                String usedMem = extractInfoProperty(memInfo, "used_memory_human", "—");
+                long evictedKeys = sumInfoLongProperty(statsInfo, "evicted_keys");
 
                 long nowMs = System.currentTimeMillis();
                 redis.opsForZSet().removeRangeByScore(KEY_SESSIONS_ZSET, Double.NEGATIVE_INFINITY, nowMs);
@@ -1004,6 +1009,47 @@ public class RedisMiddlewareService {
             return "standalone";
         }
         return "standalone";
+    }
+
+    public static String extractInfoProperty(Properties info, String key, String defaultValue) {
+        if (info == null || key == null || key.isEmpty()) {
+            return defaultValue;
+        }
+        String direct = info.getProperty(key);
+        if (direct != null && !direct.isBlank()) {
+            return direct.trim();
+        }
+        String suffix = "." + key;
+        List<String> matchingNames = info.stringPropertyNames().stream()
+                .filter(name -> name.endsWith(suffix))
+                .sorted()
+                .toList();
+        for (String name : matchingNames) {
+            String val = info.getProperty(name);
+            if (val != null && !val.isBlank()) {
+                return val.trim();
+            }
+        }
+        return defaultValue;
+    }
+
+    public static long sumInfoLongProperty(Properties info, String key) {
+        if (info == null || key == null || key.isEmpty()) {
+            return 0L;
+        }
+        String suffix = "." + key;
+        long sum = 0L;
+        for (String name : info.stringPropertyNames()) {
+            if (key.equals(name) || name.endsWith(suffix)) {
+                String raw = info.getProperty(name);
+                if (raw != null && !raw.isBlank()) {
+                    try {
+                        sum += Long.parseLong(raw.trim());
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+        }
+        return sum;
     }
 
     private String tokenHash(String token) {

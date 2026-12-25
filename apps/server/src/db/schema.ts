@@ -252,6 +252,7 @@ import type { DatabaseSync } from 'node:sqlite';
         voucher_id TEXT NOT NULL,
         points INTEGER NOT NULL,
         tier_label TEXT,
+        signed_json TEXT,
         imported_at TEXT NOT NULL,
         actor TEXT NOT NULL
       );
@@ -352,6 +353,7 @@ import type { DatabaseSync } from 'node:sqlite';
     addColIfMissing('seat_registry', 'binding_source', "binding_source TEXT DEFAULT 'ip'");
     addColIfMissing('classes', 'billing_mode', 'billing_mode TEXT');
     addColIfMissing('classes', 'meter_settled', 'meter_settled INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('meter_vouchers', 'signed_json', 'signed_json TEXT');
 
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_sessions_status_started ON sessions(status, started_at DESC);

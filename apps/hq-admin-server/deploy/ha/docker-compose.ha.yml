@@ -12,6 +12,8 @@ services:
     image: nginx:1.27-alpine
     container_name: yq-hq-nginx-lb
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:${YQ_HA_LB_PORT:-18790}:80"
     volumes:
@@ -21,6 +23,13 @@ services:
         condition: service_healthy
       hq-app-2:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz | grep -q ok"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    mem_limit: 256m
 
   hq-app-1: &hq-app-common
     build:
@@ -103,6 +112,8 @@ services:
     image: postgres:16-alpine
     container_name: yq-hq-pg-primary
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command:
       - postgres
       - -c
@@ -126,6 +137,8 @@ services:
     image: edoburu/pgbouncer:v1.23.1-p3
     container_name: yq-hq-pgbouncer
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       DB_HOST: postgres-primary
       DB_PORT: 5432
@@ -140,7 +153,7 @@ services:
       postgres-primary:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U ${YQ_PG_USER:-yq_hq_user} -d ${YQ_PG_DB:-yq_hq_admin} >/dev/null 2>&1 || nc -z 127.0.0.1 5432"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U ${YQ_PG_USER:-yq_hq_user} -d ${YQ_PG_DB:-yq_hq_admin}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -153,17 +166,22 @@ services:
     security_opt:
       - no-new-privileges:true
     command:
-      - redis-server
-      - --appendonly
-      - "yes"
-      - --maxmemory
-      - "512mb"
-      - --maxmemory-policy
-      - "volatile-lru"
-      - --requirepass
-      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
-      - --masterauth
-      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
+      - sh
+      - -ec
+      - |
+        umask 077
+        cat <<'EOF' > /tmp/redis.conf
+        dir /data
+        appendonly yes
+        maxmemory 512mb
+        maxmemory-policy volatile-lru
+        EOF
+        ESC_PW=$$(printf '%s' "$$REDISCLI_AUTH" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        printf 'requirepass "%s"\nmasterauth "%s"\n' "$$ESC_PW" "$$ESC_PW" >> /tmp/redis.conf
+        chown redis:redis /tmp/redis.conf
+        chmod 600 /tmp/redis.conf
+        chown -R redis:redis /data
+        exec su-exec redis redis-server /tmp/redis.conf
     volumes:
       - redis_master_ha:/data
     environment:
@@ -182,20 +200,23 @@ services:
     security_opt:
       - no-new-privileges:true
     command:
-      - redis-server
-      - --replicaof
-      - "redis-master"
-      - "6379"
-      - --appendonly
-      - "yes"
-      - --maxmemory
-      - "512mb"
-      - --maxmemory-policy
-      - "volatile-lru"
-      - --requirepass
-      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
-      - --masterauth
-      - "${YQ_REDIS_PASSWORD:?Set YQ_REDIS_PASSWORD}"
+      - sh
+      - -ec
+      - |
+        umask 077
+        cat <<'EOF' > /tmp/redis.conf
+        dir /data
+        replicaof redis-master 6379
+        appendonly yes
+        maxmemory 512mb
+        maxmemory-policy volatile-lru
+        EOF
+        ESC_PW=$$(printf '%s' "$$REDISCLI_AUTH" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        printf 'requirepass "%s"\nmasterauth "%s"\n' "$$ESC_PW" "$$ESC_PW" >> /tmp/redis.conf
+        chown redis:redis /tmp/redis.conf
+        chmod 600 /tmp/redis.conf
+        chown -R redis:redis /data
+        exec su-exec redis redis-server /tmp/redis.conf
     volumes:
       - redis_replica_ha:/data
     environment:
@@ -268,6 +289,8 @@ services:
     image: minio/minio:RELEASE.2025-02-28T09-55-16Z
     container_name: yq-hq-minio
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${YQ_VAULT_S3_ACCESS_KEY:?Set YQ_VAULT_S3_ACCESS_KEY}
@@ -289,6 +312,8 @@ services:
     container_name: yq-hq-otel-collector
     profiles: ["observability"]
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:4318:4318"
       - "127.0.0.1:4317:4317"
