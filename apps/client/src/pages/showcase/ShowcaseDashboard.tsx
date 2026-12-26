@@ -206,7 +206,9 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
   useEffect(() => {
     if (!token) return;
     void fetchLive(false);
-    const timer = window.setInterval(() => void fetchLive(true), 10000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void fetchLive(true);
+    }, 10000);
     return () => window.clearInterval(timer);
   }, [token, fetchLive]);
 
@@ -668,6 +670,9 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
             <img
               src={`${import.meta.env.BASE_URL}logo-icon.png`}
               alt="YQ Arena"
+              width={192}
+              height={192}
+              decoding="async"
               className="h-7 w-7 object-contain brightness-0 invert"
             />
           </div>

@@ -1,6 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { LandingPage } from './pages/LandingPage';
-import { StudentConnectionPage } from './pages/StudentConnectionPage';
 import { DesktopOnlyGate } from './components/DesktopOnlyGate';
 import { DemoWatermarkOverlay } from './components/DemoWatermarkOverlay';
 import { DesktopDownloadToast, DesktopStatusBar, DesktopTitleBar } from './components/DesktopShell';
@@ -8,6 +7,9 @@ import { apiRequest, getDesktopBridge, isDesktopClient, type DesktopEdition } fr
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from './utils/device-guard';
 import { useI18n, type I18nKey } from './i18n';
 
+const StudentConnectionPage = React.lazy(() =>
+  import('./pages/StudentConnectionPage').then((m) => ({ default: m.StudentConnectionPage })),
+);
 const StudentFlow = React.lazy(() =>
   import('./pages/student/StudentFlow').then((m) => ({ default: m.StudentFlow })),
 );
@@ -176,12 +178,20 @@ export const App: React.FC = () => {
       }
       setRoute(next);
     };
-    const onViewportChange = () => setDesktopBlockReason(checkCurrentDesktopAccess());
+    let resizeRaf = 0;
+    const onViewportChange = () => {
+      if (resizeRaf) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = 0;
+        setDesktopBlockReason(checkCurrentDesktopAccess());
+      });
+    };
     window.addEventListener('popstate', onRouteChange);
     window.addEventListener('hashchange', onRouteChange);
-    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('resize', onViewportChange, { passive: true });
     window.addEventListener('orientationchange', onViewportChange);
     return () => {
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       window.removeEventListener('popstate', onRouteChange);
       window.removeEventListener('hashchange', onRouteChange);
       window.removeEventListener('resize', onViewportChange);

@@ -82,16 +82,11 @@ import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
 import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
-import {
-  downloadStudentReportPng,
-  openPrintableStudentReport,
-  type StudentReportData,
-} from '../../utils/student-report';
+import type { StudentReportData } from '../../utils/student-report';
 import {
   formatClock,
   STUDENT_MASCOTS,
@@ -235,6 +230,9 @@ export const StudentResultModal: React.FC<StudentResultModalProps> = ({
                       <img
                         src={mascotSrc}
                         alt=""
+                        width={368}
+                        height={420}
+                        decoding="async"
                         className="-my-2.5 h-[96px] w-[96px] shrink-0 object-contain select-none drop-shadow-xs"
                       />
                       <div className="min-w-0">
@@ -430,7 +428,7 @@ export const StudentResultModal: React.FC<StudentResultModalProps> = ({
                               >
                                 {ph.url ? (
                                   <>
-                                    <img src={ph.url} alt={phLabel} className="h-16 w-full object-cover transition group-hover:scale-105" />
+                                    <img src={ph.url} alt={phLabel} width={320} height={180} decoding="async" className="h-16 w-full object-cover transition group-hover:scale-105" />
                                     <span className="absolute top-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/50 text-white opacity-0 transition group-hover:opacity-100">
                                       <ZoomIn className="h-3.5 w-3.5" />
                                     </span>
@@ -546,7 +544,11 @@ export const StudentResultModal: React.FC<StudentResultModalProps> = ({
                         type="button"
                         onClick={() => {
                           const d = buildStudentReportData(latest);
-                          if (d) void downloadStudentReportPng(d);
+                          if (d) {
+                            void import('../../utils/student-report').then(({ downloadStudentReportPng }) =>
+                              downloadStudentReportPng(d),
+                            );
+                          }
                         }}
                         className="inline-flex h-11 items-center gap-1.5 rounded-xl border-2 border-[#159957] bg-[#EDF9F2] px-4 text-sm font-bold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"
                       >
@@ -557,7 +559,11 @@ export const StudentResultModal: React.FC<StudentResultModalProps> = ({
                         type="button"
                         onClick={() => {
                           const d = buildStudentReportData(latest);
-                          if (d) openPrintableStudentReport(d);
+                          if (d) {
+                            void import('../../utils/student-report').then(({ openPrintableStudentReport }) =>
+                              openPrintableStudentReport(d),
+                            );
+                          }
                         }}
                         className="inline-flex h-11 items-center gap-1.5 rounded-xl border-2 border-[#E2E8F0] bg-white px-4 text-sm font-bold text-[#0F172A] hover:bg-[#EFF3F8] cursor-pointer"
                       >

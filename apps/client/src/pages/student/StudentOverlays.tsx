@@ -116,7 +116,7 @@ export const PhotoLightbox: React.FC<{
         className="yq-scale-in max-w-2xl overflow-hidden rounded-3xl bg-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <img src={photo.url} alt={label} className="max-h-[70vh] w-full object-contain bg-[#0F172A]" />
+        <img src={photo.url} alt={label} width={800} height={600} decoding="async" className="max-h-[70vh] w-full object-contain bg-[#0F172A]" />
         <div className="flex items-center justify-between px-5 py-3">
           <span className="text-base font-extrabold text-[#0F172A]">
             📷 {tx('机器人前置相机', 'Câmara Frontal do Robô', 'Robot Front Camera')} · {label}

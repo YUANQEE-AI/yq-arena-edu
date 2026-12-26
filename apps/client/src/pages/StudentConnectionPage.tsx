@@ -76,7 +76,7 @@ export const StudentConnectionPage: React.FC<{ onEnter: () => void; autoEnter?: 
     if (!shouldAutoEnter || autoRetryPaused || autoEnteredRef.current) return;
     if (server?.setup_completed && server.has_valid_license) return;
     const timer = window.setInterval(() => {
-      if (!inFlight.current && !autoEnteredRef.current) {
+      if (document.visibilityState === 'visible' && !inFlight.current && !autoEnteredRef.current) {
         void connect(address);
       }
     }, 5_000);
@@ -128,7 +128,7 @@ export const StudentConnectionPage: React.FC<{ onEnter: () => void; autoEnter?: 
     <main className="flex h-full items-center justify-center overflow-y-auto bg-[#F3F6FA] px-5 py-8">
       <section className="w-full max-w-lg rounded-3xl border border-[#DCE3EC] bg-white p-8 shadow-sm">
         <div className="mb-5 flex items-center justify-between gap-3">
-          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="YQ Arena" className="h-9 w-auto" />
+          <img src={`${import.meta.env.BASE_URL}logo.png`} alt="YQ Arena" width={1892} height={546} decoding="async" className="h-9 w-auto" />
           <LanguageSwitcher variant="compact" />
         </div>
         <h1 className="text-2xl font-black text-[#0F172A]">

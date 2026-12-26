@@ -77,7 +77,6 @@ import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import {
   Select,
   SelectContent,
@@ -86,7 +85,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { StudentPreviewInput } from '../student/StudentFlow';
-import { downloadStudentReportPng } from '../../utils/student-report';
 
 import {
   ApiError,

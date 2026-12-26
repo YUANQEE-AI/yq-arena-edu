@@ -2,8 +2,8 @@ import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import type { RobotModelId, SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
-import type { SceneDefinition } from '@yq-edu/sim-engine';
+import { getRobotSpec } from '@yq-edu/shared';
+import { ARM_HOME_ANGLES, ARM_HOME_POS, detectObstacleAhead, resolveSceneLayout } from '@yq-edu/sim-engine';
 import { Eye, Compass, Move3D, RotateCcw, Radar } from 'lucide-react';
 import { RubberSegment } from '../components/RubberSegment';
 import { localizeAnchorLabel, pickLocaleText, useI18n } from '../i18n';
@@ -26,7 +26,8 @@ import {
   COLOR_HEX,
   interpolateFrame,
   sceneNeedsSparkLayer,
-  segmentIntersectsBox2D,
+  nearestObstacle,
+  routeHitsObstacle,
   type CameraMode,
   type SimViewport3DProps,
   type SimViewportHandle,
@@ -65,6 +66,7 @@ export const SimViewport3D = React.memo(
     ref,
   ) {
     const { locale, t, tx, tScene } = useI18n();
+    const viewportWrapperRef = useRef<HTMLDivElement | null>(null);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const labelsContainerRef = useRef<HTMLDivElement | null>(null);
     const labelMetaRef = useRef<
@@ -178,8 +180,6 @@ export const SimViewport3D = React.memo(
     const setModeRef = useRef(setMode);
     setModeRef.current = setMode;
 
-    const plannedKey = (plannedRouteAnchors ?? []).join('>');
-
     useEffect(() => {
       const container = containerRef.current;
       if (!container) return;
@@ -201,7 +201,7 @@ export const SimViewport3D = React.memo(
       // 3D 铭牌采用独立 Retina HTML 叠加层，限制 WebGL DPR 上限可在高分屏/核显设备上大幅降低像素填充负载
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compact ? 1.25 : 1.5));
       renderer.shadowMap.enabled = true;
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
       renderer.shadowMap.autoUpdate = false;
       renderer.shadowMap.needsUpdate = true;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -231,32 +231,29 @@ export const SimViewport3D = React.memo(
       threeScene.environment = envRT.texture;
       threeScene.environmentIntensity = isTable ? 0.72 : 0.56;
 
-      // 首帧直接定位于对应初始视角，预留充足四边边距防止门岗/巡检点铭牌裁切
-      if (liveRef.current.cameraMode === 'top') {
-        camera.position.set(0, scene.cameraPresets.topHeight * (isTable ? 1.28 : 1.38), isTable ? -0.02 : -0.2);
-        camera.lookAt(0, 0, isTable ? 0.05 : -0.15);
-      } else if (isTable) {
-        const off = scene.cameraPresets.followOffset;
-        camera.position.set(off[0] * 1.24, off[1] * 1.24, off[2] * 1.24);
-        camera.lookAt(0, 0.06, 0.08);
-      } else if (scene.sceneId === 'SCN-XIAOQU-01') {
-        camera.position.set(-0.35, 12.2, -10.8);
-        camera.lookAt(0, 0.15, -0.35);
-      } else {
-        camera.position.set(
-          scene.cameraPresets.freePos[0],
-          scene.cameraPresets.freePos[1] + 2.1,
-          scene.cameraPresets.freePos[2] - 2.9,
-        );
-        camera.lookAt(scene.cameraPresets.freeTarget[0], scene.cameraPresets.freeTarget[1], scene.cameraPresets.freeTarget[2] - 0.15);
-      }
+      // 在入场门廊上方抬高视线，防止雨棚挡住机器人和出发点。
+      const hasEntrance = scene.props.some((p) => p.kind === 'gate' || p.kind === 'arch');
+      const { freePos, freeTarget, followOffset, topHeight } = scene.cameraPresets;
+      const overview = isTable
+        ? new THREE.Vector3(...followOffset).multiplyScalar(1.35)
+        : hasEntrance
+          ? new THREE.Vector3(0, 14.8, -7.8)
+          : new THREE.Vector3(freePos[0], freePos[1] + 2.1, freePos[2] - 2.9);
+      const overviewTarget = isTable
+        ? new THREE.Vector3(0, 0.06, 0.06)
+        : new THREE.Vector3(freeTarget[0], freeTarget[1], hasEntrance ? -0.32 : freeTarget[2] - 0.15);
+      const topPos = new THREE.Vector3(0, topHeight * (isTable ? 1.36 : 1.38), isTable ? -0.02 : -0.2);
+      const topTarget = new THREE.Vector3(0, 0, isTable ? 0.05 : -0.15);
+      const startsTop = liveRef.current.cameraMode === 'top';
+      camera.position.copy(startsTop ? topPos : overview);
+      camera.lookAt(startsTop ? topTarget : overviewTarget);
 
       orbitRef.current.radius = isTable ? 0.72 : 11.2;
       orbitRef.current.theta = isTable ? 0.72 : 0.0;
       orbitRef.current.phi = isTable ? 0.84 : 0.86;
 
-      // 三点自然光：冷暖天光半球 + 2048 暖金主阳光 + 天蓝色轮廓补光
-      const hemi = new THREE.HemisphereLight('#D4E8FF', '#9B9286', 0.62);
+      // 三点自然光：冷暖天光半球、暖金主阳光和天蓝色轮廓补光
+      const hemi = new THREE.HemisphereLight('#D4E8FF', '#9B9286', 0.50);
       threeScene.add(hemi);
       const dir = new THREE.DirectionalLight('#FFF5E4', 1.5);
       dir.position.set(isTable ? 1.2 : 8.5, isTable ? 2.4 : 14.5, isTable ? -1.0 : -7.5);
@@ -265,7 +262,7 @@ export const SimViewport3D = React.memo(
       dir.shadow.mapSize.set(shadowMapRes, shadowMapRes);
       dir.shadow.radius = 2.5;
       dir.shadow.bias = -0.0004;
-      dir.shadow.normalBias = 0.025;
+      dir.shadow.normalBias = isTable ? 0.001 : 0.015;
       const dBound = isTable ? 0.9 : 9.5;
       dir.shadow.camera.left = -dBound;
       dir.shadow.camera.right = dBound;
@@ -341,7 +338,9 @@ export const SimViewport3D = React.memo(
         void import('./spark-layer')
           .then(({ createSparkSceneLayer }) => {
             if (disposed || contextLost) return;
-            sparkLayer = createSparkSceneLayer(renderer, threeScene, scene, { splatUrl, compact });
+            sparkLayer = createSparkSceneLayer(renderer, threeScene, scene, {
+              splatUrl, compact, onDirty: () => { needsImmediateRender = true; },
+            });
             shadowSettleFrames = 2;
             needsImmediateRender = true;
           })
@@ -351,29 +350,14 @@ export const SimViewport3D = React.memo(
       }
 
       const movingObstacleMeshes = new Map<string, THREE.Group>();
+      const body = getRobotSpec(modelId).boundingBox;
       const dynamicObjectMeshes = new Map<string, THREE.Mesh>();
       const anchorRingRefs = new Map<string, { ring: THREE.Mesh; dot: THREE.Mesh; baseColor: string }>();
 
-      const anchorMap = new Map<string, SceneAnchor & { position: [number, number, number] }>();
-      for (const a of taskAnchors) {
-        const base = scene.defaultAnchors[a.id];
-        anchorMap.set(a.id, {
-          ...base,
-          ...a,
-          position: a.position ?? base?.position ?? [0, 0, 0],
-        });
-      }
-
-      const obstacleBoxes: Array<{ pos: [number, number, number]; size: [number, number, number] }> = scene.colliders.map((c) => ({
-        pos: c.position,
-        size: c.size,
-      }));
-
+      const { activeAnchors: anchorMap, colliders } = resolveSceneLayout(scene, taskAnchors);
       for (const a of anchorMap.values()) {
         const [ax, ay, az] = a.position;
         if (a.type === 'obstacle') {
-          const sz = a.size ?? [0.75, 0.54, 0.65];
-          if (!a.moving) obstacleBoxes.push({ pos: [ax, ay, az], size: sz });
           const beforeObsLen = labelEntries.length;
           const grp = buildRealisticObstacle(a, labelEntries);
           for (let i = beforeObsLen; i < labelEntries.length; i++) {
@@ -383,7 +367,7 @@ export const SimViewport3D = React.memo(
             labelMetaRef.current.push({ entry, raw });
           }
           threeScene.add(grp);
-          movingObstacleMeshes.set(a.id, grp);
+          if (a.moving) movingObstacleMeshes.set(a.id, grp);
         } else if (a.type === 'object' && isTable) {
           const col = a.color ? (COLOR_HEX[a.color] ?? '#2563EB') : '#2563EB';
           const cube = new THREE.Mesh(
@@ -461,7 +445,8 @@ export const SimViewport3D = React.memo(
             new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }),
           );
           ring.rotation.x = -Math.PI / 2;
-          ring.position.set(ax, 0.015, az);
+          const markerY = !isTable && a.type === 'start' ? 0.052 : 0.018;
+          ring.position.set(ax, markerY, az);
           threeScene.add(ring);
 
           const dot = new THREE.Mesh(
@@ -469,19 +454,9 @@ export const SimViewport3D = React.memo(
             new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.25, side: THREE.DoubleSide }),
           );
           dot.rotation.x = -Math.PI / 2;
-          dot.position.set(ax, 0.012, az);
+          dot.position.set(ax, markerY - 0.002, az);
           threeScene.add(dot);
           anchorRingRefs.set(a.id, { ring, dot, baseColor: col });
-
-          if (a.type === 'object' && !isTable) {
-            const propBall = new THREE.Mesh(
-              new THREE.SphereGeometry(0.16, 16, 16),
-              new THREE.MeshStandardMaterial({ color: col, roughness: 0.35 }),
-            );
-            propBall.position.set(ax, 0.16, az);
-            propBall.castShadow = true;
-            threeScene.add(propBall);
-          }
 
           addAnchorDetailMesh(threeScene, a, col, isTable);
 
@@ -507,7 +482,7 @@ export const SimViewport3D = React.memo(
       // 实时积木规划路线虚线组（安全路段蓝色、穿过静态障碍路段橙色预警）
       const previewGroup = new THREE.Group();
       threeScene.add(previewGroup);
-      let lastPreviewKey = '';
+      let lastPreviewKey: string | null = null;
 
       // 3D 传感器可视化层（地面激光雷达扇区/扫描线/最近障碍锁定 + 机械臂垂直激光对准）
       const sensorGroup = new THREE.Group();
@@ -539,7 +514,7 @@ export const SimViewport3D = React.memo(
 
       if (isTable) {
         const armLaserMat = new THREE.LineBasicMaterial({ color: '#06B6D4', transparent: true, opacity: 0.9 });
-        const armLaserPosArr = new Float32Array([0, 0.28, 0.14, 0, 0.004, 0.14]);
+        const armLaserPosArr = new Float32Array(6);
         const armLaserPosAttr = new THREE.BufferAttribute(armLaserPosArr, 3);
         armLaserPosAttr.setUsage(THREE.DynamicDrawUsage);
         const armLaserGeo = new THREE.BufferGeometry();
@@ -559,7 +534,7 @@ export const SimViewport3D = React.memo(
         tableSensors = { armLaserPosArr, armLaserPosAttr, armSpotRing };
       } else {
         const lidarFanGeo = new THREE.CircleGeometry(1, 28, Math.PI / 2 - fanAngle / 2, fanAngle);
-        lidarFanGeo.rotateX(-Math.PI / 2);
+        lidarFanGeo.rotateX(Math.PI / 2);
         const lidarFanMat = new THREE.MeshBasicMaterial({
           color: '#10B981',
           transparent: true,
@@ -647,10 +622,8 @@ export const SimViewport3D = React.memo(
           if (!a?.position || !b?.position) continue;
           const [ax, , az] = a.position;
           const [bx, , bz] = b.position;
-          if (Math.hypot(bx - ax, bz - az) < 0.05) continue;
-          const crosses = obstacleBoxes.some((ob) =>
-            segmentIntersectsBox2D(ax, az, bx, bz, ob.pos[0], ob.pos[2], ob.size[0] / 2, ob.size[2] / 2),
-          );
+          if (Math.hypot(bx - ax, bz - az) <= 0.03) continue;
+          const crosses = routeHitsObstacle(a.position, b.position, body, colliders);
           if (crosses) anyWarn = true;
           const geo = new THREE.BufferGeometry().setFromPoints([
             new THREE.Vector3(ax, 0.032, az),
@@ -892,6 +865,9 @@ export const SimViewport3D = React.memo(
       const onContextLost = (ev: Event) => {
         ev.preventDefault();
         contextLost = true;
+        // 深度排序可能仍在等待读回 GPU 数据。立即停止 Spark，恢复时由新视窗重新创建。
+        sparkLayer?.dispose();
+        sparkLayer = null;
         threeApiRef.current = null;
         if (animId) {
           cancelAnimationFrame(animId);
@@ -955,8 +931,10 @@ export const SimViewport3D = React.memo(
 
       const startPos = anchorMap.get('start')?.position ?? scene.defaultAnchors.start?.position ?? [0, 0, 0];
 
+      let renderingSkipped = false;
+
       const renderLoop = (nowMs: number) => {
-        if (disposed || document.hidden || contextLost) {
+        if (disposed || document.hidden || contextLost || renderingSkipped) {
           animId = 0;
           return;
         }
@@ -1020,11 +998,16 @@ export const SimViewport3D = React.memo(
         const activelyMoving = cur.frames.length > 0 && curTime > 0.02;
 
         if (isTable && rig.armBase && rig.armShoulder && rig.armElbow && rig.armWrist) {
-          const ang = frame?.armAngles ?? [0, 0.32, 1.35, 1.47];
+          const ang = frame?.armAngles ?? ARM_HOME_ANGLES;
           rig.armBase.rotation.y = ang[0];
           rig.armShoulder.rotation.x = ang[1];
           rig.armElbow.rotation.x = ang[2];
           rig.armWrist.rotation.x = ang[3];
+          if (rig.jaws) {
+            const opening = frame?.heldObjectId ? 0.022 : 0.031;
+            rig.jaws[0].position.x = -opening;
+            rig.jaws[1].position.x = opening;
+          }
 
           if (frame?.objectPositions) {
             for (const [oid, opos] of Object.entries(frame.objectPositions)) {
@@ -1108,7 +1091,7 @@ export const SimViewport3D = React.memo(
             if (cur.guardActive) {
               const sd = Math.max(0.2, Math.min(1.5, cur.safetyDistance));
               rig.guardArc.scale.set(1, sd / 0.5, 1);
-              rig.guardArc.position.z = 0.35 + sd / 2;
+              rig.guardArc.position.z = body[0] / 2 + sd / 2;
               const waiting = Boolean(frame?.waitingObstacle);
               if (waiting !== lastGuardWait) {
                 lastGuardWait = waiting;
@@ -1118,21 +1101,27 @@ export const SimViewport3D = React.memo(
           }
         }
 
-        // 更新 3D 传感器可视化与实时距离遥测气泡（零分配原位缓冲更新 + 零 React 重渲染）
+        // 拖动回放进度或清空轨迹后，模型与雷达均读取同一帧的绝对坐标。
+        for (const [id, group] of movingObstacleMeshes) {
+          const pos = frame?.obstacleOffsets?.[id] ?? anchorMap.get(id)!.position;
+          group.position.set(pos[0], group.position.y, pos[2]);
+        }
+
+        // 更新传感器和距离气泡，无需触发 React 重渲染。
         const hudEl = sensorHudRef.current;
         if (cur.sensorsEnabled && !compact) {
           sensorGroup.visible = true;
           if (isTable && tableSensors) {
             const { armLaserPosArr, armLaserPosAttr, armSpotRing } = tableSensors;
-            const end = frame?.armEnd ?? [0, 0.28, 0.14];
+            const end = frame?.armEnd ?? ARM_HOME_POS;
             armLaserPosArr[0] = end[0];
             armLaserPosArr[1] = end[1];
             armLaserPosArr[2] = end[2];
             armLaserPosArr[3] = end[0];
-            armLaserPosArr[4] = 0.005;
+            armLaserPosArr[4] = 0.01;
             armLaserPosArr[5] = end[2];
             armLaserPosAttr.needsUpdate = true;
-            armSpotRing.position.set(end[0], 0.005, end[2]);
+            armSpotRing.position.set(end[0], 0.01, end[2]);
             const pulse = 1 + Math.sin(nowMs * 0.008) * 0.18;
             armSpotRing.scale.set(pulse, pulse, 1);
             const hCm = Math.max(0, end[1] * 100);
@@ -1182,30 +1171,11 @@ export const SimViewport3D = React.memo(
             sweepPosArr[5] = Math.cos(sweepAng) * fanR;
             sweepPosAttr.needsUpdate = true;
 
-            let minDist = Infinity;
-            let hitX = rx;
-            let hitZ = rz;
-            for (let i = 0; i < obstacleBoxes.length; i++) {
-              const ob = obstacleBoxes[i];
-              const d = Math.max(0, Math.hypot(ob.pos[0] - rx, ob.pos[2] - rz) - Math.hypot(ob.size[0], ob.size[2]) * 0.42);
-              if (d < minDist) {
-                minDist = d;
-                hitX = ob.pos[0];
-                hitZ = ob.pos[2];
-              }
-            }
-            for (const grp of movingObstacleMeshes.values()) {
-              const d = Math.max(0, Math.hypot(grp.position.x - rx, grp.position.z - rz) - 0.35638);
-              if (d < minDist) {
-                minDist = d;
-                hitX = grp.position.x;
-                hitZ = grp.position.z;
-              }
-            }
-
+            const { distance: minDist, hitX, hitZ } = nearestObstacle(rx, rz, colliders, frame?.obstacleOffsets);
             const lastFrameT = cur.frames.length > 0 ? cur.frames[cur.frames.length - 1].t : 0;
             const isCollided = Boolean(cur.collisionPos && curTime >= Math.max(0, lastFrameT - 0.15));
-            const isWarn = Boolean(frame?.waitingObstacle || minDist <= sd + 0.25);
+            const isWarn = Boolean(frame?.waitingObstacle || minDist <= sd ||
+              detectObstacleAhead(rx, rz, yaw, body[0], body[1], sd, colliders, curTime));
             const sensorCol = isCollided ? '#EF4444' : isWarn ? '#EA5B18' : '#10B981';
             if (sensorCol !== lastSensorCol) {
               lastSensorCol = sensorCol;
@@ -1270,21 +1240,6 @@ export const SimViewport3D = React.memo(
           }
         } else {
           sensorGroup.visible = false;
-        }
-
-        // 动态障碍物同步
-        if (frame?.obstacleOffsets) {
-          for (const [oid, opos] of Object.entries(frame.obstacleOffsets)) {
-            const grp = movingObstacleMeshes.get(oid);
-            if (grp) grp.position.set(opos[0], grp.position.y, opos[2]);
-          }
-        } else {
-          for (const a of anchorMap.values()) {
-            if (a.type === 'obstacle') {
-              const grp = movingObstacleMeshes.get(a.id);
-              if (grp) grp.position.set(a.position[0], grp.position.y, a.position[2]);
-            }
-          }
         }
 
         // 实际轨迹线（仅在 frames 变更时一次性上传顶点缓冲，播放期间仅通过 setDrawRange O(log N) 更新，零 GC/VBO 抖动）
@@ -1377,34 +1332,15 @@ export const SimViewport3D = React.memo(
         const prevCamZ = camera.position.z;
 
         if (cur.cameraMode === 'top') {
-          tmpCamTarget.set(
-            0,
-            cur.scene.cameraPresets.topHeight * (isTable ? 1.28 : 1.38),
-            isTable ? -0.02 : -0.2,
-          );
-          camera.position.lerp(tmpCamTarget, 0.14);
-          camera.lookAt(0, 0, isTable ? 0.05 : -0.15);
+          camera.position.lerp(topPos, 0.14);
+          camera.lookAt(topTarget);
         } else if (cur.cameraMode === 'follow') {
-          if (isTable) {
-            const off = cur.scene.cameraPresets.followOffset;
-            tmpCamTarget.set(off[0] * 1.24, off[1] * 1.24, off[2] * 1.24);
-            camera.position.lerp(tmpCamTarget, 0.12);
-            camera.lookAt(0, 0.06, 0.08);
-          } else if (!activelyMoving) {
-            if (cur.scene.sceneId === 'SCN-XIAOQU-01') {
-              tmpCamTarget.set(-0.35, 12.2, -10.8);
-              camera.position.lerp(tmpCamTarget, 0.08);
-              camera.lookAt(0, 0.15, -0.35);
-            } else {
-              // 全景英雄构图：充足四边边距，确保小区门岗、非机动车棚与巡检点铭牌完整无遮挡
-              const fp = cur.scene.cameraPresets.freePos;
-              const ft = cur.scene.cameraPresets.freeTarget;
-              tmpCamTarget.set(fp[0], fp[1] + 2.1, fp[2] - 2.9);
-              camera.position.lerp(tmpCamTarget, 0.08);
-              camera.lookAt(ft[0], ft[1], ft[2] - 0.15);
-            }
+          if (isTable || !activelyMoving) {
+            camera.position.lerp(overview, isTable ? 0.12 : 0.08);
+            camera.lookAt(overviewTarget);
           } else {
-            tmpCamTarget.set(focusX * 0.42, 7.2, focusZ * 0.42 - 8.8);
+            const nearGate = hasEntrance ? THREE.MathUtils.smoothstep(-focusZ, 0, 2.4) : 0;
+            tmpCamTarget.set(focusX * 0.42, 7.2 + nearGate * 5, focusZ * 0.42 - 8.8 + nearGate * 3);
             camera.position.lerp(tmpCamTarget, 0.08);
             camera.lookAt(focusX * 0.6, 0.25, focusZ * 0.6);
           }
@@ -1554,14 +1490,14 @@ export const SimViewport3D = React.memo(
         }
       };
 
-      const onVisibilityChange = () => {
+      const syncLoopLifecycle = () => {
         if (disposed) return;
-        if (document.hidden) {
+        if (document.hidden || renderingSkipped || contextLost) {
           if (animId) {
             cancelAnimationFrame(animId);
             animId = 0;
           }
-        } else if (!animId && !contextLost) {
+        } else if (!animId) {
           needsImmediateRender = true;
           labelsDirty = true;
           lastFpsTick = performance.now();
@@ -1569,13 +1505,45 @@ export const SimViewport3D = React.memo(
           animId = requestAnimationFrame(renderLoop);
         }
       };
+
+      const onVisibilityChange = () => syncLoopLifecycle();
       document.addEventListener('visibilitychange', onVisibilityChange);
-      if (!document.hidden) {
+
+      // Efficient background processing: pause WebGL rAF when offscreen via contentvisibilityautostatechange
+      // with IntersectionObserver fallback for older browsers.
+      const wrapperEl = viewportWrapperRef.current;
+      const onContentVisibilityChange = (ev: Event) => {
+        renderingSkipped = Boolean((ev as Event & { skipped?: boolean }).skipped);
+        syncLoopLifecycle();
+      };
+      let offscreenObserver: IntersectionObserver | null = null;
+      const supportsContentVisibility =
+        typeof document !== 'undefined' && 'contentVisibility' in document.documentElement.style;
+      if (wrapperEl) {
+        if (supportsContentVisibility) {
+          wrapperEl.addEventListener('contentvisibilityautostatechange', onContentVisibilityChange);
+        } else if (typeof IntersectionObserver !== 'undefined') {
+          offscreenObserver = new IntersectionObserver(
+            (entries) => {
+              const entry = entries[0];
+              if (!entry) return;
+              renderingSkipped = !entry.isIntersecting;
+              syncLoopLifecycle();
+            },
+            { rootMargin: '200px' },
+          );
+          offscreenObserver.observe(wrapperEl);
+        }
+      }
+
+      if (!document.hidden && !renderingSkipped) {
         animId = requestAnimationFrame(renderLoop);
       }
 
       return () => {
         document.removeEventListener('visibilitychange', onVisibilityChange);
+        wrapperEl?.removeEventListener('contentvisibilityautostatechange', onContentVisibilityChange);
+        offscreenObserver?.disconnect();
         cancelAnimationFrame(animId);
         cancelAnimationFrame(resizeRaf);
         ro.disconnect();
@@ -1600,6 +1568,7 @@ export const SimViewport3D = React.memo(
             geometry?: THREE.BufferGeometry;
             material?: THREE.Material | THREE.Material[];
           };
+          if (obj instanceof THREE.InstancedMesh) obj.dispose();
           disposable.geometry?.dispose();
           const mats = Array.isArray(disposable.material)
             ? disposable.material
@@ -1658,12 +1627,14 @@ export const SimViewport3D = React.memo(
       markLabelsDirtyRef.current?.();
     }, [locale]);
 
-    void plannedKey;
     const progressPct = totalDurationS > 0 ? Math.min(100, (currentTime / totalDurationS) * 100) : 0;
     const localizedSceneName = tScene(scene.sceneId, scene.name);
 
     return (
-      <div className="relative h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#E2E8F0] shadow-[0_1px_2px_rgba(20,20,20,0.04)] select-none">
+      <div
+        ref={viewportWrapperRef}
+        className="yq-sim3d-viewport relative h-full w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#E2E8F0] shadow-[0_1px_2px_rgba(20,20,20,0.04)] select-none"
+      >
         {webglFailed && (
           <FallbackCanvas2D
             scene={scene}
@@ -1692,7 +1663,12 @@ export const SimViewport3D = React.memo(
         )}
 
         {/* 左上角场景标签与传感器开关 */}
-        {!compact && (
+        {!compact && webglFailed && (
+          <span className="absolute top-2.5 left-2.5 rounded-lg bg-[#16202A]/82 px-2.5 py-1 text-xs font-semibold text-white">
+            {localizedSceneName} · {tx('2D 俯视图', 'Vista 2D', '2D top view')}
+          </span>
+        )}
+        {!compact && !webglFailed && (
           <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5">
             {showFpsBadge && (
               <span className="pointer-events-none rounded-lg bg-[#16202A]/82 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
@@ -1729,7 +1705,7 @@ export const SimViewport3D = React.memo(
                   : tx('雷达扫描中 · 安全', 'LiDAR ativo · Seguro', 'LiDAR scanning · Safe')}
               </div>
             )}
-            {routeHasWarning && !isPlaying && (
+            {routeHasWarning && !webglFailed && !isPlaying && (
               <div className="rounded-full border border-[#F4C4AC] bg-[#FFF3EC]/95 px-3 py-1 text-xs font-bold text-[#9A3412] shadow-xs">
                 ⚠ {t('sim.routeWarn')}
               </div>
@@ -1746,7 +1722,7 @@ export const SimViewport3D = React.memo(
         )}
 
         {/* 右上角视角切换（跟随 / 俯视 / 自由 + 自由视角一键复位） */}
-        {showCameraControls && (
+        {showCameraControls && !webglFailed && (
           <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
             {cameraMode === 'free' && (
               <button
@@ -1788,7 +1764,7 @@ export const SimViewport3D = React.memo(
         )}
 
         {/* 自由视角提示 */}
-        {cameraMode === 'free' && !compact && (
+        {cameraMode === 'free' && !compact && !webglFailed && (
           <div className="pointer-events-none absolute right-2.5 bottom-3 rounded-lg border border-[#E2E8F0] bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#475569] backdrop-blur-xs">
             {tx('拖拽旋转 · 滚轮缩放', 'Arrastar: rodar · Roda: zoom', 'Drag to orbit · Scroll to zoom')}
           </div>

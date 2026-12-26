@@ -32,6 +32,9 @@ export const DesktopOnlyGate: React.FC<DesktopOnlyGateProps> = ({ reason }) => {
           <img
             src={`${import.meta.env.BASE_URL}logo.png`}
             alt={messages.brand.name}
+            width={1892}
+            height={546}
+            decoding="async"
             className="h-9 w-auto object-contain"
           />
         </div>

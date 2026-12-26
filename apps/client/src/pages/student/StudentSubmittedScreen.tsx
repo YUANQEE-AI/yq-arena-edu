@@ -1,4 +1,3 @@
-import { apiRequest } from '../../api/client';
 import React from 'react';
 import {
   Delete,
@@ -83,16 +82,11 @@ import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
 import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
-import {
-  downloadStudentReportPng,
-  openPrintableStudentReport,
-  type StudentReportData,
-} from '../../utils/student-report';
+import type { StudentReportData } from '../../utils/student-report';
 import {
   formatClock,
   STUDENT_MASCOTS,
@@ -118,6 +112,8 @@ const ipPassImg = STUDENT_MASCOTS.pass;
 const ipWaitImg = STUDENT_MASCOTS.wait;
 
 
+export type QuizSync = 'ready' | 'saving' | 'passed' | 'failed';
+
 export interface StudentSubmittedScreenProps {
   ctx: JoinResponse;
   isPreview: boolean;
@@ -133,7 +129,8 @@ export interface StudentSubmittedScreenProps {
   activeQuizIdx: number;
   setActiveQuizIdx: React.Dispatch<React.SetStateAction<number>>;
   quizAnswers: Record<number, number>;
-  setQuizAnswers: React.Dispatch<React.SetStateAction<Record<number, number>>>;
+  quizSync: QuizSync;
+  saveQuiz: (answers: Record<number, number>) => Promise<void>;
   setReplayRunId: (v: string | null) => void;
   setReplayTime: (t: number) => void;
   setReplayPlaying: (v: boolean) => void;
@@ -143,7 +140,6 @@ export interface StudentSubmittedScreenProps {
   returnToStart: () => void;
   toast?: StudentToast | null;
   setToast?: (t: StudentToast | null) => void;
-  showToast: (text: string, tone?: 'info' | 'ok' | 'warn') => void;
   classPaused: boolean;
   seatLocked: boolean;
   blackScreen: boolean;
@@ -168,7 +164,8 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
   activeQuizIdx,
   setActiveQuizIdx,
   quizAnswers,
-  setQuizAnswers,
+  quizSync,
+  saveQuiz,
   setReplayRunId,
   setReplayTime,
   setReplayPlaying,
@@ -176,7 +173,6 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
   showExitConfirm,
   setShowExitConfirm,
   returnToStart,
-  showToast,
   classPaused,
   seatLocked,
   blackScreen,
@@ -194,7 +190,9 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
     const safeQuizIdx = Math.min(activeQuizIdx, Math.max(0, quizList.length - 1));
     const currentQuiz = quizList[safeQuizIdx];
     const correctCount = quizList.filter((q, idx) => quizAnswers[idx] === q.answer_index).length;
-    const allCorrect = quizList.length > 0 && correctCount === quizList.length;
+    const allCorrect = quizSync === 'passed' ||
+      (isPreview && quizList.length > 0 && correctCount === quizList.length);
+    const pending = quizSync === 'saving';
     const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
     const seatPad = String(ctx.seat_no).padStart(2, '0');
 
@@ -230,6 +228,9 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                 <img
                   src={allCorrect ? ipCheerImg : ipPassImg}
                   alt=""
+                  width={368}
+                  height={420}
+                  decoding="async"
                   className="-my-2.5 h-16 w-16 shrink-0 object-contain select-none drop-shadow-sm"
                 />
                 <div>
@@ -324,20 +325,33 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                                   : 'bg-white text-[#64748B] ring-1 ring-[#CBD5E1]'
                               }`}
                             >
-                              {allCorrect
-                                ? tx('已点亮', 'Desbloqueado', 'Unlocked')
+                              {pending ? tx('同步中…', 'A guardar…', 'Saving…')
+                                : quizSync === 'failed' ? tx('未同步', 'Por guardar', 'Unsaved')
+                                : allCorrect ? tx('已点亮', 'Desbloqueado', 'Unlocked')
                                 : tx(`进度 ${correctCount}/${quizList.length}`, `${correctCount}/${quizList.length}`, `${correctCount}/${quizList.length}`)}
                             </span>
                           </div>
                           <p className="mt-1 text-xs font-semibold text-[#475569]">
-                            {allCorrect
-                              ? tDyn(lesson.badge.tagline)
+                            {sessionEnded && !allCorrect
+                              ? tx('课堂已结束，练习答案不会写入档案。', 'A aula terminou. As respostas não serão guardadas.', 'Class has ended. Practice answers will not be saved.')
+                              : quizSync === 'failed'
+                              ? tx('答案还在本页，请重试同步。', 'Respostas nesta página. Tenta guardar novamente.', 'Answers are still on this page. Try saving again.')
+                              : allCorrect ? tDyn(lesson.badge.tagline)
                               : tx(
                                   '完成右侧原理测验即可获取本课徽章',
                                   'Completa o quiz à direita para desbloquear esta insígnia.',
                                   'Complete the quiz on the right to earn this badge.',
                                 )}
                           </p>
+                          {quizSync === 'failed' && !sessionEnded && (
+                            <button
+                              type="button"
+                              className="mt-2 rounded-lg bg-[#0E3386] px-3 py-1.5 text-xs font-bold text-white"
+                              onClick={() => void saveQuiz(quizAnswers)}
+                            >
+                              {tx('重试同步', 'Voltar a guardar', 'Retry sync')}
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -488,39 +502,11 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                           return (
                             <button
                               key={oIdx}
-                              type="button"
+                              disabled={pending}
                               onClick={() => {
-                                const wasAllCorrect =
-                                  quizList.length > 0 && quizList.every((q, idx) => quizAnswers[idx] === q.answer_index);
-                                const nextAns = { ...quizAnswers, [safeQuizIdx]: oIdx };
-                                const nowAllCorrect =
-                                  quizList.length > 0 && quizList.every((q, idx) => nextAns[idx] === q.answer_index);
                                 if (oIdx === currentQuiz.answer_index) playSuccessChord();
                                 else playTapSound();
-                                setQuizAnswers(nextAns);
-                                if (nowAllCorrect && !wasAllCorrect && lesson?.badge.name) {
-                                  const bName = tDyn(lesson.badge.name);
-                                  showToast(
-                                    tx(
-                                      `已点亮本课徽章「${bName}」并同步至学习档案`,
-                                      `Insígnia «${bName}» desbloqueada e guardada no portefólio!`,
-                                      `Badge "${bName}" unlocked and saved to your portfolio!`,
-                                    ),
-                                    'ok',
-                                  );
-                                }
-                                if (!isPreview && ctx) {
-                                  void apiRequest('/api/v1/student/quiz', {
-                                    method: 'POST',
-                                    body: {
-                                      session_id: ctx.session_id,
-                                      seat_no: ctx.seat_no,
-                                      unit_id: ctx.task.unit_id,
-                                      answers: nextAns,
-                                      claim_token: ctx.claim_token,
-                                    },
-                                  }).catch(() => {});
-                                }
+                                void saveQuiz({ ...quizAnswers, [safeQuizIdx]: oIdx });
                               }}
                               className={`flex w-full items-center justify-between gap-2 rounded-xl border-2 px-4 py-2.5 text-left text-[13.5px] font-bold transition cursor-pointer ${cls}`}
                             >

@@ -11,11 +11,13 @@
 
 .yq-display-headline {
   font-family: "Archivo", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  font-size-adjust: from-font;
   letter-spacing: -0.045em;
 }
 
 .yq-font-archivo {
   font-family: "Archivo", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size-adjust: from-font;
 }
 
 .yq-hands-mask {
@@ -135,7 +137,6 @@
     transform 0.38s cubic-bezier(0.16, 1, 0.3, 1),
     background 0.38s cubic-bezier(0.16, 1, 0.3, 1),
     box-shadow 0.38s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform;
 }
 
 .yq-role-card::after {
@@ -162,6 +163,7 @@
 
 .yq-role-card:hover,
 .yq-role-card:focus-visible {
+  will-change: transform;
   transform: translateY(-5px);
   background: linear-gradient(
     142deg,

@@ -66,6 +66,9 @@ export const SafetyMascotBanner: React.FC<{
           <img
             src={ipWaveImg}
             alt={tx('YuanQee 安全小助手', 'Assistente de Segurança YuanQee', 'YuanQee Safety Assistant')}
+            width={364}
+            height={420}
+            decoding="async"
             draggable={false}
             className="h-[80px] w-auto max-w-none select-none object-contain drop-shadow-[0_4px_8px_rgba(15,23,42,0.18)]"
           />

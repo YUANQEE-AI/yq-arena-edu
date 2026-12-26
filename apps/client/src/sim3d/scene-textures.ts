@@ -558,10 +558,56 @@ export function createGroundPbrSet(
   };
 }
 
-/**
- * 桌面机械臂精密标定工作垫 PBR 贴图组（map + bumpMap + roughnessMap）
- */
-export function createWorkbenchMatPbrSet(isWood: boolean): PbrTextureSet {
+/** 同一张透明贴图承载三条环形跑道与球场，避免多层地面遮挡点位。 */
+export function createTrackTexture(track: string, grass: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  const w = canvas.width = 1056;
+  const h = canvas.height = 480;
+  const ctx = canvas.getContext('2d')!;
+  const oval = (inset: number) => {
+    ctx.beginPath();
+    ctx.roundRect(inset, inset, w - 2 * inset, h - 2 * inset, h / 2 - inset);
+  };
+  ctx.translate(w, h);
+  ctx.rotate(Math.PI);
+  ctx.fillStyle = track;
+  oval(0);
+  ctx.fill();
+  ctx.save();
+  oval(78);
+  ctx.clip();
+  ctx.fillStyle = grass;
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = 'rgba(18,70,48,.14)';
+  for (let x = 0; x < w; x += 96) ctx.fillRect(x, 0, 48, h);
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255,253,232,.88)';
+  ctx.lineWidth = 3;
+  for (const inset of [3, 28, 52, 77]) {
+    oval(inset);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#FFFAE8';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillRect(740, 402, 4, 76);
+  for (let i = 0; i < 3; i++) {
+    ctx.fillText(String(i + 1), 716, 422 + 24 * i);
+    ctx.fillRect(275 + i * 38, 3 + 24 * i, 4, 26);
+  }
+  ctx.strokeStyle = 'rgba(255,255,247,.68)';
+  ctx.strokeRect(251, 108, 554, 264);
+  ctx.strokeRect(251, 170, 86, 140);
+  ctx.strokeRect(719, 170, 86, 140);
+  ctx.beginPath();
+  ctx.arc(w / 2, h / 2, 48, 0, Math.PI * 2);
+  ctx.moveTo(w / 2, 108);
+  ctx.lineTo(w / 2, 372);
+  ctx.stroke();
+  return configureColorTexture(new THREE.CanvasTexture(canvas), 8);
+}
+
+/** 桌面刻度根据模型真实宽度换算。沿默认相机一侧读取，避免标尺倒置。 */
+export function createWorkbenchMatPbrSet(isWood: boolean, widthM: number): PbrTextureSet {
   const W = 1024;
   const H = 800;
   const colC = document.createElement('canvas');
@@ -614,12 +660,27 @@ export function createWorkbenchMatPbrSet(isWood: boolean): PbrTextureSet {
     ctx.strokeStyle = '#0E3386';
     ctx.lineWidth = 4;
     ctx.strokeRect(32, 32, W - 64, H - 64);
+  }
 
-    // 标尺刻度标记
-    ctx.fillStyle = 'rgba(14, 51, 134, 0.56)';
-    ctx.font = `800 18px ${FONT_STACK}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('SO-101 · WORKSPACE R = 0.35 m', W / 2, H - 46);
+  ctx.translate(W, H);
+  ctx.rotate(Math.PI);
+  ctx.fillStyle = isWood ? '#865E3E' : '#446287';
+  ctx.font = `bold 14px ${FONT_STACK}`;
+  ctx.textAlign = 'center';
+  const halfCm = Math.floor(widthM * 50) - 5;
+  for (let cm = -halfCm; cm <= halfCm; cm++) {
+    const x = W / 2 + (cm * W) / (100 * widthM);
+    const major = cm % 10 === 0;
+    ctx.fillRect(x, H - 30, major ? 2 : 1, major ? 16 : cm % 5 === 0 ? 11 : 6);
+    if (major) ctx.fillText(String(cm), x, H - 38);
+  }
+  ctx.font = `800 18px ${FONT_STACK}`;
+  ctx.fillText('SO-101    /    R 350 mm', W / 2, 60);
+  for (const x of [54, W - 54]) {
+    for (const y of [54, H - 64]) {
+      ctx.fillRect(x - 10, y - 1, 20, 2);
+      ctx.fillRect(x - 1, y - 10, 2, 20);
+    }
   }
 
   return {
@@ -815,7 +876,8 @@ export function createFoliageTexture(): BumpTexturePair {
   const bCtx = bumpC.getContext('2d')!;
   const rand = seededRand(777);
 
-  ctx.fillStyle = '#3E7A48';
+  // 材质自身已有树种的颜色，贴图仅提供明暗和少量黄绿色偏差。
+  ctx.fillStyle = '#D3E1C2';
   ctx.fillRect(0, 0, S, S);
   bCtx.fillStyle = '#606060';
   bCtx.fillRect(0, 0, S, S);
@@ -827,10 +889,10 @@ export function createFoliageTexture(): BumpTexturePair {
     const light = rand();
     ctx.fillStyle =
       light > 0.65
-        ? 'rgba(134, 194, 96, 0.62)'
+        ? 'rgba(251, 255, 207, 0.78)'
         : light > 0.3
-          ? 'rgba(66, 128, 72, 0.65)'
-          : 'rgba(34, 72, 42, 0.62)';
+          ? 'rgba(181, 213, 170, 0.62)'
+          : 'rgba(88, 134, 109, 0.52)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();

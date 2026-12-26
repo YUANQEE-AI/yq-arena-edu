@@ -311,7 +311,10 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
   const fetchSnapshot = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const data = await hqRequest<HqMonitorSnapshotResp>('/monitor/snapshot');
+      const data = await hqRequest<HqMonitorSnapshotResp>(
+        '/monitor/snapshot',
+        silent ? { priority: 'low' } : undefined,
+      );
       setSnapshot(data);
       setError(null);
     } catch (err) {
@@ -326,6 +329,7 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
   useEffect(() => {
     if (!active) return;
     const t = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
       setClockText(
         new Date().toLocaleString('zh-CN', {
           hour12: false,
@@ -347,7 +351,9 @@ export const HqMonitorDashboardTab: React.FC<Props> = ({ active, initialFullscre
     void fetchSnapshot(false);
     if (paused) return;
     const t = window.setInterval(() => {
-      void fetchSnapshot(true);
+      if (document.visibilityState === 'visible') {
+        void fetchSnapshot(true);
+      }
     }, intervalSec * 1000);
     return () => window.clearInterval(t);
   }, [active, paused, intervalSec, fetchSnapshot]);

@@ -56,7 +56,7 @@ export const HqLoginView: React.FC<HqLoginViewProps> = ({
             {/* 左：总部多单位云端授权视窗 */}
             <div className="yq-login-vista relative hidden flex-col justify-between overflow-hidden p-8 md:flex md:border-r md:border-[#E2E8F0]/80 lg:p-10">
               <div className="relative z-10 flex items-center justify-between">
-                <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" className="h-8 w-auto object-contain" />
+                <img src={`${import.meta.env.BASE_URL}logo.png`} alt="元企科技" width={1892} height={546} decoding="async" className="h-8 w-auto object-contain" />
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E9F5EE] px-3 py-1 text-xs font-bold text-[#1D5C3B] ring-1 ring-[#B6DFC7]">
                   <Globe className="h-3.5 w-3.5" />
                   授权与运维中心

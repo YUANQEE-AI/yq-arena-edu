@@ -64,17 +64,12 @@ import {
   Check,
   Download,
 } from 'lucide-react';
-import {
-  downloadStudentReportPng,
-  openPrintableStudentReport,
-  type StudentReportData,
-} from '../../utils/student-report';
+import type { StudentReportData } from '../../utils/student-report';
 import { AppTopBar, SpeakButton, StatusPill } from '../../components/AppChrome';
 import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
 import {
@@ -121,6 +116,7 @@ import {
   saveLocalDraft,
 } from '../../api/offline-cache';
 import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
+import { yieldToMain } from '../../utils/yield-to-main';
 import {
   playGentleRetrySound,
   playShutterSound,
@@ -153,7 +149,7 @@ import { ExitConfirmModal, PauseOverlay, PhotoLightbox } from './StudentOverlays
 import { StudentStartScreen } from './StudentStartScreen';
 import { StudentCodeEntryScreen } from './StudentCodeEntryScreen';
 import { StudentTaskCardScreen } from './StudentTaskCardScreen';
-import { StudentSubmittedScreen } from './StudentSubmittedScreen';
+import { StudentSubmittedScreen, type QuizSync } from './StudentSubmittedScreen';
 import { StudentReplayScreen } from './StudentReplayScreen';
 import { StudentResultModal } from './StudentResultModal';
 import { StudentLessonDrawer } from './StudentLessonDrawer';
@@ -451,6 +447,7 @@ export const StudentFlow: React.FC<{
   const [guideTab, setGuideTab] = useState<'mission' | 'principles' | 'context'>('mission');
   const [pinnedBrainStage, setPinnedBrainStage] = useState<BrainStage | null>(null);
   const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
+  const [quizSync, setQuizSync] = useState<QuizSync>('ready');
   const [activeQuizIdx, setActiveQuizIdx] = useState(0);
 
   useEffect(() => {
@@ -459,12 +456,13 @@ export const StudentFlow: React.FC<{
     setSelectedConceptIdx(0);
     setPredictChoice(null);
     setQuizAnswers(ctx?.quiz_state?.answers ?? {});
+    setQuizSync(ctx?.quiz_state?.passed ? 'passed' : 'ready');
     setActiveQuizIdx(0);
     setShowLessonDrawer(false);
     setGuideTab('mission');
     setPinnedBrainStage(null);
     setShowExitConfirm(false);
-  }, [ctx?.session_id, ctx?.task.unit_id]);
+  }, [ctx?.session_id, ctx?.seat_no, ctx?.claim_token, ctx?.task.unit_id]);
 
   useEffect(() => {
     setShowExitConfirm(false);
@@ -880,6 +878,7 @@ export const StudentFlow: React.FC<{
     setPinnedBrainStage(null);
     setShowLessonDrawer(false);
     setQuizAnswers(data.quiz_state?.answers ?? {});
+    setQuizSync(data.quiz_state?.passed ? 'passed' : 'ready');
 
     // 缓存任务卡以支持断网后打开（ST-03，零姓名）
     await cacheTaskCardOffline(data.task.unit_id, data.task.meta).catch(() => {});
@@ -1063,6 +1062,7 @@ export const StudentFlow: React.FC<{
       try {
         const res = await apiRequest<{ ok: true; status: 'editing' | 'returned' | 'submitted'; saved_at?: string; skipped_stale?: boolean }>('/api/v1/student/works', {
           method: 'POST',
+          priority: submitting ? undefined : 'low',
           body: {
             session_id: ctx.session_id,
             seat_no: ctx.seat_no,
@@ -1171,6 +1171,46 @@ export const StudentFlow: React.FC<{
   const workStatusRef = useRef(workStatus);
   workStatusRef.current = workStatus;
 
+  // 保留本地答题反馈，收到校端确认后才点亮档案徽章。每次提交完整答案，失败后可直接重试。
+  const saveQuiz = async (answers: Record<number, number>) => {
+    if (!ctx || quizSync === 'saving') return;
+    setQuizAnswers(answers);
+    if (isPreview || sessionEnded) return;
+    const isCurrent = () => {
+      const current = ctxRef.current;
+      return current?.session_id === ctx.session_id && current.seat_no === ctx.seat_no &&
+        current.claim_token === ctx.claim_token && current.task.unit_id === ctx.task.unit_id;
+    };
+    setQuizSync('saving');
+    try {
+      const result = await apiRequest<{ quiz_state: JoinResponse['quiz_state'] }>('/api/v1/student/quiz', {
+        method: 'POST',
+        timeoutMs: 8000,
+        body: {
+          session_id: ctx.session_id, seat_no: ctx.seat_no, unit_id: ctx.task.unit_id,
+          answers, claim_token: ctx.claim_token,
+        },
+      });
+      if (!isCurrent()) return;
+      const saved = result.quiz_state;
+      if (!saved) {
+        setQuizSync('failed');
+        return;
+      }
+      setQuizSync(saved.passed ? 'passed' : 'ready');
+      if (saved.passed && saved.badge_name && quizSync !== 'passed') {
+        const name = tDyn(saved.badge_name);
+        showToast(tx(
+          `已点亮本课徽章「${name}」并同步至学习档案`,
+          `Insígnia «${name}» desbloqueada e guardada no portefólio!`,
+          `Badge "${name}" unlocked and saved to your portfolio!`,
+        ), 'ok');
+      }
+    } catch {
+      if (isCurrent()) setQuizSync('failed');
+    }
+  };
+
   const flushOfflineQueue = useCallback(async () => {
     if (isPreview || getSimulatedOffline()) return;
     const drafts = await getUnsyncedDrafts().catch(() => []);
@@ -1193,6 +1233,7 @@ export const StudentFlow: React.FC<{
           undefined;
         const res = await apiRequest<{ status: string; saved_at?: string; skipped_stale?: boolean }>('/api/v1/student/works', {
           method: 'POST',
+          priority: d.submit ? undefined : 'low',
           body: {
             session_id: d.session_id,
             seat_no: d.seat_no,
@@ -1352,7 +1393,9 @@ export const StudentFlow: React.FC<{
   useEffect(() => {
     if (isPreview || !ctx || screen === 'start' || screen === 'code_entry' || workStatus === 'submitted') return;
     const id = window.setInterval(() => {
-      void persistWork(latestProgRef.current, latestParamsRef.current, false);
+      if (document.visibilityState === 'visible') {
+        void persistWork(latestProgRef.current, latestParamsRef.current, false);
+      }
     }, 30000);
     return () => clearInterval(id);
   }, [isPreview, ctx, screen, workStatus, persistWork]);
@@ -2100,6 +2143,8 @@ export const StudentFlow: React.FC<{
     setWeights(next);
   };
 
+  const runningComputeRef = useRef(false);
+
   // 运行确定性仿真（ST-07 / RT-02 / RT-03 / RT-10）
   const handleRun = async () => {
     if (!ctx) return;
@@ -2110,39 +2155,56 @@ export const StudentFlow: React.FC<{
       setIsPausedRun(false);
       return;
     }
+    if (runningComputeRef.current) return;
+    runningComputeRef.current = true;
 
-    const currentProg = editorRef.current?.getProgram() ?? program;
-    setProgram(currentProg);
-    // 运行前自动保存作品（ST-07 / ST-12）
-    if (workStatus !== 'submitted') {
-      void persistWork(currentProg, params, false);
+    let result: SimExecutionResult;
+    let currentProg: Program;
+    try {
+      currentProg = editorRef.current?.getProgram() ?? program;
+      setProgram(currentProg);
+      // 运行前自动保存作品（ST-07 / ST-12）
+      if (workStatus !== 'submitted') {
+        void persistWork(currentProg, params, false);
+      }
+
+      // Break up click handler before synchronous 50Hz simulation to keep INP responsive
+      await yieldToMain();
+      if (!ctxRef.current || ctxRef.current.task.unit_id !== ctx.task.unit_id) return;
+
+      const backend = new LightweightKinematicBackend();
+      backend.loadScene(ctx.scene, ctx.task.scene.anchors);
+      result = backend.executeProgram(ctx.task, currentProg, params, {
+        allowedBlocks: ctx.task.blocks.whitelist,
+        customWeights: ctx.level === 4 ? weights : undefined,
+        seed: ctx.task.seed,
+      });
+
+      setSimResult(result);
+      setPlayTime(0);
+      stepStopTimeRef.current = null;
+      setStepStatusText(null);
+      setIsPlaying(true);
+      setIsPausedRun(false);
+      setShowResultModal(false);
+      setActiveOverlayLabel(null);
+      wsRef.current?.send({ type: 'running_state', running: true });
+
+      // 从机器人前置相机捕获真实 3D 拍照缩略图（RT-08），每张截图前让出主线程避免 WebGL 回读卡顿
+      const snaps: Array<{ label: string; t: number; url: string | null }> = [];
+      for (const p of result.photoCaptures) {
+        await yieldToMain();
+        if (!ctxRef.current || ctxRef.current.task.unit_id !== ctx.task.unit_id) break;
+        snaps.push({
+          label: p.label,
+          t: p.t,
+          url: viewportRef.current?.capturePhotoAtPose(p.cameraPose.pos, p.cameraPose.lookAt) ?? null,
+        });
+      }
+      setCapturedPhotos(snaps);
+    } finally {
+      runningComputeRef.current = false;
     }
-
-    const backend = new LightweightKinematicBackend();
-    backend.loadScene(ctx.scene, ctx.task.scene.anchors);
-    const result = backend.executeProgram(ctx.task, currentProg, params, {
-      allowedBlocks: ctx.task.blocks.whitelist,
-      customWeights: ctx.level === 4 ? weights : undefined,
-      seed: ctx.task.seed,
-    });
-
-    setSimResult(result);
-    setPlayTime(0);
-    stepStopTimeRef.current = null;
-    setStepStatusText(null);
-    setIsPlaying(true);
-    setIsPausedRun(false);
-    setShowResultModal(false);
-    setActiveOverlayLabel(null);
-    wsRef.current?.send({ type: 'running_state', running: true });
-
-    // 从机器人前置相机捕获真实 3D 拍照缩略图（RT-08）
-    const snaps = result.photoCaptures.map((p) => ({
-      label: p.label,
-      t: p.t,
-      url: viewportRef.current?.capturePhotoAtPose(p.cameraPose.pos, p.cameraPose.lookAt) ?? null,
-    }));
-    setCapturedPhotos(snaps);
 
     // 构造运行记录
     const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -2804,7 +2866,8 @@ export const StudentFlow: React.FC<{
         activeQuizIdx={activeQuizIdx}
         setActiveQuizIdx={setActiveQuizIdx}
         quizAnswers={quizAnswers}
-        setQuizAnswers={setQuizAnswers}
+        quizSync={quizSync}
+        saveQuiz={saveQuiz}
         setReplayRunId={setReplayRunId}
         setReplayTime={setReplayTime}
         setReplayPlaying={setReplayPlaying}
@@ -2814,7 +2877,6 @@ export const StudentFlow: React.FC<{
         returnToStart={returnToStart}
         toast={toast}
         setToast={setToast}
-        showToast={showToast}
         classPaused={classPaused}
         seatLocked={seatLocked}
         blackScreen={blackScreen}
@@ -2974,7 +3036,7 @@ export const StudentFlow: React.FC<{
       >
         {/* 左侧：积木编辑区 + 撤销/重做/清空 */}
         <div
-          className="flex min-h-[380px] min-w-0 flex-1 flex-col gap-2.5 lg:min-h-0 lg:flex-none lg:basis-[var(--split-pct)]"
+          className="yq-contain-pane flex min-h-[380px] min-w-0 flex-1 flex-col gap-2.5 lg:min-h-0 lg:flex-none lg:basis-[var(--split-pct)]"
           style={{ '--split-pct': `${splitPct}%` } as React.CSSProperties}
         >
           <div className="flex-1 min-h-0">
@@ -3026,7 +3088,7 @@ export const StudentFlow: React.FC<{
         </div>
 
         {/* 右侧：交互式机器人大脑三格状态灯 + 3D 仿真视窗（或 Python 对照）+ 运行控制 + 参数滑块 */}
-        <div className="flex min-h-[380px] flex-1 min-w-0 flex-col gap-2 lg:min-h-0">
+        <div className="yq-contain-pane flex min-h-[380px] flex-1 min-w-0 flex-col gap-2 lg:min-h-0">
           {ctx.task.meta.lesson && (() => {
             const lesson = ctx.task.meta.lesson;
             const stageDisplay = isPlaying ? activeBrainStage : (pinnedBrainStage ?? activeBrainStage);
@@ -3266,7 +3328,10 @@ export const StudentFlow: React.FC<{
               src={ipConfusedImg}
               alt=""
               aria-hidden="true"
+              width={368}
+              height={420}
               loading="lazy"
+              fetchPriority="low"
               decoding="async"
               className="mx-auto mb-2 h-36 w-36 object-contain select-none"
             />
@@ -3324,7 +3389,10 @@ export const StudentFlow: React.FC<{
               src={ipEncourageImg}
               alt=""
               aria-hidden="true"
+              width={368}
+              height={420}
               loading="lazy"
+              fetchPriority="low"
               decoding="async"
               className="mx-auto mb-2 h-36 w-36 object-contain select-none"
             />

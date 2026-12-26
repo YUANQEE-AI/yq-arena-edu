@@ -82,16 +82,10 @@ import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
 import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
-import {
-  downloadStudentReportPng,
-  openPrintableStudentReport,
-  type StudentReportData,
-} from '../../utils/student-report';
 import {
   formatClock,
   STUDENT_MASCOTS,
@@ -297,6 +291,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                     src={ipWaitImg}
                     alt=""
                     aria-hidden="true"
+                    width={368}
+                    height={420}
                     decoding="async"
                     className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                   />
@@ -326,6 +322,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                       src={ipGuideImg}
                       alt=""
                       aria-hidden="true"
+                      width={369}
+                      height={420}
                       decoding="async"
                       className="mx-auto mb-2 h-24 w-24 object-contain select-none"
                     />
@@ -362,6 +360,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                       src={ipGuideImg}
                       alt=""
                       aria-hidden="true"
+                      width={369}
+                      height={420}
                       decoding="async"
                       className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                     />
@@ -397,6 +397,8 @@ export const StudentStartScreen: React.FC<StudentStartScreenProps> = ({
                     src={ipWaitImg}
                     alt=""
                     aria-hidden="true"
+                    width={368}
+                    height={420}
                     decoding="async"
                     className="mx-auto mb-2 h-40 w-40 object-contain select-none"
                   />

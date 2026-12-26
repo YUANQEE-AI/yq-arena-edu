@@ -72,6 +72,9 @@ export const DesktopTitleBar: React.FC<{
         <img
           src={`${import.meta.env.BASE_URL}logo.png`}
           alt="YQ Arena"
+          width={1892}
+          height={546}
+          decoding="async"
           className="h-4 w-auto shrink-0 object-contain pointer-events-none"
         />
         <span className="h-3 w-px shrink-0 bg-[#CBD5E1]" aria-hidden="true" />
@@ -169,7 +172,9 @@ export const DesktopStatusBar: React.FC<{
   useEffect(() => {
     if (!desktop || hidden || route === 'showcase') return;
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 15_000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, 15_000);
     const onRefresh = () => void refresh();
     window.addEventListener('yq:license-updated', onRefresh);
     window.addEventListener('yq:server-changed', onRefresh);

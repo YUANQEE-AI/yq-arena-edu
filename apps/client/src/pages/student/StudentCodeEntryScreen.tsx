@@ -82,16 +82,10 @@ import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
 import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
-import {
-  downloadStudentReportPng,
-  openPrintableStudentReport,
-  type StudentReportData,
-} from '../../utils/student-report';
 import {
   formatClock,
   STUDENT_MASCOTS,

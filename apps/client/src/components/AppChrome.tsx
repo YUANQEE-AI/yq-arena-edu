@@ -55,7 +55,7 @@ export const AppTopBar: React.FC<{
         )}
         <div className="flex min-w-0 items-center gap-2.5">
           {!desktopMode && (
-            <img src={LOGO_URL} alt={messages.brand.name} className="h-7 w-auto shrink-0 object-contain" />
+            <img src={LOGO_URL} alt={messages.brand.name} width={1892} height={546} decoding="async" className="h-7 w-auto shrink-0 object-contain" />
           )}
           <span
             title={`${messages.brand.name} · ${roleLabel}`}

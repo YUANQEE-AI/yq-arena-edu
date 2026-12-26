@@ -492,3 +492,39 @@
   }
 }
 
+/* ============================================================
+   现代浏览器渲染隔离与视口外延迟渲染（Modern Web Performance）
+   ============================================================ */
+.yq-contain-pane {
+  contain: layout style paint;
+}
+
+.yq-sim3d-viewport {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 360px;
+}
+
+.yq-defer-card {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 20rem;
+}
+
+.yq-defer-tile {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 6.5rem;
+}
+
+.yq-defer-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 3.25rem;
+}
+
+@supports not (content-visibility: auto) {
+  .yq-sim3d-viewport,
+  .yq-defer-card,
+  .yq-defer-tile,
+  .yq-defer-row {
+    contain: layout style paint;
+  }
+}
+

@@ -13,6 +13,7 @@ import {
 } from '@yq-edu/shared';
 import { ARM_HOME_ANGLES, ARM_HOME_POS, solveArmIK } from './ik.js';
 import { SeededRng } from './prng.js';
+import { resolveSceneLayout } from './scene-layout.js';
 import type {
   ISimulationBackend,
   SceneCollider,
@@ -84,61 +85,9 @@ export class LightweightKinematicBackend implements ISimulationBackend {
 
   loadScene(scene: SceneDefinition, taskAnchors?: SceneAnchor[]): void {
     this.scene = scene;
-    this.anchors.clear();
-    // 先加载场景默认点位
-    for (const [id, anchor] of Object.entries(scene.defaultAnchors)) {
-      this.anchors.set(id, {
-        ...anchor,
-        position: anchor.position ? [...anchor.position] : [0, 0, 0],
-      });
-    }
-    this.colliders = scene.colliders.map((c) => ({
-      ...c,
-      position: [...c.position],
-      size: [...c.size],
-      moving: c.moving ? { ...c.moving } : undefined,
-    }));
-
-    // 合并任务描述中的点位与覆盖障碍物
-    if (taskAnchors) {
-      for (const a of taskAnchors) {
-        const existing = this.anchors.get(a.id);
-        const pos: [number, number, number] = a.position
-          ? [...a.position]
-          : existing?.position
-            ? [...existing.position]
-            : [0, 0, 0];
-        const merged = {
-          ...existing,
-          ...a,
-          position: pos,
-        };
-        this.anchors.set(a.id, merged);
-
-        if (a.type === 'obstacle') {
-          const existsCollider = this.colliders.find((c) => c.id === a.id);
-          const rawSize = a.size ?? existing?.size ?? existsCollider?.size ?? [0.65, 0.55, 0.55];
-          const size: [number, number, number] = [rawSize[0], rawSize[1], rawSize[2]];
-          const mov = a.moving ?? existing?.moving;
-          if (existsCollider) {
-            existsCollider.position = pos;
-            existsCollider.size = size;
-            existsCollider.moving = mov ? { ...mov } : existsCollider.moving;
-            existsCollider.label = a.label;
-          } else {
-            this.colliders.push({
-              id: a.id,
-              label: a.label,
-              position: pos,
-              size,
-              moving: mov ? { ...mov } : undefined,
-              color: a.color ?? existing?.color ?? '#B88454',
-              kind: 'box',
-            });
-          }
-        }
-      }
-    }
+    const layout = resolveSceneLayout(scene, taskAnchors);
+    this.anchors = layout.anchors;
+    this.colliders = layout.colliders;
   }
 
   loadRobot(modelId: RobotModelId, startPos: [number, number, number], startYawRad = 0): void {

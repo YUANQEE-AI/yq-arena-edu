@@ -1,6 +1,6 @@
 import type React from 'react';
 import type { RobotModelId, SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
-import type { SceneDefinition } from '@yq-edu/sim-engine';
+import { checkBodyCollision, type SceneCollider, type SceneDefinition } from '@yq-edu/sim-engine';
 
 export const SPARK_GROUND_SCENE_IDS = new Set([
   'SCN-XIAOQU-01',
@@ -68,28 +68,70 @@ export const COLOR_HEX: Record<string, string> = {
   yellow: '#D97706',
 };
 
-/** 检测 2D 线段 (ax,az)->(bx,bz) 是否与以 (cx,cz) 为中心、半宽 (hx,hz) 的矩形相交（含机器人半径余量） */
-export function segmentIntersectsBox2D(
-  ax: number,
-  az: number,
-  bx: number,
-  bz: number,
-  cx: number,
-  cz: number,
-  hx: number,
-  hz: number,
-  margin = 0.24,
+/** 静态路线预警沿途按厘米采样，使用与运行时相同的机身三圆和障碍物尺寸。 */
+export function routeHitsObstacle(
+  from: [number, number, number],
+  to: [number, number, number],
+  [length, width]: [number, number, number],
+  colliders: SceneCollider[],
 ): boolean {
-  const steps = 18;
-  const rx = hx + margin;
-  const rz = hz + margin;
-  for (let i = 1; i < steps; i++) {
-    const u = i / steps;
-    const px = ax + (bx - ax) * u;
-    const pz = az + (bz - az) * u;
-    if (Math.abs(px - cx) <= rx && Math.abs(pz - cz) <= rz) return true;
+  const dx = to[0] - from[0];
+  const dz = to[2] - from[2];
+  const distance = Math.hypot(dx, dz);
+  if (distance <= 0.03) return false;
+  const yaw = Math.atan2(dx, dz);
+  const steps = Math.min(2048, Math.ceil(distance / 0.01));
+  return colliders.some((c) => {
+    if (c.moving) return false;
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps;
+      if (checkBodyCollision(from[0] + dx * u, from[2] + dz * u, yaw, length, width, c.position, c.size)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
+/** 返回机身中心到最近障碍物表面的距离和锁定点，回放时使用当前帧的位置。 */
+export function nearestObstacle(
+  x: number, z: number, colliders: SceneCollider[], offsets?: TrajectoryFrame['obstacleOffsets'],
+) {
+  let distance = Infinity;
+  let hitX = x;
+  let hitZ = z;
+  for (const c of colliders) {
+    const [cx, , cz] = offsets?.[c.id] ?? c.position;
+    const hx = c.size[0] / 2;
+    const hz = c.size[2] / 2;
+    const px = Math.max(cx - hx, Math.min(cx + hx, x));
+    const pz = Math.max(cz - hz, Math.min(cz + hz, z));
+    const d = Math.hypot(px - x, pz - z);
+    if (d < distance) {
+      distance = d;
+      hitX = px;
+      hitZ = pz;
+    }
   }
-  return false;
+  return { distance, hitX, hitZ };
+}
+
+function lerpAngle(a: number, b: number, u: number) {
+  const diff = b - a;
+  return a + Math.atan2(Math.sin(diff), Math.cos(diff)) * u;
+}
+
+function lerpPositions(a: TrajectoryFrame['objectPositions'], b: TrajectoryFrame['objectPositions'], u: number) {
+  if (!a || !b) return a;
+  const result = { ...a };
+  for (const id of Object.keys(a)) {
+    const p = a[id];
+    const q = b[id];
+    if (q && (p[0] !== q[0] || p[1] !== q[1] || p[2] !== q[2])) {
+      result[id] = [p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u, p[2] + (q[2] - p[2]) * u];
+    }
+  }
+  return result;
 }
 
 export function interpolateFrame(frames: TrajectoryFrame[], t: number): TrajectoryFrame | null {
@@ -108,9 +150,6 @@ export function interpolateFrame(frames: TrajectoryFrame[], t: number): Trajecto
   const a = frames[lo];
   const b = frames[hi];
   const u = (t - a.t) / Math.max(1e-5, b.t - a.t);
-  let dyaw = b.yaw - a.yaw;
-  while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-  while (dyaw < -Math.PI) dyaw += Math.PI * 2;
 
   const armEnd: [number, number, number] | undefined =
     a.armEnd && b.armEnd
@@ -124,7 +163,7 @@ export function interpolateFrame(frames: TrajectoryFrame[], t: number): Trajecto
   const armAngles: [number, number, number, number] | undefined =
     a.armAngles && b.armAngles
       ? [
-          a.armAngles[0] + (b.armAngles[0] - a.armAngles[0]) * u,
+          lerpAngle(a.armAngles[0], b.armAngles[0], u),
           a.armAngles[1] + (b.armAngles[1] - a.armAngles[1]) * u,
           a.armAngles[2] + (b.armAngles[2] - a.armAngles[2]) * u,
           a.armAngles[3] + (b.armAngles[3] - a.armAngles[3]) * u,
@@ -137,11 +176,11 @@ export function interpolateFrame(frames: TrajectoryFrame[], t: number): Trajecto
     x: a.x + (b.x - a.x) * u,
     y: a.y + (b.y - a.y) * u,
     z: a.z + (b.z - a.z) * u,
-    yaw: a.yaw + dyaw * u,
+    yaw: lerpAngle(a.yaw, b.yaw, u),
     gaitPhase: a.gaitPhase + (b.gaitPhase - a.gaitPhase) * u,
     armEnd,
     armAngles,
-    objectPositions: u < 0.5 ? a.objectPositions : b.objectPositions,
-    obstacleOffsets: u < 0.5 ? a.obstacleOffsets : b.obstacleOffsets,
+    objectPositions: lerpPositions(a.objectPositions, b.objectPositions, u),
+    obstacleOffsets: lerpPositions(a.obstacleOffsets, b.obstacleOffsets, u),
   };
 }

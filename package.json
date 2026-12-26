@@ -31,6 +31,7 @@
     "build": "bun run --filter @yq-edu/shared build && bun run --filter @yq-edu/sim-engine build && bun run --filter @yq-edu/curriculum build && bun run --filter @yq-edu/server build && bun run --filter @yq-edu/client build && bun run --filter @yq-edu/tools build",
     "start": "bun run --filter @yq-edu/server start",
     "test": "vitest run",
+    "test:classroom": "node tests/browser/classroom.mjs",
     "test:watch": "vitest",
     "tools:validate-units": "bun run --cwd apps/tools unit validate-all",
     "tools:consistency": "bun run --cwd apps/tools unit consistency-all",
@@ -44,6 +45,7 @@
   "devDependencies": {
     "@types/node": "^22.15.0",
     "concurrently": "^9.1.2",
+    "playwright-core": "1.66.1",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"

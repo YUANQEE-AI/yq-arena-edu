@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { startTransition, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -305,33 +305,37 @@ export const HqAdminApp: React.FC = () => {
 
   const refreshAll = useCallback(async (opts?: { silent?: boolean }) => {
     if (mustChangePassword || !getHqToken()) return;
+    const bgOpt = opts?.silent ? { priority: 'low' as const } : {};
+    const secondaryOpt = { priority: 'low' as const };
     try {
       const [ov, oRes, lRes, appRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
-        hqRequest<HqOverviewResp>('/dashboard/overview'),
-        hqRequest<{ organizations: HqOrganization[] }>('/orgs'),
-        hqRequest<{ licenses: HqLicense[] }>('/licenses?includeHistory=true'),
-        hqRequest<{ applications: HqLicenseApplication[] }>('/license-applications'),
-        hqRequest<{ vouchers: HqVoucher[]; ledger: HqLedgerEntry[] }>('/vouchers'),
-        hqRequest<{ teachers: HqSchoolTeacher[] }>('/teachers'),
-        hqRequest<{ packs: HqCoursePack[] }>('/packs'),
-        hqRequest<{ logs: HqAuditLog[] }>('/audit-logs'),
-        hqRequest<HqControlOverviewResp>('/control/overview'),
-        hqRequest<HqVaultStatusResp>('/vault/status'),
-        hqRequest<{ public_key_pem: string }>('/public-key', { auth: false }),
+        hqRequest<HqOverviewResp>('/dashboard/overview', bgOpt),
+        hqRequest<{ organizations: HqOrganization[] }>('/orgs', bgOpt),
+        hqRequest<{ licenses: HqLicense[] }>('/licenses?includeHistory=true', bgOpt),
+        hqRequest<{ applications: HqLicenseApplication[] }>('/license-applications', bgOpt),
+        hqRequest<{ vouchers: HqVoucher[]; ledger: HqLedgerEntry[] }>('/vouchers', secondaryOpt),
+        hqRequest<{ teachers: HqSchoolTeacher[] }>('/teachers', secondaryOpt),
+        hqRequest<{ packs: HqCoursePack[] }>('/packs', secondaryOpt),
+        hqRequest<{ logs: HqAuditLog[] }>('/audit-logs', secondaryOpt),
+        hqRequest<HqControlOverviewResp>('/control/overview', bgOpt),
+        hqRequest<HqVaultStatusResp>('/vault/status', secondaryOpt),
+        hqRequest<{ public_key_pem: string }>('/public-key', { auth: false, priority: 'low' }),
       ]);
       if (!getHqToken()) return;
-      setOverview(ov);
-      setOrgs(oRes.organizations);
-      setLicenses(lRes.licenses);
-      setLicenseApplications(appRes.applications ?? []);
-      setVouchers(vRes.vouchers);
-      setLedger(vRes.ledger);
-      setTeachers(tRes.teachers);
-      setPacks(pRes.packs);
-      setAuditLogs(aRes.logs);
-      setControlData(cRes);
-      setVaultData(vaultRes);
-      setPubKeyPem(kRes.public_key_pem);
+      startTransition(() => {
+        setOverview(ov);
+        setOrgs(oRes.organizations);
+        setLicenses(lRes.licenses);
+        setLicenseApplications(appRes.applications ?? []);
+        setVouchers(vRes.vouchers);
+        setLedger(vRes.ledger);
+        setTeachers(tRes.teachers);
+        setPacks(pRes.packs);
+        setAuditLogs(aRes.logs);
+        setControlData(cRes);
+        setVaultData(vaultRes);
+        setPubKeyPem(kRes.public_key_pem);
+      });
     } catch (err) {
       if (!handleAuthErr(err) && !opts?.silent) {
         notify(err instanceof Error ? err.message : '加载平台数据失败', 'warn');

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { RobotModelId } from '@yq-edu/shared';
+import { ARM_GEOMETRY } from '@yq-edu/sim-engine';
 import { createCardboardTexture, makeContactShadowMesh } from './scene-textures';
 
 export interface RobotRig {
@@ -19,6 +20,7 @@ export interface RobotRig {
   armShoulder?: THREE.Group;
   armElbow?: THREE.Group;
   armWrist?: THREE.Group;
+  jaws?: THREE.Group[];
 }
 
 /**
@@ -41,6 +43,7 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
 
   // ==================== 1. SO-101 桌面 6 轴机械臂 ====================
   if (modelId === 'ARM-SO101') {
+    const { radius, baseHeight, upperArm, forearm, wristDrop } = ARM_GEOMETRY;
     const matAnodizedDark = new THREE.MeshPhysicalMaterial({
       color: '#1E293B',
       roughness: 0.36,
@@ -92,7 +95,7 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
 
     // 0.35m 精密工作半径光环（表 C-3）
     const workRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.344, 0.352, 72),
+      new THREE.RingGeometry(radius - 0.003, radius + 0.003, 96),
       new THREE.MeshBasicMaterial({ color: '#0E3386', side: THREE.DoubleSide, transparent: true, opacity: 0.45 }),
     );
     workRing.rotation.x = -Math.PI / 2;
@@ -101,23 +104,23 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
 
     const armBase = new THREE.Group();
     armBase.position.y = 0.043;
-    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.036, 24), matBlueShell);
-    turret.position.y = 0.018;
+    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.016, 24), matBlueShell);
+    turret.position.y = 0.008;
     turret.castShadow = true;
     const horn = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.008, 20), matBrushedAlu);
-    horn.position.y = 0.038;
+    horn.position.y = 0.016;
     armBase.add(turret, horn);
     // U 形双耳肩支架
     for (const sx of [-0.024, 0.024]) {
       const ear = new THREE.Mesh(new RoundedBoxGeometry(0.01, 0.052, 0.038, 2, 0.003), matAnodizedDark);
-      ear.position.set(sx, 0.054, 0);
+      ear.position.set(sx, 0.033, 0);
       ear.castShadow = true;
       armBase.add(ear);
     }
     root.add(armBase);
 
     const armShoulder = new THREE.Group();
-    armShoulder.position.y = 0.062;
+    armShoulder.position.y = baseHeight - armBase.position.y;
     const servoDrum1 = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.064, 20), matOrangeAnodized);
     servoDrum1.rotation.z = Math.PI / 2;
     servoDrum1.castShadow = true;
@@ -127,8 +130,8 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     armShoulder.add(cap1L);
 
     // 加强筋铝型材大臂
-    const link1 = new THREE.Mesh(new RoundedBoxGeometry(0.03, 0.2, 0.034, 3, 0.006), matBrushedAlu);
-    link1.position.y = 0.1;
+    const link1 = new THREE.Mesh(new RoundedBoxGeometry(0.03, upperArm, 0.034, 3, 0.006), matBrushedAlu);
+    link1.position.y = upperArm / 2;
     link1.castShadow = true;
     const rib1 = new THREE.Mesh(new RoundedBoxGeometry(0.033, 0.14, 0.012, 2, 0.003), matAnodizedDark);
     rib1.position.y = 0.1;
@@ -143,12 +146,12 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     armBase.add(armShoulder);
 
     const armElbow = new THREE.Group();
-    armElbow.position.y = 0.2;
+    armElbow.position.y = upperArm;
     const servoDrum2 = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.056, 20), matOrangeAnodized);
     servoDrum2.rotation.z = Math.PI / 2;
     armElbow.add(servoDrum2);
-    const link2 = new THREE.Mesh(new RoundedBoxGeometry(0.026, 0.188, 0.028, 3, 0.006), matBlueShell);
-    link2.position.y = 0.094;
+    const link2 = new THREE.Mesh(new RoundedBoxGeometry(0.026, forearm, 0.028, 3, 0.006), matBlueShell);
+    link2.position.y = forearm / 2;
     link2.castShadow = true;
     armElbow.add(link2);
     const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.018, 16), matBrushedAlu);
@@ -157,28 +160,33 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     armShoulder.add(armElbow);
 
     const armWrist = new THREE.Group();
-    armWrist.position.y = 0.188;
+    armWrist.position.y = forearm;
     const joint3 = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.038, 16), matAnodizedDark);
     joint3.rotation.z = Math.PI / 2;
     armWrist.add(joint3);
     // 平行导轨夹爪机身 + 橡胶防滑垫
-    const palm = new THREE.Mesh(new RoundedBoxGeometry(0.062, 0.022, 0.028, 2, 0.004), matAnodizedDark);
-    palm.position.y = 0.022;
+    const palm = new THREE.Mesh(new RoundedBoxGeometry(0.074, 0.018, 0.03, 2, 0.004), matAnodizedDark);
+    palm.position.y = 0.02;
     palm.castShadow = true;
-    armWrist.add(palm);
-    const rail = new THREE.Mesh(new RoundedBoxGeometry(0.054, 0.006, 0.01, 2, 0.002), matBrushedAlu);
-    rail.position.y = 0.035;
-    armWrist.add(rail);
-    for (const side of [-1, 1]) {
-      const jaw = new THREE.Mesh(new RoundedBoxGeometry(0.008, 0.036, 0.018, 2, 0.002), matOrangeAnodized);
-      jaw.position.set(side * 0.022, 0.052, 0);
+    const rail = new THREE.Mesh(new RoundedBoxGeometry(0.076, 0.006, 0.012, 2, 0.002), matBrushedAlu);
+    rail.position.y = 0.032;
+    armWrist.add(palm, rail);
+    // 两侧橡胶垫的内表面接触 44 mm 方块，工具中心和引擎的腕部下移量保持一致。
+    const jaws = [-1, 1].map((side) => {
+      const finger = new THREE.Group();
+      finger.position.set(side * 0.031, wristDrop, 0);
+      const jaw = new THREE.Mesh(new RoundedBoxGeometry(0.008, 0.04, 0.018, 2, 0.002), matOrangeAnodized);
+      jaw.position.set(side * 0.008, 0.002, 0);
+      jaw.castShadow = true;
       const pad = new THREE.Mesh(new RoundedBoxGeometry(0.004, 0.022, 0.016, 1, 0.001), matRubber);
-      pad.position.set(side * 0.017, 0.054, 0);
-      armWrist.add(jaw, pad);
-    }
+      pad.position.set(side * 0.002, 0.011, 0);
+      finger.add(jaw, pad);
+      armWrist.add(finger);
+      return finger;
+    });
     armElbow.add(armWrist);
 
-    return { root, armBase, armShoulder, armElbow, armWrist };
+    return { root, armBase, armShoulder, armElbow, armWrist, jaws };
   }
 
   // 底部朝向指示箭头（直观指示车头朝向）

@@ -88,11 +88,6 @@ import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
 import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
 import {
-  downloadStudentReportPng,
-  openPrintableStudentReport,
-  type StudentReportData,
-} from '../../utils/student-report';
-import {
   formatClock,
   STUDENT_MASCOTS,
   WorkspaceModuleFallback,
@@ -273,6 +268,7 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                                 width={896}
                                 height={504}
                                 loading="lazy"
+                                fetchPriority="low"
                                 decoding="async"
                                 className="h-full w-full object-cover"
                               />
@@ -308,6 +304,7 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                               width={896}
                               height={504}
                               loading="lazy"
+                              fetchPriority="low"
                               decoding="async"
                               className="h-full w-full object-cover"
                             />
@@ -337,6 +334,7 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                           width={896}
                           height={504}
                           loading="lazy"
+                          fetchPriority="low"
                           decoding="async"
                           className="h-full w-full object-cover"
                         />
@@ -353,6 +351,11 @@ export const StudentLessonDrawer: React.FC<StudentLessonDrawerProps> = ({
                         <img
                           src={ipGuideImg}
                           alt={tx('小向导', 'Guia', 'Guide', '小嚮導')}
+                          width={369}
+                          height={420}
+                          loading="lazy"
+                          fetchPriority="low"
+                          decoding="async"
                           className="h-10 w-10 shrink-0 rounded-xl border border-[#DCE6F7] bg-white object-contain p-0.5"
                           draggable={false}
                         />

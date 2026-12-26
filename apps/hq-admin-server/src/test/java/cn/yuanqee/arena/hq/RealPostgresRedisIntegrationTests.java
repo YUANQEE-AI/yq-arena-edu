@@ -9,6 +9,7 @@ import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,8 +44,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Real PostgreSQL 16 + Real Redis 7 integration test suite.
  * Activated in CI (.github/workflows/ci.yml) and staging verification whenever YQ_IT_PG_URL is provided.
- * Exercises genuine PostgreSQL Flyway V1-V7 SQL, FOR UPDATE SKIP LOCKED RETURNING, CHECK constraints,
- * Redis 7 Lettuce Bucket4j rate limiting, ShedLock RedisLockProvider, encrypted sessions & Pub/Sub.
+ * Exercises PostgreSQL migrations and concurrent outbox claims, Redis 7 rate limiting,
+ * JDBC ShedLock and session revocation.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -82,6 +83,9 @@ class RealPostgresRedisIntegrationTests {
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
+    private Flyway flyway;
+
+    @Autowired
     private RedisMiddlewareService redisMiddleware;
 
     @Autowired
@@ -101,14 +105,16 @@ class RealPostgresRedisIntegrationTests {
 
     @Test
     void realPostgreSql16AndRedis7EnterpriseStackWorksEndToEnd() throws Exception {
-        // 1. Verify genuine PostgreSQL 16 + Flyway V9 migration
+        // Check all bundled migrations and the V10 optimistic locking column, even after later upgrades.
         String pgVer = jdbcTemplate.queryForObject("SELECT version()", String.class);
         assertThat(pgVer).containsIgnoringCase("PostgreSQL");
-        String latestFlyway = jdbcTemplate.queryForObject(
-                "SELECT version FROM flyway_schema_history WHERE success = TRUE ORDER BY installed_rank DESC LIMIT 1",
-                String.class
-        );
-        assertThat(latestFlyway).isEqualTo("9");
+        assertThat(flyway.info().pending()).isEmpty();
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM flyway_schema_history WHERE success AND version = '10')
+                   AND EXISTS (SELECT 1 FROM information_schema.columns
+                                WHERE table_schema = current_schema() AND table_name = 'hq_control_commands'
+                                  AND column_name = 'version' AND data_type = 'bigint' AND is_nullable = 'NO')
+                """, Boolean.class)).isTrue();
 
         // 2. Verify genuine Redis 7 Lettuce + Bucket4j distributed limiter + deterministic JDBC ShedLock
         Map<String, Object> redisTel = redisMiddleware.getTelemetry();

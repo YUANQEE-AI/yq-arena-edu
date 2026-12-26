@@ -7,7 +7,8 @@
 | 组件名称 | 版本范围 | 许可证 | 用途 | 所在模块 |
 |---|---|---|---|---|
 | **Google Blockly** (`blockly`) | `^11.2.2` | Apache-2.0 | 图形化积木编程编辑器与本地化 `media` 图标资产 | `apps/client` |
-| **Three.js** (`three`) | `^0.175.0` | MIT | 轻量 3D 场景与机器人 WebGL 渲染视窗 | `apps/client` |
+| **Three.js** (`three`) | `^0.188.0` | MIT | 轻量 3D 场景与机器人 WebGL 渲染视窗 | `apps/client` |
+| **Spark.js** (`@sparkjsdev/spark`) | `2.5.0` | MIT | 按需加载的高斯溅射植被、光效和实景渲染 | `apps/client` |
 | **React / React DOM** | `^19.0.0` | MIT | 统一客户端界面框架 | `apps/client` |
 | **Tailwind CSS** | `^4.1.3` | MIT | 原子化设计令牌与响应式/打印样式 | `apps/client` |
 | **Lucide React** | `^0.487.0` | ISC | 矢量图标库（配合文字满足 WCAG 2.1 AA） | `apps/client` |
@@ -18,6 +19,7 @@
 | **JSZip** | `^3.10.1` | MIT / GPL-3.0 双许可（按 MIT 选用） | 脱敏诊断包 `.zip` 离线打包 | `apps/server` |
 | **Zod** | `^3.24.2` | MIT | 任务描述/程序/授权文件运行时 Schema 校验 | `packages/shared` |
 | **Vite / TypeScript / Vitest** | 开发期工具 | MIT / Apache-2.0 | 构建、类型检查与自动化测试 | `devDependencies` |
+| **Playwright Core** (`playwright-core`) | `1.66.1` | Apache-2.0 | 课堂流程回归测试，使用本机 Chrome 或 Edge | `devDependencies` |
 | **Tauri 2** (`tauri`, `tauri-plugin-single-instance`) | `^2.5` | MIT / Apache-2.0 | Windows 桌面壳封装（基于系统 WebView2）与 NSIS 静默安装包 | `apps/desktop-tauri/src-tauri` |
 | **Rust 生态** (`axum`, `rusqlite`, `ed25519-dalek`, `scrypt`, `aes-gcm`, `rust_xlsxwriter`, `calamine`, `zip`, `reqwest`) | 见 `Cargo.lock` | MIT / Apache-2.0 | 内嵌纯 Rust 校内服务端（零 `node.exe`） | `apps/desktop-tauri/crates/yq-server` |
 

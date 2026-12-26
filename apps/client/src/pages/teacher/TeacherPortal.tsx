@@ -85,7 +85,6 @@ import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { RubberSegment } from '../../components/RubberSegment';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import { useI18n } from '../../i18n';
 import {
   Select,
@@ -95,7 +94,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { StudentPreviewInput } from '../student/StudentFlow';
-import { downloadStudentReportPng } from '../../utils/student-report';
 
 const SimViewport3D = React.lazy(() =>
   import('../../sim3d/SimViewport3D').then((m) => ({ default: m.SimViewport3D })),

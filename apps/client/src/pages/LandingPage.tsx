@@ -71,12 +71,25 @@ export interface DiscoveryInfo {
   };
 }
 
+const spotlightPending = new WeakMap<HTMLElement, { raf: number; x: number; y: number }>();
+
 function updateSpotlight(ev: React.PointerEvent<HTMLElement>) {
   if (ev.pointerType === 'touch') return;
   const el = ev.currentTarget;
-  const rect = el.getBoundingClientRect();
-  el.style.setProperty('--mx', `${(ev.clientX - rect.left).toFixed(1)}px`);
-  el.style.setProperty('--my', `${(ev.clientY - rect.top).toFixed(1)}px`);
+  const state = spotlightPending.get(el);
+  if (state) {
+    state.x = ev.clientX;
+    state.y = ev.clientY;
+    return;
+  }
+  const next = { raf: 0, x: ev.clientX, y: ev.clientY };
+  next.raf = window.requestAnimationFrame(() => {
+    spotlightPending.delete(el);
+    const rect = el.getBoundingClientRect();
+    el.style.setProperty('--mx', `${(next.x - rect.left).toFixed(1)}px`);
+    el.style.setProperty('--my', `${(next.y - rect.top).toFixed(1)}px`);
+  });
+  spotlightPending.set(el, next);
 }
 
 export const LandingPage: React.FC<{
@@ -96,6 +109,16 @@ export const LandingPage: React.FC<{
   const teacherDesktop = getDesktopBridge()?.edition === 'teacher';
   const { locale, messages, tx, tErr, tDyn } = useI18n();
   const heroStageRef = useRef<HTMLDivElement>(null);
+  const heroPointerRafRef = useRef<number>(0);
+  const heroPointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+
+  useEffect(() => {
+    return () => {
+      if (heroPointerRafRef.current) {
+        window.cancelAnimationFrame(heroPointerRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const desktop = getDesktopBridge();
@@ -133,15 +156,27 @@ export const LandingPage: React.FC<{
 
   const handleHeroPointerMove = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.pointerType === 'touch' || !heroStageRef.current) return;
-    const rect = heroStageRef.current.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return;
-    const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = ((ev.clientY - rect.top) / rect.height) * 2 - 1;
-    heroStageRef.current.style.setProperty('--px', nx.toFixed(3));
-    heroStageRef.current.style.setProperty('--py', ny.toFixed(3));
+    heroPointerPosRef.current.x = ev.clientX;
+    heroPointerPosRef.current.y = ev.clientY;
+    if (heroPointerRafRef.current) return;
+    heroPointerRafRef.current = window.requestAnimationFrame(() => {
+      heroPointerRafRef.current = 0;
+      const el = heroStageRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      const nx = ((heroPointerPosRef.current.x - rect.left) / rect.width) * 2 - 1;
+      const ny = ((heroPointerPosRef.current.y - rect.top) / rect.height) * 2 - 1;
+      el.style.setProperty('--px', nx.toFixed(3));
+      el.style.setProperty('--py', ny.toFixed(3));
+    });
   };
 
   const handleHeroPointerLeave = () => {
+    if (heroPointerRafRef.current) {
+      window.cancelAnimationFrame(heroPointerRafRef.current);
+      heroPointerRafRef.current = 0;
+    }
     if (!heroStageRef.current) return;
     heroStageRef.current.style.setProperty('--px', '0');
     heroStageRef.current.style.setProperty('--py', '0');
@@ -261,6 +296,8 @@ export const LandingPage: React.FC<{
               <img
                 src={`${import.meta.env.BASE_URL}logo-school.png`}
                 alt={messages.brand.name}
+                width={1892}
+                height={546}
                 decoding="async"
                 className="h-6 w-auto shrink-0 object-contain sm:h-7"
               />
@@ -367,6 +404,8 @@ export const LandingPage: React.FC<{
                   src={heroHandsPlate}
                   alt=""
                   aria-hidden="true"
+                  width={1344}
+                  height={415}
                   fetchPriority="high"
                   decoding="async"
                   className="block w-full h-auto"

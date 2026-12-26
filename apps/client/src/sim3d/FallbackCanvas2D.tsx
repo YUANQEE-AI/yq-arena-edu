@@ -1,6 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import type { SceneAnchor, TrajectoryFrame } from '@yq-edu/shared';
-import type { SceneDefinition } from '@yq-edu/sim-engine';
+import { ARM_HOME_POS, resolveSceneLayout, type SceneDefinition } from '@yq-edu/sim-engine';
 import { COLOR_HEX, interpolateFrame } from './sim-math';
 import { useI18n } from '../i18n';
 
@@ -19,6 +19,7 @@ export function FallbackCanvas2D({
 }) {
   const { locale, tAnchor } = useI18n();
   const ref = useRef<HTMLCanvasElement | null>(null);
+  const layout = useMemo(() => resolveSceneLayout(scene, taskAnchors), [scene, taskAnchors]);
   useEffect(() => {
     const c = ref.current;
     if (!c) return;
@@ -31,7 +32,8 @@ export function FallbackCanvas2D({
 
     const isTable = scene.mode === 'tabletop';
     const scale = isTable ? Math.min(w, h) * 1.05 : Math.min(w, h) / 11.5;
-    const toX = (x: number) => w / 2 + x * scale;
+    // 与 3D 俯视相机保持一致，屏幕上方为 +Z，右方为 -X。
+    const toX = (x: number) => w / 2 - x * scale;
     const toY = (z: number) => h / 2 - z * scale;
 
     ctx.strokeStyle = scene.gridColor;
@@ -42,11 +44,13 @@ export function FallbackCanvas2D({
       ctx.beginPath(); ctx.moveTo(0, toY(g)); ctx.lineTo(w, toY(g)); ctx.stroke();
     }
 
-    for (const col of scene.colliders) {
+    const cur = interpolateFrame(frames, currentTime);
+    for (const col of layout.colliders) {
+      const pos = cur?.obstacleOffsets?.[col.id] ?? col.position;
       ctx.fillStyle = col.color ?? '#8B7355';
       const rw = col.size[0] * scale;
       const rh = col.size[2] * scale;
-      ctx.fillRect(toX(col.position[0]) - rw / 2, toY(col.position[2]) - rh / 2, rw, rh);
+      ctx.fillRect(toX(pos[0]) - rw / 2, toY(pos[2]) - rh / 2, rw, rh);
     }
 
     if (frames.length > 1) {
@@ -66,18 +70,11 @@ export function FallbackCanvas2D({
       ctx.setLineDash([]);
     }
 
-    const merged = taskAnchors.map((a) => ({
-      ...scene.defaultAnchors[a.id],
-      ...a,
-      position: a.position ?? scene.defaultAnchors[a.id]?.position ?? [0, 0, 0],
-    }));
-    for (const a of merged) {
-      const px = toX(a.position[0]);
-      const py = toY(a.position[2]);
-      if (a.type === 'obstacle') {
-        ctx.fillStyle = '#B88454';
-        ctx.fillRect(px - 16, py - 14, 32, 28);
-      } else {
+    for (const a of layout.activeAnchors.values()) {
+      const pos = a.type === 'obstacle' ? cur?.obstacleOffsets?.[a.id] : cur?.objectPositions?.[a.id];
+      const px = toX((pos ?? a.position)[0]);
+      const py = toY((pos ?? a.position)[2]);
+      if (a.type !== 'obstacle') {
         ctx.fillStyle = a.type === 'start' ? '#0E3386' : a.color ? (COLOR_HEX[a.color] ?? '#2E7D52') : '#FFFFFF';
         ctx.strokeStyle = '#0E3386';
         ctx.lineWidth = 2.5;
@@ -101,9 +98,9 @@ export function FallbackCanvas2D({
       ctx.fillText(localizedLabel, px, py - 15.5);
     }
 
-    const cur = interpolateFrame(frames, currentTime);
-    const rx = cur ? (isTable && cur.armEnd ? cur.armEnd[0] : cur.x) : (merged[0]?.position[0] ?? 0);
-    const rz = cur ? (isTable && cur.armEnd ? cur.armEnd[2] : cur.z) : (merged[0]?.position[2] ?? 0);
+    const start = isTable ? ARM_HOME_POS : layout.anchors.get('start')?.position;
+    const rx = cur ? (isTable && cur.armEnd ? cur.armEnd[0] : cur.x) : (start?.[0] ?? 0);
+    const rz = cur ? (isTable && cur.armEnd ? cur.armEnd[2] : cur.z) : (start?.[2] ?? 0);
     ctx.fillStyle = '#252C34';
     ctx.beginPath();
     ctx.arc(toX(rx), toY(rz), 12, 0, Math.PI * 2);
@@ -112,14 +109,14 @@ export function FallbackCanvas2D({
     ctx.font = 'bold 10px sans-serif';
     ctx.fillText('R', toX(rx), toY(rz) + 3);
 
-    if (collisionPos) {
+    if (collisionPos && currentTime >= (frames.at(-1)?.t ?? 0) - 0.15) {
       ctx.strokeStyle = '#DC2626';
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.arc(toX(collisionPos[0]), toY(collisionPos[2]), 20, 0, Math.PI * 2);
       ctx.stroke();
     }
-  }, [scene, taskAnchors, frames, currentTime, collisionPos, locale, tAnchor]);
+  }, [scene, layout, frames, currentTime, collisionPos, locale, tAnchor]);
 
   return <canvas ref={ref} width={640} height={420} className="w-full h-full object-contain" />;
 }

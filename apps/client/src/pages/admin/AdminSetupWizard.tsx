@@ -317,6 +317,9 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
               <img
                 src={`${import.meta.env.BASE_URL}logo.png`}
                 alt="元企科技"
+                width={1892}
+                height={546}
+                decoding="async"
                 className="h-7 w-fit object-contain"
               />
 

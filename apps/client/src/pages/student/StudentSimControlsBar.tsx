@@ -14,7 +14,7 @@ import type { SimExecutionResult } from '@yq-edu/sim-engine';
 import { RubberSegment } from '../../components/RubberSegment';
 import type { BlocklyEditorHandle } from '../../blockly/BlocklyEditor';
 import { useI18n } from '../../i18n';
-import { downloadStudentReportPng, type StudentReportData } from '../../utils/student-report';
+import type { StudentReportData } from '../../utils/student-report';
 import { renderPythonSyntax } from './student-helpers';
 
 export interface StudentPythonMirrorProps {
@@ -244,7 +244,11 @@ export const StudentSimControlsBar: React.FC<StudentSimControlsBarProps> = ({
               type="button"
               onClick={() => {
                 const d = buildStudentReportData();
-                if (d) void downloadStudentReportPng(d);
+                if (d) {
+                  void import('../../utils/student-report').then(({ downloadStudentReportPng }) =>
+                    downloadStudentReportPng(d),
+                  );
+                }
               }}
               className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#159957]/40 bg-[#EDF9F2] px-2.5 text-xs font-extrabold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"
               title={tx(

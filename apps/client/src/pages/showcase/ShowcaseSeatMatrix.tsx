@@ -152,12 +152,13 @@ export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = React.memo(
             </div>
 
             {/* 45-Seat Architectural Heatmap Grid */}
-            <div className={`yq-showcase-scroll grid min-h-0 flex-1 ${gridColsClass} gap-2 overflow-y-auto pr-0.5`}>
-              {visibleSeats.map((seat) => {
+            <div className={`yq-showcase-scroll yq-contain-pane grid min-h-0 flex-1 ${gridColsClass} gap-2 overflow-y-auto pr-0.5`}>
+              {visibleSeats.map((seat, seatIdx) => {
                 const heat = classifySeatHeat(seat);
                 const st = HEAT_STYLE[heat];
                 const isSelected = activeSeatNo === seat.seat_no;
                 const isGlowing = Boolean(glowSeats[seat.seat_no]);
+                const deferCls = seatIdx >= 15 ? 'yq-defer-tile ' : '';
 
                 if (heat === 'empty') {
                   return (
@@ -166,7 +167,7 @@ export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = React.memo(
                       type="button"
                       data-testid={`showcase-seat-${seat.seat_no}`}
                       onClick={() => onSelectSeat(seat.seat_no)}
-                      className={`group relative flex flex-col items-center justify-center rounded-xl border transition cursor-pointer ${st.tile} ${
+                      className={`${deferCls}group relative flex flex-col items-center justify-center rounded-xl border transition cursor-pointer ${st.tile} ${
                         isSelected ? 'ring-2 ring-[#EA5B18]' : ''
                       }`}
                     >
@@ -188,7 +189,7 @@ export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = React.memo(
                     type="button"
                     data-testid={`showcase-seat-${seat.seat_no}`}
                     onClick={() => onSelectSeat(seat.seat_no)}
-                    className={`relative flex flex-col justify-between overflow-hidden rounded-xl border text-left transition cursor-pointer ${
+                    className={`${deferCls}relative flex flex-col justify-between overflow-hidden rounded-xl border text-left transition cursor-pointer ${
                       isLargeCard ? 'p-3' : 'p-2'
                     } ${st.tile} ${
                       isSelected

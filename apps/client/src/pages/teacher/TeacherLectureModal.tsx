@@ -98,7 +98,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { StudentPreviewInput } from '../student/StudentFlow';
-import { downloadStudentReportPng } from '../../utils/student-report';
 
 import {
   ApiError,
@@ -419,6 +418,9 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             <img
                               src={revealedPredict ? STUDENT_MASCOTS.cheer : STUDENT_MASCOTS.confused}
                               alt={tx('课堂预测吉祥物', 'Mascote da Previsão', 'Prediction Mascot', '課堂預測吉祥物')}
+                              width={368}
+                              height={420}
+                              decoding="async"
                               className="h-full w-full select-none object-contain"
                               draggable={false}
                             />
@@ -558,6 +560,9 @@ export const TeacherLectureModal: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           <img
                             src={STUDENT_MASCOTS.pass}
                             alt={tx('素养徽章吉祥物', 'Mascote da Medalha', 'Badge Mascot', '素養徽章吉祥物')}
+                            width={368}
+                            height={420}
+                            decoding="async"
                             className="h-full w-full select-none object-contain"
                             draggable={false}
                           />

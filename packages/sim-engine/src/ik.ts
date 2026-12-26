@@ -16,6 +16,11 @@ const WRIST_DROP = 0.05;
 const MAX_WORK_RADIUS = 0.35;
 const MIN_WORK_RADIUS = 0.06;
 
+/** 与视窗共享关节间距和工具中心点，单位为米。 */
+export const ARM_GEOMETRY = {
+  baseHeight: BASE_HEIGHT, upperArm: LINK1, forearm: LINK2, wristDrop: WRIST_DROP, radius: MAX_WORK_RADIUS,
+} as const;
+
 export function solveArmIK(x: number, y: number, z: number): ArmIkResult {
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
     return {

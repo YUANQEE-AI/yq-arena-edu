@@ -8,6 +8,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./scenes": {
+      "types": "./src/scenes.ts",
+      "default": "./dist/scenes.js"
     }
   },
   "scripts": {

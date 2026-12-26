@@ -89,11 +89,6 @@ import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
 import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
 import {
-  downloadStudentReportPng,
-  openPrintableStudentReport,
-  type StudentReportData,
-} from '../../utils/student-report';
-import {
   formatClock,
   STUDENT_MASCOTS,
   WorkspaceModuleFallback,
@@ -587,6 +582,9 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                             <img
                               src={ipGuideImg}
                               alt={tx('任务小向导', 'Guia da Missão', 'Mission Guide', '任務小嚮導')}
+                              width={369}
+                              height={420}
+                              decoding="async"
                               className="h-full w-full select-none object-contain drop-shadow-2xs"
                               draggable={false}
                             />
@@ -922,6 +920,10 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                                     : ipEncourageImg
                               }
                               alt={tx('猜一猜小伙伴', 'Mascote de Previsão', 'Prediction Mascot', '猜一猜小夥伴')}
+                              width={368}
+                              height={420}
+                              loading="lazy"
+                              decoding="async"
                               className="h-full w-full select-none object-contain"
                               draggable={false}
                             />

@@ -77,7 +77,6 @@ import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import {
   Select,
   SelectContent,
@@ -86,7 +85,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { StudentPreviewInput } from '../student/StudentFlow';
-import { downloadStudentReportPng } from '../../utils/student-report';
 
 import {
   ApiError,
@@ -476,29 +474,31 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                   : posterOutcome === 'completed'
                                     ? 100
                                     : 0;
-                            void downloadStudentReportPng({
-                              schoolName: portfolio.school_name || tx('YQ Arena 具身智能教育实训平台', 'YQ Arena Plataforma de Robótica Incorporada', 'YQ Arena Embodied Robotics Platform', 'YQ Arena 具身智能教育實訓平台'),
-                              className: curClass?.name ?? portfolio.class_name ?? '',
-                              seatNo: matchedRun?.seat_no ?? fallbackRun?.seat_no ?? 1,
-                              studentNames: [portfolio.name],
-                              unitId: targetUnitId,
-                              unitTitle: tUnit(targetUnitId, unitRow?.title ?? catUnit?.title ?? matchedRun?.unit_title ?? targetUnitId),
-                              sceneName: catUnit
-                                ? tScene(catUnit.scene_id, catUnit.scene_name)
-                                : unitRow?.scene_name
-                                  ? tDyn(unitRow.scene_name)
-                                  : tx('实训仿真场景', 'Cenário de Simulação', 'Simulation Scene', '實訓仿真場景'),
-                              robotName: catUnit
-                                ? tRobot(catUnit.model_id).name
-                                : tx('具身智能机器人', 'Robô Incorporado', 'Embodied Robot', '具身智能機器人'),
-                              outcome: posterOutcome,
-                              durationS: unitRow?.best_duration_s ?? matchedRun?.duration_s ?? 0,
-                              autoScore: resolvedScore,
-                              attempts: unitRow?.run_count ?? unitRuns.length,
-                              blockCount: catUnit?.whitelist?.length ?? 0,
-                              teacherComment: evalComment,
-                              rubricScores: rubricMap,
-                            });
+                            void import('../../utils/student-report').then(({ downloadStudentReportPng }) =>
+                              downloadStudentReportPng({
+                                schoolName: portfolio.school_name || tx('YQ Arena 具身智能教育实训平台', 'YQ Arena Plataforma de Robótica Incorporada', 'YQ Arena Embodied Robotics Platform', 'YQ Arena 具身智能教育實訓平台'),
+                                className: curClass?.name ?? portfolio.class_name ?? '',
+                                seatNo: matchedRun?.seat_no ?? fallbackRun?.seat_no ?? 1,
+                                studentNames: [portfolio.name],
+                                unitId: targetUnitId,
+                                unitTitle: tUnit(targetUnitId, unitRow?.title ?? catUnit?.title ?? matchedRun?.unit_title ?? targetUnitId),
+                                sceneName: catUnit
+                                  ? tScene(catUnit.scene_id, catUnit.scene_name)
+                                  : unitRow?.scene_name
+                                    ? tDyn(unitRow.scene_name)
+                                    : tx('实训仿真场景', 'Cenário de Simulação', 'Simulation Scene', '實訓仿真場景'),
+                                robotName: catUnit
+                                  ? tRobot(catUnit.model_id).name
+                                  : tx('具身智能机器人', 'Robô Incorporado', 'Embodied Robot', '具身智能機器人'),
+                                outcome: posterOutcome,
+                                durationS: unitRow?.best_duration_s ?? matchedRun?.duration_s ?? 0,
+                                autoScore: resolvedScore,
+                                attempts: unitRow?.run_count ?? unitRuns.length,
+                                blockCount: catUnit?.whitelist?.length ?? 0,
+                                teacherComment: evalComment,
+                                rubricScores: rubricMap,
+                              }),
+                            );
                             notify(tx('已生成高清成果海报（PNG）', 'Cartaz de resultados PNG gerado', 'Generated HD achievement poster (PNG)', '已產生高清成果海報（PNG）'));
                           }}
                           className="yq-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-2 border-[#159957] bg-[#EDF9F2] px-4 py-2.5 text-sm font-bold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"

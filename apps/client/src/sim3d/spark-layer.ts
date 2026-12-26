@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
+import { SPARK_GROUND_SCENE_IDS } from './sim-math';
 
 export interface SparkSceneLayer {
   active: boolean;
@@ -21,25 +22,57 @@ function seededRand(seed: number): () => number {
  * - 使用 SparkRenderer + SplatMesh 在树木冠层、灌木绿篱、花坛花卉、路灯暖光光晕、池塘水波反光与远景绿化处
  *   生成柔和的体积高斯溅射云（Volumetric 3DGS），消除低多边形植物/光效的生硬棱角；
  * - 若后续传入实景扫描的 .spz / .ply / .splat / .sog URL，可直接叠加真实 3DGS 实景底座。
- * - 在不支持 WebGL2 的环境下自动优雅降级，保证纯 Three.js PBR 正常运行。
+ * - Spark 不可用时保留 Three.js 道具。无 WebGL2 时由视窗切换到 2D 画布。
  */
 export function createSparkSceneLayer(
   renderer: THREE.WebGLRenderer,
   threeScene: THREE.Scene,
   scene: SceneDefinition,
-  opts?: { splatUrl?: string; compact?: boolean },
+  opts?: { splatUrl?: string; compact?: boolean; onDirty?: () => void },
 ): SparkSceneLayer {
   if (!renderer.capabilities.isWebGL2) {
     return { active: false, splatCount: 0, dispose: () => {} };
   }
 
   let spark: SparkRenderer | null = null;
-  const meshes: SplatMesh[] = [];
+  const meshes = new Set<SplatMesh>();
+  let disposed = false;
+  const release = (mesh: SplatMesh) => {
+    if (!meshes.delete(mesh)) return;
+    threeScene.remove(mesh);
+    try { mesh.dispose(); } catch { /* WebGL context lost */ }
+  };
+  const attach = (mesh: SplatMesh) => {
+    meshes.add(mesh);
+    // 外部文件的解析错误发生在构造函数返回后。单个文件失败时保留程序化植被。
+    void mesh.initialized.then(() => {
+      if (disposed) {
+        release(mesh);
+        return;
+      }
+      threeScene.add(mesh);
+      opts?.onDirty?.();
+    }).catch((err) => {
+      release(mesh);
+      if (!disposed) console.warn('[SparkLayer] splat initialization failed:', err);
+    });
+  };
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const mesh of meshes) {
+      if (mesh.isInitialized) release(mesh);
+    }
+    if (spark) {
+      threeScene.remove(spark);
+      try { spark.dispose(); } catch { /* WebGL context lost */ }
+    }
+  };
   let splatCount = 0;
   const compact = Boolean(opts?.compact);
 
   try {
-    spark = new SparkRenderer({ renderer });
+    spark = new SparkRenderer({ renderer, onDirty: opts?.onDirty });
     spark.minPixelRadius = 0.85;
     spark.maxStdDev = 1.85;
     threeScene.add(spark);
@@ -84,7 +117,8 @@ export function createSparkSceneLayer(
             // 顶部受暖阳光照射偏黄绿，内部暗部偏深冷墨绿，形成逼真体积光照层次
             const sunBias = (ly / Math.max(0.05, ry)) * 0.14 + (rand() - 0.5) * 0.08;
             color.copy(base).offsetHSL(sunBias > 0 ? -0.025 : 0.015, (rand() - 0.5) * 0.06, sunBias);
-            const opacity = 0.78 + rand() * 0.18;
+            color.convertLinearToSRGB();
+            const opacity = 0.60 + rand() * 0.24;
             splats.pushSplat(center, scales, quat, opacity, color);
             splatCount++;
           }
@@ -112,7 +146,7 @@ export function createSparkSceneLayer(
               );
               quat.identity();
               scales.set(0.026, 0.022, 0.026);
-              color.set(flowerPalette[i % flowerPalette.length]);
+              color.set(flowerPalette[i % flowerPalette.length]).convertLinearToSRGB();
               splats.pushSplat(center, scales, quat, 0.94, color);
               splatCount++;
             }
@@ -122,7 +156,7 @@ export function createSparkSceneLayer(
             // 柔和暖色体积光晕（模拟灯具空气散射 Glow）
             const glowCount = compact ? 4 : 10;
             for (let i = 0; i < glowCount; i++) {
-              center.set(p.position[0] + 0.3, p.size[1] - 0.09, p.position[2]);
+              center.set(p.position[0] + 0.34, p.size[1] + 0.015, p.position[2]);
               quat.identity();
               const r = 0.08 + (i / glowCount) * 0.18;
               scales.set(r, r * 0.85, r);
@@ -138,7 +172,7 @@ export function createSparkSceneLayer(
               const ang = rand() * Math.PI * 2;
               const rx = (0.2 + rand() * 0.3) * pw;
               const rz = (0.2 + rand() * 0.3) * pd;
-              center.set(p.position[0] + Math.cos(ang) * rx, 0.08, p.position[2] + Math.sin(ang) * rz);
+              center.set(p.position[0] + Math.cos(ang) * rx, 0.11, p.position[2] + Math.sin(ang) * rz);
               quat.identity();
               scales.set(0.14 + rand() * 0.16, 0.025, 0.09 + rand() * 0.1);
               color.set(rand() > 0.4 ? '#E0F2FE' : '#7DD3FC');
@@ -149,10 +183,7 @@ export function createSparkSceneLayer(
         }
 
         // 室外场景外围远景柔和绿篱带（严格位于 walkableBounds 之外，增强景深真实感）
-        if (
-          scene.mode === 'ground' &&
-          (scene.sceneId === 'SCN-XIAOQU-01' || scene.sceneId === 'SCN-CAMPUS-01' || scene.sceneId === 'SCN-PARK-01' || scene.sceneId === 'SCN-CAMPUS-CUSTOM-01')
-        ) {
+        if (scene.mode === 'ground' && SPARK_GROUND_SCENE_IDS.has(scene.sceneId)) {
           const hedgeCount = compact ? 42 : 140;
           for (let i = 0; i < hedgeCount; i++) {
             const hx = -4.6 + (i / Math.max(1, hedgeCount - 1)) * 9.2;
@@ -161,7 +192,7 @@ export function createSparkSceneLayer(
             euler.set(rand() * 0.5, rand() * Math.PI, rand() * 0.5);
             quat.setFromEuler(euler);
             scales.set(0.08 + rand() * 0.045, 0.07 + rand() * 0.04, 0.08 + rand() * 0.04);
-            color.set('#4A7E4C').offsetHSL((rand() - 0.5) * 0.03, 0.02, (rand() - 0.5) * 0.12);
+            color.set('#4A7E4C').offsetHSL((rand() - 0.5) * 0.03, 0.02, (rand() - 0.5) * 0.08).convertLinearToSRGB();
             splats.pushSplat(center, scales, quat, 0.84, color);
             splatCount++;
           }
@@ -174,7 +205,7 @@ export function createSparkSceneLayer(
                 center.set(sideX + (rand() - 0.5) * 0.32, 0.24 + rand() * 0.16, hz);
                 quat.identity();
                 scales.set(0.075 + rand() * 0.04, 0.065 + rand() * 0.04, 0.085 + rand() * 0.045);
-                color.set('#558A52').offsetHSL((rand() - 0.5) * 0.025, 0.04, (rand() - 0.5) * 0.12);
+                color.set('#558A52').offsetHSL((rand() - 0.5) * 0.025, 0.04, (rand() - 0.5) * 0.08).convertLinearToSRGB();
                 splats.pushSplat(center, scales, quat, 0.84, color);
                 splatCount++;
               }
@@ -183,49 +214,14 @@ export function createSparkSceneLayer(
         }
       },
     });
-    threeScene.add(proceduralMesh);
-    meshes.push(proceduralMesh);
-
-    // 若提供外部真实 3DGS 实景扫描文件（.spz / .ply / .splat / .sog），直接挂载到场景中
+    attach(proceduralMesh);
     const sceneSplatUrl = opts?.splatUrl ?? (scene as SceneDefinition & { splatUrl?: string }).splatUrl;
-    if (sceneSplatUrl) {
-      const externalMesh = new SplatMesh({ url: sceneSplatUrl });
-      threeScene.add(externalMesh);
-      meshes.push(externalMesh);
-    }
+    if (sceneSplatUrl) attach(new SplatMesh({ url: sceneSplatUrl }));
 
-    return {
-      active: true,
-      splatCount,
-      dispose: () => {
-        for (const m of meshes) {
-          threeScene.remove(m);
-          try {
-            m.dispose();
-          } catch {
-            // ignore disposal errors on lost context
-          }
-        }
-        if (spark) {
-          threeScene.remove(spark);
-          try {
-            spark.dispose();
-          } catch {
-            // ignore disposal errors on lost context
-          }
-        }
-      },
-    };
+    return { active: true, splatCount, dispose };
   } catch (err) {
     console.warn('[SparkLayer] gracefully falling back to pure Three.js PBR:', err);
-    for (const m of meshes) {
-      threeScene.remove(m);
-      try { m.dispose(); } catch { /* ignore */ }
-    }
-    if (spark) {
-      threeScene.remove(spark);
-      try { spark.dispose(); } catch { /* ignore */ }
-    }
+    dispose();
     return { active: false, splatCount: 0, dispose: () => {} };
   }
 }

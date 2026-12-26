@@ -82,16 +82,10 @@ import { AudioSettingsPopover } from '../../components/AudioSettingsPopover';
 import { ToastBanner } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
 import { SafetyMascotBanner } from '../../components/SafetyMascotBanner';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import { SeatSwipeCheckin } from '../../components/SeatSwipeCheckin';
 import { Step, Stepper } from '../../components/Stepper';
 import { playGentleRetrySound, playSuccessChord } from '../../utils/sound';
 import { speakAuto, speakOffline, stopSpeaking } from '../../utils/tts';
-import {
-  downloadStudentReportPng,
-  openPrintableStudentReport,
-  type StudentReportData,
-} from '../../utils/student-report';
 import {
   formatClock,
   STUDENT_MASCOTS,
@@ -193,6 +187,9 @@ export const StudentReplayScreen: React.FC<StudentReplayScreenProps> = ({
               <img
                 src={ipInspectImg}
                 alt=""
+                width={368}
+                height={420}
+                decoding="async"
                 className="h-16 w-16 shrink-0 object-contain select-none"
               />
               <h1 className="text-[26px] font-black text-[#0F172A]">

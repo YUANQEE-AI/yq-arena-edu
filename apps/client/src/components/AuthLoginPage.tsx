@@ -1,11 +1,13 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { Suspense, useId, useState } from 'react';
 import { ChevronRight, Cpu, Eye, EyeOff, Lock, User, Zap } from 'lucide-react';
-import { getSceneDefinition } from '@yq-edu/curriculum';
 import type { RobotModelId } from '@yq-edu/shared';
 import { isDesktopClient } from '../api/client';
 import { AppTopBar } from './AppChrome';
-import { SceneIllustration } from './SceneIllustration';
 import { useI18n } from '../i18n';
+
+const SceneIllustration = React.lazy(() =>
+  import('./SceneIllustration').then((m) => ({ default: m.SceneIllustration })),
+);
 
 const LOGIN_SCENES: Record<'teacher' | 'admin', { sceneId: string; modelId: RobotModelId }> = {
   teacher: { sceneId: 'SCN-XIAOQU-01', modelId: 'QUAD-GO2' },
@@ -65,12 +67,7 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
   const errId = `${formId}-error`;
   const desktopMode = isDesktopClient();
 
-  const previewScene = useMemo(() => {
-    const cfg = LOGIN_SCENES[variant];
-    const scene = getSceneDefinition(cfg.sceneId);
-    const anchors = Object.values(scene.defaultAnchors).slice(0, 4);
-    return { scene, anchors, modelId: cfg.modelId };
-  }, [variant]);
+  const previewScene = LOGIN_SCENES[variant];
 
   return (
     <div
@@ -113,11 +110,12 @@ export const AuthLoginPage: React.FC<AuthLoginPageProps> = ({
 
             <div className="relative z-10 overflow-hidden rounded-2xl border border-white bg-white p-2 shadow-[0_14px_34px_-18px_rgba(15,23,42,0.18)]">
               <div className="aspect-[340/216] w-full overflow-hidden rounded-xl bg-[#F1F5FA]">
-                <SceneIllustration
-                  sceneId={previewScene.scene.sceneId}
-                  modelId={previewScene.modelId}
-                  anchors={previewScene.anchors}
-                />
+                <Suspense fallback={<div className="h-full w-full animate-pulse bg-[#E2E8F0]/60" />}>
+                  <SceneIllustration
+                    sceneId={previewScene.sceneId}
+                    modelId={previewScene.modelId}
+                  />
+                </Suspense>
               </div>
               <div className="mt-2.5 flex items-center justify-between gap-1 rounded-xl bg-[#F8FAFC] px-3 py-2">
                 <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#1D4ED8]">

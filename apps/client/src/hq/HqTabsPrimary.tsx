@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useDeferredValue } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -120,6 +120,8 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
   onNotify,
   onAuthErr,
 }) => {
+  const deferredOrgSearch = useDeferredValue(orgSearch);
+
   if (tab === 'overview' && overview) {
     const k = overview.kpis;
     return (
@@ -359,7 +361,7 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
   if (tab === 'orgs') {
     const filtered = orgs.filter((o) => {
       const okStatus = orgStatusFilter === 'all' || o.status === orgStatusFilter;
-      const kw = orgSearch.trim().toLowerCase();
+      const kw = deferredOrgSearch.trim().toLowerCase();
       const okKw =
         !kw ||
         o.school_name.toLowerCase().includes(kw) ||
@@ -412,14 +414,14 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">
-          {filtered.map((org) => {
+          {filtered.map((org, orgIdx) => {
             const lic = org.current_license;
             const skuMeta = lic ? SKU_LABELS[lic.sku] : null;
             const suspended = org.status === 'suspended';
             return (
               <div
                 key={org.org_id}
-                className={`yq-panel flex flex-col justify-between p-5 ${suspended ? 'border-[#F5BDBD] bg-[#FFF8F8]' : ''}`}
+                className={`${orgIdx >= 6 ? 'yq-defer-card ' : ''}yq-panel flex flex-col justify-between p-5 ${suspended ? 'border-[#F5BDBD] bg-[#FFF8F8]' : ''}`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">

@@ -91,7 +91,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { StudentPreviewInput } from '../student/StudentFlow';
-import { downloadStudentReportPng } from '../../utils/student-report';
 
 import {
   ApiError,
@@ -1350,7 +1349,7 @@ export const TeacherLibraryTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
 
                       {/* 单元卡片网格 */}
                       <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(258px,1fr))]">
-                        {visibleCatalogUnits.map((u) => {
+                        {visibleCatalogUnits.map((u, uIdx) => {
                           const selected = selectedCatalogUnit?.unit_id === u.unit_id;
                           const bot = tRobot(u.model_id);
                           return (
@@ -1358,7 +1357,7 @@ export const TeacherLibraryTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                               key={u.unit_id}
                               type="button"
                               onClick={() => setSelectedUnitId(u.unit_id)}
-                              className={`group flex flex-col rounded-2xl border p-3 text-left transition duration-150 cursor-pointer ${
+                              className={`${uIdx >= 6 ? 'yq-defer-card ' : ''}group flex flex-col rounded-2xl border p-3 text-left transition duration-150 cursor-pointer ${
                                 selected
                                   ? 'border-[#0E3386] bg-[#EAEFFA]/40 shadow-[0_8px_20px_-10px_rgba(14,51,134,0.3)] ring-2 ring-[#0E3386]/20'
                                   : u.authorized

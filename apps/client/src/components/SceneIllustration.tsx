@@ -1,6 +1,6 @@
 import React from 'react';
 import type { SceneAnchor } from '@yq-edu/shared';
-import { getSceneDefinition } from '@yq-edu/curriculum';
+import { getSceneDefinition } from '@yq-edu/curriculum/scenes';
 import { useI18n } from '../i18n';
 
 const BG_BY_SCENE: Record<string, { bg: string; panel: string; grid: string; badge: string }> = {

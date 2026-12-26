@@ -77,7 +77,6 @@ import { AppTopBar, StatusPill } from '../../components/AppChrome';
 import { AuthLoginPage } from '../../components/AuthLoginPage';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../../components/ConfirmModal';
 import { RubberSegment } from '../../components/RubberSegment';
-import { SceneIllustration } from '../../components/SceneIllustration';
 import {
   Select,
   SelectContent,
@@ -86,7 +85,6 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { StudentPreviewInput } from '../student/StudentFlow';
-import { downloadStudentReportPng } from '../../utils/student-report';
 
 import {
   ApiError,
@@ -740,7 +738,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                 {/* 主体：左 45 席紧凑全览/标准看板 + 右 投屏预览（W10） */}
                 <div className="grid gap-4 lg:grid-cols-12">
                   <div
-                    className={`grid lg:col-span-8 ${
+                    className={`yq-contain-pane grid lg:col-span-8 ${
                       compact45View
                         ? 'grid-cols-5 gap-1.5 sm:grid-cols-9'
                         : 'grid-cols-2 gap-2.5 sm:grid-cols-5'
@@ -757,10 +755,11 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         }
                         return s.status === seatFilter;
                       })
-                      .map((s) => {
+                      .map((s, seatIdx) => {
                       const isSel = selectedSeatNo === s.seat_no;
                       const isEmpty = s.display_names.length === 0;
                       const isAway = s.online && !s.focused;
+                      const deferTileCls = seatIdx >= 15 ? 'yq-defer-tile ' : '';
                       if (compact45View) {
                         const dotCls = s.help_active
                           ? 'bg-[#DC2626] animate-pulse'
@@ -778,7 +777,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             key={s.seat_no}
                             type="button"
                             onClick={() => setSelectedSeatNo(s.seat_no)}
-                            className={`relative flex flex-col justify-between rounded-xl border p-2 text-left transition cursor-pointer ${
+                            className={`${deferTileCls}relative flex flex-col justify-between rounded-xl border p-2 text-left transition cursor-pointer ${
                               isSel
                                 ? 'border-[#0E3386] bg-[#EAEFFA]/70 ring-2 ring-[#0E3386]/30'
                                 : s.help_active

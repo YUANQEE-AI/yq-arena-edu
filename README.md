@@ -56,7 +56,7 @@ yq-arena-os-edu/
 
 ### 环境要求
 - **Node.js** `>= 22.13.0`（Node 服务端使用内置 `node:sqlite`）
-- **Bun** `>= 1.2.0`（Workspaces 依赖管理与脚本执行）
+- **Bun** `>= 1.4.0`（Workspaces 依赖管理与脚本执行）
 - 如需本地编译 **Tauri 2 Windows 桌面客户端**，另需 **Rust 工具链**（`cargo` / `rustc`）与 **Windows WebView2** 运行时
 
 ### 常用启动命令
@@ -108,11 +108,17 @@ docker compose up -d
 # 全工作区 TypeScript 严格类型检查
 bun run typecheck
 
-# 运行全部 9 个测试文件 / 73 项 Vitest 自动化测试
-# （含 RT-03 48 单元 × 10 次确定性、多语言校验、设备守卫、45 席并发、商业计次与安全红线、Rust Parity E2E）
+# 运行 Vitest。若要覆盖 Rust 跨端测试，先构建 yq-server
+cargo build --locked --manifest-path apps/desktop-tauri/Cargo.toml -p yq-server
 bun run test
 
-# Rust 桌面端与内置服务端静态检查 + 单元测试（9 项）
+# 在隔离的临时校端和本机 Chrome 中验证学生实训、教师回放、测验失败重试、退回重交和 WebGL 恢复
+# 修改代码后先更新网页产物。使用 Edge 时设置环境变量 YQ_BROWSER=msedge
+# 需要保留各阶段截图时设置环境变量 YQ_TEST_SCREENSHOTS=out/verification
+bun run build
+bun run test:classroom
+
+# Rust 桌面端与内置服务端静态检查及测试
 cd apps/desktop-tauri
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

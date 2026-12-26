@@ -213,7 +213,9 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
   useEffect(() => {
     if (method !== 'online' || !autoPoll || !shouldPoll) return;
     const timer = window.setInterval(() => {
-      void checkStatus({ manual: false, pullIfApproved: true });
+      if (document.visibilityState === 'visible') {
+        void checkStatus({ manual: false, pullIfApproved: true });
+      }
     }, 5000);
     return () => window.clearInterval(timer);
   }, [method, autoPoll, shouldPoll, checkStatus]);

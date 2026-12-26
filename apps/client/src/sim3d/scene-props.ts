@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { SceneAnchor } from '@yq-edu/shared';
 import type { SceneDefinition, SceneProp } from '@yq-edu/sim-engine';
+import { addBookcase, addLivingWindow, addPondGarden, addRoofEquipment } from './scene-details';
 import {
   createBarkTexture,
   createBuildingFacadePbrSet,
   createCardboardTexture,
   createFoliageTexture,
   createSignboardTexture,
+  createTrackTexture,
   createWorkbenchMatPbrSet,
   makeContactShadowMesh,
   registerWorldLabel,
@@ -111,7 +113,8 @@ export function addRealisticProp(
         metalness: 0.12,
         clearcoat: 0.65,
       });
-      const signFront = new THREE.Mesh(new RoundedBoxGeometry(Math.min(w + 0.38, 2.6), 0.64, 0.12, 2, 0.02), signMat);
+      const signFront = new THREE.Mesh(new THREE.BoxGeometry(Math.min(w + 0.38, 2.6), 0.64, 0.12),
+        [gateRoofMat, gateRoofMat, gateRoofMat, gateRoofMat, signMat, signMat]);
       signFront.position.set(0, h + 0.64, 0);
       signFront.castShadow = true;
       g.add(signFront);
@@ -256,7 +259,7 @@ export function addRealisticProp(
         new RoundedBoxGeometry(Math.min(w, 2.3), 0.48, 0.12, 2, 0.02),
         new THREE.MeshPhysicalMaterial({ map: signTex, roughness: 0.3, clearcoat: 0.5 }),
       );
-      plaque.position.set(0, h + 0.16, 0);
+      plaque.position.set(0, h + 0.16, -0.24);
       g.add(plaque);
     }
     g.add(makeContactShadowMesh(w * 0.75, 0.85, 0.44, 0.012));
@@ -363,6 +366,7 @@ export function addRealisticProp(
     const fanGrille = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.03, 14), new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.7 }));
     fanGrille.position.set(0, bh + 0.35, bd * 0.2);
     g.add(penthouse, hvac, fanGrille);
+    addRoofEquipment(g, bw, bh, bd);
 
     g.position.set(p.position[0], 0, p.position[2]);
     threeScene.add(g);
@@ -684,26 +688,31 @@ export function addRealisticProp(
       g.add(makeContactShadowMesh(bw * 0.68, bd * 0.75, 0.45, 0.012));
     } else {
       const castIron = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.48, metalness: 0.65 });
-      const alongX = bw > bd;
-      for (let i = -1; i <= 1; i++) {
-        const slat = new THREE.Mesh(
-          new RoundedBoxGeometry(alongX ? bw : bd * 0.28, 0.045, alongX ? bd * 0.28 : bd, 2, 0.01),
-          mat,
-        );
-        slat.position.set(alongX ? 0 : i * bd * 0.31, bh * 0.88, alongX ? i * bd * 0.31 : 0);
+      // 用局部横向坐标搭建长椅，再朝步道旋转。纵向长椅的座深取短边。
+      const length = Math.max(bw, bd);
+      const depth = Math.min(bw, bd);
+      g.rotation.y = bw > bd ? (p.position[2] > 0 ? Math.PI : 0) : Math.sign(p.position[0]) * Math.PI / 2;
+      const slatGeo = new RoundedBoxGeometry(length, 0.04, depth * 0.2, 1, 0.009);
+      for (const i of [-1.5, -0.5, 0.5, 1.5]) {
+        const slat = new THREE.Mesh(slatGeo, mat);
+        slat.position.set(0, bh - 0.02, i * depth * 0.245);
         slat.castShadow = true;
         g.add(slat);
       }
-      const back = new THREE.Mesh(new RoundedBoxGeometry(alongX ? bw : 0.06, 0.24, alongX ? 0.06 : bd, 2, 0.015), mat);
-      back.position.set(alongX ? 0 : -bd * 0.42, bh + 0.16, alongX ? -bd * 0.42 : 0);
-      back.castShadow = true;
-      g.add(back);
+      for (const dy of [0.13, 0.26]) {
+        const back = new THREE.Mesh(slatGeo, mat);
+        back.rotation.x = Math.PI / 2 - 0.09;
+        back.position.set(0, bh + dy, -depth * 0.39 - dy * 0.09);
+        back.castShadow = true;
+        g.add(back);
+      }
       for (const sx of [-1, 1]) {
-        const lx = alongX ? sx * (bw / 2 - 0.14) : 0;
-        const lz = alongX ? 0 : sx * (bd / 2 - 0.14);
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(alongX ? 0.07 : bd * 0.88, bh * 0.86, alongX ? bd * 0.88 : 0.07), castIron);
-        leg.position.set(lx, bh * 0.43, lz);
-        g.add(leg);
+        const x = sx * (length / 2 - 0.14);
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, bh - 0.04, depth * 0.8), castIron);
+        leg.position.set(x, (bh - 0.04) / 2, 0);
+        const support = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.38, 0.045), castIron);
+        support.position.set(x, bh + 0.1, -depth * 0.36);
+        g.add(leg, support);
       }
     }
     g.position.set(p.position[0], 0, p.position[2]);
@@ -738,24 +747,16 @@ export function addRealisticProp(
   }
 
   if (p.kind === 'track') {
-    const g = new THREE.Group();
-    const outer = new THREE.Mesh(new THREE.BoxGeometry(p.size[0], 0.014, p.size[2]), mat);
-    outer.position.y = 0.008;
-    outer.receiveShadow = true;
-    const laneLine = new THREE.Mesh(
-      new THREE.BoxGeometry(p.size[0] - 0.35, 0.016, p.size[2] - 0.35),
-      new THREE.MeshBasicMaterial({ color: '#FFFFFF', transparent: true, opacity: 0.72 }),
+    const track = new THREE.Mesh(
+      new THREE.PlaneGeometry(p.size[0], p.size[2]),
+      new THREE.MeshStandardMaterial({
+        map: createTrackTexture(p.color, p.accentColor ?? '#5B9A68'), alphaTest: 0.5, roughness: 0.94,
+      }),
     );
-    laneLine.position.y = 0.009;
-    const turf = new THREE.Mesh(
-      new THREE.BoxGeometry(p.size[0] - 1.15, 0.02, p.size[2] - 1.15),
-      new THREE.MeshStandardMaterial({ color: p.accentColor ?? '#5B9A68', roughness: 0.92 }),
-    );
-    turf.position.y = 0.012;
-    turf.receiveShadow = true;
-    g.add(outer, laneLine, turf);
-    g.position.set(p.position[0], 0, p.position[2]);
-    threeScene.add(g);
+    track.rotation.x = -Math.PI / 2;
+    track.position.set(...p.position);
+    track.receiveShadow = true;
+    threeScene.add(track);
     return;
   }
 
@@ -816,7 +817,27 @@ export function addRealisticProp(
     const railR = railL.clone();
     railR.position.z = -cd * 0.45;
     g.add(belt, railL, railR);
+    // 传送带辊筒批量绘制，缩小版嵌入台面，不抬高抓取平面。
+    const count = isTable ? 26 : 32;
+    const pitch = cw / count;
+    const radius = Math.min(pitch * 0.44, ch * 0.38);
+    const rollers = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(radius, radius, cd * 0.76, 12), railMat, count,
+    );
+    const transform = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+    for (let i = 0; i < count; i++) {
+      transform.setPosition(-cw / 2 + (i + 0.5) * pitch, belt.position.y + ch * 0.18, 0);
+      rollers.setMatrixAt(i, transform);
+    }
+    rollers.receiveShadow = true;
+    g.add(rollers);
     if (!isTable) {
+      const capMat = new THREE.MeshStandardMaterial({ color: '#FFB32D', roughness: 0.44 });
+      for (const side of [-1, 1]) {
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.065, ch * 0.52, cd), capMat);
+        cap.position.set(side * (cw / 2 + 0.03), belt.position.y, 0);
+        g.add(cap);
+      }
       for (const lx of [-cw * 0.42, 0, cw * 0.42]) {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, ch * 0.78, cd * 0.86), mat);
         leg.position.set(lx, ch * 0.39, 0);
@@ -838,6 +859,7 @@ export function addRealisticProp(
     const baseboard = new THREE.Mesh(new THREE.BoxGeometry(ww + 0.02, 0.18, wd + 0.04), new THREE.MeshStandardMaterial({ color: '#64748B', roughness: 0.7 }));
     baseboard.position.y = 0.09;
     g.add(wall, baseboard);
+    if (!p.label && ww > 6 && wh >= 2.6) addLivingWindow(g, wd);
     if (p.label) {
       const signTex = createSignboardTexture(p.label, '#0E3386', '#FFFFFF', '#FDBA74');
       const plaque = new THREE.Mesh(
@@ -894,20 +916,7 @@ export function addRealisticProp(
 
   if (p.kind === 'bookshelf') {
     const g = new THREE.Group();
-    const [bw, bh, bd] = p.size;
-    const frame = new THREE.Mesh(new RoundedBoxGeometry(bw, bh, bd, 2, 0.02), mat);
-    frame.position.y = bh / 2;
-    frame.castShadow = true;
-    g.add(frame);
-    const bookColors = ['#0E3386', '#EA5B18', '#16A34A', '#F59E0B', '#DC2626', '#64748B'];
-    for (let r = 0; r < 3; r++) {
-      const ry = 0.35 + r * (bh * 0.29);
-      for (let b = 0; b < 6; b++) {
-        const book = new THREE.Mesh(new RoundedBoxGeometry(bw * 0.85, 0.28, 0.16, 2, 0.015), new THREE.MeshStandardMaterial({ color: bookColors[(r + b) % bookColors.length], roughness: 0.6 }));
-        book.position.set(-0.08, ry, -bd * 0.36 + b * (bd * 0.14));
-        g.add(book);
-      }
-    }
+    addBookcase(g, p.size, p.color);
     g.position.set(p.position[0], 0, p.position[2]);
     threeScene.add(g);
     return;
@@ -917,7 +926,7 @@ export function addRealisticProp(
     const g = new THREE.Group();
     const [tw, th, td] = p.size;
     if (isTable) {
-      const pbr = createWorkbenchMatPbrSet(p.color.toLowerCase().includes('d7b9'));
+      const pbr = createWorkbenchMatPbrSet(p.color.toLowerCase().includes('d7b9'), tw);
       const sideMat = new THREE.MeshStandardMaterial({ color: p.accentColor ?? '#475569', roughness: 0.45, metalness: 0.4 });
       const topMat = new THREE.MeshStandardMaterial({
         map: pbr.map,
@@ -992,8 +1001,8 @@ export function addRealisticProp(
     const water = new THREE.Mesh(
       new THREE.CylinderGeometry(pw * 0.5, pw * 0.5, 0.08, 24),
       new THREE.MeshPhysicalMaterial({
-        color: '#0EA5E9',
-        roughness: 0.06,
+        color: '#178F9C',
+        roughness: 0.26,
         metalness: 0.12,
         clearcoat: 1.0,
         transparent: true,
@@ -1003,6 +1012,7 @@ export function addRealisticProp(
     water.scale.set(1, 1, pd / pw);
     water.position.y = 0.065;
     g.add(rim, water);
+    addPondGarden(g, pw, pd);
     for (const [lx, lz, lr] of [[-0.45, 0.25, 0.22], [0.38, -0.18, 0.18], [0.1, 0.32, 0.15]]) {
       const pad = new THREE.Mesh(new THREE.CircleGeometry(lr, 16), new THREE.MeshStandardMaterial({ color: '#16A34A', roughness: 0.58 }));
       pad.rotation.x = -Math.PI / 2;
@@ -1053,15 +1063,33 @@ export function addRealisticProp(
     return;
   }
 
-  if (p.kind === 'rug' || p.kind === 'stripe') {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(p.size[0], 0.008, p.size[2]), mat);
-    mesh.position.set(p.position[0], p.kind === 'rug' ? 0.006 : 0.005, p.position[2]);
-    mesh.receiveShadow = true;
-    threeScene.add(mesh);
-    if (p.kind === 'rug' && p.accentColor) {
-      const inner = new THREE.Mesh(new THREE.BoxGeometry(p.size[0] * 0.88, 0.01, p.size[2] * 0.84), new THREE.MeshStandardMaterial({ color: p.color, roughness: 0.96 }));
-      inner.position.set(p.position[0], 0.007, p.position[2]);
-      threeScene.add(inner);
+  if (p.kind === 'stripe') {
+    // 保留底层地面的铺砖、草坪与分区纹理，用四角标线代替遮挡整块地面的实心板。
+    const [w, , d] = p.size;
+    const leg = Math.min(w, d) * 0.16;
+    const line = new THREE.BoxGeometry(leg, 0.002, 0.045);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const x = p.position[0] + sx * w / 2;
+        const z = p.position[2] + sz * d / 2;
+        const horizontal = new THREE.Mesh(line, mat);
+        const vertical = new THREE.Mesh(line, mat);
+        horizontal.position.set(x - sx * leg / 2, 0.006, z);
+        vertical.position.set(x, 0.006, z - sz * (leg + 0.045) / 2);
+        vertical.rotation.y = Math.PI / 2;
+        threeScene.add(horizontal, vertical);
+      }
+    }
+    return;
+  }
+
+  if (p.kind === 'rug') {
+    const [w, , d] = p.size;
+    for (const [inset, height, material] of [[0, 0.006, acc], [0.035, 0.008, mat], [0.1, 0.009, acc], [0.12, 0.01, mat]] as const) {
+      const layer = new THREE.Mesh(new THREE.BoxGeometry(w - 2 * inset, height, d - 2 * inset), material);
+      layer.position.set(p.position[0], height / 2, p.position[2]);
+      layer.receiveShadow = true;
+      threeScene.add(layer);
     }
     return;
   }
@@ -1094,6 +1122,32 @@ export function buildRealisticObstacle(
     const band2 = new THREE.Mesh(new THREE.CylinderGeometry(0.132, 0.15, 0.06, 18), new THREE.MeshStandardMaterial({ color: '#F8FAFC', emissive: '#E2E8F0', emissiveIntensity: 0.24, roughness: 0.22 }));
     band2.position.y = -0.1;
     grp.add(rubber, cone, band1, band2);
+  } else if (a.label.includes('推车')) {
+    // 临时推车和货物共用移动障碍物的局部坐标，车轮和把手随轨迹同步移动。
+    const [w, h, d] = sz;
+    const steel = new THREE.MeshStandardMaterial({ color: '#64748B', roughness: 0.34, metalness: 0.62 });
+    const tyre = new THREE.MeshStandardMaterial({ color: '#263040', roughness: 0.86 });
+    const deck = new THREE.Mesh(new RoundedBoxGeometry(w, 0.055, d, 2, 0.015), steel);
+    deck.position.y = -h / 2 + 0.135;
+    const crate = new THREE.Mesh(new RoundedBoxGeometry(w * 0.72, h * 0.53, d * 0.86, 2, 0.012),
+      new THREE.MeshStandardMaterial({ map: createCardboardTexture(), roughness: 0.8 }));
+    crate.position.set(w * 0.04, deck.position.y + 0.0275 + h * 0.265, 0);
+    crate.castShadow = true;
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, d * 0.77, 10), steel);
+    handle.rotation.x = Math.PI / 2;
+    handle.position.set(-w * 0.45, h / 2, 0);
+    grp.add(deck, crate, handle);
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, Math.max(0.01, h - 0.13), 8), steel);
+      post.position.set(-w * 0.45, 0.065, side * d * 0.36);
+      grp.add(post);
+      for (const end of [-1, 1]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.042, 12), tyre);
+        wheel.rotation.x = Math.PI / 2;
+        wheel.position.set(end * w * 0.36, -h / 2 + 0.058, side * d * 0.4);
+        grp.add(wheel);
+      }
+    }
   } else if (a.label.includes('茶几')) {
     const warn = new THREE.Mesh(new THREE.BoxGeometry(sz[0] + 0.08, 0.04, sz[2] + 0.08), new THREE.MeshBasicMaterial({ color: '#EA5B18', transparent: true, opacity: 0.32 }));
     warn.position.y = -sz[1] / 2 + 0.025;
@@ -1220,6 +1274,35 @@ export function addAnchorDetailMesh(
 ): void {
   if (isTable) return;
   const [ax, , az] = a.position;
+
+  if (a.type === 'object') {
+    const finish = new THREE.MeshStandardMaterial({ color: col, roughness: 0.34, side: THREE.DoubleSide });
+    const object = new THREE.Group();
+    if (a.id === 'obj_cup') {
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.09, 0.25, 22, 1, true), finish);
+      cup.position.y = 0.125;
+      cup.castShadow = true;
+      const inner = new THREE.Mesh(new THREE.CircleGeometry(0.104, 22),
+        new THREE.MeshStandardMaterial({ color: '#153D75', roughness: 0.25 }));
+      inner.rotation.x = -Math.PI / 2;
+      inner.position.y = 0.15;
+      const lip = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.009, 6, 22), finish);
+      lip.rotation.x = Math.PI / 2;
+      lip.position.y = 0.25;
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.014, 6, 14, Math.PI), finish);
+      handle.rotation.z = -Math.PI / 2;
+      handle.position.set(0.099, 0.127, 0);
+      object.add(cup, lip, inner, handle);
+    } else {
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 16), finish);
+      ball.position.y = 0.16;
+      ball.castShadow = true;
+      object.add(ball);
+    }
+    object.position.set(ax, 0, az);
+    threeScene.add(object);
+    return;
+  }
 
   if (a.type === 'meter') {
     const g = new THREE.Group();

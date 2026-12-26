@@ -1,35 +1,38 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { Image as ImageIcon, Map as MapIcon } from 'lucide-react';
 import type { SceneAnchor } from '@yq-edu/shared';
-import { SceneIllustration } from './SceneIllustration';
 import { useI18n } from '../i18n';
 
-// Scene × Robot covers (13) — static ES imports so Vite bundles offline for Web & Tauri Desktop
-import sceneXiaoquQuad from '../assets/courses/scene-xiaoqu-quad.jpg';
-import sceneXiaoquWheel from '../assets/courses/scene-xiaoqu-wheel.jpg';
-import sceneCampusQuad from '../assets/courses/scene-campus-quad.jpg';
-import sceneCampusBiped from '../assets/courses/scene-campus-biped.jpg';
-import sceneCampusWheel from '../assets/courses/scene-campus-wheel.jpg';
-import sceneCampusCustom from '../assets/courses/scene-campus-custom.jpg';
-import sceneParkQuad from '../assets/courses/scene-park-quad.jpg';
-import sceneLivingQuad from '../assets/courses/scene-living-quad.jpg';
-import sceneLivingBiped from '../assets/courses/scene-living-biped.jpg';
-import sceneLivingArm from '../assets/courses/scene-living-arm.jpg';
-import sceneWarehouseQuad from '../assets/courses/scene-warehouse-quad.jpg';
-import sceneWarehouseWheel from '../assets/courses/scene-warehouse-wheel.jpg';
-import sceneWarehouseArm from '../assets/courses/scene-warehouse-arm.jpg';
+const SceneIllustration = React.lazy(() =>
+  import('./SceneIllustration').then((m) => ({ default: m.SceneIllustration })),
+);
+
+// Scene × Robot covers (13) — static WebP ES imports so Vite bundles offline for Web & Tauri Desktop
+import sceneXiaoquQuad from '../assets/courses/scene-xiaoqu-quad.webp';
+import sceneXiaoquWheel from '../assets/courses/scene-xiaoqu-wheel.webp';
+import sceneCampusQuad from '../assets/courses/scene-campus-quad.webp';
+import sceneCampusBiped from '../assets/courses/scene-campus-biped.webp';
+import sceneCampusWheel from '../assets/courses/scene-campus-wheel.webp';
+import sceneCampusCustom from '../assets/courses/scene-campus-custom.webp';
+import sceneParkQuad from '../assets/courses/scene-park-quad.webp';
+import sceneLivingQuad from '../assets/courses/scene-living-quad.webp';
+import sceneLivingBiped from '../assets/courses/scene-living-biped.webp';
+import sceneLivingArm from '../assets/courses/scene-living-arm.webp';
+import sceneWarehouseQuad from '../assets/courses/scene-warehouse-quad.webp';
+import sceneWarehouseWheel from '../assets/courses/scene-warehouse-wheel.webp';
+import sceneWarehouseArm from '../assets/courses/scene-warehouse-arm.webp';
 
 // 4-Step Loop Storyboard (4)
-import loopSeeImg from '../assets/courses/loop-see.jpg';
-import loopThinkImg from '../assets/courses/loop-think.jpg';
-import loopActImg from '../assets/courses/loop-act.jpg';
-import loopFeedbackImg from '../assets/courses/loop-feedback.jpg';
+import loopSeeImg from '../assets/courses/loop-see.webp';
+import loopThinkImg from '../assets/courses/loop-think.webp';
+import loopActImg from '../assets/courses/loop-act.webp';
+import loopFeedbackImg from '../assets/courses/loop-feedback.webp';
 
 // Core Concept / Real-World Diagrams (4)
-import conceptLidarSafeImg from '../assets/courses/concept-lidar-safe.jpg';
-import conceptArmHeightImg from '../assets/courses/concept-arm-height.jpg';
-import conceptTransportLoopImg from '../assets/courses/concept-transport-loop.jpg';
-import conceptEthicsFriendlyImg from '../assets/courses/concept-ethics-friendly.jpg';
+import conceptLidarSafeImg from '../assets/courses/concept-lidar-safe.webp';
+import conceptArmHeightImg from '../assets/courses/concept-arm-height.webp';
+import conceptTransportLoopImg from '../assets/courses/concept-transport-loop.webp';
+import conceptEthicsFriendlyImg from '../assets/courses/concept-ethics-friendly.webp';
 
 const EXACT_COVER_MAP: Record<string, string> = {
   'SCN-XIAOQU-01::QUAD-GO2': sceneXiaoquQuad,
@@ -255,13 +258,15 @@ export const CourseHeroVisual: React.FC<CourseHeroVisualProps> = ({
         />
       ) : (
         <div className={`h-full w-full ${showModeToggle ? 'pt-9' : ''}`}>
-          <SceneIllustration
-            sceneId={sceneId}
-            modelId={modelId ?? 'QUAD-GO2'}
-            anchors={anchors}
-            goalAnchors={goalAnchors}
-            locked={locked}
-          />
+          <Suspense fallback={<div className="h-full w-full animate-pulse bg-[#E2E8F0]/50" />}>
+            <SceneIllustration
+              sceneId={sceneId}
+              modelId={modelId ?? 'QUAD-GO2'}
+              anchors={anchors}
+              goalAnchors={goalAnchors}
+              locked={locked}
+            />
+          </Suspense>
         </div>
       )}
 

@@ -38,6 +38,7 @@ export default defineConfig({
       '@': path.resolve(__dirname, 'src'),
       '@yq-edu/shared': path.resolve(__dirname, '../../packages/shared/src/index.ts'),
       '@yq-edu/sim-engine': path.resolve(__dirname, '../../packages/sim-engine/src/index.ts'),
+      '@yq-edu/curriculum/scenes': path.resolve(__dirname, '../../packages/curriculum/src/scenes.ts'),
       '@yq-edu/curriculum': path.resolve(__dirname, '../../packages/curriculum/src/index.ts'),
     },
   },
@@ -68,6 +69,7 @@ export default defineConfig({
           if (normalized.includes('/node_modules/@sparkjsdev/spark/')) return 'spark';
           if (normalized.includes('/node_modules/three/')) return 'three';
           if (normalized.includes('/node_modules/blockly/')) return 'blockly';
+          if (normalized.includes('/node_modules/lucide-react/')) return 'lucide';
           if (normalized.includes('/node_modules/element-china-area-data/')) return 'china-regions';
           if (
             normalized.includes('/node_modules/react/') ||
