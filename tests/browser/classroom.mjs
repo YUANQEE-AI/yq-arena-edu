@@ -21,7 +21,7 @@ try {
   const errors = [];
   page.on('pageerror', (err) => errors.push(err.stack ?? err.message));
   page.on('console', (msg) => {
-    if (/\[SparkLayer\]|THREE\.WebGLProgram: Shader Error/.test(msg.text())) errors.push(msg.text());
+    if (/\[SparkLayer\]|THREE\.WebGLProgram: Shader Error|Multiple instances of Three/.test(msg.text())) errors.push(msg.text());
   });
   const button = (name) => page.getByRole('button', { name }).last();
   const capture = async (file) => {
@@ -56,6 +56,23 @@ try {
     await page.getByText('非机动车棚', { exact: true }).first().waitFor();
     await capture('student.png');
   }
+  const camera = (name) => page.getByRole('radio', { name, exact: true });
+  const label = page.getByText('非机动车棚', { exact: true }).first();
+  await label.waitFor();
+  await camera('近看').click();
+  await label.waitFor({ state: 'hidden' });
+  await capture('close.png');
+  await canvas.hover();
+  await page.mouse.wheel(0, -120);
+  await page.mouse.down();
+  await page.mouse.move(1100, 350, { steps: 4 });
+  await page.mouse.up();
+  assert.equal(await camera('近看').getAttribute('aria-checked'), 'true');
+  await camera('俯视').click();
+  await label.waitFor();
+  await camera('跟随').click();
+  assert.equal(await camera('跟随').getAttribute('aria-checked'), 'true');
+  console.log('近看模式下可缩放和旋转，返回全局视角后任务铭牌已恢复');
   await page.getByRole('radio', { name: '4×' }).click();
   const recorded = response('runs');
   await button('再运行').click();

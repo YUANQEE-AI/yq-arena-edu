@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
-import { SPARK_GROUND_SCENE_IDS } from './sim-math';
 
 export interface SparkSceneLayer {
   active: boolean;
@@ -118,7 +117,7 @@ export function createSparkSceneLayer(
             const sunBias = (ly / Math.max(0.05, ry)) * 0.14 + (rand() - 0.5) * 0.08;
             color.copy(base).offsetHSL(sunBias > 0 ? -0.025 : 0.015, (rand() - 0.5) * 0.06, sunBias);
             color.convertLinearToSRGB();
-            const opacity = 0.60 + rand() * 0.24;
+            const opacity = 0.42 + rand() * 0.23;
             splats.pushSplat(center, scales, quat, opacity, color);
             splatCount++;
           }
@@ -128,10 +127,10 @@ export function createSparkSceneLayer(
           if (p.kind === 'tree') {
             const h = p.size[1];
             const w = p.size[0];
-            const perTree = compact ? 110 : 340;
-            pushLeafCluster(p.position[0], p.position[1] + h * 0.66, p.position[2], w * 0.56, h * 0.28, w * 0.56, p.color, perTree, 0.068);
-            pushLeafCluster(p.position[0] - 0.24, p.position[1] + h * 0.54, p.position[2] + 0.18, w * 0.36, h * 0.2, w * 0.36, p.color, Math.round(perTree * 0.45), 0.058);
-            pushLeafCluster(p.position[0] + 0.24, p.position[1] + h * 0.57, p.position[2] - 0.18, w * 0.36, h * 0.2, w * 0.36, p.color, Math.round(perTree * 0.45), 0.058);
+            const perTree = compact ? 110 : 260;
+            pushLeafCluster(p.position[0], p.position[1] + h * 0.66, p.position[2], w * 0.56, h * 0.28, w * 0.56, p.color, perTree, 0.038);
+            pushLeafCluster(p.position[0] - 0.24, p.position[1] + h * 0.54, p.position[2] + 0.18, w * 0.36, h * 0.2, w * 0.36, p.color, Math.round(perTree * 0.45), 0.029);
+            pushLeafCluster(p.position[0] + 0.24, p.position[1] + h * 0.57, p.position[2] - 0.18, w * 0.36, h * 0.2, w * 0.36, p.color, Math.round(perTree * 0.45), 0.029);
           } else if (p.kind === 'bench' && (p.color.toLowerCase().includes('6e9a') || p.color.toLowerCase().includes('5b9a'))) {
             // 绿化花坛体积灌木与柔和花朵光点（严格收敛于花坛石材压顶之内）
             const [bw, bh, bd] = p.size;
@@ -174,7 +173,7 @@ export function createSparkSceneLayer(
               const rz = (0.2 + rand() * 0.3) * pd;
               center.set(p.position[0] + Math.cos(ang) * rx, 0.11, p.position[2] + Math.sin(ang) * rz);
               quat.identity();
-              scales.set(0.14 + rand() * 0.16, 0.025, 0.09 + rand() * 0.1);
+              scales.set(0.035 + rand() * 0.065, 0.009, 0.013 + rand() * 0.027);
               color.set(rand() > 0.4 ? '#E0F2FE' : '#7DD3FC');
               splats.pushSplat(center, scales, quat, 0.24, color);
               splatCount++;
@@ -182,36 +181,6 @@ export function createSparkSceneLayer(
           }
         }
 
-        // 室外场景外围远景柔和绿篱带（严格位于 walkableBounds 之外，增强景深真实感）
-        if (scene.mode === 'ground' && SPARK_GROUND_SCENE_IDS.has(scene.sceneId)) {
-          const hedgeCount = compact ? 42 : 140;
-          for (let i = 0; i < hedgeCount; i++) {
-            const hx = -4.6 + (i / Math.max(1, hedgeCount - 1)) * 9.2;
-            const hz = 4.95 + (rand() - 0.5) * 0.28;
-            center.set(hx, 0.28 + rand() * 0.22, hz);
-            euler.set(rand() * 0.5, rand() * Math.PI, rand() * 0.5);
-            quat.setFromEuler(euler);
-            scales.set(0.08 + rand() * 0.045, 0.07 + rand() * 0.04, 0.08 + rand() * 0.04);
-            color.set('#4A7E4C').offsetHSL((rand() - 0.5) * 0.03, 0.02, (rand() - 0.5) * 0.08).convertLinearToSRGB();
-            splats.pushSplat(center, scales, quat, 0.84, color);
-            splatCount++;
-          }
-          // 两侧楼下花坛绿篱（仅小区）
-          if (scene.sceneId === 'SCN-XIAOQU-01') {
-            for (const sideX of [-4.15, 4.18]) {
-              const sideN = compact ? 32 : 96;
-              for (let i = 0; i < sideN; i++) {
-                const hz = -3.3 + (i / Math.max(1, sideN - 1)) * 6.6;
-                center.set(sideX + (rand() - 0.5) * 0.32, 0.24 + rand() * 0.16, hz);
-                quat.identity();
-                scales.set(0.075 + rand() * 0.04, 0.065 + rand() * 0.04, 0.085 + rand() * 0.045);
-                color.set('#558A52').offsetHSL((rand() - 0.5) * 0.025, 0.04, (rand() - 0.5) * 0.08).convertLinearToSRGB();
-                splats.pushSplat(center, scales, quat, 0.84, color);
-                splatCount++;
-              }
-            }
-          }
-        }
       },
     });
     attach(proceduralMesh);

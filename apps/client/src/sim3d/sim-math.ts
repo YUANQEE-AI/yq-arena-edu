@@ -23,7 +23,7 @@ export function sceneNeedsSparkLayer(scene: SceneDefinition, splatUrl?: string):
   });
 }
 
-export type CameraMode = 'follow' | 'top' | 'free';
+export type CameraMode = 'follow' | 'top' | 'free' | 'close';
 
 export interface SimViewportHandle {
   capturePhotoAtPose: (pos: [number, number, number], lookAt: [number, number, number]) => string | null;

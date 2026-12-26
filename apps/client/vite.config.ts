@@ -32,6 +32,10 @@ const isDesktopBuild = process.env.VITE_DESKTOP_BUILD === '1' || process.env.VIT
 export default defineConfig({
   base: isDesktopBuild ? './' : '/',
   plugins: isDesktopBuild ? [react(), tailwindcss()] : [react(), tailwindcss(), precompressAssetsPlugin()],
+  // 让延迟加载的 Spark 与几何工具在开发时也共享同一份 Three.js ShaderChunk。
+  optimizeDeps: {
+    include: ['three', '@sparkjsdev/spark', 'three/examples/jsm/utils/BufferGeometryUtils.js'],
+  },
   resolve: {
     dedupe: ['three'],
     alias: {

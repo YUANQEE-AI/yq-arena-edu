@@ -4,12 +4,13 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { getRobotSpec } from '@yq-edu/shared';
 import { ARM_HOME_ANGLES, ARM_HOME_POS, detectObstacleAhead, resolveSceneLayout } from '@yq-edu/sim-engine';
-import { Eye, Compass, Move3D, RotateCcw, Radar } from 'lucide-react';
+import { Eye, Compass, Move3D, RotateCcw, Radar, ScanSearch } from 'lucide-react';
 import { RubberSegment } from '../components/RubberSegment';
 import { localizeAnchorLabel, pickLocaleText, useI18n } from '../i18n';
 import {
   createGroundPbrSet,
   createSkyGradientTexture,
+  createVergeTexture,
   registerWorldLabel,
   type LabelAnchorEntry,
 } from './scene-textures';
@@ -20,6 +21,9 @@ import {
   buildRealisticObstacle,
 } from './scene-props';
 import { buildRobotRig } from './robot-models';
+import { addLandscape } from './landscape';
+import { addInterior } from './interiors';
+import { buildTravelTrack, poseDrive } from './robot-motion';
 import type { SparkSceneLayer } from './spark-layer';
 import { FallbackCanvas2D } from './FallbackCanvas2D';
 import {
@@ -81,9 +85,10 @@ export const SimViewport3D = React.memo(
     const [webglRestoreEpoch, setWebglRestoreEpoch] = useState(0);
     const [routeHasWarning, setRouteHasWarning] = useState(false);
     const [isNarrow, setIsNarrow] = useState(false);
-    const [sensorsEnabled, setSensorsEnabled] = useState<boolean>(showSensors ?? !compact);
-
     const cameraMode = controlledMode ?? internalMode;
+    const normalSensors = useState(showSensors ?? !compact);
+    const closeSensors = useState(false);
+    const [sensorsEnabled, setSensorsEnabled] = cameraMode === 'close' ? closeSensors : normalSensors;
     const setMode = (m: CameraMode) => {
       setInternalMode(m);
       onCameraModeChange?.(m);
@@ -206,7 +211,7 @@ export const SimViewport3D = React.memo(
       renderer.shadowMap.needsUpdate = true;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.05;
+      renderer.toneMappingExposure = 0.92;
       container.replaceChildren(renderer.domElement);
 
       const threeScene = new THREE.Scene();
@@ -214,12 +219,15 @@ export const SimViewport3D = React.memo(
       threeScene.background = skyTex;
       threeScene.fog = new THREE.Fog(
         scene.fogColor,
-        scene.mode === 'tabletop' ? 3.2 : 20,
-        scene.mode === 'tabletop' ? 7.5 : 46,
+        scene.mode === 'tabletop' ? 1.6 : 14,
+        scene.mode === 'tabletop' ? 4.5 : 34,
       );
       const camera = new THREE.PerspectiveCamera(44, 16 / 10, 0.02, 100);
       threeApiRef.current = { renderer, threeScene, camera };
       const isTable = scene.mode === 'tabletop';
+      const indoors = isTable || scene.sceneId === 'SCN-LIVING-01' || scene.sceneId === 'SCN-WAREHOUSE-01';
+      const guides = new THREE.Group();
+      threeScene.add(guides);
       const labelEntries: LabelAnchorEntry[] = [];
       labelMetaRef.current = [];
 
@@ -229,7 +237,7 @@ export const SimViewport3D = React.memo(
       const envRT = pmrem.fromScene(roomEnv, 0.04);
       roomEnv.dispose();
       threeScene.environment = envRT.texture;
-      threeScene.environmentIntensity = isTable ? 0.72 : 0.56;
+      threeScene.environmentIntensity = isTable ? 0.48 : 0.28;
 
       // 在入场门廊上方抬高视线，防止雨棚挡住机器人和出发点。
       const hasEntrance = scene.props.some((p) => p.kind === 'gate' || p.kind === 'arch');
@@ -253,35 +261,37 @@ export const SimViewport3D = React.memo(
       orbitRef.current.phi = isTable ? 0.84 : 0.86;
 
       // 三点自然光：冷暖天光半球、暖金主阳光和天蓝色轮廓补光
-      const hemi = new THREE.HemisphereLight('#D4E8FF', '#9B9286', 0.50);
+      const hemi = new THREE.HemisphereLight('#D2E5FF', '#968472', indoors ? 0.55 : 0.68);
       threeScene.add(hemi);
-      const dir = new THREE.DirectionalLight('#FFF5E4', 1.5);
-      dir.position.set(isTable ? 1.2 : 8.5, isTable ? 2.4 : 14.5, isTable ? -1.0 : -7.5);
+      const dir = new THREE.DirectionalLight(indoors ? '#FFF6E6' : '#FFE7C5', indoors ? 2.65 : 3.55);
+      dir.position.set(isTable ? 1.45 : 8.5, isTable ? 1.95 : 13.2, isTable ? -1.0 : -7.5);
       dir.castShadow = true;
       const shadowMapRes = compact ? 1024 : 1536;
       dir.shadow.mapSize.set(shadowMapRes, shadowMapRes);
-      dir.shadow.radius = 2.5;
-      dir.shadow.bias = -0.0004;
-      dir.shadow.normalBias = isTable ? 0.001 : 0.015;
-      const dBound = isTable ? 0.9 : 9.5;
+      dir.shadow.radius = indoors ? 3 : 1.8;
+      dir.shadow.bias = -0.00012;
+      dir.shadow.normalBias = isTable ? 0.00065 : 0.006;
+      const dBound = isTable ? 0.78 : 8.6;
+      dir.shadow.camera.near = isTable ? 1.4 : 5;
+      dir.shadow.camera.far = isTable ? 4.5 : 35;
       dir.shadow.camera.left = -dBound;
       dir.shadow.camera.right = dBound;
       dir.shadow.camera.top = dBound;
       dir.shadow.camera.bottom = -dBound;
+      dir.shadow.camera.updateProjectionMatrix();
       threeScene.add(dir);
-      const rim = new THREE.DirectionalLight('#C2DCFA', 0.36);
+      const rim = new THREE.DirectionalLight('#BDD6FF', indoors ? 0.48 : 0.35);
       rim.position.set(isTable ? -1.1 : -7, isTable ? 1.4 : 6.5, isTable ? 1.1 : 8);
       threeScene.add(rim);
 
       // 室外场景远景延伸地面，与大气雾效无缝过渡
       if (!isTable && scene.sceneId !== 'SCN-LIVING-01' && scene.sceneId !== 'SCN-WAREHOUSE-01') {
-        const outerCol = scene.sceneId === 'SCN-PARK-01' ? '#7EAD6E' : '#CFCBC2';
         const apron = new THREE.Mesh(
           new THREE.PlaneGeometry(72, 72),
-          new THREE.MeshStandardMaterial({ color: outerCol, roughness: 0.98 }),
+          new THREE.MeshStandardMaterial({ map: createVergeTexture(scene.sceneId), roughness: 0.98 }),
         );
         apron.rotation.x = -Math.PI / 2;
-        apron.position.y = -0.025;
+        apron.position.y = -0.012;
         apron.receiveShadow = true;
         threeScene.add(apron);
       }
@@ -303,6 +313,22 @@ export const SimViewport3D = React.memo(
       floor.position.y = isTable ? -0.08 : 0;
       floor.receiveShadow = true;
       threeScene.add(floor);
+      if (scene.sceneId === 'SCN-XIAOQU-01') {
+        // 延续原车道和路缘线，复用同一张地面纹理。
+        const [w, d] = scene.floorSize;
+        const roadMap = groundPbr.map.clone();
+        roadMap.wrapS = THREE.MirroredRepeatWrapping;
+        roadMap.repeat.set(1, 2.82 / d);
+        roadMap.offset.y = 1 - roadMap.repeat.y;
+        const road = new THREE.Mesh(new THREE.PlaneGeometry(w, 2.82),
+          new THREE.MeshStandardMaterial({ map: roadMap, roughness: 0.94 }));
+        road.rotation.x = -Math.PI / 2;
+        road.position.set(-w, 0, -d / 2 + 1.41);
+        road.receiveShadow = true;
+        const other = road.clone();
+        other.position.x = w;
+        threeScene.add(road, other);
+      }
 
       const grid = new THREE.GridHelper(
         Math.max(scene.floorSize[0], scene.floorSize[1]),
@@ -313,7 +339,7 @@ export const SimViewport3D = React.memo(
       grid.position.y = isTable ? 0.001 : 0.004;
       (grid.material as THREE.Material).transparent = true;
       (grid.material as THREE.Material).opacity = isTable ? 0.1 : 0.09;
-      threeScene.add(grid);
+      guides.add(grid);
 
       // 高逼真 PBR 3D 场景道具 + 外围院墙栅栏景深环境细节
       const beforePropsLen = labelEntries.length;
@@ -327,6 +353,8 @@ export const SimViewport3D = React.memo(
         labelMetaRef.current.push({ entry, raw });
       }
       addSceneEnvironmentDetails(threeScene, scene);
+      addLandscape(threeScene, scene, compact);
+      addInterior(threeScene, scene);
 
       // Spark.js 3D Gaussian Splatting 体积植被/光效增强层（按需异步动态加载，纯桌面/无植被场景与 compact 缩略视口零下载开销）
       let disposed = false;
@@ -441,13 +469,13 @@ export const SimViewport3D = React.memo(
           const rOuter = isTable ? 0.035 : 0.44;
           const rInner = isTable ? 0.022 : 0.29;
           const ring = new THREE.Mesh(
-            new THREE.RingGeometry(rInner, rOuter, 28),
-            new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }),
+            new THREE.RingGeometry(rInner, rOuter, 56),
+            new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.84, depthWrite: false }),
           );
           ring.rotation.x = -Math.PI / 2;
-          const markerY = !isTable && a.type === 'start' ? 0.052 : 0.018;
+          const markerY = 0.015;
           ring.position.set(ax, markerY, az);
-          threeScene.add(ring);
+          guides.add(ring);
 
           const dot = new THREE.Mesh(
             new THREE.CircleGeometry(rInner * 0.72, 20),
@@ -455,10 +483,10 @@ export const SimViewport3D = React.memo(
           );
           dot.rotation.x = -Math.PI / 2;
           dot.position.set(ax, markerY - 0.002, az);
-          threeScene.add(dot);
+          guides.add(dot);
           anchorRingRefs.set(a.id, { ring, dot, baseColor: col });
 
-          addAnchorDetailMesh(threeScene, a, col, isTable);
+          addAnchorDetailMesh(threeScene, a, col, isTable, guides);
 
           if (!isTable || a.id !== 'start') {
             const zBias = !isTable && a.type === 'start' ? 0.48 : 0;
@@ -481,7 +509,7 @@ export const SimViewport3D = React.memo(
 
       // 实时积木规划路线虚线组（安全路段蓝色、穿过静态障碍路段橙色预警）
       const previewGroup = new THREE.Group();
-      threeScene.add(previewGroup);
+      guides.add(previewGroup);
       let lastPreviewKey: string | null = null;
 
       // 3D 传感器可视化层（地面激光雷达扇区/扫描线/最近障碍锁定 + 机械臂垂直激光对准）
@@ -644,13 +672,19 @@ export const SimViewport3D = React.memo(
       };
 
       const rig = buildRobotRig(modelId);
+      let travelAt = buildTravelTrack([]);
+      rig.root.traverse((part) => {
+        if (part instanceof THREE.Mesh && part.material instanceof THREE.MeshStandardMaterial) {
+          part.receiveShadow = true;
+        }
+      });
       threeScene.add(rig.root);
 
       // 实际运行轨迹线（粗实线）
       const trailMat = new THREE.LineBasicMaterial({ color: '#0E3386', linewidth: 2 });
       const trailGeo = new THREE.BufferGeometry();
       const trailLine = new THREE.Line(trailGeo, trailMat);
-      threeScene.add(trailLine);
+      guides.add(trailLine);
 
       // 碰撞红圈标注（E203 / ST-08）
       const collisionMarker = new THREE.Group();
@@ -772,6 +806,12 @@ export const SimViewport3D = React.memo(
 
       let cachedVpW = Math.max(100, container.clientWidth || 640);
       let cachedVpH = Math.max(100, container.clientHeight || 420);
+      const baseDpr = renderer.getPixelRatio();
+      const syncDpr = () => {
+        const near = liveRef.current.cameraMode === 'close' && !compact;
+        const desired = near && cachedVpW * cachedVpH < 850_000 ? Math.max(baseDpr, 1.4) : baseDpr;
+        if (renderer.getPixelRatio() !== desired) renderer.setPixelRatio(desired);
+      };
       let labelsDirty = true;
       markLabelsDirtyRef.current = () => {
         labelsDirty = true;
@@ -784,6 +824,7 @@ export const SimViewport3D = React.memo(
         const h = Math.max(100, container.clientHeight);
         cachedVpW = w;
         cachedVpH = h;
+        syncDpr();
         for (const lbl of domLabels) {
           lbl.measured = false;
         }
@@ -804,6 +845,11 @@ export const SimViewport3D = React.memo(
       ro.observe(container);
 
       const dom = renderer.domElement;
+      const closeOrbit = {
+        theta: isTable ? 2.28 : 0.882,
+        phi: isTable ? 1.02 : 1.183,
+        radius: isTable ? 0.58 : modelId === 'QUAD-GO2' ? 1.13 : modelId === 'WHEEL-FHL' ? 0.96 : 0.9,
+      };
       const syncOrbitFromCamera = () => {
         const tgtX = 0;
         const tgtY = isTable ? 0.08 : 0.25;
@@ -831,7 +877,7 @@ export const SimViewport3D = React.memo(
         if (!orbitRef.current.moved) {
           if (Math.hypot(e.clientX - orbitRef.current.startX, e.clientY - orbitRef.current.startY) < 4) return;
           orbitRef.current.moved = true;
-          if (liveRef.current.cameraMode !== 'free') {
+          if (!['free', 'close'].includes(liveRef.current.cameraMode)) {
             syncOrbitFromCamera();
             setModeRef.current('free');
           }
@@ -840,8 +886,10 @@ export const SimViewport3D = React.memo(
         const dy = e.clientY - orbitRef.current.lastY;
         orbitRef.current.lastX = e.clientX;
         orbitRef.current.lastY = e.clientY;
-        orbitRef.current.theta -= dx * 0.008;
-        orbitRef.current.phi = Math.max(0.22, Math.min(1.42, orbitRef.current.phi - dy * 0.006));
+        const close = liveRef.current.cameraMode === 'close';
+        const orbit = close ? closeOrbit : orbitRef.current;
+        orbit.theta += (close ? 1 : -1) * dx * 0.008;
+        orbit.phi = THREE.MathUtils.clamp(orbit.phi - dy * 0.006, 0.22, 1.42);
         needsImmediateRender = true;
         labelsDirty = true;
       };
@@ -851,11 +899,16 @@ export const SimViewport3D = React.memo(
       };
       const onWheel = (e: WheelEvent) => {
         e.preventDefault();
+        const factor = e.deltaY > 0 ? 1.08 : 0.92;
+        if (liveRef.current.cameraMode === 'close') {
+          closeOrbit.radius = THREE.MathUtils.clamp(closeOrbit.radius * factor, isTable ? 0.32 : 0.62, isTable ? 1.25 : 2.2);
+          needsImmediateRender = true;
+          return;
+        }
         if (liveRef.current.cameraMode !== 'free') {
           syncOrbitFromCamera();
           setModeRef.current('free');
         }
-        const factor = e.deltaY > 0 ? 1.08 : 0.92;
         orbitRef.current.radius = isTable
           ? Math.max(0.32, Math.min(1.5, orbitRef.current.radius * factor))
           : Math.max(3.5, Math.min(20, orbitRef.current.radius * factor));
@@ -959,6 +1012,7 @@ export const SimViewport3D = React.memo(
         lastRenderMs = nowMs;
         needsImmediateRender = false;
         const prevCamMode = lastCamMode;
+        if (prevCamMode !== cur.cameraMode) syncDpr();
         lastCamMode = cur.cameraMode;
         const timeChanged = curTime !== lastRenderedTime;
         lastRenderedTime = curTime;
@@ -995,6 +1049,10 @@ export const SimViewport3D = React.memo(
         }
 
         const frame = interpolateFrame(cur.frames, curTime);
+        const close = cur.cameraMode === 'close';
+        guides.visible = !close;
+        if (rig.heading) rig.heading.visible = !close;
+        if (cur.frames !== lastFramesRef && !isTable) travelAt = buildTravelTrack(cur.frames);
         const activelyMoving = cur.frames.length > 0 && curTime > 0.02;
 
         if (isTable && rig.armBase && rig.armShoulder && rig.armElbow && rig.armWrist) {
@@ -1027,15 +1085,10 @@ export const SimViewport3D = React.memo(
           const ry = frame ? frame.y : 0;
           const rz = frame ? frame.z : startPos[2];
           const yaw = frame ? frame.yaw : 0;
-          const gp = frame ? frame.gaitPhase : 0;
+          poseDrive(rig, travelAt(curTime), Boolean(frame?.waitingObstacle));
 
           rig.root.position.set(rx, ry, rz);
           rig.root.rotation.y = yaw;
-
-          // 待机柔和呼吸感微动
-          if (rig.bodyGroup) {
-            rig.bodyGroup.position.y = !cur.isPlaying ? Math.sin(nowMs * 0.0032) * 0.009 : 0;
-          }
 
           if (rig.cargo) rig.cargo.visible = Boolean(frame?.carrying);
           if (rig.photoFlash) {
@@ -1046,48 +1099,24 @@ export const SimViewport3D = React.memo(
             }
           }
 
-          if (rig.legs && rig.legs.length === 4) {
-            const walking = Boolean(frame && !frame.waitingObstacle);
-            const swing = walking ? Math.sin(gp) * 0.34 : 0;
-            rig.legs[0].rotation.x = swing;
-            rig.legs[3].rotation.x = swing;
-            rig.legs[1].rotation.x = -swing;
-            rig.legs[2].rotation.x = -swing;
-            if (rig.lowerLegs && rig.lowerLegs.length === 4) {
-              const bendA = walking ? Math.max(0, -Math.cos(gp)) * 0.28 : 0;
-              const bendB = walking ? Math.max(0, Math.cos(gp)) * 0.28 : 0;
-              rig.lowerLegs[0].rotation.x = bendA;
-              rig.lowerLegs[3].rotation.x = bendA;
-              rig.lowerLegs[1].rotation.x = bendB;
-              rig.lowerLegs[2].rotation.x = bendB;
-            }
-          }
-          if (rig.legs && rig.legs.length === 2) {
-            const swing = frame ? Math.sin(gp) * 0.35 : 0;
-            rig.legs[0].rotation.x = swing;
-            rig.legs[1].rotation.x = -swing;
-          }
           if (rig.wings && rig.wings.length === 2) {
             const flap =
               frame?.actionAnim === 'duck_flap' || frame?.actionAnim === 'duck_greet'
-                ? Math.abs(Math.sin(nowMs * 0.016)) * 0.85
+                ? 0.08 + Math.abs(Math.sin(curTime * 13)) * 0.95
                 : 0.08;
-            rig.wings[0].rotation.z = flap;
-            rig.wings[1].rotation.z = -flap;
+            rig.wings[0].rotation.z = -flap;
+            rig.wings[1].rotation.z = flap;
           }
           if (rig.head && cur.modelId === 'BIPED-MICRODUCK') {
-            rig.head.rotation.x = frame?.actionAnim === 'duck_nod' ? Math.sin(nowMs * 0.014) * 0.4 : 0;
-          }
-          if (rig.wheels) {
-            for (const w of rig.wheels) w.rotation.x = gp * 1.4;
+            rig.head.rotation.x = frame?.actionAnim === 'duck_nod' ? Math.sin(curTime * 12) * 0.36 : 0;
           }
           if (rig.beacon) {
             const mat = rig.beacon.material as THREE.MeshStandardMaterial;
             mat.emissiveIntensity =
-              frame?.actionAnim === 'fhl_flash' ? (Math.sin(nowMs * 0.025) > 0 ? 1.8 : 0.1) : 0.25;
+              frame?.actionAnim === 'fhl_flash' ? (Math.sin(curTime * 25) > 0 ? 1.8 : 0.1) : 0.25;
           }
           if (rig.guardArc) {
-            rig.guardArc.visible = Boolean(cur.guardActive);
+            rig.guardArc.visible = Boolean(cur.guardActive && (!close || cur.sensorsEnabled));
             if (cur.guardActive) {
               const sd = Math.max(0.2, Math.min(1.5, cur.safetyDistance));
               rig.guardArc.scale.set(1, sd / 0.5, 1);
@@ -1324,14 +1353,26 @@ export const SimViewport3D = React.memo(
           colRing.scale.set(pulse, pulse, 1);
         }
 
-        // 三种视角（ST-06）：零 Vector3 分配平滑跟踪
+        // 近看视角的旋转中心跟随机体移动，独立保留自由视角的参数。
         const focusX = isTable ? 0 : frame ? frame.x : startPos[0];
         const focusZ = isTable ? 0.08 : frame ? frame.z : startPos[2];
         const prevCamX = camera.position.x;
         const prevCamY = camera.position.y;
         const prevCamZ = camera.position.z;
 
-        if (cur.cameraMode === 'top') {
+        if (prevCamMode === 'close' && !close) camera.position.copy(cur.cameraMode === 'top' ? topPos : overview);
+        if (close) {
+          const { theta, phi, radius } = closeOrbit;
+          const height = isTable ? 0.16 : cur.modelId === 'BIPED-MICRODUCK' ? 0.22 : cur.modelId === 'WHEEL-FHL' ? 0.21 : 0.2;
+          const z = isTable ? 0.04 : focusZ;
+          const distance = radius * Math.max(1, 1.22 / camera.aspect);
+          camera.position.set(
+            focusX + distance * Math.sin(phi) * Math.sin(theta),
+            height + distance * Math.cos(phi),
+            z + distance * Math.sin(phi) * Math.cos(theta),
+          );
+          camera.lookAt(focusX, height, z);
+        } else if (cur.cameraMode === 'top') {
           camera.position.lerp(topPos, 0.14);
           camera.lookAt(topTarget);
         } else if (cur.cameraMode === 'follow') {
@@ -1363,7 +1404,7 @@ export const SimViewport3D = React.memo(
         }
 
         // 按需刷新阴影贴图：仅在首帧稳定、场景运动或时间步变更时重绘阴影，待机时 0 次阴影渲染开销
-        if (shadowSettleFrames > 0 || cur.isPlaying || curTime !== lastShadowTime) {
+        if (shadowSettleFrames > 0 || cur.isPlaying || curTime !== lastShadowTime || prevCamMode !== cur.cameraMode) {
           renderer.shadowMap.needsUpdate = true;
           lastShadowTime = curTime;
           if (shadowSettleFrames > 0) shadowSettleFrames--;
@@ -1383,7 +1424,7 @@ export const SimViewport3D = React.memo(
 
             for (let i = 0; i < domLabels.length; i++) {
               const item = domLabels[i];
-              if (!isTreeVisible(item.entry.object)) {
+              if ((close && item.entry.kind !== 'alert') || !isTreeVisible(item.entry.object)) {
                 if (item.shown) {
                   item.el.style.display = 'none';
                   item.shown = false;
@@ -1431,7 +1472,7 @@ export const SimViewport3D = React.memo(
               const rh = item.h;
 
               const padX = rw / 2 + 8;
-              const rightHudW = cur.cameraMode === 'free' ? 316 : 240;
+              const rightHudW = cur.cameraMode === 'free' ? 372 : 292;
               const topSafe = (rawX < 180 || rawX > vpW - rightHudW) && !compact ? 50 + rh : 10 + rh;
               const botSafe = vpH - 10;
               const x = Math.max(padX, Math.min(vpW - padX, rawX));
@@ -1452,7 +1493,7 @@ export const SimViewport3D = React.memo(
                   if (dx < minW && dy < minH) {
                     const push = minH - dy;
                     const dir = b.y >= a.y ? 1 : -1;
-                    const rightHudW = cur.cameraMode === 'free' ? 316 : 240;
+                    const rightHudW = cur.cameraMode === 'free' ? 372 : 292;
                     const topBound = (b.x < 180 || b.x > vpW - rightHudW) && !compact ? 50 + b.h : 10 + b.h;
                     const nextY = b.y + dir * push;
                     if (nextY >= topBound && nextY <= vpH - 10) {
@@ -1670,7 +1711,7 @@ export const SimViewport3D = React.memo(
         )}
         {!compact && !webglFailed && (
           <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5">
-            {showFpsBadge && (
+            {showFpsBadge && (!isNarrow || !showCameraControls) && (
               <span className="pointer-events-none rounded-lg bg-[#16202A]/82 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-md">
                 {isNarrow ? localizedSceneName : `${localizedSceneName} · ${tx('3D 仿真', 'Simulação 3D', '3D Sim')}`}
               </span>
@@ -1721,10 +1762,10 @@ export const SimViewport3D = React.memo(
           </div>
         )}
 
-        {/* 右上角视角切换（跟随 / 俯视 / 自由 + 自由视角一键复位） */}
+        {/* 右上角视角切换（跟随 / 俯视 / 近看 / 自由） */}
         {showCameraControls && !webglFailed && (
           <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
-            {cameraMode === 'free' && (
+            {cameraMode === 'free' && !isNarrow && (
               <button
                 type="button"
                 onClick={() => setMode('follow')}
@@ -1742,6 +1783,7 @@ export const SimViewport3D = React.memo(
               items={[
                 { value: 'follow', label: t('sim.camFollow'), icon: <Eye className="h-3.5 w-3.5" /> },
                 { value: 'top', label: t('sim.camTop'), icon: <Compass className="h-3.5 w-3.5" /> },
+                { value: 'close', label: tx('近看', 'Detalhe', 'Close-up'), icon: <ScanSearch className="h-3.5 w-3.5" /> },
                 { value: 'free', label: t('sim.camFree'), icon: <Move3D className="h-3.5 w-3.5" /> },
               ]}
               size="sm"
@@ -1764,7 +1806,7 @@ export const SimViewport3D = React.memo(
         )}
 
         {/* 自由视角提示 */}
-        {cameraMode === 'free' && !compact && !webglFailed && (
+        {(cameraMode === 'free' || cameraMode === 'close') && !isNarrow && !compact && !webglFailed && (
           <div className="pointer-events-none absolute right-2.5 bottom-3 rounded-lg border border-[#E2E8F0] bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#475569] backdrop-blur-xs">
             {tx('拖拽旋转 · 滚轮缩放', 'Arrastar: rodar · Roda: zoom', 'Drag to orbit · Scroll to zoom')}
           </div>

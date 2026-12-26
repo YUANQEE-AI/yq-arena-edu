@@ -57,6 +57,50 @@ function seededRand(seed: number): () => number {
   };
 }
 
+// 噪声叠加在已绘制的板缝和标识之上，避免近看时大块地面只有纯色。
+function grain(ctx: CanvasRenderingContext2D, rand: () => number, strength: number) {
+  const image = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+  const pixels = image.data;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const delta = (rand() - 0.5) * strength;
+    pixels[i] += delta;
+    pixels[i + 1] += delta;
+    pixels[i + 2] += delta;
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+export function createSurfaceBump() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 256, 256);
+  grain(ctx, seededRand(4412), 55);
+  const map = configureLinearTexture(new THREE.CanvasTexture(canvas), 4);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  return map;
+}
+
+/** 场外草地采用与场内一致的颜色、纹理密度和随机种子规则。 */
+export function createVergeTexture(sceneId: string) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRand(391);
+  ctx.fillStyle = sceneId === 'SCN-PARK-01' ? '#719A59' : '#729961';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2450; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(85,134,68,.28)' : 'rgba(166,208,136,.24)';
+    ctx.fillRect(rand() * 256, rand() * 256, 1 + rand() * 3, 2 + rand() * 4);
+  }
+  grain(ctx, rand, 34);
+  const map = configureColorTexture(new THREE.CanvasTexture(canvas), 4);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(20, 20);
+  return map;
+}
+
 let cachedContactShadow: THREE.CanvasTexture | null = null;
 /**
  * 128×128 平滑高斯径向接触阴影贴图（模拟环境光遮蔽 AO，强化接地真实感）
@@ -367,6 +411,11 @@ export function createGroundPbrSet(
     drawLawn(-4.75, -3.5, -3.55, 3.6, 12);
     drawLawn(3.65, -3.5, 4.75, 3.6, 12);
 
+    // 门前浅色石材带的伸缩缝与楼下卵石收边。
+    for (const x of [-4.77, -3.49, 3.58, 4.78]) {
+      ctx.fillStyle = 'rgba(83,74,64,.32)';
+      for (let i = 0; i < 28; i++) ctx.fillRect(wx(x) - 6, wz(-3.5 + i / 4), 12, 1.8);
+    }
     // 中央拼花石材圆盘
     const cx = wx(0.05, 14);
     const cz = wz(0.15, 13);
@@ -375,6 +424,7 @@ export function createGroundPbrSet(
     ctx.beginPath();
     ctx.arc(cx, cz, 54, 0, Math.PI * 2);
     ctx.stroke();
+    grain(ctx, rand, 25);
 
     return {
       map: configureColorTexture(new THREE.CanvasTexture(colC), 8),
@@ -412,6 +462,7 @@ export function createGroundPbrSet(
     rCtx.fillStyle = '#F2F2F2';
     rCtx.fillRect(0, 0, 86, S);
     rCtx.fillRect(S - 86, 0, 86, S);
+    grain(ctx, rand, 19);
     return {
       map: configureColorTexture(new THREE.CanvasTexture(colC), 8),
       bumpMap: configureLinearTexture(new THREE.CanvasTexture(bumpC), 4),
@@ -455,6 +506,22 @@ export function createGroundPbrSet(
     ctx.fillRect(wx(1.8, 13), wz(1.25, 12), 145, 130);
     ctx.strokeStyle = 'rgba(234, 91, 24, 0.65)';
     ctx.strokeRect(wx(1.8, 13), wz(1.25, 12), 145, 130);
+    for (const side of [-1, 1]) {
+      const x = wx(side * 3.72, 13);
+      ctx.fillStyle = '#404B58';
+      ctx.fillRect(x - 7, wz(-2.3, 12), 14, wz(2.3, 12) - wz(-2.3, 12));
+      ctx.fillStyle = '#E8B43B';
+      for (let i = 0; i < 17; i++) {
+        const y = wz(-2.29, 12) + i * 23;
+        ctx.beginPath();
+        ctx.moveTo(x - 7, y);
+        ctx.lineTo(x + 7, y + 8);
+        ctx.lineTo(x + 7, y + 19);
+        ctx.lineTo(x - 7, y + 11);
+        ctx.fill();
+      }
+    }
+    grain(ctx, rand, 17);
     return {
       map: configureColorTexture(new THREE.CanvasTexture(colC), 8),
       bumpMap: configureLinearTexture(new THREE.CanvasTexture(bumpC), 4),
@@ -498,33 +565,47 @@ export function createGroundPbrSet(
   }
 
   if (sceneId === 'SCN-PARK-01') {
-    ctx.fillStyle = '#7CAD6E';
+    ctx.fillStyle = '#719A59';
     ctx.fillRect(0, 0, S, S);
     rCtx.fillStyle = '#F2F2F2';
     rCtx.fillRect(0, 0, S, S);
-    for (let i = 0; i < 4200; i++) {
+    for (let i = 0; i < 39000; i++) {
       const gx = rand() * S;
       const gy = rand() * S;
       ctx.fillStyle = rand() > 0.5 ? 'rgba(85, 134, 68, 0.28)' : 'rgba(166, 208, 136, 0.24)';
-      ctx.fillRect(gx, gy, 5 + rand() * 8, 3 + rand() * 4);
+      ctx.fillRect(gx, gy, 1 + rand() * 3, 2 + rand() * 4);
       bCtx.fillStyle = rand() > 0.5 ? '#A8A8A8' : '#585858';
       bCtx.fillRect(gx, gy, 3, 3);
     }
     const px = wx(0, 15);
     const pz = wz(0.1, 14);
-    ctx.strokeStyle = '#E4DBC4';
-    ctx.lineWidth = 96;
+    ctx.strokeStyle = '#A49B80';
+    ctx.lineWidth = 105;
     ctx.beginPath();
     ctx.roundRect(px - 220, pz - 205, 440, 410, 120);
     ctx.stroke();
+    ctx.strokeStyle = '#DDCEB2';
+    ctx.lineWidth = 96;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(121,103,79,.5)';
+    ctx.setLineDash([1.8, 21]);
+    ctx.stroke();
+    ctx.setLineDash([]);
     rCtx.strokeStyle = '#CCCCCC';
     rCtx.lineWidth = 96;
     rCtx.beginPath();
     rCtx.roundRect(px - 220, pz - 205, 440, 410, 120);
     rCtx.stroke();
-    ctx.strokeStyle = '#C2B79E';
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#BDAD91';
+    ctx.lineWidth = 2;
     ctx.stroke();
+    // 石板步道收平草地高度纹理。
+    bCtx.strokeStyle = '#939393';
+    bCtx.lineWidth = 99;
+    bCtx.beginPath();
+    bCtx.roundRect(px - 220, pz - 205, 440, 410, 120);
+    bCtx.stroke();
+    grain(ctx, rand, 34);
     return {
       map: configureColorTexture(new THREE.CanvasTexture(colC), 8),
       bumpMap: configureLinearTexture(new THREE.CanvasTexture(bumpC), 4),
@@ -603,6 +684,7 @@ export function createTrackTexture(track: string, grass: string): THREE.CanvasTe
   ctx.moveTo(w / 2, 108);
   ctx.lineTo(w / 2, 372);
   ctx.stroke();
+  grain(ctx, seededRand(893), 29);
   return configureColorTexture(new THREE.CanvasTexture(canvas), 8);
 }
 
@@ -683,6 +765,7 @@ export function createWorkbenchMatPbrSet(isWood: boolean, widthM: number): PbrTe
     }
   }
 
+  grain(ctx, rand, isWood ? 18 : 12);
   return {
     map: configureColorTexture(new THREE.CanvasTexture(colC), 8),
     bumpMap: configureLinearTexture(new THREE.CanvasTexture(bumpC), 4),

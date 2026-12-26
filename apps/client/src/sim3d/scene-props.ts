@@ -9,6 +9,7 @@ import {
   createCardboardTexture,
   createFoliageTexture,
   createSignboardTexture,
+  createSurfaceBump,
   createTrackTexture,
   createWorkbenchMatPbrSet,
   makeContactShadowMesh,
@@ -141,10 +142,11 @@ export function addRealisticProp(
       color: '#7BB6E0',
       roughness: 0.08,
       metalness: 0.18,
-      transmission: 0.55,
+      // 使用环境反光和透明度，避免为单块岗亭玻璃再绘制一次完整场景。
+      clearcoat: 0.8,
+      depthWrite: false,
       transparent: true,
-      opacity: 0.62,
-      ior: 1.5,
+      opacity: 0.46,
     });
     const glassBox = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.62, 0.9), glassMat);
     glassBox.position.y = 1.1;
@@ -413,9 +415,14 @@ export function addRealisticProp(
     }
 
     // 半透明弧面阳光板棚顶
-    const canopyGeo = new THREE.CylinderGeometry(sd * 0.72, sd * 0.72, sw + 0.32, 18, 1, true, -0.82, 1.64);
-    canopyGeo.rotateZ(Math.PI / 2);
-    canopyGeo.scale(1, 0.44, 1);
+    const canopyGeo = new THREE.PlaneGeometry(sw + 0.32, sd + 0.24, 1, 16);
+    canopyGeo.rotateX(-Math.PI / 2);
+    const sheet = canopyGeo.getAttribute('position');
+    for (let i = 0; i < sheet.count; i++) {
+      const v = sheet.getZ(i) / (sd / 2 + 0.12);
+      sheet.setY(i, 0.18 * (1 - v * v));
+    }
+    canopyGeo.computeVertexNormals();
     const canopyMat = new THREE.MeshPhysicalMaterial({
       color: '#93C5FD',
       roughness: 0.12,
@@ -426,7 +433,7 @@ export function addRealisticProp(
       clearcoat: 0.9,
     });
     const canopy = new THREE.Mesh(canopyGeo, canopyMat);
-    canopy.position.set(0, sh - 0.14, 0);
+    canopy.position.set(0, sh + 0.025, 0);
     canopy.castShadow = true;
     g.add(canopy);
 
@@ -466,7 +473,7 @@ export function addRealisticProp(
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), new THREE.MeshBasicMaterial({ color: '#FEF3C7' }));
       lamp.position.set(0, 0.52, -0.22);
       bg.add(wF, wR, body, seat, fork, bar, basket, lamp);
-      bg.position.set(bx, 0.04, 0);
+      bg.position.set(bx, 0, 0);
       g.add(bg);
     }
 
@@ -747,10 +754,13 @@ export function addRealisticProp(
   }
 
   if (p.kind === 'track') {
+    const granules = createSurfaceBump();
+    granules.repeat.set(16, 8);
     const track = new THREE.Mesh(
       new THREE.PlaneGeometry(p.size[0], p.size[2]),
       new THREE.MeshStandardMaterial({
         map: createTrackTexture(p.color, p.accentColor ?? '#5B9A68'), alphaTest: 0.5, roughness: 0.94,
+        bumpMap: granules, bumpScale: 0.0008,
       }),
     );
     track.rotation.x = -Math.PI / 2;
@@ -1037,6 +1047,25 @@ export function addRealisticProp(
     const finial = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 12), new THREE.MeshStandardMaterial({ color: '#F59E0B', metalness: 0.85, roughness: 0.2 }));
     finial.position.y = 2.78;
     g.add(dais, roof1, roof2, finial);
+    const ridge = new THREE.MeshStandardMaterial({ color: '#703F2D', roughness: 0.62 });
+    for (const [top, height, radius] of [[2.38, 0.68, p.size[0] * 0.86], [2.75, 0.46, p.size[0] * 0.44]]) {
+      const slant = Math.hypot(radius, height);
+      const ribs = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.021, 0.036, slant, 7), ridge, 8);
+      const axis = new THREE.Vector3(0, 1, 0);
+      const transform = new THREE.Object3D();
+      for (let i = 0; i < 8; i++) {
+        const a = i * Math.PI / 4;
+        const x = Math.sin(a) * radius;
+        const z = Math.cos(a) * radius;
+        transform.position.set(x / 2, top - height / 2, z / 2);
+        transform.quaternion.setFromUnitVectors(axis, new THREE.Vector3(-x, height, -z).normalize());
+        transform.updateMatrix();
+        ribs.setMatrixAt(i, transform.matrix);
+      }
+      const eave = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius + 0.022, 0.065, 8), ridge);
+      eave.position.y = top - height;
+      g.add(ribs, eave);
+    }
     for (let i = 0; i < 4; i++) {
       const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 1.68, 10), acc);
@@ -1051,8 +1080,9 @@ export function addRealisticProp(
 
   if (p.kind === 'dock') {
     const g = new THREE.Group();
-    const plate = new THREE.Mesh(new RoundedBoxGeometry(p.size[0], 0.045, p.size[2], 2, 0.015), mat);
-    plate.position.y = 0.022;
+    const plate = new THREE.Mesh(new RoundedBoxGeometry(p.size[0], 0.008, p.size[2], 1, 0.003), mat);
+    plate.position.y = 0.004;
+    plate.receiveShadow = true;
     const tower = new THREE.Mesh(new RoundedBoxGeometry(p.size[0] * 0.46, 0.28, 0.1, 2, 0.018), new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.35 }));
     tower.position.set(0, 0.15, -p.size[2] * 0.42);
     const led = new THREE.Mesh(new THREE.BoxGeometry(p.size[0] * 0.3, 0.032, 0.025), new THREE.MeshBasicMaterial({ color: '#22C55E' }));
@@ -1271,6 +1301,7 @@ export function addAnchorDetailMesh(
   a: SceneAnchor & { position: [number, number, number] },
   col: string,
   isTable: boolean,
+  guides: THREE.Group,
 ): void {
   if (isTable) return;
   const [ax, , az] = a.position;
@@ -1327,5 +1358,5 @@ export function addAnchorDetailMesh(
     new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.45 }),
   );
   pin.position.set(ax, 0.25, az);
-  threeScene.add(pin);
+  guides.add(pin);
 }

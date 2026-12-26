@@ -4,12 +4,62 @@ import { getSceneDefinition, getUnitBundle } from '@yq-edu/curriculum';
 import { getRobotSpec, type TrajectoryFrame } from '@yq-edu/shared';
 import { ARM_GEOMETRY, ARM_HOME_ANGLES, ARM_HOME_POS, LightweightKinematicBackend, resolveSceneLayout } from '@yq-edu/sim-engine';
 import { buildRobotRig } from '../src/sim3d/robot-models';
+import { buildTravelTrack, poseDrive, WHEEL_RADIUS } from '../src/sim3d/robot-motion';
 import { interpolateFrame, nearestObstacle, routeHitsObstacle, sceneNeedsSparkLayer } from '../src/sim3d/sim-math';
 
 // The contact shadow is painted on a DOM canvas. Keep the actual Three.js rig and matrix calculations.
-vi.mock('../src/sim3d/scene-textures', () => ({ makeContactShadowMesh: () => new THREE.Group() }));
+vi.mock('../src/sim3d/scene-textures', () => ({
+  makeContactShadowMesh: () => new THREE.Group(),
+  createCardboardTexture: () => new THREE.Texture(),
+}));
 
 describe('Simulation viewport and engine agreement', () => {
+  it.each(['QUAD-GO2', 'BIPED-MICRODUCK'] as const)('keeps %s support feet level on the ground, including on rewind', (id) => {
+    const rig = buildRobotRig(id);
+    const legs = rig.legs!;
+    const positions = (progress: number, waiting = false, steer = 0) => {
+      poseDrive(rig, { progress, distance: progress, angle: 0, forward: steer ? 0 : 1, steer }, waiting);
+      rig.root.updateMatrixWorld(true);
+      return legs.map(({ ankle, soleHeight }) => {
+        const up = new THREE.Vector3(0, 1, 0).transformDirection(ankle.matrixWorld);
+        expect(up.y).toBeCloseTo(1, 6);
+        return ankle.localToWorld(new THREE.Vector3(0, -soleHeight, 0));
+      });
+    };
+    const first = positions(0.043);
+    for (const steer of [0, 6.25, -6.25]) {
+      for (let i = 0; i <= 50; i++) {
+        const feet = positions(i / 50, false, steer);
+        expect(feet.every(p => p.y >= -1e-6)).toBe(true);
+        expect(feet.filter(p => Math.abs(p.y) < 1e-6).length).toBeGreaterThanOrEqual(legs.length / 2);
+      }
+    }
+    expect(positions(0.043)).toEqual(first);
+    expect(positions(0.043, true).every(p => Math.abs(p.y) < 1e-6)).toBe(true);
+    expect(first.some(p => p.y > 0.01)).toBe(true);
+    const planted = positions(0.035)[0];
+    expect(planted.z + 0.035).toBeCloseTo(first[0].z + 0.043, 6);
+  });
+
+  it('rolls with signed wheel distance and turns the wheels oppositely on an in-place pivot', () => {
+    const rig = buildRobotRig('WHEEL-FHL');
+    const frame = (t: number, z: number, yaw: number): TrajectoryFrame => ({
+      t, x: 0, y: 0, z, yaw, carrying: false, blockIndex: 0, gaitPhase: 0,
+    });
+    const at = buildTravelTrack([frame(0, 0, 0), frame(1, 1, 0), frame(2, 0, 0), frame(3, 0, Math.PI / 2)]);
+    const roll = (t: number) => {
+      poseDrive(rig, at(t), false);
+      return rig.wheels!.map(w => w.rotation.x * WHEEL_RADIUS);
+    };
+    expect(roll(0.5)).toEqual([0.5, 0.5]);
+    expect(roll(1.75)).toEqual([0.25, 0.25]);
+    const [left, right] = roll(3);
+    expect(left).toBeGreaterThan(0);
+    expect(left).toBeCloseTo(-right);
+    expect(roll(0.5)).toEqual([0.5, 0.5]);
+    expect(buildTravelTrack([frame(0, 0, 3.1), frame(1, 0, -3.1)])(1).angle).toBeCloseTo(2 * Math.PI - 6.2);
+  });
+
   it('warns about the same direct shortcut that fails with E203, but leaves the patrol route clear', () => {
     const { task, referenceProgram } = getUnitBundle('BASE-XQ-03')!;
     const scene = getSceneDefinition(task.scene.scene_id);

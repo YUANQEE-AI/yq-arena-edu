@@ -23,8 +23,33 @@ function addParts(parent: THREE.Object3D, parts: Part[], geometry: THREE.BufferG
 export function addLivingWindow(wall: THREE.Group, wallDepth: number) {
   const frame = new THREE.Group();
   frame.position.set(0, 1.54, -wallDepth / 2);
+  const view = document.createElement('canvas');
+  view.width = 640;
+  view.height = 192;
+  const ctx = view.getContext('2d')!;
+  const sky = ctx.createLinearGradient(0, 0, 0, 192);
+  sky.addColorStop(0, '#8CC8E6');
+  sky.addColorStop(0.65, '#DAE4D9');
+  sky.addColorStop(1, '#F8EEDB');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, 640, 192);
+  for (let i = 0; i < 17; i++) {
+    const y = 25 + Math.abs(Math.sin(i * 375)) * 78;
+    ctx.fillStyle = i % 3 ? '#ABBFC4' : '#C5CCC9';
+    ctx.fillRect(i * 43, y, 40, 192);
+    ctx.fillStyle = '#7C99A6';
+    for (let j = 0; j < 8; j++) ctx.fillRect(i * 43 + 5, y + 8 + 11 * j, 30, 5);
+  }
+  for (let i = 0; i < 145; i++) {
+    ctx.fillStyle = ['#7B996A', '#91B578', '#597E5E', '#78A47C'][i % 4];
+    ctx.beginPath();
+    ctx.arc(i * 4.5, 151 + Math.cos(i * 0.087) * 22 + Math.sin(i * 13) * 15, 26, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const map = new THREE.CanvasTexture(view);
+  map.colorSpace = THREE.SRGBColorSpace;
   const glass = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 1.68),
-    new THREE.MeshStandardMaterial({ color: '#A9D9EC', emissive: '#406A81', roughness: 0.22 }));
+    new THREE.MeshBasicMaterial({ map, toneMapped: false }));
   glass.rotation.y = Math.PI;
   glass.position.z = -0.01;
   frame.add(glass);

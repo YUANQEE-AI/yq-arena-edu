@@ -3,12 +3,22 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { RobotModelId } from '@yq-edu/shared';
 import { ARM_GEOMETRY } from '@yq-edu/sim-engine';
 import { createCardboardTexture, makeContactShadowMesh } from './scene-textures';
+import { Hardware, addArmHardware, addModelPlate, addStereoOptics, hardwareFinish } from './robot-hardware';
+import { WHEEL_RADIUS } from './robot-motion';
+
+interface RobotLeg {
+  hip: THREE.Group;
+  knee: THREE.Group;
+  ankle: THREE.Group;
+  soleHeight: number;
+  shadow: THREE.Mesh;
+}
 
 export interface RobotRig {
   root: THREE.Group;
   bodyGroup?: THREE.Group;
-  legs?: THREE.Object3D[];
-  lowerLegs?: THREE.Group[];
+  legs?: RobotLeg[];
+  heading?: THREE.Mesh;
   wheels?: THREE.Object3D[];
   wings?: THREE.Object3D[];
   head?: THREE.Group;
@@ -186,6 +196,8 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     });
     armElbow.add(armWrist);
 
+    addArmHardware(armBase, armShoulder, armElbow, armWrist, upperArm, forearm);
+    addModelPlate(basePlate, 'YQ  /  SO-101', 0.07, [0, 0.0005, -0.0742], [0, Math.PI, 0]);
     return { root, armBase, armShoulder, armElbow, armWrist, jaws };
   }
 
@@ -229,20 +241,21 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
 
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
+  const finish = hardwareFinish();
 
   // ==================== 2. MicroDuck 双足萌趣机器人 ====================
   if (modelId === 'BIPED-MICRODUCK') {
     const yellow = new THREE.MeshPhysicalMaterial({ color: '#FACC15', roughness: 0.25, clearcoat: 0.75 });
     const blue = new THREE.MeshPhysicalMaterial({ color: '#0E3386', roughness: 0.28, metalness: 0.15, clearcoat: 0.65 });
     const orange = new THREE.MeshPhysicalMaterial({ color: '#EA5B18', roughness: 0.32, clearcoat: 0.45 });
-    const glassDark = new THREE.MeshPhysicalMaterial({ color: '#0F172A', roughness: 0.08, metalness: 0.4, clearcoat: 1 });
+    const joint = new THREE.MeshStandardMaterial({ color: '#202F3E', roughness: 0.48, metalness: 0.4 });
 
     const body = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.2, 0.26, 4, 0.06), yellow);
     body.position.y = 0.22;
     body.castShadow = true;
     bodyGroup.add(body);
 
-    const chest = new THREE.Mesh(new RoundedBoxGeometry(0.16, 0.11, 0.032, 3, 0.012), blue);
+    const chest = new THREE.Mesh(new RoundedBoxGeometry(0.16, 0.11, 0.032, 3, 0.018), blue);
     chest.position.set(0, 0.22, 0.125);
     bodyGroup.add(chest);
 
@@ -250,43 +263,84 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     head.position.set(0, 0.37, 0.04);
     const skull = new THREE.Mesh(new RoundedBoxGeometry(0.21, 0.145, 0.21, 4, 0.05), yellow);
     skull.castShadow = true;
-    const beak = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.042, 0.09, 3, 0.016), orange);
-    beak.position.set(0, -0.022, 0.125);
-    const eyeRingMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', metalness: 0.7, roughness: 0.25 });
-    for (const sx of [-0.055, 0.055]) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.004, 8, 16), eyeRingMat);
-      ring.position.set(sx, 0.022, 0.104);
-      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.019, 12, 12), glassDark);
-      lens.position.set(sx, 0.022, 0.098);
-      head.add(ring, lens);
+    const beak = new THREE.Mesh(new RoundedBoxGeometry(0.115, 0.035, 0.085, 3, 0.017), orange);
+    beak.position.set(0, -0.024, 0.126);
+    const billLine = new THREE.Mesh(new RoundedBoxGeometry(0.101, 0.004, 0.074, 1, 0.002), joint);
+    billLine.position.set(0, -0.038, 0.13);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.066, 0.044, 24), joint);
+    neck.position.set(0, 0.307, 0.038);
+    bodyGroup.add(neck);
+    head.add(billLine);
+    addStereoOptics(head, [[-0.051, 0.023, 0.104], [0.051, 0.023, 0.104]], 0.021, finish);
+    const details = new Hardware();
+    const panel = new Hardware();
+    for (const side of [-1, 1]) {
+      details.hub(side * 0.104, 0.001, -0.01, 0.028, side, 4);
+      details.disk('#58260D', 0.0045, 0.001, [side * 0.02, -0.006, 0.14], 'y', 10);
+      for (let i = 0; i < 3; i++) {
+        details.box('#6C4616', [0.001, 0.004, 0.03], [side * 0.105, -0.012 + i * 0.01, 0.045]);
+      }
+      panel.disk('#CCD7E2', 0.004, 0.003, [side * 0.059, 0.246, 0.141], 'z', 8);
     }
+    for (let i = -3; i <= 3; i++) {
+      panel.box('#071B30', [0.008, 0.028 - Math.abs(i) * 0.004, 0.004], [i * 0.014, 0.196, 0.141]);
+    }
+    details.mount(head, finish);
+    panel.mount(bodyGroup, finish);
+    addModelPlate(bodyGroup, 'MICRODUCK', 0.096, [0, 0.238, 0.1415], [0, 0, 0]);
     head.add(skull, beak);
     bodyGroup.add(head);
 
     const wings: THREE.Object3D[] = [];
     for (const side of [-1, 1]) {
-      const wing = new THREE.Mesh(new RoundedBoxGeometry(0.04, 0.14, 0.16, 3, 0.016), blue);
-      wing.position.set(side * 0.14, 0.23, 0);
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.124, 0.266, 0);
+      const wing = new THREE.Mesh(new RoundedBoxGeometry(0.044, 0.142, 0.152, 3, 0.021), blue);
+      wing.position.set(side * 0.009, -0.045, -0.012);
       wing.castShadow = true;
-      bodyGroup.add(wing);
-      wings.push(wing);
+      pivot.add(wing);
+      const hinge = new Hardware();
+      hinge.hub(side * 0.03, -0.019, 0, 0.031, side);
+      for (let j = 0; j < 3; j++) {
+        hinge.box('#57BCD2', [0.002, 0.004, 0.067], [side * 0.032, -0.068 - j * 0.011, -0.012]);
+      }
+      hinge.mount(pivot, finish);
+      bodyGroup.add(pivot);
+      wings.push(pivot);
     }
 
-    const legs: THREE.Object3D[] = [];
+    const legs: RobotLeg[] = [];
     for (const side of [-1, 1]) {
-      const legGrp = new THREE.Group();
-      legGrp.position.set(side * 0.075, 0.13, 0);
-      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.1, 10), blue);
-      strut.position.y = -0.05;
-      const foot = new THREE.Mesh(new RoundedBoxGeometry(0.088, 0.032, 0.135, 3, 0.012), orange);
-      foot.position.set(0, -0.11, 0.02);
+      const hip = new THREE.Group();
+      hip.position.set(side * 0.069, 0.145, 0);
+      const knee = new THREE.Group();
+      knee.position.y = -0.073;
+      const ankle = new THREE.Group();
+      ankle.position.y = -0.068;
+      for (const [parent, height] of [[hip, 0.073], [knee, 0.068]] as const) {
+        const link = new THREE.Mesh(new RoundedBoxGeometry(0.035, height, 0.033, 2, 0.008), blue);
+        link.position.y = -height / 2;
+        link.castShadow = true;
+        parent.add(link);
+      }
+      const kneeCap = new Hardware();
+      kneeCap.disk('#374557', 0.024, 0.043, [0, 0, 0], 'x');
+      kneeCap.hub(side * 0.022, 0, 0, 0.019, side, 4);
+      kneeCap.mount(knee, finish);
+      const foot = new THREE.Mesh(new RoundedBoxGeometry(0.086, 0.03, 0.14, 3, 0.014), orange);
+      foot.position.set(0, -0.012, 0.018);
       foot.castShadow = true;
-      legGrp.add(strut, foot);
-      root.add(legGrp);
-      legs.push(legGrp);
+      const sole = new THREE.Mesh(new RoundedBoxGeometry(0.084, 0.009, 0.137, 2, 0.004), joint);
+      sole.position.set(0, -0.0295, 0.018);
+      ankle.add(foot, sole);
+      knee.add(ankle);
+      hip.add(knee);
+      bodyGroup.add(hip);
+      const shadow = makeContactShadowMesh(0.082, 0.116, 0.94, 0.013);
+      root.add(shadow);
+      legs.push({ hip, knee, ankle, soleHeight: 0.034, shadow });
     }
-
-    return { root, bodyGroup, head, wings, legs, guardArc, photoFlash };
+    return { root, bodyGroup, head, wings, legs, guardArc, photoFlash, heading: arrowMesh };
   }
 
   // ==================== 3. 风火轮双轮差速机器人 ====================
@@ -320,14 +374,21 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     const visor = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.056, 0.028, 2, 0.01), visorGlass);
     visor.position.set(0, 0.235, 0.188);
     bodyGroup.add(visor);
-    for (const sx of [-0.06, 0.06]) {
-      const eye = new THREE.Mesh(
-        new THREE.CircleGeometry(0.016, 12),
-        new THREE.MeshBasicMaterial({ color: '#38BDF8' }),
-      );
-      eye.position.set(sx, 0.235, 0.204);
-      bodyGroup.add(eye);
+    addStereoOptics(bodyGroup, [[-0.061, 0.235, 0.203], [0.061, 0.235, 0.203]], 0.018, finish);
+    const cover = new Hardware();
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 6; i++) {
+        cover.box('#192638', [0.048, 0.003, 0.008], [side * 0.065, 0.36, -0.1 + i * 0.016]);
+      }
+      for (const end of [-1, 1]) {
+        cover.disk('#CAD6D9', 0.007, 0.005, [side * 0.102, 0.36, end * 0.112], 'y', 6);
+        cover.disk('#172131', 0.003, 0.002, [side * 0.102, 0.363, end * 0.112], 'y', 6);
+      }
+      cover.box('#57CDE4', [0.04, 0.009, 0.006], [side * 0.08, 0.273, 0.19]);
+      cover.box('#DA4223', [0.052, 0.02, 0.008], [side * 0.092, 0.223, -0.19]);
     }
+    cover.mount(bodyGroup, finish);
+    addModelPlate(bodyGroup, 'YQ  /  FHL', 0.12, [0, 0.32, 0.1555], [0, 0, 0]);
 
     // 顶部警示灯穹顶 + 金属底座
     const beaconBase = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.054, 0.02, 16), slate);
@@ -342,25 +403,46 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     // 拟真橡胶越野轮（轮毂 5 辐金属星盘 + 轮胎纹理凸块）
     const makeWheel = (xPos: number) => {
       const wg = new THREE.Group();
-      const tread = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.072, 24), tire);
-      tread.rotation.z = Math.PI / 2;
-      tread.castShadow = true;
-      wg.add(tread);
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.076, 18), brushed);
-      rim.rotation.z = Math.PI / 2;
-      wg.add(rim);
-      for (let i = 0; i < 5; i++) {
-        const ang = (i / 5) * Math.PI * 2;
-        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.018, 0.08), slate);
-        spoke.rotation.x = ang;
-        wg.add(spoke);
+      const sign = Math.sign(xPos);
+      const tireBody = new THREE.Mesh(new THREE.CylinderGeometry(0.151, 0.151, 0.066, 48), tire);
+      tireBody.rotation.z = Math.PI / 2;
+      tireBody.castShadow = true;
+      wg.add(tireBody);
+      // 两排交错的斜向防滑块随轮毂一起转动，最外缘与运动模型的滚动半径一致。
+      const tread = new Hardware();
+      for (let i = 0; i < 36; i++) {
+        for (const row of [-1, 1]) {
+          const a = (i + row * 0.14) * Math.PI / 18;
+          tread.box(i % 3 === 0 ? '#30363C' : '#242A31', [0.037, 0.011, 0.018],
+            [row * 0.018, 0.154 * Math.cos(a), 0.154 * Math.sin(a)], [a, row * 0.22, 0]);
+        }
       }
-      wg.position.set(xPos, 0.16, 0);
+      tread.mount(wg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.91 }));
+      const wheel = new Hardware();
+      const x = (value: number) => sign * value;
+      wheel.disk('#323B42', 0.14, 0.006, [x(0.033), 0, 0], 'x', 44);
+      wheel.disk('#111A22', 0.132, 0.005, [x(0.035), 0, 0], 'x', 44);
+      wheel.disk('#83919E', 0.11, 0.006, [x(0.037), 0, 0], 'x', 44);
+      wheel.disk('#1D2633', 0.1, 0.004, [x(0.04), 0, 0], 'x', 44);
+      for (let i = 0; i < 8; i++) {
+        const a = i * Math.PI / 4;
+        wheel.box('#B5C3C9', [0.012, 0.072, 0.024], [x(0.043), 0.071 * Math.cos(a), 0.071 * Math.sin(a)], [a, 0, 0]);
+        wheel.disk('#253849', 0.004, 0.005, [x(0.049), 0.094 * Math.cos(a), 0.094 * Math.sin(a)], 'x', 6);
+      }
+      wheel.disk('#EB661C', 0.053, 0.014, [x(0.046), 0, 0], 'x', 32);
+      wheel.hub(x(0.052), 0, 0, 0.043, sign, 6);
+      wheel.mount(wg, finish);
+      wg.position.set(xPos, WHEEL_RADIUS, 0);
       return wg;
     };
-    const wL = makeWheel(-0.2);
-    const wR = makeWheel(0.2);
+    const wL = makeWheel(-0.184);
+    const wR = makeWheel(0.184);
     root.add(wL, wR);
+    for (const wheel of [wL, wR]) {
+      const contact = makeContactShadowMesh(0.08, 0.17, 0.98, 0.013);
+      contact.position.x = wheel.position.x;
+      root.add(contact);
+    }
 
     const cargo = new THREE.Mesh(
       new RoundedBoxGeometry(0.27, 0.18, 0.25, 2, 0.012),
@@ -371,7 +453,7 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     cargo.visible = false;
     bodyGroup.add(cargo);
 
-    return { root, bodyGroup, wheels: [wL, wR], beacon, cargo, guardArc, photoFlash };
+    return { root, bodyGroup, wheels: [wL, wR], beacon, cargo, guardArc, photoFlash, heading: arrowMesh };
   }
 
   // ==================== 4. QUAD-GO2 宇树四足机器狗（旗舰工业建模） ====================
@@ -412,7 +494,7 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
     metalness: 0.48,
     clearcoat: 1.0,
   });
-  const cyanGlow = new THREE.MeshBasicMaterial({ color: '#38BDF8' });
+  const cyanGlow = new THREE.MeshStandardMaterial({ color: '#20CFE4', emissive: '#0498D4', emissiveIntensity: 0.65 });
 
   // 倒角珍珠白主躯干上壳
   const torsoTop = new THREE.Mesh(new RoundedBoxGeometry(0.28, 0.115, 0.54, 4, 0.036), pearlWhite);
@@ -433,18 +515,29 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
   saddle.castShadow = true;
   bodyGroup.add(saddle);
 
-  for (let i = 0; i < 4; i++) {
-    const vent = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.006, 0.014), carbonDark);
-    vent.position.set(0, 0.383, -0.1 + i * 0.035);
-    bodyGroup.add(vent);
+  const fittings = new Hardware();
+  for (let i = 0; i < 9; i++) {
+    const z = -0.123 + i * 0.018;
+    fittings.box('#101A26', [0.114, 0.003, 0.011], [0, 0.382, z]);
+    fittings.box('#627282', [0.114, 0.0035, 0.004], [0, 0.384, z - 0.004], [0.36, 0, 0]);
   }
-
-  // 侧边青蓝色电量状态灯条
   for (const side of [-1, 1]) {
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.014, 0.22), cyanGlow);
-    strip.position.set(side * 0.141, 0.305, -0.02);
-    bodyGroup.add(strip);
+    fittings.box('#152334', [0.009, 0.032, 0.218], [side * 0.14, 0.321, 0]);
+    for (let i = 0; i < 5; i++) {
+      fittings.box('#28DEED', [0.004, 0.012, 0.018], [side * 0.146, 0.32, -0.082 + 0.024 * i]);
+    }
+    for (const z of [-0.157, 0.099]) {
+      fittings.disk('#A5B5C3', 0.007, 0.004, [side * 0.085, 0.383, z], 'y', 10);
+      fittings.disk('#111D2D', 0.0035, 0.002, [side * 0.085, 0.385, z], 'y', 6);
+    }
+    fittings.box('#333F4B', [0.012, 0.006, 0.28], [side * 0.139, 0.281, 0]);
+    fittings.box('#FF691E', [0.009, 0.016, 0.068], [side * 0.142, 0.3, 0.058]);
+    addModelPlate(bodyGroup, 'YQ  /  GO2', 0.092, [side * 0.1456, 0.322, 0.051], [0, side * Math.PI / 2, 0]);
   }
+  fittings.disk('#425263', 0.039, 0.008, [0, 0.404, 0.2], 'y', 36);
+  fittings.disk('#0A141A', 0.028, 0.004, [0, 0.41, 0.2], 'y', 36);
+  fittings.mount(bodyGroup, finish);
+  addModelPlate(bodyGroup, 'YQ  /  GO2', 0.126, [0, 0.3825, 0.08], [-Math.PI / 2, 0, Math.PI]);
 
   // 后置铝合金U型提手
   const handleCurve = new THREE.CatmullRomCurve3([
@@ -473,14 +566,14 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
   visorMask.position.set(0, 0.302, 0.372);
   head.add(faceShell, visorMask);
 
-  // 双目金属环相机镜头
-  for (const sx of [-0.048, 0.048]) {
-    const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.016, 0.0035, 8, 16), brushedAlu);
-    bezel.position.set(sx, 0.302, 0.385);
-    const pupil = new THREE.Mesh(new THREE.CircleGeometry(0.013, 14), cyanGlow);
-    pupil.position.set(sx, 0.302, 0.384);
-    head.add(bezel, pupil);
+  addStereoOptics(head, [[-0.05, 0.302, 0.386], [0.05, 0.302, 0.386]], 0.022, finish);
+  const nose = new Hardware();
+  for (let i = -2; i <= 2; i++) nose.box('#617683', [0.003, 0.017, 0.002], [i * 0.007, 0.302, 0.385]);
+  for (const side of [-1, 1]) {
+    nose.box('#1C2832', [0.002, 0.006, 0.076], [side * 0.108, 0.299, 0.305]);
+    nose.disk('#495A68', 0.011, 0.006, [side * 0.108, 0.299, 0.319], 'x');
   }
+  nose.mount(head, finish);
   // 暖白前照灯
   const hlMat = new THREE.MeshStandardMaterial({ color: '#FFFBEB', emissive: '#FEF3C7', emissiveIntensity: 0.95 });
   const hlBar = new THREE.Mesh(new RoundedBoxGeometry(0.09, 0.012, 0.012, 2, 0.004), hlMat);
@@ -493,60 +586,50 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
   bodyGroup.add(head);
 
   // 4 条双段拟真铰接机械腿（髋外展鼓 + 倒角大腿壳 + 橙色膝执行器 + 前倾小腿杆 + 橡胶半球脚掌）
-  const legDefs: Array<[number, number, number, number]> = [
-    [-0.148, 0.275, 0.195, -1],
-    [0.148, 0.275, 0.195, 1],
-    [-0.148, 0.275, -0.195, -1],
-    [0.148, 0.275, -0.195, 1],
-  ];
-  const legs: THREE.Object3D[] = [];
-  const lowerLegs: THREE.Group[] = [];
-
-  for (const [lx, ly, lz, side] of legDefs) {
-    // 固定髋部侧展电机鼓
-    const hipDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.068, 20), carbonDark);
-    hipDrum.rotation.z = Math.PI / 2;
-    hipDrum.position.set(lx * 0.88, ly, lz);
-    hipDrum.castShadow = true;
-    const hipFlange = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.074, 16), brushedAlu);
-    hipFlange.rotation.z = Math.PI / 2;
-    hipFlange.position.set(lx * 0.88, ly, lz);
-    root.add(hipDrum, hipFlange);
-
-    // 髋俯仰关节组（legs）
-    const hipPivot = new THREE.Group();
-    hipPivot.position.set(lx, ly, lz);
-    // 倒角珍珠白上大腿护壳（略微后倾营造 ">" 机械犬姿态）
-    const thigh = new THREE.Mesh(new RoundedBoxGeometry(0.044, 0.145, 0.058, 3, 0.012), pearlWhite);
-    thigh.position.set(side * 0.012, -0.062, -0.022);
-    thigh.rotation.x = 0.34;
-    thigh.castShadow = true;
-    hipPivot.add(thigh);
-
-    // 膝关节执行器组（lowerLegs）
-    const kneePivot = new THREE.Group();
-    kneePivot.position.set(side * 0.012, -0.125, -0.048);
-    const kneeDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.048, 16), orangeAccent);
-    kneeDrum.rotation.z = Math.PI / 2;
-    kneePivot.add(kneeDrum);
-
-    // 前倾黑色碳纤维小腿杆
-    const shin = new THREE.Mesh(new RoundedBoxGeometry(0.026, 0.15, 0.032, 2, 0.008), carbonDark);
-    shin.position.set(0, -0.068, 0.026);
-    shin.rotation.x = -0.36;
-    shin.castShadow = true;
-    kneePivot.add(shin);
-
-    // 球形黑色橡胶防滑脚垫
-    const paw = new THREE.Mesh(new THREE.SphereGeometry(0.029, 12, 10), rubberPaw);
-    paw.scale.set(0.95, 0.72, 1.1);
-    paw.position.set(0, -0.142, 0.052);
-    kneePivot.add(paw);
-
-    hipPivot.add(kneePivot);
-    root.add(hipPivot);
-    legs.push(hipPivot);
-    lowerLegs.push(kneePivot);
+  const legs: RobotLeg[] = [];
+  for (const z of [0.19, -0.19]) {
+    for (const side of [-1, 1]) {
+      const hip = new THREE.Group();
+      hip.position.set(side * 0.155, 0.281, z);
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.076, 32), carbonDark);
+      drum.rotation.z = Math.PI / 2;
+      drum.position.x = -side * 0.013;
+      drum.castShadow = true;
+      const thigh = new THREE.Mesh(new RoundedBoxGeometry(0.045, 0.158, 0.058, 2, 0.019), pearlWhite);
+      thigh.position.set(side * 0.001, -0.079, 0);
+      thigh.castShadow = true;
+      const thighKit = new Hardware();
+      thighKit.hub(side * 0.026, 0, 0, 0.05, side, 6);
+      thighKit.box('#3E505F', [0.003, 0.065, 0.014], [side * 0.024, -0.087, 0]);
+      thighKit.box('#F05E1B', [0.003, 0.028, 0.008], [side * 0.026, -0.104, 0]);
+      thighKit.mount(hip, finish);
+      hip.add(drum, thigh);
+      const knee = new THREE.Group();
+      knee.position.y = -0.158;
+      const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.056, 24), orangeAccent);
+      motor.rotation.z = Math.PI / 2;
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.011, 0.162, 12), carbonDark);
+      shin.position.set(0, -0.081, 0);
+      shin.castShadow = true;
+      const lower = new Hardware();
+      lower.hub(side * 0.029, 0, 0, 0.029, side);
+      lower.disk('#677785', 0.018, 0.012, [0, -0.124, 0], 'y');
+      lower.cable('#131B25', 0.0045, [[0, -0.016, -0.018], [0, -0.056, -0.025], [0, -0.128, -0.012]]);
+      lower.mount(knee, finish);
+      knee.add(motor, shin);
+      const ankle = new THREE.Group();
+      ankle.position.y = -0.162;
+      const paw = new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 10), rubberPaw);
+      paw.scale.set(0.94, 0.7, 1.12);
+      paw.castShadow = true;
+      ankle.add(paw);
+      knee.add(ankle);
+      hip.add(knee);
+      bodyGroup.add(hip);
+      const shadow = makeContactShadowMesh(0.075, 0.079, 0.98, 0.013);
+      root.add(shadow);
+      legs.push({ hip, knee, ankle, soleHeight: 0.021, shadow });
+    }
   }
 
   // 背部货箱（携带状态可见）
@@ -565,5 +648,5 @@ export function buildRobotRig(modelId: RobotModelId): RobotRig {
   cargoGrp.visible = false;
   bodyGroup.add(cargoGrp);
 
-  return { root, bodyGroup, head, legs, lowerLegs, cargo: cargoGrp, guardArc, photoFlash };
+  return { root, bodyGroup, head, legs, cargo: cargoGrp, guardArc, photoFlash, heading: arrowMesh };
 }
