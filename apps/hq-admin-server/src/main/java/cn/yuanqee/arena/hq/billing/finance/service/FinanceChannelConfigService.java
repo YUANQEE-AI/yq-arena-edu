@@ -8,10 +8,14 @@ import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import com.alipay.api.internal.util.AlipaySignature;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wechat.pay.java.core.util.PemUtil;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,10 +27,12 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Dynamic, AES-256-GCM encrypted, hot-reloadable payment channel & finance policy configuration store.
- * Reads live web-configured settings from PostgreSQL (`hq_payment_channel_configs`) and falls back
- * transparently to `application.yml` environment defaults. Never leaks raw private keys or APIv3 keys
- * in read responses, preserves untouched secrets on partial updates, and provides live cryptographic self-tests.
+ * Multi-tenant, AES-256-GCM encrypted, zero-restart hot-reloadable payment channel & finance policy configuration store.
+ * - Each tenant (`tenant_id`) stores its own isolated WeChat Pay V3 / Alipay / Bank Transfer / Finance Policy rows.
+ * - When a sub-tenant has not configured a payment channel and `fallback_to_platform_payment = true`,
+ *   reads seamlessly fall back to `tenant_platform`'s configured payment channel (`source = "platform_fallback"`).
+ * - Never leaks raw private keys or APIv3 keys in read responses, preserves untouched tenant-own secrets on partial
+ *   updates (never copying platform secrets into sub-tenant rows), and provides live cryptographic self-tests.
  */
 @Service
 public class FinanceChannelConfigService {
@@ -121,8 +127,9 @@ public class FinanceChannelConfigService {
     private final AuditChainService auditChainService;
     private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
+    private final TenantScopeGuard scopeGuard;
 
-    // Environment defaults from application.yml
+    // Environment defaults from application.yml (platform defaults)
     private final WechatConfigSnapshot envWechat;
     private final AlipayConfigSnapshot envAlipay;
     private final BankTransferConfigSnapshot envBank;
@@ -130,13 +137,16 @@ public class FinanceChannelConfigService {
 
     private final AtomicLong configRevision = new AtomicLong(1L);
     private volatile long cacheLoadedAtMs = 0L;
+    // Keyed by PaymentChannelConfig.configId (`<tenantId>:<channelGroup>`)
     private volatile Map<String, PaymentChannelConfig> cachedRows = Map.of();
 
+    @Autowired
     public FinanceChannelConfigService(
             PaymentChannelConfigRepository configRepo,
             AuditChainService auditChainService,
             RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper,
+            ObjectProvider<TenantScopeGuard> scopeGuardProvider,
             @Value("${yq.hq.payment.wechat.enabled:false}") boolean wxEnabled,
             @Value("${yq.hq.payment.wechat.mch-id:}") String wxMchId,
             @Value("${yq.hq.payment.wechat.app-id:}") String wxAppId,
@@ -171,6 +181,7 @@ public class FinanceChannelConfigService {
         this.auditChainService = auditChainService;
         this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
+        this.scopeGuard = scopeGuardProvider != null ? scopeGuardProvider.getIfAvailable() : null;
 
         String defaultWxAuthMode = (!trim(wxPubKeyId).isEmpty() && (!unescapePem(wxPubPem).isEmpty() || !trim(wxPubPath).isEmpty()))
                 ? "public_key" : "auto_cert";
@@ -209,9 +220,10 @@ public class FinanceChannelConfigService {
             synchronized (this) {
                 if (System.currentTimeMillis() - cacheLoadedAtMs > CACHE_TTL_MS) {
                     try {
+                        List<PaymentChannelConfig> all = TenantContext.runAsSystem(() -> configRepo.findAll());
                         Map<String, PaymentChannelConfig> next = new HashMap<>();
-                        for (PaymentChannelConfig row : configRepo.findAll()) {
-                            next.put(row.getChannelGroup(), row);
+                        for (PaymentChannelConfig row : all) {
+                            next.put(row.getConfigId(), row);
                         }
                         if (!sameVersions(cachedRows, next)) {
                             configRevision.incrementAndGet();
@@ -219,7 +231,6 @@ public class FinanceChannelConfigService {
                         cachedRows = next;
                         cacheLoadedAtMs = System.currentTimeMillis();
                     } catch (Exception ignored) {
-                        // During early boot or mocked unit tests, fall back to env defaults gracefully
                     }
                 }
             }
@@ -247,101 +258,238 @@ public class FinanceChannelConfigService {
         return true;
     }
 
+    private String activeTenantId() {
+        return TenantContext.currentWriteTenantId();
+    }
+
+    private boolean allowsPlatformFallback(String tenantId) {
+        if (TenantContext.DEFAULT_TENANT_ID.equals(tenantId)) return false;
+        return scopeGuard == null || scopeGuard.isFallbackToPlatformPayment(tenantId);
+    }
+
+    private boolean allowsCustomChannels(String tenantId) {
+        if (TenantContext.DEFAULT_TENANT_ID.equals(tenantId)) return true;
+        return scopeGuard == null || scopeGuard.isCustomPaymentChannelsAllowed(tenantId);
+    }
+
     public WechatConfigSnapshot getWechatConfig() {
-        PaymentChannelConfig row = ensureFreshCache().get(GROUP_WECHAT);
-        if (row == null) return envWechat;
+        return getWechatConfig(activeTenantId());
+    }
+
+    public WechatConfigSnapshot getWechatConfig(String tenantId) {
+        String tid = TenantScopeGuard.normalizeTenantId(tenantId);
+        Map<String, PaymentChannelConfig> rows = ensureFreshCache();
+        PaymentChannelConfig own = rows.get(PaymentChannelConfig.composeId(tid, GROUP_WECHAT));
+        if (own != null) {
+            return mapWechatRow(own, TenantContext.DEFAULT_TENANT_ID.equals(tid) ? envWechat : emptyWechat(), "database");
+        }
+        if (TenantContext.DEFAULT_TENANT_ID.equals(tid)) {
+            return envWechat;
+        }
+        if (allowsPlatformFallback(tid)) {
+            WechatConfigSnapshot plat = getWechatConfig(TenantContext.DEFAULT_TENANT_ID);
+            return new WechatConfigSnapshot(
+                    plat.enabled(), plat.mchId(), plat.appId(), plat.mchSerialNo(),
+                    plat.privateKeyPem(), plat.privateKeyPath(), plat.apiV3Key(),
+                    plat.authMode(), plat.publicKeyId(), plat.publicKeyPem(), plat.publicKeyPath(),
+                    plat.notifyUrl(), plat.refundNotifyUrl(), "platform_fallback", plat.updatedBy(), plat.updatedAt()
+            );
+        }
+        return emptyWechat();
+    }
+
+    private WechatConfigSnapshot getOwnWechatRowOrEmpty(String tenantId) {
+        String tid = TenantScopeGuard.normalizeTenantId(tenantId);
+        PaymentChannelConfig own = ensureFreshCache().get(PaymentChannelConfig.composeId(tid, GROUP_WECHAT));
+        if (own != null) {
+            return mapWechatRow(own, TenantContext.DEFAULT_TENANT_ID.equals(tid) ? envWechat : emptyWechat(), "database");
+        }
+        return TenantContext.DEFAULT_TENANT_ID.equals(tid) ? envWechat : emptyWechat();
+    }
+
+    private WechatConfigSnapshot mapWechatRow(PaymentChannelConfig row, WechatConfigSnapshot fallback, String source) {
         Map<String, Object> m = parseMap(row.getConfigJson());
         return new WechatConfigSnapshot(
                 row.isEnabled(),
-                strOr(m, "mch_id", envWechat.mchId()),
-                strOr(m, "app_id", envWechat.appId()),
-                strOr(m, "mch_serial_no", envWechat.mchSerialNo()),
-                unescapePem(strOr(m, "private_key_pem", envWechat.privateKeyPem())),
-                strOr(m, "private_key_path", envWechat.privateKeyPath()),
-                strOr(m, "api_v3_key", envWechat.apiV3Key()),
-                strOr(m, "auth_mode", envWechat.authMode()),
-                strOr(m, "public_key_id", envWechat.publicKeyId()),
-                unescapePem(strOr(m, "public_key_pem", envWechat.publicKeyPem())),
-                strOr(m, "public_key_path", envWechat.publicKeyPath()),
-                strOr(m, "notify_url", envWechat.notifyUrl()),
-                strOr(m, "refund_notify_url", envWechat.refundNotifyUrl()),
-                "database",
+                strOr(m, "mch_id", fallback.mchId()),
+                strOr(m, "app_id", fallback.appId()),
+                strOr(m, "mch_serial_no", fallback.mchSerialNo()),
+                unescapePem(strOr(m, "private_key_pem", fallback.privateKeyPem())),
+                strOr(m, "private_key_path", fallback.privateKeyPath()),
+                strOr(m, "api_v3_key", fallback.apiV3Key()),
+                strOr(m, "auth_mode", fallback.authMode()),
+                strOr(m, "public_key_id", fallback.publicKeyId()),
+                unescapePem(strOr(m, "public_key_pem", fallback.publicKeyPem())),
+                strOr(m, "public_key_path", fallback.publicKeyPath()),
+                strOr(m, "notify_url", fallback.notifyUrl()),
+                strOr(m, "refund_notify_url", fallback.refundNotifyUrl()),
+                source,
                 row.getUpdatedBy(),
                 row.getUpdatedAt()
         );
+    }
+
+    private static WechatConfigSnapshot emptyWechat() {
+        return new WechatConfigSnapshot(false, "", "", "", "", "", "", "public_key", "", "", "", "", "", "unconfigured", null, null);
     }
 
     public AlipayConfigSnapshot getAlipayConfig() {
-        PaymentChannelConfig row = ensureFreshCache().get(GROUP_ALIPAY);
-        if (row == null) return envAlipay;
+        return getAlipayConfig(activeTenantId());
+    }
+
+    public AlipayConfigSnapshot getAlipayConfig(String tenantId) {
+        String tid = TenantScopeGuard.normalizeTenantId(tenantId);
+        Map<String, PaymentChannelConfig> rows = ensureFreshCache();
+        PaymentChannelConfig own = rows.get(PaymentChannelConfig.composeId(tid, GROUP_ALIPAY));
+        if (own != null) {
+            return mapAlipayRow(own, TenantContext.DEFAULT_TENANT_ID.equals(tid) ? envAlipay : emptyAlipay(), "database");
+        }
+        if (TenantContext.DEFAULT_TENANT_ID.equals(tid)) {
+            return envAlipay;
+        }
+        if (allowsPlatformFallback(tid)) {
+            AlipayConfigSnapshot plat = getAlipayConfig(TenantContext.DEFAULT_TENANT_ID);
+            return new AlipayConfigSnapshot(
+                    plat.enabled(), plat.appId(), plat.sellerId(), plat.gatewayUrl(),
+                    plat.privateKey(), plat.alipayPublicKey(), plat.signType(),
+                    plat.notifyUrl(), plat.returnUrl(), "platform_fallback", plat.updatedBy(), plat.updatedAt()
+            );
+        }
+        return emptyAlipay();
+    }
+
+    private AlipayConfigSnapshot getOwnAlipayRowOrEmpty(String tenantId) {
+        String tid = TenantScopeGuard.normalizeTenantId(tenantId);
+        PaymentChannelConfig own = ensureFreshCache().get(PaymentChannelConfig.composeId(tid, GROUP_ALIPAY));
+        if (own != null) {
+            return mapAlipayRow(own, TenantContext.DEFAULT_TENANT_ID.equals(tid) ? envAlipay : emptyAlipay(), "database");
+        }
+        return TenantContext.DEFAULT_TENANT_ID.equals(tid) ? envAlipay : emptyAlipay();
+    }
+
+    private AlipayConfigSnapshot mapAlipayRow(PaymentChannelConfig row, AlipayConfigSnapshot fallback, String source) {
         Map<String, Object> m = parseMap(row.getConfigJson());
-        String gw = strOr(m, "gateway_url", envAlipay.gatewayUrl());
-        String sign = strOr(m, "sign_type", envAlipay.signType());
+        String gw = strOr(m, "gateway_url", fallback.gatewayUrl());
+        String sign = strOr(m, "sign_type", fallback.signType());
         return new AlipayConfigSnapshot(
                 row.isEnabled(),
-                strOr(m, "app_id", envAlipay.appId()),
-                strOr(m, "seller_id", envAlipay.sellerId()),
+                strOr(m, "app_id", fallback.appId()),
+                strOr(m, "seller_id", fallback.sellerId()),
                 gw.isEmpty() ? "https://openapi.alipay.com/gateway.do" : gw,
-                normalizeKeyBody(strOr(m, "private_key", envAlipay.privateKey())),
-                normalizeKeyBody(strOr(m, "alipay_public_key", envAlipay.alipayPublicKey())),
+                normalizeKeyBody(strOr(m, "private_key", fallback.privateKey())),
+                normalizeKeyBody(strOr(m, "alipay_public_key", fallback.alipayPublicKey())),
                 sign.isEmpty() ? "RSA2" : sign.toUpperCase(Locale.ROOT),
-                strOr(m, "notify_url", envAlipay.notifyUrl()),
-                strOr(m, "return_url", envAlipay.returnUrl()),
-                "database",
+                strOr(m, "notify_url", fallback.notifyUrl()),
+                strOr(m, "return_url", fallback.returnUrl()),
+                source,
                 row.getUpdatedBy(),
                 row.getUpdatedAt()
         );
+    }
+
+    private static AlipayConfigSnapshot emptyAlipay() {
+        return new AlipayConfigSnapshot(false, "", "", "https://openapi.alipay.com/gateway.do", "", "", "RSA2", "", "", "unconfigured", null, null);
     }
 
     public BankTransferConfigSnapshot getBankTransferConfig() {
-        PaymentChannelConfig row = ensureFreshCache().get(GROUP_BANK);
-        if (row == null) return envBank;
+        return getBankTransferConfig(activeTenantId());
+    }
+
+    public BankTransferConfigSnapshot getBankTransferConfig(String tenantId) {
+        String tid = TenantScopeGuard.normalizeTenantId(tenantId);
+        Map<String, PaymentChannelConfig> rows = ensureFreshCache();
+        PaymentChannelConfig own = rows.get(PaymentChannelConfig.composeId(tid, GROUP_BANK));
+        if (own != null) {
+            return mapBankRow(own, TenantContext.DEFAULT_TENANT_ID.equals(tid) ? envBank : emptyBank(), "database");
+        }
+        if (TenantContext.DEFAULT_TENANT_ID.equals(tid)) {
+            return envBank;
+        }
+        if (allowsPlatformFallback(tid)) {
+            BankTransferConfigSnapshot plat = getBankTransferConfig(TenantContext.DEFAULT_TENANT_ID);
+            return new BankTransferConfigSnapshot(
+                    plat.enabled(), plat.accountName(), plat.bankName(), plat.accountNumber(),
+                    plat.bankBranchCode(), plat.expireHours(), "platform_fallback", plat.updatedBy(), plat.updatedAt()
+            );
+        }
+        return emptyBank();
+    }
+
+    private BankTransferConfigSnapshot mapBankRow(PaymentChannelConfig row, BankTransferConfigSnapshot fallback, String source) {
         Map<String, Object> m = parseMap(row.getConfigJson());
         return new BankTransferConfigSnapshot(
                 row.isEnabled(),
-                strOr(m, "account_name", envBank.accountName()),
-                strOr(m, "bank_name", envBank.bankName()),
-                strOr(m, "account_number", envBank.accountNumber()),
-                strOr(m, "bank_branch_code", envBank.bankBranchCode()),
-                intOr(m, "expire_hours", envBank.expireHours()),
-                "database",
+                strOr(m, "account_name", fallback.accountName()),
+                strOr(m, "bank_name", fallback.bankName()),
+                strOr(m, "account_number", fallback.accountNumber()),
+                strOr(m, "bank_branch_code", fallback.bankBranchCode()),
+                intOr(m, "expire_hours", fallback.expireHours()),
+                source,
                 row.getUpdatedBy(),
                 row.getUpdatedAt()
         );
+    }
+
+    private static BankTransferConfigSnapshot emptyBank() {
+        return new BankTransferConfigSnapshot(false, "", "", "", "", 168, "unconfigured", null, null);
     }
 
     public FinancePolicySnapshot getFinancePolicy() {
-        PaymentChannelConfig row = ensureFreshCache().get(GROUP_POLICY);
-        if (row == null) return envPolicy;
-        Map<String, Object> m = parseMap(row.getConfigJson());
-        return new FinancePolicySnapshot(
-                strOr(m, "seller_company_name", envPolicy.sellerCompanyName()),
-                strOr(m, "seller_tax_no", envPolicy.sellerTaxNo()),
-                strOr(m, "seller_address_phone", envPolicy.sellerAddressPhone()),
-                strOr(m, "default_invoice_type", envPolicy.defaultInvoiceType()),
-                intOr(m, "default_tax_rate_bps", envPolicy.defaultTaxRateBps()),
-                intOr(m, "default_payment_expire_minutes", envPolicy.defaultPaymentExpireMinutes()),
-                boolOr(m, "v21_annual_only_new_contracts", envPolicy.v21AnnualOnlyNewContracts()),
-                strOr(m, "public_webhook_base_url", envPolicy.publicWebhookBaseUrl()),
-                "database",
-                row.getUpdatedBy(),
-                row.getUpdatedAt()
-        );
+        return getFinancePolicy(activeTenantId());
+    }
+
+    public FinancePolicySnapshot getFinancePolicy(String tenantId) {
+        String tid = TenantScopeGuard.normalizeTenantId(tenantId);
+        Map<String, PaymentChannelConfig> rows = ensureFreshCache();
+        PaymentChannelConfig own = rows.get(PaymentChannelConfig.composeId(tid, GROUP_POLICY));
+        if (own != null) {
+            Map<String, Object> m = parseMap(own.getConfigJson());
+            return new FinancePolicySnapshot(
+                    strOr(m, "seller_company_name", envPolicy.sellerCompanyName()),
+                    strOr(m, "seller_tax_no", envPolicy.sellerTaxNo()),
+                    strOr(m, "seller_address_phone", envPolicy.sellerAddressPhone()),
+                    strOr(m, "default_invoice_type", envPolicy.defaultInvoiceType()),
+                    intOr(m, "default_tax_rate_bps", envPolicy.defaultTaxRateBps()),
+                    intOr(m, "default_payment_expire_minutes", envPolicy.defaultPaymentExpireMinutes()),
+                    boolOr(m, "v21_annual_only_new_contracts", envPolicy.v21AnnualOnlyNewContracts()),
+                    strOr(m, "public_webhook_base_url", envPolicy.publicWebhookBaseUrl()),
+                    "database",
+                    own.getUpdatedBy(),
+                    own.getUpdatedAt()
+            );
+        }
+        if (!TenantContext.DEFAULT_TENANT_ID.equals(tid)) {
+            FinancePolicySnapshot plat = getFinancePolicy(TenantContext.DEFAULT_TENANT_ID);
+            String tenantCompany = scopeGuard != null
+                    ? scopeGuard.findTenant(tid).map(t -> t.getTenantName()).orElse(plat.sellerCompanyName())
+                    : plat.sellerCompanyName();
+            return new FinancePolicySnapshot(
+                    tenantCompany, "", "", plat.defaultInvoiceType(),
+                    plat.defaultTaxRateBps(), plat.defaultPaymentExpireMinutes(),
+                    plat.v21AnnualOnlyNewContracts(), plat.publicWebhookBaseUrl(),
+                    "platform_fallback", plat.updatedBy(), plat.updatedAt()
+            );
+        }
+        return envPolicy;
     }
 
     /**
-     * Returns all 4 configuration groups with secrets strictly redacted / masked for Web UI display.
+     * Returns all 4 configuration groups for the active tenant with secrets strictly redacted / masked.
      */
     @Transactional(readOnly = true)
     public Map<String, Object> getAllMaskedConfigs() {
         ensureFreshCache();
-        WechatConfigSnapshot wx = getWechatConfig();
-        AlipayConfigSnapshot ali = getAlipayConfig();
-        BankTransferConfigSnapshot bank = getBankTransferConfig();
-        FinancePolicySnapshot pol = getFinancePolicy();
+        String tid = activeTenantId();
+        WechatConfigSnapshot wx = getWechatConfig(tid);
+        AlipayConfigSnapshot ali = getAlipayConfig(tid);
+        BankTransferConfigSnapshot bank = getBankTransferConfig(tid);
+        FinancePolicySnapshot pol = getFinancePolicy(tid);
 
         String baseUrl = pol.publicWebhookBaseUrl().replaceAll("/+$", "");
         if (baseUrl.isEmpty()) baseUrl = "https://edu.arena.yuanqee.cn";
+        String webhookPrefix = TenantContext.DEFAULT_TENANT_ID.equals(tid)
+                ? (baseUrl + "/master/api/v1/payments/webhooks")
+                : (baseUrl + "/master/api/v1/payments/webhooks/" + tid);
 
         Map<String, Object> wechatOut = new LinkedHashMap<>();
         wechatOut.put("enabled", wx.enabled());
@@ -357,8 +505,8 @@ public class FinanceChannelConfigService {
         wechatOut.put("api_v3_key_masked", maskSecret(wx.apiV3Key()));
         wechatOut.put("public_key_configured", !wx.publicKeyPem().isEmpty() || !wx.publicKeyPath().isEmpty());
         wechatOut.put("public_key_path", wx.publicKeyPath());
-        wechatOut.put("notify_url", wx.notifyUrl().isEmpty() ? (baseUrl + "/master/api/v1/payments/webhooks/wechat-v3") : wx.notifyUrl());
-        wechatOut.put("refund_notify_url", wx.refundNotifyUrl().isEmpty() ? (baseUrl + "/master/api/v1/payments/webhooks/wechat-v3/refund") : wx.refundNotifyUrl());
+        wechatOut.put("notify_url", wx.notifyUrl().isEmpty() ? (webhookPrefix + "/wechat-v3") : wx.notifyUrl());
+        wechatOut.put("refund_notify_url", wx.refundNotifyUrl().isEmpty() ? (webhookPrefix + "/wechat-v3/refund") : wx.refundNotifyUrl());
         wechatOut.put("source", wx.source());
         wechatOut.put("updated_by", wx.updatedBy());
         wechatOut.put("updated_at", wx.updatedAt());
@@ -372,7 +520,7 @@ public class FinanceChannelConfigService {
         alipayOut.put("sign_type", ali.signType());
         alipayOut.put("private_key_configured", !ali.privateKey().isEmpty());
         alipayOut.put("alipay_public_key_configured", !ali.alipayPublicKey().isEmpty());
-        alipayOut.put("notify_url", ali.notifyUrl().isEmpty() ? (baseUrl + "/master/api/v1/payments/webhooks/alipay") : ali.notifyUrl());
+        alipayOut.put("notify_url", ali.notifyUrl().isEmpty() ? (webhookPrefix + "/alipay") : ali.notifyUrl());
         alipayOut.put("return_url", ali.returnUrl().isEmpty() ? (baseUrl + "/master/?tab=billing") : ali.returnUrl());
         alipayOut.put("source", ali.source());
         alipayOut.put("updated_by", ali.updatedBy());
@@ -405,6 +553,9 @@ public class FinanceChannelConfigService {
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
+        resp.put("tenant_id", tid);
+        resp.put("allow_custom_payment_channels", allowsCustomChannels(tid));
+        resp.put("fallback_to_platform_payment", allowsPlatformFallback(tid));
         resp.put("hot_reload_revision", configRevision.get());
         resp.put("wechat_v3", wechatOut);
         resp.put("alipay", alipayOut);
@@ -413,9 +564,18 @@ public class FinanceChannelConfigService {
         return resp;
     }
 
+    private void assertCustomPaymentChannelsAllowed(String tid) {
+        if (!allowsCustomChannels(tid) && !TenantContext.isPlatformScope()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN,
+                    "当前租户已由平台策略设置为统一走平台收款通道，不可自定义收款商户密钥");
+        }
+    }
+
     @Transactional
     public Map<String, Object> saveWechatConfig(SaveWechatConfigRequest req, CryptoService.TokenClaims actor) {
-        WechatConfigSnapshot cur = getWechatConfig();
+        String tid = activeTenantId();
+        assertCustomPaymentChannelsAllowed(tid);
+        WechatConfigSnapshot cur = getOwnWechatRowOrEmpty(tid);
         boolean clear = Boolean.TRUE.equals(req.clearSecrets());
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("mch_id", req.mchId() != null ? trim(req.mchId()) : cur.mchId());
@@ -432,13 +592,15 @@ public class FinanceChannelConfigService {
         m.put("refund_notify_url", req.refundNotifyUrl() != null ? trim(req.refundNotifyUrl()) : cur.refundNotifyUrl());
 
         boolean enabled = req.enabled() != null ? req.enabled() : cur.enabled();
-        persistConfig(GROUP_WECHAT, "微信支付 V3 官方直连", enabled, m, actor);
+        persistConfig(tid, GROUP_WECHAT, "微信支付 V3 官方直连", enabled, m, actor);
         return getAllMaskedConfigs();
     }
 
     @Transactional
     public Map<String, Object> saveAlipayConfig(SaveAlipayConfigRequest req, CryptoService.TokenClaims actor) {
-        AlipayConfigSnapshot cur = getAlipayConfig();
+        String tid = activeTenantId();
+        assertCustomPaymentChannelsAllowed(tid);
+        AlipayConfigSnapshot cur = getOwnAlipayRowOrEmpty(tid);
         boolean clear = Boolean.TRUE.equals(req.clearSecrets());
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("app_id", req.appId() != null ? trim(req.appId()) : cur.appId());
@@ -453,13 +615,15 @@ public class FinanceChannelConfigService {
         m.put("return_url", req.returnUrl() != null ? trim(req.returnUrl()) : cur.returnUrl());
 
         boolean enabled = req.enabled() != null ? req.enabled() : cur.enabled();
-        persistConfig(GROUP_ALIPAY, "支付宝官方直连", enabled, m, actor);
+        persistConfig(tid, GROUP_ALIPAY, "支付宝官方直连", enabled, m, actor);
         return getAllMaskedConfigs();
     }
 
     @Transactional
     public Map<String, Object> saveBankTransferConfig(SaveBankTransferConfigRequest req, CryptoService.TokenClaims actor) {
-        BankTransferConfigSnapshot cur = getBankTransferConfig();
+        String tid = activeTenantId();
+        assertCustomPaymentChannelsAllowed(tid);
+        BankTransferConfigSnapshot cur = getBankTransferConfig(tid);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("account_name", trim(req.accountName()));
         m.put("bank_name", trim(req.bankName()));
@@ -468,13 +632,14 @@ public class FinanceChannelConfigService {
         m.put("expire_hours", req.expireHours() != null ? req.expireHours() : cur.expireHours());
 
         boolean enabled = req.enabled() != null ? req.enabled() : cur.enabled();
-        persistConfig(GROUP_BANK, "对公银行转账收款账户", enabled, m, actor);
+        persistConfig(tid, GROUP_BANK, "对公银行转账收款账户", enabled, m, actor);
         return getAllMaskedConfigs();
     }
 
     @Transactional
     public Map<String, Object> saveFinancePolicy(SaveFinancePolicyRequest req, CryptoService.TokenClaims actor) {
-        FinancePolicySnapshot cur = getFinancePolicy();
+        String tid = activeTenantId();
+        FinancePolicySnapshot cur = getFinancePolicy(tid);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("seller_company_name", (req.sellerCompanyName() != null && !req.sellerCompanyName().isBlank()) ? trim(req.sellerCompanyName()) : cur.sellerCompanyName());
         m.put("seller_tax_no", req.sellerTaxNo() != null ? trim(req.sellerTaxNo()) : cur.sellerTaxNo());
@@ -485,22 +650,20 @@ public class FinanceChannelConfigService {
         m.put("v21_annual_only_new_contracts", req.v21AnnualOnlyNewContracts() != null ? req.v21AnnualOnlyNewContracts() : cur.v21AnnualOnlyNewContracts());
         m.put("public_webhook_base_url", (req.publicWebhookBaseUrl() != null && !req.publicWebhookBaseUrl().isBlank()) ? trim(req.publicWebhookBaseUrl()) : cur.publicWebhookBaseUrl());
 
-        persistConfig(GROUP_POLICY, "财务开票与 V2.1 计费策略", true, m, actor);
+        persistConfig(tid, GROUP_POLICY, "财务开票与 V2.1 计费策略", true, m, actor);
         return getAllMaskedConfigs();
     }
 
-    /**
-     * Performs cryptographic & structural self-diagnostics on a configured payment channel without charging any funds.
-     */
     @Transactional(readOnly = true)
     public Map<String, Object> testChannelConfig(String group) {
+        String tid = activeTenantId();
         String norm = trim(group).toLowerCase(Locale.ROOT);
         List<Map<String, Object>> checks = new ArrayList<>();
 
         switch (norm) {
             case GROUP_WECHAT -> {
-                WechatConfigSnapshot wx = getWechatConfig();
-                addCheck(checks, "通道启用开关", wx.enabled(), wx.enabled() ? "已启用" : "未启用（请先打开启用开关）");
+                WechatConfigSnapshot wx = getWechatConfig(tid);
+                addCheck(checks, "通道启用开关", wx.enabled(), wx.enabled() ? ("已启用（来源=" + wx.source() + "）") : "未启用（请先打开启用开关）");
                 addCheck(checks, "商户号 / AppID / 证书序列号",
                         !wx.mchId().isEmpty() && !wx.appId().isEmpty() && !wx.mchSerialNo().isEmpty(),
                         (!wx.mchId().isEmpty() && !wx.appId().isEmpty() && !wx.mchSerialNo().isEmpty())
@@ -553,8 +716,8 @@ public class FinanceChannelConfigService {
                         urlOk ? wx.notifyUrl() : "微信支付 V3 要求回调地址必须为公网 https:// 域名");
             }
             case GROUP_ALIPAY -> {
-                AlipayConfigSnapshot ali = getAlipayConfig();
-                addCheck(checks, "通道启用开关", ali.enabled(), ali.enabled() ? "已启用" : "未启用");
+                AlipayConfigSnapshot ali = getAlipayConfig(tid);
+                addCheck(checks, "通道启用开关", ali.enabled(), ali.enabled() ? ("已启用（来源=" + ali.source() + "）") : "未启用");
                 addCheck(checks, "应用 ID 与网关地址",
                         !ali.appId().isEmpty() && ali.gatewayUrl().startsWith("https://"),
                         !ali.appId().isEmpty() ? ("app_id=" + ali.appId() + " · " + ali.gatewayUrl()) : "请填写支付宝应用 AppID");
@@ -594,8 +757,8 @@ public class FinanceChannelConfigService {
                         notifyOk ? ali.notifyUrl() : "建议配置公网 https:// 异步回调地址");
             }
             case GROUP_BANK -> {
-                BankTransferConfigSnapshot bank = getBankTransferConfig();
-                addCheck(checks, "通道启用开关", bank.enabled(), bank.enabled() ? "已启用" : "未启用");
+                BankTransferConfigSnapshot bank = getBankTransferConfig(tid);
+                addCheck(checks, "通道启用开关", bank.enabled(), bank.enabled() ? ("已启用（来源=" + bank.source() + "）") : "未启用");
                 addCheck(checks, "对公户名与开户行",
                         !bank.accountName().isEmpty() && !bank.bankName().isEmpty(),
                         bank.accountName() + " · " + bank.bankName());
@@ -610,6 +773,7 @@ public class FinanceChannelConfigService {
         boolean allPassed = checks.stream().allMatch(c -> Boolean.TRUE.equals(c.get("ok")));
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
+        resp.put("tenant_id", tid);
         resp.put("channel_group", norm);
         resp.put("passed", allPassed);
         resp.put("checks", checks);
@@ -618,18 +782,25 @@ public class FinanceChannelConfigService {
     }
 
     private void persistConfig(
+            String tenantId,
             String group,
             String displayName,
             boolean enabled,
             Map<String, Object> payload,
             CryptoService.TokenClaims actor
     ) {
+        String tid = TenantScopeGuard.normalizeTenantId(tenantId);
+        String configId = PaymentChannelConfig.composeId(tid, group);
         String now = auditChainService.nowIso();
-        PaymentChannelConfig row = configRepo.findById(group).orElseGet(() -> {
+        PaymentChannelConfig row = configRepo.findById(configId).orElseGet(() -> {
             PaymentChannelConfig created = new PaymentChannelConfig();
+            created.setConfigId(configId);
+            created.setTenantId(tid);
             created.setChannelGroup(group);
             return created;
         });
+        row.setTenantId(tid);
+        row.setChannelGroup(group);
         row.setEnabled(enabled);
         row.setDisplayName(displayName);
         try {
@@ -645,7 +816,7 @@ public class FinanceChannelConfigService {
         redisMiddleware.evictBusinessCaches();
         auditChainService.logAudit(null, "财务与支付配置", actor.username(), actor.role(),
                 "update_payment_channel_config",
-                "更新收款/财务配置「" + displayName + "」（分组=" + group + "，启用=" + enabled + "，全密文落库并热生效）");
+                "更新租户[" + tid + "]收款/财务配置「" + displayName + "」（分组=" + group + "，启用=" + enabled + "，全密文落库并热生效）");
     }
 
     private static void addCheck(List<Map<String, Object>> checks, String name, boolean ok, String message) {

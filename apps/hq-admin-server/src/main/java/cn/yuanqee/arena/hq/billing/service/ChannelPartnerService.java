@@ -20,6 +20,8 @@ import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
@@ -71,21 +73,28 @@ public class ChannelPartnerService {
                 || "downgraded".equalsIgnoreCase(partner.getStatus());
     }
 
+    private static String tenantScopedCityKey(String rawKey) {
+        if (rawKey == null) return null;
+        String tid = TenantContext.currentWriteTenantId();
+        return TenantContext.DEFAULT_TENANT_ID.equals(tid) ? rawKey : (tid + ":" + rawKey);
+    }
+
     /**
-     * Resolves the currently active exclusive agent for a prefecture-level city (or custom district).
+     * Resolves the currently active exclusive agent for a prefecture-level city (or custom district) within the current tenant.
      */
     public Optional<ChannelPartner> findActiveCityAgentForCity(String city, String district) {
         if (city == null || city.isBlank()) {
             return Optional.empty();
         }
         String cityCore = V21PricingCalculator.normalizeCityCore(city);
-        Optional<ChannelPartner> cityWide = partnerRepo.findByActiveExclusiveCityKey("city:" + cityCore);
-        if (cityWide.isPresent() && "active".equalsIgnoreCase(cityWide.get().getStatus())) {
+        Optional<ChannelPartner> cityWide = partnerRepo.findByActiveExclusiveCityKey(tenantScopedCityKey("city:" + cityCore));
+        if (cityWide.isPresent() && "active".equalsIgnoreCase(cityWide.get().getStatus())
+                && TenantContext.matchesCurrentTenant(cityWide.get().getTenantId())) {
             return cityWide;
         }
         List<ChannelPartner> activeExclusives = partnerRepo.findByPartnerTypeAndStatusOrderByCreatedAtDesc(
                 V21PricingCalculator.PARTNER_TYPE_CITY_EXCLUSIVE, "active"
-        );
+        ).stream().filter(p -> TenantContext.matchesCurrentTenant(p.getTenantId())).toList();
         String distNorm = V21PricingCalculator.normalizeTextKey(district);
         List<ChannelPartner> cityMatches = new ArrayList<>();
         for (ChannelPartner p : activeExclusives) {
@@ -109,6 +118,7 @@ public class ChannelPartnerService {
         String cityCore = city != null && !city.isBlank() ? V21PricingCalculator.normalizeCityCore(city) : "";
 
         List<Map<String, Object>> items = partnerRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(p -> TenantContext.matchesCurrentTenant(p.getTenantId()))
                 .filter(p -> partnerType == null || partnerType.isBlank() || "all".equalsIgnoreCase(partnerType)
                         || partnerType.equalsIgnoreCase(p.getPartnerType()))
                 .filter(p -> status == null || status.isBlank() || "all".equalsIgnoreCase(status)
@@ -129,6 +139,9 @@ public class ChannelPartnerService {
     public Map<String, Object> getPartnerDetail(String partnerId) {
         ChannelPartner partner = partnerRepo.findById(partnerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作伙伴不存在"));
+        if (!TenantContext.matchesCurrentTenant(partner.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权查看其他租户的合作伙伴详情");
+        }
         List<Map<String, Object>> ledger = ledgerRepo.findTop200ByPartnerIdOrderByIdDesc(partnerId).stream()
                 .map(this::serializeLedgerEntry)
                 .toList();
@@ -181,9 +194,11 @@ public class ChannelPartnerService {
                     ? V21PricingCalculator.SCOPE_CITY_WIDE
                     : req.authorizationScope().trim().toLowerCase(Locale.ROOT);
             String scopeDesc = blankToNull(req.scopeDescription());
-            String activeKey = V21PricingCalculator.buildActiveExclusiveCityKey(partner.getCity(), scope, scopeDesc);
+            String activeKey = tenantScopedCityKey(
+                    V21PricingCalculator.buildActiveExclusiveCityKey(partner.getCity(), scope, scopeDesc)
+            );
 
-            // Prevent conflict with an existing exclusive agent covering the same city/scope
+            // Prevent conflict with an existing exclusive agent covering the same city/scope in this tenant
             Optional<ChannelPartner> exactConflict = partnerRepo.findByActiveExclusiveCityKey(activeKey);
             if (exactConflict.isPresent()) {
                 throw new BusinessException(ErrorCode.CONFLICT,
@@ -194,14 +209,16 @@ public class ChannelPartnerService {
             if (V21PricingCalculator.SCOPE_CITY_WIDE.equals(scope)) {
                 List<ChannelPartner> sameCityExclusives = partnerRepo.findByPartnerTypeAndStatusOrderByCreatedAtDesc(
                         V21PricingCalculator.PARTNER_TYPE_CITY_EXCLUSIVE, "active"
-                ).stream().filter(p -> cityCore.equals(V21PricingCalculator.normalizeCityCore(p.getCity()))).toList();
+                ).stream()
+                        .filter(p -> TenantContext.matchesCurrentTenant(p.getTenantId()))
+                        .filter(p -> cityCore.equals(V21PricingCalculator.normalizeCityCore(p.getCity()))).toList();
                 if (!sameCityExclusives.isEmpty()) {
                     throw new BusinessException(ErrorCode.CONFLICT,
                             "该城市已存在生效中的区片独家代理「" + sameCityExclusives.get(0).getPartnerName()
                                     + "」，不可重复授予全市独家代理");
                 }
             } else {
-                Optional<ChannelPartner> cityWide = partnerRepo.findByActiveExclusiveCityKey("city:" + cityCore);
+                Optional<ChannelPartner> cityWide = partnerRepo.findByActiveExclusiveCityKey(tenantScopedCityKey("city:" + cityCore));
                 if (cityWide.isPresent()) {
                     throw new BusinessException(ErrorCode.CONFLICT,
                             "该城市已授予全市独家代理「" + cityWide.get().getPartnerName() + "」，不可再新增区片独家代理");
@@ -296,6 +313,9 @@ public class ChannelPartnerService {
     public Map<String, Object> updatePartner(String partnerId, UpdatePartnerRequest req, CryptoService.TokenClaims actor) {
         ChannelPartner partner = partnerRepo.findByIdForUpdate(partnerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作伙伴不存在"));
+        if (!TenantContext.matchesCurrentTenant(partner.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的合作伙伴档案");
+        }
         if (!StringSupport.trimToEmpty(req.partnerName()).isEmpty()) partner.setPartnerName(req.partnerName().trim());
         if (req.province() != null) partner.setProvince(blankToNull(req.province()));
         if (req.district() != null) partner.setDistrict(blankToNull(req.district()));
@@ -329,9 +349,9 @@ public class ChannelPartnerService {
             } else if ("active".equals(nextStatus)
                     && V21PricingCalculator.PARTNER_TYPE_CITY_EXCLUSIVE.equals(partner.getPartnerType())
                     && partner.getActiveExclusiveCityKey() == null) {
-                String activeKey = V21PricingCalculator.buildActiveExclusiveCityKey(
+                String activeKey = tenantScopedCityKey(V21PricingCalculator.buildActiveExclusiveCityKey(
                         partner.getCity(), partner.getAuthorizationScope(), partner.getScopeDescription()
-                );
+                ));
                 Optional<ChannelPartner> conflict = partnerRepo.findByActiveExclusiveCityKey(activeKey);
                 if (conflict.isPresent() && !conflict.get().getPartnerId().equals(partnerId)) {
                     throw new BusinessException(ErrorCode.CONFLICT, "该城市已有其他生效中的独家代理，无法恢复独家资格");
@@ -352,6 +372,9 @@ public class ChannelPartnerService {
     public Map<String, Object> topUpPrepayment(String partnerId, TopUpPrepaymentRequest req, CryptoService.TokenClaims actor) {
         ChannelPartner partner = partnerRepo.findByIdForUpdate(partnerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作伙伴不存在"));
+        if (!TenantContext.matchesCurrentTenant(partner.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的合作伙伴档案");
+        }
         long deltaFen = V21PricingCalculator.yuanToFen(req.amountYuan());
         if (deltaFen <= 0) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "充值金额必须大于 0");
@@ -402,6 +425,9 @@ public class ChannelPartnerService {
     public Map<String, Object> downgradeCityAgent(String partnerId, DowngradePartnerRequest req, CryptoService.TokenClaims actor) {
         ChannelPartner partner = partnerRepo.findByIdForUpdate(partnerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作伙伴不存在"));
+        if (!TenantContext.matchesCurrentTenant(partner.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的合作伙伴档案");
+        }
         if (!V21PricingCalculator.PARTNER_TYPE_CITY_EXCLUSIVE.equals(partner.getPartnerType())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "仅城市独家代理支持执行降级为普通合作伙伴操作");
         }
@@ -439,6 +465,9 @@ public class ChannelPartnerService {
     public Map<String, Object> getPartnerAssessment(String partnerId, String assessmentYear) {
         ChannelPartner partner = partnerRepo.findById(partnerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作伙伴不存在"));
+        if (!TenantContext.matchesCurrentTenant(partner.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权查看其他租户的合作伙伴详情");
+        }
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
         resp.put("partner", serializePartner(partner));

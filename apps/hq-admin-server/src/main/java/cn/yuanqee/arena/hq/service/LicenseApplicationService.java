@@ -15,9 +15,12 @@ import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.LicenseApplicationRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -47,6 +50,7 @@ public class LicenseApplicationService {
     private final AuditChainService auditChainService;
     private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
+    private final TenantScopeGuard scopeGuard;
 
     public LicenseApplicationService(
             LicenseApplicationRepository appRepo,
@@ -61,6 +65,25 @@ public class LicenseApplicationService {
             RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper
     ) {
+        this(appRepo, orgRepo, licenseRepo, cryptoService, encryptionEngine, licenseVoucherService,
+                deviceHeartbeatService, organizationService, auditChainService, redisMiddleware, objectMapper, null);
+    }
+
+    @Autowired
+    public LicenseApplicationService(
+            LicenseApplicationRepository appRepo,
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
+            LicenseVoucherService licenseVoucherService,
+            DeviceHeartbeatService deviceHeartbeatService,
+            OrganizationService organizationService,
+            AuditChainService auditChainService,
+            RedisMiddlewareService redisMiddleware,
+            ObjectMapper objectMapper,
+            TenantScopeGuard scopeGuard
+    ) {
         this.appRepo = appRepo;
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -72,6 +95,7 @@ public class LicenseApplicationService {
         this.auditChainService = auditChainService;
         this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
+        this.scopeGuard = scopeGuard;
     }
 
     @Transactional
@@ -215,15 +239,22 @@ public class LicenseApplicationService {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(300, size));
         String filter = status == null ? "" : status.trim().toLowerCase();
-        Page<LicenseApplication> pg = (!filter.isEmpty() && !"all".equals(filter))
-                ? appRepo.findByStatusOrderByCreatedAtDesc(filter, PageRequest.of(safePage, safeSize))
-                : appRepo.findAllPendingFirst(PageRequest.of(safePage, safeSize));
+        List<LicenseApplication> allApps = (!filter.isEmpty() && !"all".equals(filter))
+                ? appRepo.findByStatusOrderByCreatedAtDesc(filter, PageRequest.of(0, 500)).getContent()
+                : appRepo.findAllPendingFirst(PageRequest.of(0, 500)).getContent();
+        List<LicenseApplication> scoped = allApps.stream()
+                .filter(a -> TenantContext.matchesCurrentTenant(a.getTenantId()))
+                .toList();
+        int from = Math.min(safePage * safeSize, scoped.size());
+        int to = Math.min(from + safeSize, scoped.size());
+        int totalPages = (int) Math.ceil((double) scoped.size() / safeSize);
+        long pendingCount = scoped.stream().filter(a -> "pending".equalsIgnoreCase(a.getStatus())).count();
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
-        resp.put("pending_count", appRepo.countByStatus("pending"));
-        resp.put("applications", pg.getContent().stream().map(this::serializeApplication).toList());
-        resp.put("pagination", new PageMeta(pg.getNumber(), pg.getSize(), pg.getTotalElements(), pg.getTotalPages()));
+        resp.put("pending_count", pendingCount);
+        resp.put("applications", scoped.subList(from, to).stream().map(this::serializeApplication).toList());
+        resp.put("pagination", new PageMeta(safePage, safeSize, scoped.size(), totalPages));
         return resp;
     }
 
@@ -235,6 +266,9 @@ public class LicenseApplicationService {
     ) {
         LicenseApplication app = appRepo.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "许可申请记录不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(app, "许可申请");
+        }
         if (!"pending".equalsIgnoreCase(app.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该申请已处理（当前状态：" + app.getStatus() + "）");
         }
@@ -247,8 +281,13 @@ public class LicenseApplicationService {
         Organization org = orgRepo.findFirstByServerSerialHashInForUpdate(serialCandidates).orElse(null);
         boolean newlyCreated = (org == null);
         if (newlyCreated) {
+            String targetTenantId = TenantScopeGuard.normalizeTenantId(app.getTenantId());
+            if (scopeGuard != null) {
+                scopeGuard.assertQuotaForNewOrg(targetTenantId);
+            }
             org = new Organization();
             org.setOrgId("org_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
+            org.setTenantId(targetTenantId);
             org.setOrgCode("ORG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase());
             org.setSchoolName(app.getSchoolName());
             org.setOrgType(StringSupport.trimToEmpty(app.getOrgType()).isEmpty() ? "primary_school" : app.getOrgType());
@@ -362,6 +401,9 @@ public class LicenseApplicationService {
     ) {
         LicenseApplication app = appRepo.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "许可申请记录不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(app, "许可申请");
+        }
         if (!"pending".equalsIgnoreCase(app.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该申请已处理（当前状态：" + app.getStatus() + "）");
         }

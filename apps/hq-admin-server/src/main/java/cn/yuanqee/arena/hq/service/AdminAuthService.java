@@ -8,6 +8,11 @@ import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
 import cn.yuanqee.arena.hq.security.HqRole;
 import cn.yuanqee.arena.hq.security.TotpService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
+import cn.yuanqee.arena.hq.tenant.entity.Tenant;
+import cn.yuanqee.arena.hq.tenant.repository.TenantRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +39,8 @@ public class AdminAuthService {
     private final TotpService totpService;
     private final AuditChainService auditChainService;
     private final LocalL1CacheService localL1Cache;
+    private final TenantRepository tenantRepo;
+    private final TenantScopeGuard scopeGuard;
     private final String version;
     private final boolean seedDemo;
 
@@ -47,12 +54,31 @@ public class AdminAuthService {
             @Value("${yq.hq.version:3.0.0}") String version,
             @Value("${yq.hq.seed-demo:false}") boolean seedDemo
     ) {
+        this(adminRepo, cryptoService, redisMiddleware, totpService, auditChainService,
+                localL1Cache, null, null, version, seedDemo);
+    }
+
+    @Autowired
+    public AdminAuthService(
+            HqAdminUserRepository adminRepo,
+            CryptoService cryptoService,
+            RedisMiddlewareService redisMiddleware,
+            TotpService totpService,
+            AuditChainService auditChainService,
+            LocalL1CacheService localL1Cache,
+            TenantRepository tenantRepo,
+            TenantScopeGuard scopeGuard,
+            @Value("${yq.hq.version:3.0.0}") String version,
+            @Value("${yq.hq.seed-demo:false}") boolean seedDemo
+    ) {
         this.adminRepo = adminRepo;
         this.cryptoService = cryptoService;
         this.redisMiddleware = redisMiddleware;
         this.totpService = totpService;
         this.auditChainService = auditChainService;
         this.localL1Cache = localL1Cache;
+        this.tenantRepo = tenantRepo;
+        this.scopeGuard = scopeGuard;
         this.version = version;
         this.seedDemo = seedDemo;
     }
@@ -87,7 +113,7 @@ public class AdminAuthService {
         }
 
         HqAdminUser user = DataSourceRoutingContext.executeOnPrimary(
-                () -> adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username))
+                () -> TenantContext.runAsSystem(() -> adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username)))
         )
                 .filter(HqAdminUser::isActive)
                 .orElseThrow(() -> {
@@ -96,6 +122,12 @@ public class AdminAuthService {
                     redisMiddleware.recordLoginFailure(usernameHash);
                     return new BusinessException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
                 });
+
+        String homeTenantId = TenantScopeGuard.normalizeTenantId(user.getTenantId());
+        boolean isPlatformUser = user.isPlatformScope() && TenantContext.DEFAULT_TENANT_ID.equals(homeTenantId);
+        if (!isPlatformUser && scopeGuard != null) {
+            TenantContext.runAsSystem(() -> scopeGuard.assertTenantActive(homeTenantId));
+        }
 
         if (user.getLockedUntil() != null) {
             try {
@@ -158,17 +190,12 @@ public class AdminAuthService {
         redisMiddleware.registerSessionPair(
                 accessToken, refreshToken, freshUser.getUid(), freshUser.getUsername(), freshUser.getDisplayName(), role.code()
         );
-        auditChainService.logAudit(null, "总部平台", freshUser.getUsername(), role.code(), "login",
-                "登录总部多单位授权管理后台（角色：" + role.label() + (mfaVerified ? "，MFA 已核验" : "") + "）");
+        final boolean mfaChecked = mfaVerified;
+        TenantContext.runInTenant(homeTenantId, () ->
+                auditChainService.logAudit(null, "总部平台", freshUser.getUsername(), role.code(), "login",
+                        "登录总部多单位授权管理后台（角色：" + role.label() + (mfaChecked ? "，MFA 已核验" : "") + "）"));
 
-        Map<String, Object> userMap = new LinkedHashMap<>();
-        userMap.put("uid", freshUser.getUid());
-        userMap.put("username", freshUser.getUsername());
-        userMap.put("display_name", freshUser.getDisplayName());
-        userMap.put("role", role.code());
-        userMap.put("role_label", role.label());
-        userMap.put("mfa_enabled", freshUser.isMfaEnabled());
-        userMap.put("must_change_password", freshUser.isMustChangePassword());
+        Map<String, Object> userMap = buildUserPayload(freshUser, role);
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
@@ -198,9 +225,16 @@ public class AdminAuthService {
         Map<String, String> sessionData = redisMiddleware.consumeRefreshToken(rt)
                 .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "刷新令牌已失效或已被使用，请重新登录"));
 
-        HqAdminUser user = DataSourceRoutingContext.executeOnPrimary(() -> adminRepo.findById(claims.uid()))
+        HqAdminUser user = DataSourceRoutingContext.executeOnPrimary(
+                () -> TenantContext.runAsSystem(() -> adminRepo.findById(claims.uid()))
+        )
                 .filter(HqAdminUser::isActive)
                 .orElseThrow(() -> new BusinessException(ErrorCode.UNAUTHORIZED, "账号已被停用，请重新登录"));
+
+        String refreshTenantId = TenantScopeGuard.normalizeTenantId(user.getTenantId());
+        if (!(user.isPlatformScope() && TenantContext.DEFAULT_TENANT_ID.equals(refreshTenantId)) && scopeGuard != null) {
+            TenantContext.runAsSystem(() -> scopeGuard.assertTenantActive(refreshTenantId));
+        }
 
         if (isTokenRevokedByVersionOrWatermark(claims, user)) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "刷新令牌已因安全变更失效，请重新登录");
@@ -215,14 +249,8 @@ public class AdminAuthService {
         );
         redisMiddleware.registerSessionPair(nextAccess, nextRefresh, user.getUid(), user.getUsername(), user.getDisplayName(), role.code());
 
-        Map<String, Object> userMap = new LinkedHashMap<>();
-        userMap.put("uid", user.getUid());
+        Map<String, Object> userMap = buildUserPayload(user, role);
         userMap.put("username", sessionData.getOrDefault("username", user.getUsername()));
-        userMap.put("display_name", user.getDisplayName());
-        userMap.put("role", role.code());
-        userMap.put("role_label", role.label());
-        userMap.put("mfa_enabled", user.isMfaEnabled());
-        userMap.put("must_change_password", user.isMustChangePassword());
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
@@ -265,18 +293,56 @@ public class AdminAuthService {
 
     public Map<String, Object> me(CryptoService.TokenClaims c) {
         HqRole role = HqRole.fromCode(c.role());
-        Optional<HqAdminUser> optUser = DataSourceRoutingContext.executeOnPrimary(() -> adminRepo.findById(c.uid()));
-        boolean mfaEnabled = optUser.map(HqAdminUser::isMfaEnabled).orElse(false);
-        boolean mustChangePwd = optUser.map(HqAdminUser::isMustChangePassword).orElse(false);
+        Optional<HqAdminUser> optUser = DataSourceRoutingContext.executeOnPrimary(
+                () -> TenantContext.runAsSystem(() -> adminRepo.findById(c.uid()))
+        );
+        Map<String, Object> userMap;
+        if (optUser.isPresent()) {
+            userMap = buildUserPayload(optUser.get(), role);
+        } else {
+            userMap = new LinkedHashMap<>();
+            userMap.put("uid", c.uid());
+            userMap.put("username", c.username());
+            userMap.put("display_name", c.displayName());
+            userMap.put("role", role.code());
+            userMap.put("role_label", role.label());
+            userMap.put("tenant_id", TenantContext.currentHomeTenantId());
+            userMap.put("platform_scope", TenantContext.isPlatformScope());
+            userMap.put("mfa_enabled", false);
+            userMap.put("must_change_password", false);
+        }
+        return Map.of("ok", true, "user", userMap, "version", version);
+    }
+
+    private Map<String, Object> buildUserPayload(HqAdminUser user, HqRole role) {
+        String tid = TenantScopeGuard.normalizeTenantId(user.getTenantId());
+        boolean platformScope = user.isPlatformScope() && TenantContext.DEFAULT_TENANT_ID.equals(tid);
         Map<String, Object> userMap = new LinkedHashMap<>();
-        userMap.put("uid", c.uid());
-        userMap.put("username", c.username());
-        userMap.put("display_name", c.displayName());
+        userMap.put("uid", user.getUid());
+        userMap.put("username", user.getUsername());
+        userMap.put("display_name", user.getDisplayName());
         userMap.put("role", role.code());
         userMap.put("role_label", role.label());
-        userMap.put("mfa_enabled", mfaEnabled);
-        userMap.put("must_change_password", mustChangePwd);
-        return Map.of("ok", true, "user", userMap, "version", version);
+        userMap.put("tenant_id", tid);
+        userMap.put("platform_scope", platformScope);
+        userMap.put("mfa_enabled", user.isMfaEnabled());
+        userMap.put("must_change_password", user.isMustChangePassword());
+        if (tenantRepo != null) {
+            DataSourceRoutingContext.executeOnPrimary(
+                    () -> TenantContext.runAsSystem(() -> tenantRepo.findById(tid))
+            ).ifPresent(t -> {
+                Map<String, Object> tm = new LinkedHashMap<>();
+                tm.put("tenant_id", t.getTenantId());
+                tm.put("tenant_code", t.getTenantCode());
+                tm.put("tenant_name", t.getTenantName());
+                tm.put("tenant_type", t.getTenantType());
+                tm.put("brand_name", t.getBrandName());
+                tm.put("brand_subtitle", t.getBrandSubtitle());
+                tm.put("brand_primary_color", t.getBrandPrimaryColor());
+                userMap.put("tenant", tm);
+            });
+        }
+        return userMap;
     }
 
     public Map<String, Object> setupMfa(CryptoService.TokenClaims c) {
@@ -394,11 +460,14 @@ public class AdminAuthService {
 
     public Map<String, Object> listAdminUsers() {
         List<Map<String, Object>> users = DataSourceRoutingContext.executeOnPrimary(adminRepo::findAll).stream()
+                .filter(u -> TenantContext.matchesCurrentTenant(u.getTenantId()))
                 .sorted(Comparator.comparing(HqAdminUser::getCreatedAt))
                 .map(u -> {
                     HqRole r = HqRole.fromCode(u.getRole());
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("uid", u.getUid());
+                    m.put("tenant_id", TenantScopeGuard.normalizeTenantId(u.getTenantId()));
+                    m.put("platform_scope", u.isPlatformScope());
                     m.put("username", u.getUsername());
                     m.put("display_name", u.getDisplayName());
                     m.put("role", r.code());
@@ -418,14 +487,21 @@ public class AdminAuthService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "无效角色，仅支持 super_admin / license_manager / ops_operator / auditor");
         }
         enforcePasswordMinLength(body.password(), "初始密码");
+        String targetTenantId = TenantContext.currentWriteTenantId();
+        if (scopeGuard != null) {
+            scopeGuard.assertQuotaForNewAdmin(targetTenantId);
+        }
         String username = body.username().trim();
-        if (adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username)).isPresent()) {
+        if (TenantContext.runAsSystem(() -> adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username))).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "管理员账号已存在：" + username);
         }
         HqRole role = HqRole.fromCode(body.role());
         String now = auditChainService.nowIso();
         HqAdminUser u = new HqAdminUser();
         u.setUid("hq_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
+        u.setTenantId(targetTenantId);
+        u.setPlatformScope(TenantContext.DEFAULT_TENANT_ID.equals(targetTenantId)
+                && HqRole.SUPER_ADMIN == role && TenantContext.isPlatformScope());
         u.setUsername(username);
         u.setDisplayName(body.displayName().trim());
         u.setRole(role.code());
@@ -437,7 +513,7 @@ public class AdminAuthService {
 
         auditChainService.logAudit(null, "总部平台", actor.username(), actor.role(),
                 "create_admin_user", "新增总部管理员账号 " + username + "（角色：" + role.label() + "）");
-        return Map.of("ok", true, "uid", u.getUid(), "role", role.code(), "role_label", role.label());
+        return Map.of("ok", true, "uid", u.getUid(), "tenant_id", targetTenantId, "role", role.code(), "role_label", role.label());
     }
 
     @Transactional
@@ -472,6 +548,9 @@ public class AdminAuthService {
                 .findFirst()
                 .orElseGet(() -> adminRepo.findByUidForUpdate(uid)
                         .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "管理员账号不存在")));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(u, "管理员账号");
+        }
 
         String currentRole = HqRole.normalizeCode(u.getRole());
         String nextRole = requestedNextRole != null ? requestedNextRole : currentRole;

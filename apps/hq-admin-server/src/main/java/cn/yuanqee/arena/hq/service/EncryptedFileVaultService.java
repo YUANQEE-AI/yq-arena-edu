@@ -7,6 +7,7 @@ import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.EncryptedDataFileRepository;
 import cn.yuanqee.arena.hq.storage.S3VaultBlobStore;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
@@ -78,6 +79,11 @@ public class EncryptedFileVaultService {
                 : null;
 
         entity.setFileCategory(category);
+        if (CATEGORY_SIGNING_KEY.equals(category)) {
+            entity.setTenantId(TenantContext.DEFAULT_TENANT_ID);
+        } else if (entity.getTenantId() == null || entity.getTenantId().isBlank()) {
+            entity.setTenantId(TenantContext.currentWriteTenantId());
+        }
         entity.setOrgId(orgId);
         entity.setRefId(refId);
         entity.setFileName(fileName);

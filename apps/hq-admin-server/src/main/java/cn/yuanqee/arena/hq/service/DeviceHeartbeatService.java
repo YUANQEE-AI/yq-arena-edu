@@ -15,6 +15,8 @@ import cn.yuanqee.arena.hq.repository.CloudControlCommandRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.repository.SchoolTeacherRepository;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -139,16 +141,30 @@ public class DeviceHeartbeatService {
     public Map<String, Object> buildControlOverview(int page, int size) {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(200, size));
-        List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
+        List<Organization> orgs = (TenantContext.isGlobalView()
+                ? orgRepo.findAllByOrderByCreatedAtDesc()
+                : orgRepo.findByTenantIdOrderByCreatedAtDesc(TenantContext.currentTenantId()));
         Map<String, LicenseRecord> currentByOrg = new HashMap<>();
         for (LicenseRecord lic : licenseRepo.findByCurrentTrueOrderByIssuedAtDesc()) {
-            currentByOrg.putIfAbsent(lic.getOrgId(), lic);
+            if (TenantContext.matchesCurrentTenant(lic.getTenantId())) {
+                currentByOrg.putIfAbsent(lic.getOrgId(), lic);
+            }
         }
-        Page<CloudControlCommand> cmdPage = commandRepo.findAllByOrderByIssuedAtDesc(PageRequest.of(safePage, safeSize));
-        List<CloudControlCommand> commands = cmdPage.getContent();
+        List<CloudControlCommand> scopedCommands = commandRepo.findAllByOrderByIssuedAtDesc(PageRequest.of(0, 1000))
+                .getContent().stream()
+                .filter(c -> TenantContext.matchesCurrentTenant(c.getTenantId()))
+                .toList();
+        int from = Math.min(safePage * safeSize, scopedCommands.size());
+        int to = Math.min(from + safeSize, scopedCommands.size());
+        int totalPages = (int) Math.ceil((double) scopedCommands.size() / safeSize);
+        List<CloudControlCommand> commands = scopedCommands.subList(from, to);
 
-        long pendingCount = commandRepo.countByStatusIn(List.of("pending", "delivered"));
-        long ackedCount = commandRepo.countByStatusIn(List.of("acked"));
+        long pendingCount = scopedCommands.stream()
+                .filter(c -> "pending".equals(c.getStatus()) || "delivered".equals(c.getStatus()))
+                .count();
+        long ackedCount = scopedCommands.stream()
+                .filter(c -> "acked".equals(c.getStatus()))
+                .count();
         long lockedOrgs = orgs.stream().filter(o -> o.isCloudLocked() || !"active".equalsIgnoreCase(o.getStatus())).count();
         long onlineOrgs = orgs.stream().filter(o -> "online".equalsIgnoreCase(o.getNetworkStatus())).count();
 
@@ -188,7 +204,7 @@ public class DeviceHeartbeatService {
         resp.put("stats", stats);
         resp.put("nodes", nodes);
         resp.put("commands", commands.stream().map(this::serializeCommand).toList());
-        resp.put("pagination", new PageMeta(cmdPage.getNumber(), cmdPage.getSize(), cmdPage.getTotalElements(), cmdPage.getTotalPages()));
+        resp.put("pagination", new PageMeta(safePage, safeSize, scopedCommands.size(), totalPages));
         return resp;
     }
 
@@ -205,7 +221,8 @@ public class DeviceHeartbeatService {
         } else if (body.orgId() != null && !body.orgId().isBlank()) {
             targetOrgIds.add(body.orgId().trim());
         } else if (Boolean.TRUE.equals(body.allOrgs())) {
-            DataSourceRoutingContext.executeOnPrimary(orgRepo::findAll)
+            DataSourceRoutingContext.executeOnPrimary(orgRepo::findAll).stream()
+                    .filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId()))
                     .forEach(o -> targetOrgIds.add(o.getOrgId()));
         }
 
@@ -221,6 +238,9 @@ public class DeviceHeartbeatService {
                     Organization org = orgRepo.findByIdForUpdate(orgId).orElse(null);
                     if (org == null) {
                         return null;
+                    }
+                    if (!TenantContext.matchesCurrentTenant(org.getTenantId())) {
+                        throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权操作被拦截：无权向其他租户学校派发云控指令");
                     }
                     CloudControlCommand cmd = dispatchControlCommand(org, commandType, payload, actor.username(), actor.role());
                     return serializeCommand(cmd);
@@ -251,6 +271,9 @@ public class DeviceHeartbeatService {
     public Map<String, Object> cancelCommand(String commandId, CryptoService.TokenClaims actor) {
         CloudControlCommand cmd = commandRepo.findByIdForUpdate(commandId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "控制指令不存在"));
+        if (!TenantContext.matchesCurrentTenant(cmd.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权操作被拦截：无权撤销其他租户的云控指令");
+        }
         // P2-12: Preserve terminal state immutability — only pending or delivered commands may be cancelled
         if (!"pending".equals(cmd.getStatus()) && !"delivered".equals(cmd.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST,
@@ -334,6 +357,7 @@ public class DeviceHeartbeatService {
 
         CloudControlCommand cmd = new CloudControlCommand();
         cmd.setCommandId("CMD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10).toUpperCase());
+        cmd.setTenantId(TenantScopeGuard.normalizeTenantId(org.getTenantId()));
         cmd.setOrgId(org.getOrgId());
         cmd.setSchoolName(org.getSchoolName());
         cmd.setServerSerial(org.getServerSerial());
@@ -640,9 +664,9 @@ public class DeviceHeartbeatService {
         Organization org = orgRepo.findFirstByServerSerialHashInForUpdate(serialCandidates)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "该设备序列号尚未在总部多单位管理平台登记"));
         boolean hmacVerified = verifyDeviceAuth(org, serialHash, authHeaders, true, true);
-        Map<String, Object> result = new LinkedHashMap<>(licenseVoucherService.consumeMeteredPoints(
+        Map<String, Object> result = TenantContext.runInTenant(org.getTenantId(), () -> new LinkedHashMap<>(licenseVoucherService.consumeMeteredPoints(
                 org, body.points(), body.batchId(), body.billingMode(), body.detail(), "school_node"
-        ));
+        )));
         result.put("device_auth_verified", hmacVerified);
         result.put("org_id", org.getOrgId());
         return result;

@@ -1,14 +1,24 @@
 package cn.yuanqee.arena.hq.billing.finance.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_payment_channel_configs")
-public class PaymentChannelConfig {
+@EntityListeners(TenantEntityListener.class)
+public class PaymentChannelConfig implements TenantScopedEntity {
 
     @Id
-    @Column(name = "channel_group", length = 32)
+    @Column(name = "config_id", length = 128)
+    private String configId; // <tenantId>:<channelGroup>
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
+    @Column(name = "channel_group", nullable = false, length = 32)
     private String channelGroup; // wechat_v3 | alipay | bank_transfer | finance_policy
 
     @Column(name = "enabled", nullable = false)
@@ -33,6 +43,15 @@ public class PaymentChannelConfig {
     @Column(name = "version", nullable = false)
     private long version = 0L;
 
+    public static String composeId(String tenantId, String channelGroup) {
+        String t = (tenantId == null || tenantId.isBlank()) ? TenantContext.DEFAULT_TENANT_ID : tenantId.trim();
+        return t + ":" + channelGroup;
+    }
+
+    public String getConfigId() { return configId; }
+    public void setConfigId(String configId) { this.configId = configId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getChannelGroup() { return channelGroup; }
     public void setChannelGroup(String channelGroup) { this.channelGroup = channelGroup; }
     public boolean isEnabled() { return enabled; }

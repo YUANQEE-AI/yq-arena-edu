@@ -46,6 +46,9 @@ import cn.yuanqee.arena.hq.service.SystemMonitoringService;
 import cn.yuanqee.arena.hq.service.TeacherAndPackService;
 import cn.yuanqee.arena.hq.service.VaultMaintenanceService;
 import cn.yuanqee.arena.hq.storage.S3VaultBlobStore;
+import cn.yuanqee.arena.hq.tenant.PostgresRlsBootstrap;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.repository.TenantRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.bucket4j.ConsumptionProbe;
@@ -157,7 +160,9 @@ class Wave6HardeningUnitTests {
             return Optional.of(activeAdmin);
         });
 
-        BearerTokenAuthenticationFilter filter = new BearerTokenAuthenticationFilter(crypto, redis, adminRepo, new ObjectMapper());
+        BearerTokenAuthenticationFilter filter = new BearerTokenAuthenticationFilter(
+                crypto, redis, adminRepo, mock(TenantRepository.class), new ObjectMapper()
+        );
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/auth/me");
         req.addHeader("Authorization", "Bearer tok-1");
         SecurityContextHolder.clearContext();
@@ -364,18 +369,21 @@ class Wave6HardeningUnitTests {
                 mock(JdbcTemplate.class),
                 simpleTxManager(),
                 contendedLockProvider,
+                mock(PostgresRlsBootstrap.class),
                 false
         );
 
-        assertThatThrownBy(() -> vaultMaint.migrateVaultBlobsToExternal("admin"))
-                .isInstanceOf(BusinessException.class)
-                .extracting(e -> ((BusinessException) e).getErrorCode())
-                .isEqualTo(ErrorCode.CONFLICT);
+        TenantContext.runAsSystem(() -> {
+            assertThatThrownBy(() -> vaultMaint.migrateVaultBlobsToExternal("admin"))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode())
+                    .isEqualTo(ErrorCode.CONFLICT);
 
-        assertThatThrownBy(() -> vaultMaint.rotateAllEncryptedData("admin"))
-                .isInstanceOf(BusinessException.class)
-                .extracting(e -> ((BusinessException) e).getErrorCode())
-                .isEqualTo(ErrorCode.CONFLICT);
+            assertThatThrownBy(() -> vaultMaint.rotateAllEncryptedData("admin"))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode())
+                    .isEqualTo(ErrorCode.CONFLICT);
+        });
 
         List<LockConfiguration> requestedLocks = lockCaptor.getAllValues();
         assertThat(requestedLocks).hasSize(2);

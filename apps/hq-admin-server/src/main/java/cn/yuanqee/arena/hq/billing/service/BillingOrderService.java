@@ -26,6 +26,8 @@ import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.DeviceHeartbeatService;
 import cn.yuanqee.arena.hq.service.LicenseVoucherService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -198,6 +200,7 @@ public class BillingOrderService {
         Map<String, ChannelPartner> partnerMap = loadAllPartnerMap();
 
         List<Map<String, Object>> items = orderRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId()))
                 .filter(o -> status == null || status.isBlank() || "all".equalsIgnoreCase(status)
                         || status.equalsIgnoreCase(o.getStatus()))
                 .filter(o -> cityCore.isEmpty() || cityCore.equals(V21PricingCalculator.normalizeCityCore(o.getCity())))
@@ -230,11 +233,14 @@ public class BillingOrderService {
         if (!StringSupport.trimToEmpty(req.registrationId()).isEmpty()) {
             reg = registrationRepo.findById(req.registrationId().trim())
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "关联的单校报备记录不存在"));
+            if (!TenantContext.matchesCurrentTenant(reg.getTenantId())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权关联其他租户的报备记录");
+            }
         } else {
             String identityInput = V21PricingCalculator.buildSchoolIdentityInput(city, schoolName);
             List<String> identityCandidates = encryptionEngine.blindIndexCandidates("school_identity", identityInput);
             Optional<SchoolRegistration> activeRegOpt = registrationRepo.findFirstByActiveProtectionSchoolKeyIn(identityCandidates);
-            if (activeRegOpt.isPresent()) {
+            if (activeRegOpt.isPresent() && TenantContext.matchesCurrentTenant(activeRegOpt.get().getTenantId())) {
                 reg = activeRegOpt.get();
             }
         }
@@ -272,6 +278,9 @@ public class BillingOrderService {
         if (!StringSupport.trimToEmpty(req.orgId()).isEmpty()) {
             existingOrg = orgRepo.findById(req.orgId().trim())
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "关联的合作单位不存在"));
+            if (!TenantContext.matchesCurrentTenant(existingOrg.getTenantId())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权关联其他租户的学校单位");
+            }
         }
 
         String schoolCode = StringSupport.trimToEmpty(req.schoolCode()).toUpperCase(Locale.ROOT);
@@ -428,6 +437,9 @@ public class BillingOrderService {
     public Map<String, Object> confirmPayment(String orderId, ConfirmOrderPaymentRequest req, CryptoService.TokenClaims actor) {
         BillingOrder order = orderRepo.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "结算订单不存在"));
+        if (!TenantContext.matchesCurrentTenant(order.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的结算订单");
+        }
         if ("paid".equalsIgnoreCase(order.getPaymentStatus())) {
             throw new BusinessException(ErrorCode.CONFLICT, "该订单已完成结算确认，请勿重复核销");
         }
@@ -514,6 +526,9 @@ public class BillingOrderService {
     public Map<String, Object> reviewOrder(String orderId, ReviewOrderRequest req, CryptoService.TokenClaims actor) {
         BillingOrder order = orderRepo.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "结算订单不存在"));
+        if (!TenantContext.matchesCurrentTenant(order.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的结算订单");
+        }
         if (V21PricingCalculator.ORDER_REFUNDED.equals(order.getStatus())
                 || V21PricingCalculator.ORDER_VOIDED.equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "已作废或已退款订单不可执行复核");
@@ -553,6 +568,9 @@ public class BillingOrderService {
     public Map<String, Object> activateOrder(String orderId, ActivateOrderRequest req, CryptoService.TokenClaims actor) {
         BillingOrder order = orderRepo.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "结算订单不存在"));
+        if (!TenantContext.matchesCurrentTenant(order.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的结算订单");
+        }
         if (!"paid".equalsIgnoreCase(order.getPaymentStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "必须先完成结算收款确认（confirmPayment）后方可正式开通学校授权");
         }
@@ -749,6 +767,9 @@ public class BillingOrderService {
     public Map<String, Object> recordAcceptance(String orderId, RecordAcceptanceRequest req, CryptoService.TokenClaims actor) {
         BillingOrder order = orderRepo.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "结算订单不存在"));
+        if (!TenantContext.matchesCurrentTenant(order.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的结算订单");
+        }
         if (!V21PricingCalculator.ORDER_ACTIVATED.equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "仅已开通授权的订单可登记首课交付验收");
         }
@@ -775,6 +796,9 @@ public class BillingOrderService {
     public Map<String, Object> voidOrRefundOrder(String orderId, VoidRefundOrderRequest req, CryptoService.TokenClaims actor) {
         BillingOrder order = orderRepo.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "结算订单不存在"));
+        if (!TenantContext.matchesCurrentTenant(order.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的结算订单");
+        }
         if (V21PricingCalculator.ORDER_REFUNDED.equals(order.getStatus())
                 || V21PricingCalculator.ORDER_VOIDED.equals(order.getStatus())) {
             throw new BusinessException(ErrorCode.CONFLICT, "该订单已处于作废或退款终态");
@@ -854,6 +878,9 @@ public class BillingOrderService {
     public Map<String, Object> getSettlementSheet(String orderId) {
         BillingOrder order = orderRepo.findById(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "结算订单不存在"));
+        if (!TenantContext.matchesCurrentTenant(order.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权查看其他租户的结算附表");
+        }
         Map<String, ChannelPartner> partners = loadPartnerMapForOrder(order);
         SchoolRegistration reg = order.getRegistrationId() != null
                 ? registrationRepo.findById(order.getRegistrationId()).orElse(null)
@@ -936,6 +963,7 @@ public class BillingOrderService {
         String cityCore = city != null && !city.isBlank() ? V21PricingCalculator.normalizeCityCore(city) : "";
         Map<String, ChannelPartner> partners = loadAllPartnerMap();
         List<BillingOrder> rows = orderRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId()))
                 .filter(o -> status == null || status.isBlank() || "all".equalsIgnoreCase(status)
                         || status.equalsIgnoreCase(o.getStatus()))
                 .filter(o -> cityCore.isEmpty() || cityCore.equals(V21PricingCalculator.normalizeCityCore(o.getCity())))
@@ -993,9 +1021,12 @@ public class BillingOrderService {
 
     @Transactional(readOnly = true)
     public Map<String, Object> getBillingSummary() {
-        List<ChannelPartner> partners = partnerRepo.findAllByOrderByCreatedAtDesc();
-        List<SchoolRegistration> regs = registrationRepo.findAllByOrderByCreatedAtDesc();
-        List<BillingOrder> orders = orderRepo.findAllByOrderByCreatedAtDesc();
+        List<ChannelPartner> partners = partnerRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(p -> TenantContext.matchesCurrentTenant(p.getTenantId())).toList();
+        List<SchoolRegistration> regs = registrationRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(r -> TenantContext.matchesCurrentTenant(r.getTenantId())).toList();
+        List<BillingOrder> orders = orderRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId())).toList();
         LocalDate today = LocalDate.now();
         String in7Days = today.plusDays(7).toString();
         String in30Days = today.plusDays(30).toString();
@@ -1064,7 +1095,7 @@ public class BillingOrderService {
 
         List<BillingOrder> upcomingRenewals = orderRepo.findByStatusAndServiceEndDateBetweenOrderByServiceEndDateAsc(
                 V21PricingCalculator.ORDER_ACTIVATED, today.toString(), in30Days
-        );
+        ).stream().filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId())).toList();
         Map<String, ChannelPartner> partnerMap = loadAllPartnerMap();
 
         Map<String, Object> kpis = new LinkedHashMap<>();
@@ -1104,6 +1135,9 @@ public class BillingOrderService {
         if (signingPartnerId != null && !signingPartnerId.isBlank()) {
             signingPartner = partnerRepo.findById(signingPartnerId.trim())
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "签约合作伙伴不存在：" + signingPartnerId));
+            if (!TenantContext.matchesCurrentTenant(signingPartner.getTenantId())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权使用其他租户的合作伙伴签单");
+            }
             if (!partnerService.isTransactable(signingPartner)) {
                 throw new BusinessException(ErrorCode.BAD_REQUEST,
                         "合作伙伴「" + signingPartner.getPartnerName() + "」当前状态（" + signingPartner.getStatus() + "）不可签单");
@@ -1114,6 +1148,9 @@ public class BillingOrderService {
         if (explicitCityAgentId != null && !explicitCityAgentId.isBlank()) {
             cityAgent = partnerRepo.findById(explicitCityAgentId.trim())
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "指定的城市独家代理不存在：" + explicitCityAgentId));
+            if (!TenantContext.matchesCurrentTenant(cityAgent.getTenantId())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权关联其他租户的城市独家代理");
+            }
         } else if (signingPartner != null
                 && V21PricingCalculator.PARTNER_TYPE_CITY_EXCLUSIVE.equals(signingPartner.getPartnerType())
                 && "active".equalsIgnoreCase(signingPartner.getStatus())) {

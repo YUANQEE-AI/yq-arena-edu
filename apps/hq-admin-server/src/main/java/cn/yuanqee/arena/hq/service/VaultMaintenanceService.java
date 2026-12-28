@@ -7,6 +7,8 @@ import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.EncryptedDataFileRepository;
+import cn.yuanqee.arena.hq.tenant.PostgresRlsBootstrap;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
 import net.javacrumbs.shedlock.core.LockConfiguration;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.core.SimpleLock;
@@ -31,7 +33,7 @@ import java.util.Optional;
 @Service
 public class VaultMaintenanceService {
 
-    public static final int ENCRYPTED_TABLE_COUNT = 20;
+    public static final int ENCRYPTED_TABLE_COUNT = 21;
     public static final String VAULT_MAINTENANCE_LOCK_NAME = "hq_vault_maintenance";
 
     private final EncryptedDataFileRepository fileRepo;
@@ -42,6 +44,7 @@ public class VaultMaintenanceService {
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate txTemplate;
     private final LockProvider lockProvider;
+    private final PostgresRlsBootstrap rlsBootstrap;
     private final boolean openapiPublic;
 
     public VaultMaintenanceService(
@@ -53,6 +56,7 @@ public class VaultMaintenanceService {
             JdbcTemplate jdbcTemplate,
             PlatformTransactionManager txManager,
             LockProvider lockProvider,
+            @org.springframework.beans.factory.annotation.Autowired(required = false) PostgresRlsBootstrap rlsBootstrap,
             @Value("${yq.hq.security.openapi-public:false}") boolean openapiPublic
     ) {
         this.fileRepo = fileRepo;
@@ -63,6 +67,7 @@ public class VaultMaintenanceService {
         this.jdbcTemplate = jdbcTemplate;
         this.txTemplate = new TransactionTemplate(txManager);
         this.lockProvider = lockProvider;
+        this.rlsBootstrap = rlsBootstrap;
         this.openapiPublic = openapiPublic;
     }
 
@@ -117,12 +122,18 @@ public class VaultMaintenanceService {
         m.put("voucher_files", fileRepo.countByFileCategory("voucher_bundle"));
         m.put("vault_storage", fileVault.getStorageTelemetry());
         m.put("openapi_public", openapiPublic);
+        if (rlsBootstrap != null) {
+            m.put("multi_tenant_isolation", rlsBootstrap.describeStatus());
+        }
         m.put("files", files);
         m.put("redis", redisMiddleware.getTelemetry());
         return m;
     }
 
     public Map<String, Object> migrateVaultBlobsToExternal(String actor) {
+        if (!TenantContext.isPlatformScope()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "密文文件库底层对象存储迁移仅限元企平台级超级管理员执行");
+        }
         Optional<SimpleLock> lockOpt = lockProvider.lock(new LockConfiguration(
                 Instant.now(), VAULT_MAINTENANCE_LOCK_NAME, Duration.ofMinutes(15), Duration.ZERO
         ));
@@ -161,6 +172,9 @@ public class VaultMaintenanceService {
      * and all vault binary blobs, serialized cluster-wide via ShedLock.
      */
     public Map<String, Object> rotateAllEncryptedData(String actor) {
+        if (!TenantContext.isPlatformScope()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "全库主密钥在线重加密仅限元企平台级超级管理员执行");
+        }
         Optional<SimpleLock> lockOpt = lockProvider.lock(new LockConfiguration(
                 Instant.now(), VAULT_MAINTENANCE_LOCK_NAME, Duration.ofMinutes(15), Duration.ZERO
         ));
@@ -169,7 +183,14 @@ public class VaultMaintenanceService {
         }
         SimpleLock lock = lockOpt.get();
         try {
+            return TenantContext.runAsSystem(() -> {
             int rows = 0;
+            rows += reEncryptTableRaw("hq_tenants", "tenant_id",
+                    List.of("tenant_name", "brand_name", "brand_subtitle",
+                            "contact_name", "contact_phone", "contact_email",
+                            "notes", "created_by"),
+                    List.of(),
+                    false);
             rows += reEncryptTableRaw("hq_admin_users", "uid",
                     List.of("username", "display_name", "mfa_secret"),
                     List.of(new BlindIndexSpec("username_hash", "admin_user", "username")),
@@ -254,7 +275,7 @@ public class VaultMaintenanceService {
                     List.of("discrepancies_json", "generated_by"),
                     List.of(),
                     false);
-            rows += reEncryptTableRaw("hq_payment_channel_configs", "channel_group",
+            rows += reEncryptTableRaw("hq_payment_channel_configs", "config_id",
                     List.of("display_name", "config_json", "updated_by"),
                     List.of(),
                     false);
@@ -279,6 +300,7 @@ public class VaultMaintenanceService {
                     "re_encrypted_files", files,
                     "message", "已完成全库 " + ENCRYPTED_TABLE_COUNT + " 张表 " + rows + " 条业务记录与 " + files + " 份密文文件的在线重加密"
             );
+            });
         } finally {
             lock.unlock();
         }
@@ -451,6 +473,9 @@ public class VaultMaintenanceService {
         return DataSourceRoutingContext.executeOnPrimary(() -> {
             EncryptedDataFile meta = fileVault.findMeta(fileId)
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "加密文件不存在"));
+            if (!TenantContext.matchesCurrentTenant(meta.getTenantId())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权下载被拦截");
+            }
             if ("signing_key".equals(meta.getFileCategory())) {
                 throw new BusinessException(ErrorCode.FORBIDDEN, "签名密钥仅限内存验签，严格禁止导出下载");
             }

@@ -1,4 +1,4 @@
-import React, { startTransition, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { startTransition, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -11,6 +11,7 @@ import {
   EyeOff,
   Globe,
   KeyRound,
+  Layers,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -28,7 +29,18 @@ import { AppTopBar } from '../components/AppChrome';
 import { ConfirmDialog, ToastBanner, type ConfirmDialogProps } from '../components/ConfirmModal';
 import { DesktopOnlyGate } from '../components/DesktopOnlyGate';
 import { checkCurrentDesktopAccess, type DesktopGuardReason } from '../utils/device-guard';
-import { getHqRefreshToken, getHqStoredUser, getHqToken, HqApiError, hqRequest, setHqSession, updateHqStoredUser, type HqStoredUser } from './hq-api';
+import {
+  getActiveTenantId,
+  getHqRefreshToken,
+  getHqStoredUser,
+  getHqToken,
+  HqApiError,
+  hqRequest,
+  setActiveTenantId,
+  setHqSession,
+  updateHqStoredUser,
+  type HqStoredUser,
+} from './hq-api';
 const HqTabsPrimary = React.lazy(() =>
   import('./HqTabsPrimary').then((m) => ({ default: m.HqTabsPrimary })),
 );
@@ -47,10 +59,14 @@ const HqAnalyticsTab = React.lazy(() =>
 const HqBillingTab = React.lazy(() =>
   import('./HqBillingTab').then((m) => ({ default: m.HqBillingTab })),
 );
+const HqTenantsTab = React.lazy(() =>
+  import('./HqTenantsTab').then((m) => ({ default: m.HqTenantsTab })),
+);
 import type {
   HqAuditLog,
   HqControlOverviewResp,
   HqCoursePack,
+  HqCurrentWorkspaceResp,
   HqLedgerEntry,
   HqLicense,
   HqLicenseApplication,
@@ -90,6 +106,7 @@ const HQ_TAB_TITLES: Record<HqTab, string> = {
   monitor: '监控大屏',
   analytics: '数据分析',
   billing: '财务与渠道',
+  tenants: '多租户管理',
   logs: '审计日志',
 };
 
@@ -141,14 +158,21 @@ export const HqAdminApp: React.FC = () => {
       if (qTab === 'monitor') return 'monitor';
       if (qTab === 'analytics') return 'analytics';
       if (qTab === 'billing') return 'billing';
+      if (qTab === 'tenants') return 'tenants';
     }
     return 'overview';
   });
+  const tenantSwitcherId = useId();
+  const [workspace, setWorkspace] = useState<HqCurrentWorkspaceResp | null>(null);
+  const [activeTenantId, setActiveTenantIdState] = useState<string>(
+    () => getActiveTenantId() || getHqStoredUser()?.tenant_id || 'tenant_platform',
+  );
   useEffect(() => {
+    const brandTitle = workspace?.active_tenant?.brand_name || adminUser.tenant?.brand_name || 'YQ Arena 总管理端';
     document.title = authed
-      ? `${HQ_TAB_TITLES[tab]} · YQ Arena 总管理端`
+      ? `${HQ_TAB_TITLES[tab]} · ${brandTitle}`
       : '管理员登录 · YQ Arena 总管理端';
-  }, [authed, tab]);
+  }, [authed, tab, workspace, adminUser.tenant?.brand_name]);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'warn' | 'info' } | null>(null);
   const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'open' | 'onCancel'> | null>(null);
 
@@ -251,6 +275,8 @@ export const HqAdminApp: React.FC = () => {
     setAuditLogs([]);
     setControlData(null);
     setVaultData(null);
+    setWorkspace(null);
+    setActiveTenantIdState('tenant_platform');
     setPubKeyPem('');
   }, [clearSensitivePasswordState]);
 
@@ -314,7 +340,8 @@ export const HqAdminApp: React.FC = () => {
     const bgOpt = opts?.silent ? { priority: 'low' as const } : {};
     const secondaryOpt = { priority: 'low' as const };
     try {
-      const [ov, oRes, lRes, appRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
+      const [wsRes, ov, oRes, lRes, appRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
+        hqRequest<HqCurrentWorkspaceResp>('/tenants/current', bgOpt),
         hqRequest<HqOverviewResp>('/dashboard/overview', bgOpt),
         hqRequest<{ organizations: HqOrganization[] }>('/orgs', bgOpt),
         hqRequest<{ licenses: HqLicense[] }>('/licenses?includeHistory=true', bgOpt),
@@ -324,11 +351,16 @@ export const HqAdminApp: React.FC = () => {
         hqRequest<{ packs: HqCoursePack[] }>('/packs', secondaryOpt),
         hqRequest<{ logs: HqAuditLog[] }>('/audit-logs', secondaryOpt),
         hqRequest<HqControlOverviewResp>('/control/overview', bgOpt),
-        hqRequest<HqVaultStatusResp>('/vault/status', secondaryOpt),
+        hqRequest<HqVaultStatusResp>('/vault/status', secondaryOpt).catch(() => null),
         hqRequest<{ public_key_pem: string }>('/public-key', { auth: false, priority: 'low' }),
       ]);
       if (!getHqToken()) return;
       startTransition(() => {
+        setWorkspace(wsRes);
+        setActiveTenantIdState(wsRes.global_view ? 'all' : wsRes.active_tenant_id);
+        if (!wsRes.platform_scope) {
+          setTab((cur) => (cur === 'vault' ? 'overview' : cur));
+        }
         setOverview(ov);
         setOrgs(oRes.organizations);
         setLicenses(lRes.licenses);
@@ -348,6 +380,23 @@ export const HqAdminApp: React.FC = () => {
       }
     }
   }, [handleAuthErr, mustChangePassword, notify]);
+
+  const handleSwitchTenant = useCallback(async (nextTenantId: string) => {
+    if (!workspace?.platform_scope) return;
+    const normalized = nextTenantId === 'all' ? 'all' : nextTenantId;
+    setActiveTenantId(normalized);
+    setActiveTenantIdState(normalized);
+    setLicOrgFilter('all');
+    setTeacherOrgFilter('all');
+    setLogOrgFilter('all');
+    await refreshAll();
+    if (normalized === 'all') {
+      notify('已切换至「全部租户（平台全局视角）」', 'info');
+    } else {
+      const match = workspace.available_tenants.find((t) => t.tenant_id === normalized);
+      notify(`已切换至租户工作空间：${match?.tenant_name ?? normalized}`, 'info');
+    }
+  }, [workspace, refreshAll, notify]);
 
   useEffect(() => {
     if (authed && !mustChangePassword) {
@@ -390,6 +439,8 @@ export const HqAdminApp: React.FC = () => {
         },
       });
       setHqSession(resp.token, resp.user, resp.refresh_token ?? null);
+      setActiveTenantId(null);
+      setActiveTenantIdState(resp.user.tenant_id || 'tenant_platform');
       setAdminUser(resp.user);
       const mustChange = Boolean(resp.user?.must_change_password);
       setMustChangePassword(mustChange);
@@ -652,6 +703,15 @@ export const HqAdminApp: React.FC = () => {
     );
   }
 
+  const isPlatformScope = Boolean(workspace?.platform_scope ?? adminUser.platform_scope);
+  const activeTenant = workspace?.active_tenant;
+  const brandRoleLabel = workspace?.global_view
+    ? '平台全局视角 · 全部租户'
+    : (activeTenant?.brand_name || adminUser.tenant?.brand_name || '总管理端');
+  const brandPrimaryColor = (!workspace?.global_view && activeTenant?.brand_primary_color)
+    ? activeTenant.brand_primary_color
+    : '#0E3386';
+
   const pendingAppCount = licenseApplications.filter((a) => a.status === 'pending').length;
   const navItems: Array<{ id: HqTab; label: string; Icon: React.ElementType; badge?: number }> = [
     { id: 'overview', label: '授权总览', Icon: LayoutDashboard },
@@ -660,11 +720,17 @@ export const HqAdminApp: React.FC = () => {
     { id: 'orgs', label: '单位管理', Icon: Building2, badge: orgs.length || undefined },
     { id: 'licenses', label: '授权管理', Icon: KeyRound, badge: pendingAppCount || undefined },
     { id: 'billing', label: '财务与渠道', Icon: Wallet },
+    {
+      id: 'tenants',
+      label: isPlatformScope ? '多租户管理' : '工作空间',
+      Icon: Layers,
+      badge: isPlatformScope && workspace ? workspace.available_tenants.length : undefined,
+    },
     { id: 'control', label: '远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
     { id: 'vouchers', label: '点卡计次', Icon: Coins },
     { id: 'teachers', label: '教师账号', Icon: Users },
     { id: 'packs', label: '课程包管理', Icon: Package },
-    { id: 'vault', label: '存储与缓存', Icon: Database },
+    ...(isPlatformScope ? [{ id: 'vault' as HqTab, label: '存储与缓存', Icon: Database }] : []),
     { id: 'logs', label: '审计日志', Icon: Activity },
   ];
 
@@ -674,7 +740,7 @@ export const HqAdminApp: React.FC = () => {
   return (
     <div className="flex h-screen flex-col overflow-hidden yq-page-canvas">
       <AppTopBar
-        roleLabel="总管理端"
+        roleLabel={brandRoleLabel}
         subtitle={
           adminUser.role_label && !adminUser.display_name.includes(adminUser.role_label)
             ? `${adminUser.display_name} · ${adminUser.role_label}`
@@ -686,6 +752,41 @@ export const HqAdminApp: React.FC = () => {
         disconnectedLabel="连接中"
         rightSlot={
           <div className="flex items-center gap-2">
+            {isPlatformScope && workspace ? (
+              <div className="flex items-center gap-1.5 rounded-lg bg-[#EAEFFA] px-2 py-0.5 ring-1 ring-[#C5D6F5]">
+                <Layers className="h-3.5 w-3.5 shrink-0 text-[#0E3386]" aria-hidden="true" />
+                <label htmlFor={tenantSwitcherId} className="sr-only">
+                  切换多租户工作空间视角
+                </label>
+                <select
+                  id={tenantSwitcherId}
+                  name="active_tenant_id"
+                  value={activeTenantId}
+                  onChange={(e) => void handleSwitchTenant(e.target.value)}
+                  className="max-w-[210px] bg-transparent py-0.5 pr-1 text-xs font-bold text-[#0E3386] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0E3386] cursor-pointer"
+                >
+                  <option value="all">全部租户（平台全局视角）</option>
+                  {workspace.available_tenants.map((t) => (
+                    <option key={t.tenant_id} value={t.tenant_id}>
+                      {t.tenant_name} ({t.tenant_code}){t.status !== 'active' ? ' [已暂停]' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : activeTenant ? (
+              <div
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#F8FAFC] px-2.5 py-1 text-xs font-bold text-[#0F172A] ring-1 ring-[#E2E8F0]"
+                title={`当前租户工作空间：${activeTenant.tenant_name} (${activeTenant.tenant_code})`}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: brandPrimaryColor }}
+                  aria-hidden="true"
+                />
+                <Layers className="h-3.5 w-3.5 shrink-0 text-[#475569]" aria-hidden="true" />
+                <span className="max-w-[160px] truncate">{activeTenant.tenant_name}</span>
+              </div>
+            ) : null}
             <button
               type="button"
               onClick={() => setTab('monitor')}
@@ -775,6 +876,7 @@ export const HqAdminApp: React.FC = () => {
               <button
                 key={id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setTab(id)}
                 className={`yq-nav-item flex items-center justify-between rounded-xl px-3.5 py-2.5 text-[14.5px] font-bold cursor-pointer ${
                   active ? 'yq-nav-item-active' : 'text-[#475569] hover:bg-white/80 hover:text-[#0F172A]'
@@ -795,8 +897,22 @@ export const HqAdminApp: React.FC = () => {
 
           <div className="mt-auto pt-2">
             <div className="rounded-xl border border-[#E2E8F0] bg-white/80 px-3 py-2.5 text-[11px] text-[#64748B]">
-              <div className="font-bold text-[#334155]">YQ Arena v3.0</div>
-              <div className="mt-0.5">珠海元企科技有限公司</div>
+              <div className="truncate font-bold text-[#334155]" title={activeTenant?.brand_name || 'YQ Arena v3.0'}>
+                {activeTenant?.brand_name || 'YQ Arena v3.0'}
+              </div>
+              <div className="mt-0.5 truncate">
+                {activeTenant?.brand_subtitle || '珠海元企科技有限公司'}
+              </div>
+              {workspace?.isolation && (
+                <div className="mt-1.5 flex items-center gap-1 border-t border-[#E2E8F0] pt-1.5 font-mono text-[10px] font-bold text-[#1D5C3B]">
+                  <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    {workspace.isolation.postgresql_rls_active
+                      ? `PG RLS ${workspace.isolation.rls_protected_tables} 表强隔离`
+                      : '多租户隔离已开启'}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </aside>
@@ -1145,6 +1261,7 @@ export const HqAdminApp: React.FC = () => {
                   description: '',
                 })
               }
+              canCreatePack={isPlatformScope}
               onRefresh={() => void refreshAll()}
               onNotify={notify}
               onAuthErr={handleAuthErr}
@@ -1153,6 +1270,7 @@ export const HqAdminApp: React.FC = () => {
 
             {(tab === 'control' || tab === 'vault') && (
             <HqCloudControlVaultTab
+              key={activeTenantId}
               tab={tab}
               controlData={controlData}
               vaultData={vaultData}
@@ -1165,6 +1283,7 @@ export const HqAdminApp: React.FC = () => {
 
             {tab === 'monitor' && (
             <HqMonitorDashboardTab
+              key={activeTenantId}
               active={tab === 'monitor'}
               initialFullscreen={initialMonitorFullscreen}
               onSwitchTab={setTab}
@@ -1174,6 +1293,7 @@ export const HqAdminApp: React.FC = () => {
 
             {tab === 'analytics' && (
             <HqAnalyticsTab
+              key={activeTenantId}
               active={tab === 'analytics'}
               onNotify={notify}
               onAuthErr={handleAuthErr}
@@ -1182,9 +1302,23 @@ export const HqAdminApp: React.FC = () => {
 
             {tab === 'billing' && (
             <HqBillingTab
+              key={activeTenantId}
               active={tab === 'billing'}
               adminRole={adminUser.role}
               onRefreshParent={() => refreshAll({ silent: true })}
+              onNotify={notify}
+              onAuthErr={handleAuthErr}
+            />
+            )}
+
+            {tab === 'tenants' && (
+            <HqTenantsTab
+              key={activeTenantId}
+              active={tab === 'tenants'}
+              workspace={workspace}
+              adminRole={adminUser.role}
+              onSwitchTenant={handleSwitchTenant}
+              onWorkspaceMutated={() => refreshAll()}
               onNotify={notify}
               onAuthErr={handleAuthErr}
             />

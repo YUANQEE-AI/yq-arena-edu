@@ -16,8 +16,11 @@ import cn.yuanqee.arena.hq.repository.CoursePackRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.repository.SchoolTeacherRepository;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -42,6 +45,7 @@ public class TeacherAndPackService {
     private final DeviceHeartbeatService deviceHeartbeatService;
     private final LocalL1CacheService localL1Cache;
     private final ObjectMapper objectMapper;
+    private final TenantScopeGuard scopeGuard;
 
     public TeacherAndPackService(
             OrganizationRepository orgRepo,
@@ -56,6 +60,25 @@ public class TeacherAndPackService {
             LocalL1CacheService localL1Cache,
             ObjectMapper objectMapper
     ) {
+        this(orgRepo, licenseRepo, teacherRepo, packRepo, cryptoService, redisMiddleware, auditChainService,
+                licenseVoucherService, deviceHeartbeatService, localL1Cache, objectMapper, null);
+    }
+
+    @Autowired
+    public TeacherAndPackService(
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            SchoolTeacherRepository teacherRepo,
+            CoursePackRepository packRepo,
+            CryptoService cryptoService,
+            RedisMiddlewareService redisMiddleware,
+            AuditChainService auditChainService,
+            LicenseVoucherService licenseVoucherService,
+            DeviceHeartbeatService deviceHeartbeatService,
+            LocalL1CacheService localL1Cache,
+            ObjectMapper objectMapper,
+            TenantScopeGuard scopeGuard
+    ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
         this.teacherRepo = teacherRepo;
@@ -67,6 +90,7 @@ public class TeacherAndPackService {
         this.deviceHeartbeatService = deviceHeartbeatService;
         this.localL1Cache = localL1Cache;
         this.objectMapper = objectMapper;
+        this.scopeGuard = scopeGuard;
     }
 
     @Transactional(readOnly = true)
@@ -78,16 +102,24 @@ public class TeacherAndPackService {
     public Map<String, Object> listTeachers(String orgId, int page, int size) {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(300, size));
-        Page<SchoolTeacher> pg = (orgId != null && !orgId.isBlank() && !"all".equals(orgId))
-                ? teacherRepo.findByOrgIdOrderByCreatedAtAsc(orgId.trim(), PageRequest.of(safePage, safeSize))
-                : teacherRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(safePage, safeSize));
+        List<SchoolTeacher> allMatched = (orgId != null && !orgId.isBlank() && !"all".equals(orgId))
+                ? teacherRepo.findByOrgIdOrderByCreatedAtAsc(orgId.trim(), PageRequest.of(0, 1000)).getContent()
+                : teacherRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(0, 1000)).getContent();
+        List<SchoolTeacher> scoped = allMatched.stream()
+                .filter(t -> TenantContext.matchesCurrentTenant(t.getTenantId()))
+                .toList();
+        int from = Math.min(safePage * safeSize, scoped.size());
+        int to = Math.min(from + safeSize, scoped.size());
+        int totalPages = (int) Math.ceil((double) scoped.size() / safeSize);
 
         Map<String, Integer> quotaByOrg = new HashMap<>();
         for (LicenseRecord lic : licenseRepo.findByCurrentTrueOrderByIssuedAtDesc()) {
-            quotaByOrg.putIfAbsent(lic.getOrgId(), lic.getTeacherAccounts());
+            if (TenantContext.matchesCurrentTenant(lic.getTenantId())) {
+                quotaByOrg.putIfAbsent(lic.getOrgId(), lic.getTeacherAccounts());
+            }
         }
 
-        List<Map<String, Object>> list = pg.getContent().stream().map(t -> {
+        List<Map<String, Object>> list = scoped.subList(from, to).stream().map(t -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("uid", t.getUid());
             m.put("org_id", t.getOrgId());
@@ -106,7 +138,7 @@ public class TeacherAndPackService {
                 "ok", true,
                 "teachers", list,
                 "quotas", quotaByOrg,
-                "pagination", new PageMeta(pg.getNumber(), pg.getSize(), pg.getTotalElements(), pg.getTotalPages())
+                "pagination", new PageMeta(safePage, safeSize, scoped.size(), totalPages)
         );
     }
 
@@ -118,6 +150,9 @@ public class TeacherAndPackService {
 
         Organization org = orgRepo.findByIdForUpdate(orgId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择所属学校/单位"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(org, "学校单位");
+        }
 
         if (teacherRepo.findFirstByOrgIdAndUsernameHashIn(orgId, cryptoService.blindIndexCandidates("school_teacher", username)).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "该学校下已存在相同登录账号");
@@ -134,6 +169,7 @@ public class TeacherAndPackService {
         String now = auditChainService.nowIso();
         SchoolTeacher t = new SchoolTeacher();
         t.setUid("t_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
+        t.setTenantId(TenantScopeGuard.normalizeTenantId(org.getTenantId()));
         t.setOrgId(org.getOrgId());
         t.setSchoolName(org.getSchoolName());
         t.setUsername(username);
@@ -157,6 +193,9 @@ public class TeacherAndPackService {
     public Map<String, Object> updateTeacher(String uid, UpdateTeacherRequest body, CryptoService.TokenClaims actor) {
         SchoolTeacher t = teacherRepo.findById(uid)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "教师账号不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(t, "教师账号");
+        }
 
         if (body.active() != null) {
             if (body.active() && !t.isActive()) {
@@ -192,6 +231,9 @@ public class TeacherAndPackService {
     public Map<String, Object> deleteTeacher(String uid, CryptoService.TokenClaims actor) {
         SchoolTeacher t = teacherRepo.findById(uid)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "教师账号不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(t, "教师账号");
+        }
         teacherRepo.delete(t);
         teacherRepo.flush();
         orgRepo.findById(t.getOrgId()).ifPresent(org ->
@@ -208,7 +250,9 @@ public class TeacherAndPackService {
 
     private Map<String, Object> loadPacksFromDb() {
         List<CoursePackRelease> packs = packRepo.findAllByOrderByPublishedAtDesc();
-        List<LicenseRecord> currentLicenses = licenseRepo.findByCurrentTrueOrderByIssuedAtDesc();
+        List<LicenseRecord> currentLicenses = licenseRepo.findByCurrentTrueOrderByIssuedAtDesc().stream()
+                .filter(l -> TenantContext.matchesCurrentTenant(l.getTenantId()))
+                .toList();
 
         List<Map<String, Object>> enriched = packs.stream().map(p -> {
             List<String> grantedOrgIds = new ArrayList<>();
@@ -241,6 +285,9 @@ public class TeacherAndPackService {
 
     @Transactional
     public Map<String, Object> createOrUpdatePack(SavePackRequest body, CryptoService.TokenClaims actor) {
+        if (scopeGuard != null) {
+            scopeGuard.assertPlatformAdmin();
+        }
         CoursePackRelease p = packRepo.findById(body.packId().trim()).orElseGet(CoursePackRelease::new);
         p.setPackId(body.packId().trim());
         p.setName(body.name().trim());
@@ -269,6 +316,9 @@ public class TeacherAndPackService {
                 LicenseRecord lic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId).orElse(null);
                 // P3-13: Skip missing or revoked licenses when batch-granting course packs
                 if (lic == null || !"active".equalsIgnoreCase(lic.getStatus())) continue;
+                if (scopeGuard != null) {
+                    scopeGuard.assertAccess(lic, "单位授权");
+                }
                 List<Map<String, String>> packs = new ArrayList<>(licenseVoucherService.parsePacksJson(lic.getAuthorizedPacksJson()));
                 boolean exists = packs.stream().anyMatch(x -> packId.equals(x.get("pack_id")));
                 if (!exists) {

@@ -15,7 +15,10 @@ import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.repository.SchoolTeacherRepository;
 import cn.yuanqee.arena.hq.security.HqRole;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -40,6 +43,7 @@ public class OrganizationService {
     private final AuditChainService auditChainService;
     private final LicenseVoucherService licenseVoucherService;
     private final LocalL1CacheService localL1Cache;
+    private final TenantScopeGuard scopeGuard;
 
     public OrganizationService(
             OrganizationRepository orgRepo,
@@ -54,6 +58,25 @@ public class OrganizationService {
             LicenseVoucherService licenseVoucherService,
             LocalL1CacheService localL1Cache
     ) {
+        this(orgRepo, licenseRepo, teacherRepo, packRepo, auditRepo, cryptoService, encryptionEngine,
+                redisMiddleware, auditChainService, licenseVoucherService, localL1Cache, null);
+    }
+
+    @Autowired
+    public OrganizationService(
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            SchoolTeacherRepository teacherRepo,
+            CoursePackRepository packRepo,
+            AuditLogRepository auditRepo,
+            CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
+            RedisMiddlewareService redisMiddleware,
+            AuditChainService auditChainService,
+            LicenseVoucherService licenseVoucherService,
+            LocalL1CacheService localL1Cache,
+            TenantScopeGuard scopeGuard
+    ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
         this.teacherRepo = teacherRepo;
@@ -65,6 +88,7 @@ public class OrganizationService {
         this.auditChainService = auditChainService;
         this.licenseVoucherService = licenseVoucherService;
         this.localL1Cache = localL1Cache;
+        this.scopeGuard = scopeGuard;
     }
 
     public Map<String, Object> buildOverview(boolean refresh) {
@@ -79,9 +103,12 @@ public class OrganizationService {
             }
         }
         Set<String> redisOnlineIds = redisMiddleware.getLiveOnlineOrgIds();
-        List<Organization> orgs = orgRepo.findAllByOrderByCreatedAtDesc();
+        List<Organization> orgs = TenantContext.isGlobalView()
+                ? orgRepo.findAllByOrderByCreatedAtDesc()
+                : orgRepo.findByTenantIdOrderByCreatedAtDesc(TenantContext.currentTenantId());
         Map<String, LicenseRecord> currentByOrg = loadCurrentLicensesByOrg();
-        Map<String, Long> activeTeachersByOrg = loadActiveTeacherCountsByOrg(null);
+        List<String> scopedOrgIds = orgs.stream().map(Organization::getOrgId).toList();
+        Map<String, Long> activeTeachersByOrg = loadActiveTeacherCountsByOrg(scopedOrgIds);
 
         int totalOrgs = orgs.size();
         int activeOrgs = 0;
@@ -164,7 +191,8 @@ public class OrganizationService {
         kpis.put("online_orgs", onlineOrgs);
         kpis.put("total_authorized_seats", totalAuthorizedSeats);
         kpis.put("total_online_seats", totalOnlineSeats);
-        kpis.put("total_teachers", teacherRepo.count());
+        long scopedTeachers = activeTeachersByOrg.values().stream().mapToLong(Long::longValue).sum();
+        kpis.put("total_teachers", TenantContext.isGlobalView() ? teacherRepo.count() : scopedTeachers);
         kpis.put("total_packs", packRepo.count());
         kpis.put("total_point_balance", totalPointBalance);
         kpis.put("expiring_licenses", expiringCount);
@@ -172,11 +200,15 @@ public class OrganizationService {
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
+        resp.put("tenant_id", TenantContext.isGlobalView() ? "all" : TenantContext.currentTenantId());
         resp.put("kpis", kpis);
         resp.put("sku_breakdown", skuCounts);
         resp.put("alerts", alerts);
         resp.put("organizations", orgSummaries);
-        resp.put("recent_logs", auditRepo.findTop300ByOrderByCreatedAtDesc().stream().limit(12).toList());
+        resp.put("recent_logs", auditRepo.findTop300ByOrderByCreatedAtDesc().stream()
+                .filter(l -> TenantContext.matchesCurrentTenant(l.getTenantId()))
+                .limit(12)
+                .toList());
         redisMiddleware.putCachedOverview(resp);
         return resp;
     }
@@ -192,9 +224,18 @@ public class OrganizationService {
         PageMeta pageMeta;
 
         if (kw.isEmpty()) {
-            Page<Organization> pg = (status != null && !status.isBlank() && !"all".equals(status))
-                    ? orgRepo.findByStatusOrderByCreatedAtDesc(status, PageRequest.of(safePage, safeSize))
-                    : orgRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(safePage, safeSize));
+            boolean hasStatus = status != null && !status.isBlank() && !"all".equals(status);
+            Page<Organization> pg;
+            if (TenantContext.isGlobalView()) {
+                pg = hasStatus
+                        ? orgRepo.findByStatusOrderByCreatedAtDesc(status, PageRequest.of(safePage, safeSize))
+                        : orgRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(safePage, safeSize));
+            } else {
+                String tid = TenantContext.currentTenantId();
+                pg = hasStatus
+                        ? orgRepo.findByTenantIdAndStatusOrderByCreatedAtDesc(tid, status, PageRequest.of(safePage, safeSize))
+                        : orgRepo.findByTenantIdOrderByCreatedAtDesc(tid, PageRequest.of(safePage, safeSize));
+            }
             List<String> pageOrgIds = pg.getContent().stream().map(Organization::getOrgId).toList();
             Map<String, Long> activeTeachersByOrg = loadActiveTeacherCountsByOrg(pageOrgIds);
             list = pg.getContent().stream()
@@ -202,7 +243,10 @@ public class OrganizationService {
                     .toList();
             pageMeta = new PageMeta(pg.getNumber(), pg.getSize(), pg.getTotalElements(), pg.getTotalPages());
         } else {
-            List<Organization> filtered = orgRepo.findAllByOrderByCreatedAtDesc().stream()
+            List<Organization> baseList = TenantContext.isGlobalView()
+                    ? orgRepo.findAllByOrderByCreatedAtDesc()
+                    : orgRepo.findByTenantIdOrderByCreatedAtDesc(TenantContext.currentTenantId());
+            List<Organization> filtered = baseList.stream()
                     .filter(o -> status == null || status.isBlank() || "all".equals(status) || status.equalsIgnoreCase(o.getStatus()))
                     .filter(o -> o.getSchoolName().toLowerCase().contains(kw)
                             || o.getOrgCode().toLowerCase().contains(kw)
@@ -239,10 +283,16 @@ public class OrganizationService {
         if (orgCode.isEmpty()) {
             orgCode = "ORG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase();
         }
-        if (orgRepo.findFirstByServerSerialHashIn(cryptoService.blindIndexCandidates("server_serial", serverSerial)).isPresent()) {
+        String targetTenantId = TenantContext.currentWriteTenantId();
+        if (scopeGuard != null) {
+            scopeGuard.assertQuotaForNewOrg(targetTenantId);
+        }
+        final String checkSerial = serverSerial;
+        final String checkCode = orgCode;
+        if (TenantContext.runAsSystem(() -> orgRepo.findFirstByServerSerialHashIn(cryptoService.blindIndexCandidates("server_serial", checkSerial))).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "该服务器序列号已被其他单位绑定：" + serverSerial);
         }
-        if (orgRepo.findFirstByOrgCodeHashIn(cryptoService.blindIndexCandidates("org_code", orgCode)).isPresent()) {
+        if (TenantContext.runAsSystem(() -> orgRepo.findFirstByOrgCodeHashIn(cryptoService.blindIndexCandidates("org_code", checkCode))).isPresent()) {
             throw new BusinessException(ErrorCode.CONFLICT, "单位编码已存在：" + orgCode);
         }
 
@@ -250,6 +300,7 @@ public class OrganizationService {
         String now = auditChainService.nowIso();
         Organization org = new Organization();
         org.setOrgId("org_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
+        org.setTenantId(targetTenantId);
         org.setOrgCode(orgCode);
         org.setSchoolName(schoolName);
         org.setOrgType(StringSupport.trimToEmpty(body.orgType()).isEmpty() ? "primary_school" : StringSupport.trimToEmpty(body.orgType()));
@@ -280,6 +331,9 @@ public class OrganizationService {
     public Map<String, Object> updateOrg(String orgId, UpdateOrgRequest body, CryptoService.TokenClaims actor, boolean canSeeSecretPreview) {
         Organization org = orgRepo.findById(orgId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "单位不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(org, "单位档案");
+        }
 
         if (!StringSupport.trimToEmpty(body.schoolName()).isEmpty()) org.setSchoolName(StringSupport.trimToEmpty(body.schoolName()));
         if (!StringSupport.trimToEmpty(body.orgType()).isEmpty()) org.setOrgType(StringSupport.trimToEmpty(body.orgType()));
@@ -318,6 +372,9 @@ public class OrganizationService {
     public Map<String, Object> updateOrgStatus(String orgId, OrgStatusRequest body, CryptoService.TokenClaims actor, boolean canSeeSecretPreview) {
         Organization org = orgRepo.findById(orgId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "单位不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(org, "单位档案");
+        }
         org.setStatus(body.status());
         org.setUpdatedAt(auditChainService.nowIso());
         orgRepo.save(org);
@@ -332,6 +389,9 @@ public class OrganizationService {
     public Map<String, Object> rotateDeviceSecret(String orgId, String authMode, CryptoService.TokenClaims actor) {
         Organization org = orgRepo.findById(orgId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "单位不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(org, "单位档案");
+        }
         String nextSecret = encryptionEngine.generateDeviceSecret();
         org.setDeviceSecret(nextSecret);
         if (authMode != null && Set.of("hybrid", "strict_hmac").contains(authMode.trim().toLowerCase())) {
@@ -365,6 +425,7 @@ public class OrganizationService {
     public Map<String, Object> serializeOrg(Organization org, LicenseRecord lic, long activeTeachers, boolean includeSecretPreview) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("org_id", org.getOrgId());
+        m.put("tenant_id", TenantScopeGuard.normalizeTenantId(org.getTenantId()));
         m.put("org_code", org.getOrgCode());
         m.put("school_name", org.getSchoolName());
         m.put("org_type", org.getOrgType());

@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.tenant.TenantContext;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.stats.CacheStats;
@@ -31,12 +32,12 @@ public class LocalL1CacheService {
     public LocalL1CacheService(MeterRegistry meterRegistry) {
         this.overviewCache = Caffeine.newBuilder()
                 .expireAfterWrite(Duration.ofSeconds(10))
-                .maximumSize(4)
+                .maximumSize(128)
                 .recordStats()
                 .build();
         this.coursePacksCache = Caffeine.newBuilder()
                 .expireAfterWrite(Duration.ofSeconds(30))
-                .maximumSize(4)
+                .maximumSize(128)
                 .recordStats()
                 .build();
         this.publicKeyCache = Caffeine.newBuilder()
@@ -51,14 +52,16 @@ public class LocalL1CacheService {
     }
 
     public Map<String, Object> getOrLoadOverview(boolean refresh, Supplier<Map<String, Object>> loader) {
+        String key = KEY_OVERVIEW + ":" + TenantContext.currentCacheScopeKey();
         if (refresh) {
-            overviewCache.invalidate(KEY_OVERVIEW);
+            overviewCache.invalidate(key);
         }
-        return overviewCache.get(KEY_OVERVIEW, k -> loader.get());
+        return overviewCache.get(key, k -> loader.get());
     }
 
     public Map<String, Object> getOrLoadPacks(Supplier<Map<String, Object>> loader) {
-        return coursePacksCache.get(KEY_PACKS, k -> loader.get());
+        String key = KEY_PACKS + ":" + TenantContext.currentCacheScopeKey();
+        return coursePacksCache.get(key, k -> loader.get());
     }
 
     public Map<String, Object> getOrLoadPublicKey(Supplier<Map<String, Object>> loader) {

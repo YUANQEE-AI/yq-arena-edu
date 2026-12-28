@@ -1,15 +1,21 @@
 package cn.yuanqee.arena.hq.billing.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_channel_partners")
-public class ChannelPartner {
+@EntityListeners(TenantEntityListener.class)
+public class ChannelPartner implements TenantScopedEntity {
 
     @Id
     @Column(name = "partner_id", length = 64)
     private String partnerId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "partner_code", unique = true, nullable = false, length = 40)
     private String partnerCode;
@@ -125,6 +131,8 @@ public class ChannelPartner {
 
     public String getPartnerId() { return partnerId; }
     public void setPartnerId(String partnerId) { this.partnerId = partnerId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getPartnerCode() { return partnerCode; }
     public void setPartnerCode(String partnerCode) { this.partnerCode = partnerCode; }
     public String getPartnerName() { return partnerName; }

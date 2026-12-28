@@ -5,6 +5,7 @@ import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService;
 import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService.AlipayConfigSnapshot;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
 import com.alipay.api.AlipayApiException;
 import com.alipay.api.AlipayClient;
 import com.alipay.api.DefaultAlipayClient;
@@ -58,8 +59,10 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
     private final CircuitBreaker circuitBreaker;
     private final Bulkhead bulkhead;
 
-    private volatile long cachedRevision = -1L;
-    private volatile ClientRuntime cachedRuntime;
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedTenantClient> runtimeByTenant =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record CachedTenantClient(long revision, ClientRuntime runtime) {}
 
     private record ClientRuntime(AlipayConfigSnapshot snapshot, AlipayClient client) {}
 
@@ -111,35 +114,36 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
     }
 
     private ClientRuntime getOrCreateRuntime() {
+        String tid = TenantContext.currentWriteTenantId();
         long rev = configService.getConfigRevision();
-        AlipayConfigSnapshot cfg = configService.getAlipayConfig();
+        AlipayConfigSnapshot cfg = configService.getAlipayConfig(tid);
         if (!cfg.isConfigured()) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
                     "支付宝官方通道未完成配置，请在「财务与渠道 -> 收款渠道配置」中填写 AppID、应用私钥、支付宝公钥并启用");
         }
-        ClientRuntime rt = cachedRuntime;
-        if (rt == null || cachedRevision != rev) {
-            synchronized (this) {
-                rev = configService.getConfigRevision();
-                cfg = configService.getAlipayConfig();
-                if (!cfg.isConfigured()) {
-                    throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "支付宝官方通道未完成配置");
-                }
-                if (cachedRuntime == null || cachedRevision != rev) {
-                    AlipayClient client = new DefaultAlipayClient(
-                            cfg.gatewayUrl(), cfg.appId(), cfg.privateKey(), "json", "UTF-8",
-                            cfg.alipayPublicKey(), cfg.signType()
-                    );
-                    rt = new ClientRuntime(cfg, client);
-                    cachedRuntime = rt;
-                    cachedRevision = rev;
-                    log.info("Hot-reloaded Alipay SDK client (source={}, rev={})", cfg.source(), rev);
-                } else {
-                    rt = cachedRuntime;
-                }
-            }
+        CachedTenantClient existing = runtimeByTenant.get(tid);
+        if (existing != null && existing.revision() == rev) {
+            return existing.runtime();
         }
-        return rt;
+        synchronized (this) {
+            rev = configService.getConfigRevision();
+            cfg = configService.getAlipayConfig(tid);
+            if (!cfg.isConfigured()) {
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "支付宝官方通道未完成配置");
+            }
+            existing = runtimeByTenant.get(tid);
+            if (existing != null && existing.revision() == rev) {
+                return existing.runtime();
+            }
+            AlipayClient client = new DefaultAlipayClient(
+                    cfg.gatewayUrl(), cfg.appId(), cfg.privateKey(), "json", "UTF-8",
+                    cfg.alipayPublicKey(), cfg.signType()
+            );
+            ClientRuntime rt = new ClientRuntime(cfg, client);
+            runtimeByTenant.put(tid, new CachedTenantClient(rev, rt));
+            log.info("Hot-reloaded Alipay SDK client (tenant={}, source={}, rev={})", tid, cfg.source(), rev);
+            return rt;
+        }
     }
 
     @Override

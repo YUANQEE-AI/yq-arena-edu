@@ -11,6 +11,8 @@ import cn.yuanqee.arena.hq.repository.*;
 import cn.yuanqee.arena.hq.security.HqRole;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.HqPlatformService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.service.TenantManagementService;
 import net.javacrumbs.shedlock.core.LockConfiguration;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.core.SimpleLock;
@@ -50,6 +52,7 @@ public class DataSeeder implements CommandLineRunner {
     private final ChannelPartnerService channelPartnerService;
     private final SchoolRegistrationService schoolRegistrationService;
     private final BillingOrderService billingOrderService;
+    private final TenantManagementService tenantManagementService;
 
     public DataSeeder(
             HqAdminUserRepository adminRepo,
@@ -67,7 +70,7 @@ public class DataSeeder implements CommandLineRunner {
     ) {
         this(adminRepo, orgRepo, teacherRepo, packRepo, cryptoService, encryptionEngine, platformService,
                 lockProvider, seedDemo, bootstrapAdminUsername, bootstrapAdminPassword, requireStrongBootstrapPassword,
-                null, null, null, null);
+                null, null, null, null, null);
     }
 
     @Autowired
@@ -87,7 +90,8 @@ public class DataSeeder implements CommandLineRunner {
             ChannelPartnerRepository channelPartnerRepo,
             ChannelPartnerService channelPartnerService,
             SchoolRegistrationService schoolRegistrationService,
-            BillingOrderService billingOrderService
+            BillingOrderService billingOrderService,
+            TenantManagementService tenantManagementService
     ) {
         this.adminRepo = adminRepo;
         this.orgRepo = orgRepo;
@@ -106,6 +110,7 @@ public class DataSeeder implements CommandLineRunner {
         this.channelPartnerService = channelPartnerService;
         this.schoolRegistrationService = schoolRegistrationService;
         this.billingOrderService = billingOrderService;
+        this.tenantManagementService = tenantManagementService;
     }
 
     @Override
@@ -120,7 +125,10 @@ public class DataSeeder implements CommandLineRunner {
         }
         SimpleLock lock = lockOpt.get();
         try {
-            DataSourceRoutingContext.runOnPrimary(() -> {
+            DataSourceRoutingContext.runOnPrimary(() -> TenantContext.runAsSystem(() -> {
+                if (tenantManagementService != null) {
+                    tenantManagementService.ensureDefaultPlatformTenant();
+                }
                 seedAdmins();
                 seedCoursePacks();
                 if (seedDemo && orgRepo.count() == 0) {
@@ -130,7 +138,7 @@ public class DataSeeder implements CommandLineRunner {
                     seedSampleV21BillingData();
                 }
                 backfillMissingDeviceSecrets();
-            });
+            }));
         } finally {
             lock.unlock();
         }
@@ -177,9 +185,12 @@ public class DataSeeder implements CommandLineRunner {
 
     private void ensureAdmin(String uid, String username, String displayName, String role, String pwd, boolean mustChangePwd, String now) {
         var existing = adminRepo.findFirstByUsernameHashIn(cryptoService.blindIndexCandidates("admin_user", username));
+        boolean shouldBePlatformSuper = HqRole.SUPER_ADMIN.code().equals(role);
         if (existing.isEmpty()) {
             HqAdminUser u = new HqAdminUser();
             u.setUid(uid);
+            u.setTenantId(TenantContext.DEFAULT_TENANT_ID);
+            u.setPlatformScope(shouldBePlatformSuper);
             u.setUsername(username);
             u.setDisplayName(displayName);
             u.setRole(role);
@@ -189,12 +200,21 @@ public class DataSeeder implements CommandLineRunner {
             u.setCreatedAt(now);
             u.setUpdatedAt(now);
             adminRepo.save(u);
-        } else if ("hq_admin".equals(existing.get().getRole())) {
-            // Seamlessly normalize legacy role into 4-tier RBAC without changing password
+        } else {
             HqAdminUser u = existing.get();
-            u.setRole(role);
-            u.setUpdatedAt(now);
-            adminRepo.save(u);
+            boolean changed = false;
+            if ("hq_admin".equals(u.getRole())) {
+                u.setRole(role);
+                changed = true;
+            }
+            if (shouldBePlatformSuper && TenantContext.DEFAULT_TENANT_ID.equals(u.getTenantId()) && !u.isPlatformScope()) {
+                u.setPlatformScope(true);
+                changed = true;
+            }
+            if (changed) {
+                u.setUpdatedAt(now);
+                adminRepo.save(u);
+            }
         }
     }
 

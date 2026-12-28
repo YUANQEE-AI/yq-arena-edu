@@ -17,6 +17,8 @@ import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -85,11 +87,16 @@ public class FinanceManagementService {
 
     @Transactional(readOnly = true)
     public Map<String, Object> getFinanceOverview() {
-        List<BillingOrder> orders = orderRepo.findAllByOrderByCreatedAtDesc();
-        List<PaymentTransaction> txs = txRepo.findAllByOrderByCreatedAtDesc();
-        List<PaymentRefund> refunds = refundRepo.findAllByOrderByCreatedAtDesc();
-        List<ChannelPartner> partners = partnerRepo.findAllByOrderByCreatedAtDesc();
-        List<FinanceInvoice> invoices = invoiceRepo.findAllByOrderByCreatedAtDesc();
+        List<BillingOrder> orders = orderRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId())).toList();
+        List<PaymentTransaction> txs = txRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(t -> TenantContext.matchesCurrentTenant(t.getTenantId())).toList();
+        List<PaymentRefund> refunds = refundRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(r -> TenantContext.matchesCurrentTenant(r.getTenantId())).toList();
+        List<ChannelPartner> partners = partnerRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(p -> TenantContext.matchesCurrentTenant(p.getTenantId())).toList();
+        List<FinanceInvoice> invoices = invoiceRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(i -> TenantContext.matchesCurrentTenant(i.getTenantId())).toList();
 
         Map<String, ChannelPartner> partnerMap = new HashMap<>();
         long prepaymentPoolFen = 0L;
@@ -287,6 +294,7 @@ public class FinanceManagementService {
     public Map<String, Object> listInvoices(String status, String orderId, String q) {
         String kw = StringSupport.trimToEmpty(q).toLowerCase(Locale.ROOT);
         List<Map<String, Object>> items = invoiceRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(i -> TenantContext.matchesCurrentTenant(i.getTenantId()))
                 .filter(i -> status == null || status.isBlank() || "all".equalsIgnoreCase(status)
                         || status.equalsIgnoreCase(i.getStatus()))
                 .filter(i -> orderId == null || orderId.isBlank() || orderId.trim().equals(i.getOrderId()))
@@ -315,6 +323,9 @@ public class FinanceManagementService {
         if (req.orderId() != null && !req.orderId().isBlank()) {
             linkedOrder = orderRepo.findById(req.orderId().trim())
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "关联结算订单不存在：" + req.orderId()));
+            if (!TenantContext.matchesCurrentTenant(linkedOrder.getTenantId())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权为其他租户订单申请开票");
+            }
         }
 
         long amountFen;
@@ -375,6 +386,9 @@ public class FinanceManagementService {
     public Map<String, Object> issueInvoice(String invoiceId, IssueInvoiceRequest req, CryptoService.TokenClaims actor) {
         FinanceInvoice inv = invoiceRepo.findByIdForUpdate(invoiceId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "发票记录不存在"));
+        if (!TenantContext.matchesCurrentTenant(inv.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的发票记录");
+        }
         if (!"requested".equals(inv.getStatus())) {
             throw new BusinessException(ErrorCode.CONFLICT, "仅待开票状态的申请可执行开票登记，当前状态：" + inv.getStatus());
         }
@@ -414,6 +428,9 @@ public class FinanceManagementService {
     public Map<String, Object> redReverseOrRejectInvoice(String invoiceId, RedReverseInvoiceRequest req, CryptoService.TokenClaims actor) {
         FinanceInvoice inv = invoiceRepo.findByIdForUpdate(invoiceId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "发票记录不存在"));
+        if (!TenantContext.matchesCurrentTenant(inv.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的发票记录");
+        }
         if ("red_reversed".equals(inv.getStatus()) || "rejected".equals(inv.getStatus())) {
             throw new BusinessException(ErrorCode.CONFLICT, "该发票已处于终态（" + inv.getStatus() + "）");
         }
@@ -434,7 +451,8 @@ public class FinanceManagementService {
 
     @Transactional(readOnly = true)
     public byte[] exportInvoicesCsv() {
-        List<FinanceInvoice> rows = invoiceRepo.findAllByOrderByCreatedAtDesc();
+        List<FinanceInvoice> rows = invoiceRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(i -> TenantContext.matchesCurrentTenant(i.getTenantId())).toList();
         StringBuilder sb = new StringBuilder("\uFEFF");
         sb.append("发票单号,关联订单,学校编码,发票类型,购方抬头,纳税人识别号,含税金额(元),税率(%),不含税金额(元),销项税额(元),状态,发票代码,发票号码,开票人,开票时间,红冲原因\n");
         for (FinanceInvoice i : rows) {
@@ -462,6 +480,7 @@ public class FinanceManagementService {
     public byte[] exportFinanceJournalCsv() {
         List<Map<String, Object>> entries = new ArrayList<>();
         for (PaymentTransaction tx : txRepo.findAllByOrderByCreatedAtDesc()) {
+            if (!TenantContext.matchesCurrentTenant(tx.getTenantId())) continue;
             if (!"succeeded".equals(tx.getStatus()) && !"refunded".equals(tx.getStatus())) continue;
             entries.add(Map.of(
                     "ts", tx.getPaidAt() != null ? tx.getPaidAt() : tx.getCreatedAt(),
@@ -475,6 +494,7 @@ public class FinanceManagementService {
             ));
         }
         for (PaymentRefund r : refundRepo.findAllByOrderByCreatedAtDesc()) {
+            if (!TenantContext.matchesCurrentTenant(r.getTenantId())) continue;
             if (!"succeeded".equals(r.getStatus())) continue;
             entries.add(Map.of(
                     "ts", r.getRefundedAt() != null ? r.getRefundedAt() : r.getCreatedAt(),
@@ -488,6 +508,7 @@ public class FinanceManagementService {
             ));
         }
         for (FinanceInvoice inv : invoiceRepo.findAllByOrderByCreatedAtDesc()) {
+            if (!TenantContext.matchesCurrentTenant(inv.getTenantId())) continue;
             if (!"issued".equals(inv.getStatus()) && !"red_reversed".equals(inv.getStatus())) continue;
             entries.add(Map.of(
                     "ts", inv.getIssuedAt() != null ? inv.getIssuedAt() : inv.getCreatedAt(),
@@ -520,6 +541,7 @@ public class FinanceManagementService {
     public Map<String, Object> serializeInvoice(FinanceInvoice i) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("invoice_id", i.getInvoiceId());
+        m.put("tenant_id", TenantScopeGuard.normalizeTenantId(i.getTenantId()));
         m.put("order_id", i.getOrderId());
         m.put("payment_id", i.getPaymentId());
         m.put("partner_id", i.getPartnerId());

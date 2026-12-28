@@ -2,15 +2,24 @@ package cn.yuanqee.arena.hq.entity;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_admin_users")
-public class HqAdminUser {
+@EntityListeners(TenantEntityListener.class)
+public class HqAdminUser implements TenantScopedEntity {
 
     @Id
     @Column(name = "uid", length = 64)
     private String uid;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
+
+    @Column(name = "platform_scope", nullable = false)
+    private boolean platformScope = false;
 
     @Column(name = "username_hash", unique = true, nullable = false, length = 64)
     private String usernameHash;
@@ -77,6 +86,10 @@ public class HqAdminUser {
 
     public String getUid() { return uid; }
     public void setUid(String uid) { this.uid = uid; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
+    public boolean isPlatformScope() { return platformScope; }
+    public void setPlatformScope(boolean platformScope) { this.platformScope = platformScope; }
     public String getUsernameHash() { return usernameHash; }
     public void setUsernameHash(String usernameHash) { this.usernameHash = usernameHash; }
     public String getUsername() { return username; }

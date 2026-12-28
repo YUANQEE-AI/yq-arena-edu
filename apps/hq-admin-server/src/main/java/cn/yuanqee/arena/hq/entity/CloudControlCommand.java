@@ -2,15 +2,21 @@ package cn.yuanqee.arena.hq.entity;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_control_commands")
-public class CloudControlCommand {
+@EntityListeners(TenantEntityListener.class)
+public class CloudControlCommand implements TenantScopedEntity {
 
     @Id
     @Column(name = "command_id", length = 64)
     private String commandId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "org_id", nullable = false, length = 64)
     private String orgId;
@@ -73,6 +79,8 @@ public class CloudControlCommand {
 
     public String getCommandId() { return commandId; }
     public void setCommandId(String commandId) { this.commandId = commandId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getOrgId() { return orgId; }
     public void setOrgId(String orgId) { this.orgId = orgId; }
     public String getServerSerialHash() { return serverSerialHash; }

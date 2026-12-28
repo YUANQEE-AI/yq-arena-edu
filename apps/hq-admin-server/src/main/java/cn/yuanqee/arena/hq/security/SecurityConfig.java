@@ -3,6 +3,7 @@ package cn.yuanqee.arena.hq.security;
 import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
+import cn.yuanqee.arena.hq.tenant.repository.TenantRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
@@ -41,11 +42,12 @@ public class SecurityConfig {
             CryptoService cryptoService,
             RedisMiddlewareService redisMiddleware,
             HqAdminUserRepository adminUserRepository,
+            TenantRepository tenantRepository,
             ObjectMapper objectMapper,
             @Value("${yq.hq.security.openapi-public:false}") boolean openapiPublic
     ) throws Exception {
         BearerTokenAuthenticationFilter bearerFilter =
-                new BearerTokenAuthenticationFilter(cryptoService, redisMiddleware, adminUserRepository, objectMapper);
+                new BearerTokenAuthenticationFilter(cryptoService, redisMiddleware, adminUserRepository, tenantRepository, objectMapper);
 
         http
                 .csrf(AbstractHttpConfigurer::disable)

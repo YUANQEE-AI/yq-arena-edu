@@ -1138,4 +1138,96 @@ export interface HqChannelConfigTestResp {
   }>;
 }
 
-export type HqTab = 'overview' | 'monitor' | 'analytics' | 'billing' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';
+export interface HqTenantIsolationStatus {
+  isolation_mode: string;
+  postgresql_rls_active: boolean;
+  rls_protected_tables: number;
+  total_tenant_scoped_tables: number;
+  rls_session_variable: string;
+  redis_cache_namespaced: boolean;
+}
+
+export interface HqTenantRecord {
+  tenant_id: string;
+  tenant_code: string;
+  tenant_name: string;
+  tenant_type: 'platform' | 'city_agent' | 'edu_bureau' | 'oem_brand';
+  status: 'active' | 'suspended' | 'archived';
+  linked_partner_id?: string | null;
+  linked_partner_name?: string | null;
+  brand_name: string;
+  brand_subtitle?: string | null;
+  brand_logo_url?: string | null;
+  brand_primary_color: string;
+  province?: string | null;
+  city?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
+  max_orgs: number;
+  max_student_seats: number;
+  max_admin_users: number;
+  allow_custom_payment_channels: boolean;
+  fallback_to_platform_payment: boolean;
+  notes?: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  usage?: {
+    orgs: number;
+    online_orgs?: number;
+    student_seats: number;
+    admin_users: number;
+    orders?: number;
+    cash_in_yuan?: number;
+  };
+}
+
+export interface HqCurrentWorkspaceResp {
+  ok: boolean;
+  platform_scope: boolean;
+  global_view: boolean;
+  active_tenant_id: string;
+  home_tenant_id: string;
+  active_tenant: HqTenantRecord;
+  isolation: HqTenantIsolationStatus;
+  available_tenants: Array<{
+    tenant_id: string;
+    tenant_code: string;
+    tenant_name: string;
+    tenant_type: 'platform' | 'city_agent' | 'edu_bureau' | 'oem_brand';
+    status: string;
+    brand_name: string;
+    brand_subtitle?: string | null;
+    brand_primary_color?: string;
+  }>;
+}
+
+export interface HqTenantListResp {
+  ok: boolean;
+  kpis: {
+    total_tenants: number;
+    active_tenants: number;
+    suspended_tenants: number;
+    total_orgs: number;
+    total_admins: number;
+  };
+  isolation: HqTenantIsolationStatus;
+  tenants: HqTenantRecord[];
+}
+
+export interface HqTenantAdminUser {
+  uid: string;
+  tenant_id: string;
+  platform_scope: boolean;
+  username: string;
+  display_name: string;
+  role: string;
+  role_label: string;
+  active: boolean;
+  mfa_enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type HqTab = 'overview' | 'monitor' | 'analytics' | 'billing' | 'tenants' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';

@@ -20,8 +20,12 @@ public interface OrganizationRepository extends JpaRepository<Organization, Stri
     Optional<Organization> findByOrgCodeHash(String orgCodeHash);
     Optional<Organization> findFirstByOrgCodeHashIn(Collection<String> orgCodeHashes);
     List<Organization> findAllByOrderByCreatedAtDesc();
+    List<Organization> findByTenantIdOrderByCreatedAtDesc(String tenantId);
+    long countByTenantId(String tenantId);
     Page<Organization> findAllByOrderByCreatedAtDesc(Pageable pageable);
+    Page<Organization> findByTenantIdOrderByCreatedAtDesc(String tenantId, Pageable pageable);
     Page<Organization> findByStatusOrderByCreatedAtDesc(String status, Pageable pageable);
+    Page<Organization> findByTenantIdAndStatusOrderByCreatedAtDesc(String tenantId, String status, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM Organization o WHERE o.orgId = :orgId")

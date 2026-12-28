@@ -20,6 +20,8 @@ import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.MeterLedgerRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.repository.PointVoucherRepository;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -60,6 +62,7 @@ public class LicenseVoucherService {
     private final CloudControlCommandRepository commandRepo;
     private final boolean v21AnnualOnlyNewContracts;
     private final FinanceChannelConfigService financeChannelConfigService;
+    private final TenantScopeGuard scopeGuard;
 
     public LicenseVoucherService(
             OrganizationRepository orgRepo,
@@ -74,7 +77,7 @@ public class LicenseVoucherService {
             ObjectMapper objectMapper
     ) {
         this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
-                redisMiddleware, auditChainService, objectMapper, null, false, null);
+                redisMiddleware, auditChainService, objectMapper, null, false, null, null);
     }
 
     public LicenseVoucherService(
@@ -91,7 +94,7 @@ public class LicenseVoucherService {
             CloudControlCommandRepository commandRepo
     ) {
         this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
-                redisMiddleware, auditChainService, objectMapper, commandRepo, false, null);
+                redisMiddleware, auditChainService, objectMapper, commandRepo, false, null, null);
     }
 
     public LicenseVoucherService(
@@ -109,7 +112,7 @@ public class LicenseVoucherService {
             boolean v21AnnualOnlyNewContracts
     ) {
         this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
-                redisMiddleware, auditChainService, objectMapper, commandRepo, v21AnnualOnlyNewContracts, null);
+                redisMiddleware, auditChainService, objectMapper, commandRepo, v21AnnualOnlyNewContracts, null, null);
     }
 
     @Autowired
@@ -126,7 +129,8 @@ public class LicenseVoucherService {
             ObjectMapper objectMapper,
             CloudControlCommandRepository commandRepo,
             @Value("${yq.hq.billing.v21-annual-only-new-contracts:false}") boolean v21AnnualOnlyNewContracts,
-            ObjectProvider<FinanceChannelConfigService> financeConfigProvider
+            ObjectProvider<FinanceChannelConfigService> financeConfigProvider,
+            ObjectProvider<TenantScopeGuard> scopeGuardProvider
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -141,6 +145,7 @@ public class LicenseVoucherService {
         this.commandRepo = commandRepo;
         this.v21AnnualOnlyNewContracts = v21AnnualOnlyNewContracts;
         this.financeChannelConfigService = financeConfigProvider != null ? financeConfigProvider.getIfAvailable() : null;
+        this.scopeGuard = scopeGuardProvider != null ? scopeGuardProvider.getIfAvailable() : null;
     }
 
     private boolean isV21AnnualOnlyActive() {
@@ -244,6 +249,9 @@ public class LicenseVoucherService {
         int safeSize = Math.max(1, Math.min(300, size));
         Specification<LicenseRecord> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            if (!TenantContext.isGlobalView()) {
+                predicates.add(cb.equal(root.get("tenantId"), TenantContext.currentTenantId()));
+            }
             if (orgId != null && !orgId.isBlank()) {
                 predicates.add(cb.equal(root.get("orgId"), orgId.trim()));
             }
@@ -271,6 +279,9 @@ public class LicenseVoucherService {
         // Lock on the first query in the transaction so Hibernate L1 never caches an unlocked stale entity
         Organization org = orgRepo.findByIdForUpdate(body.orgId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效的合作单位"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(org, "单位");
+        }
 
         boolean annualOnly = isV21AnnualOnlyActive();
         String licenseType = StringSupport.trimToEmpty(body.licenseType()).isEmpty()
@@ -362,6 +373,14 @@ public class LicenseVoucherService {
         }
 
         List<LicenseRecord> prevList = licenseRepo.findByOrgIdOrderByIssuedAtDesc(lockedOrg.getOrgId());
+        int prevActiveSeats = prevList.stream()
+                .filter(p -> p.isCurrent() && "active".equalsIgnoreCase(p.getStatus()))
+                .mapToInt(LicenseRecord::getStudentSeats)
+                .sum();
+        int clampedSeats = Math.max(10, Math.min(200, studentSeats));
+        if (scopeGuard != null && clampedSeats > prevActiveSeats) {
+            scopeGuard.assertQuotaForSeats(lockedOrg.getTenantId(), clampedSeats - prevActiveSeats);
+        }
         for (LicenseRecord prev : prevList) {
             if (prev.isCurrent()) {
                 prev.setCurrent(false);
@@ -376,6 +395,7 @@ public class LicenseVoucherService {
 
         LicenseRecord rec = new LicenseRecord();
         rec.setLicenseId(licId);
+        rec.setTenantId(TenantScopeGuard.normalizeTenantId(lockedOrg.getTenantId()));
         rec.setOrgId(lockedOrg.getOrgId());
         rec.setSchoolName(lockedOrg.getSchoolName());
         rec.setVenueName(lockedOrg.getVenueName());
@@ -434,7 +454,11 @@ public class LicenseVoucherService {
         }
 
         if (body.studentSeats() != null) {
-            rec.setStudentSeats(Math.max(10, Math.min(200, body.studentSeats())));
+            int nextSeats = Math.max(10, Math.min(200, body.studentSeats()));
+            if (scopeGuard != null && nextSeats > rec.getStudentSeats()) {
+                scopeGuard.assertQuotaForSeats(rec.getTenantId(), nextSeats - rec.getStudentSeats());
+            }
+            rec.setStudentSeats(nextSeats);
         }
         if (body.teacherAccounts() != null) {
             rec.setTeacherAccounts(Math.max(1, Math.min(50, body.teacherAccounts())));
@@ -541,8 +565,12 @@ public class LicenseVoucherService {
     }
 
     public LicenseRecord getLicenseRecord(String licenseId) {
-        return DataSourceRoutingContext.executeOnPrimary(() -> licenseRepo.findById(licenseId))
+        LicenseRecord rec = DataSourceRoutingContext.executeOnPrimary(() -> licenseRepo.findById(licenseId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "授权记录不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(rec, "授权记录");
+        }
+        return rec;
     }
 
     @Transactional(readOnly = true)
@@ -555,13 +583,24 @@ public class LicenseVoucherService {
         int safePage = Math.max(0, page);
         int safeSize = Math.max(1, Math.min(300, size));
         boolean scopedOrg = orgId != null && !orgId.isBlank();
-        Page<PointVoucher> voucherPage = scopedOrg
-                ? voucherRepo.findByOrgIdOrderByIssuedAtDesc(orgId.trim(), PageRequest.of(safePage, safeSize))
-                : voucherRepo.findAllByOrderByIssuedAtDesc(PageRequest.of(safePage, safeSize));
+        List<PointVoucher> scopedVouchers = (scopedOrg
+                ? voucherRepo.findByOrgIdOrderByIssuedAtDesc(orgId.trim(), PageRequest.of(0, 500)).getContent()
+                : voucherRepo.findAllByOrderByIssuedAtDesc(PageRequest.of(0, 500)).getContent())
+                .stream()
+                .filter(v -> TenantContext.matchesCurrentTenant(v.getTenantId()))
+                .toList();
+        int from = Math.min(safePage * safeSize, scopedVouchers.size());
+        int to = Math.min(from + safeSize, scopedVouchers.size());
+        int totalPages = (int) Math.ceil((double) scopedVouchers.size() / safeSize);
 
-        List<Organization> orgs = scopedOrg
+        List<Organization> orgs = (scopedOrg
                 ? orgRepo.findById(orgId.trim()).map(List::of).orElse(List.of())
-                : orgRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(0, 500)).getContent();
+                : (TenantContext.isGlobalView()
+                        ? orgRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(0, 500)).getContent()
+                        : orgRepo.findByTenantIdOrderByCreatedAtDesc(TenantContext.currentTenantId())))
+                .stream()
+                .filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId()))
+                .toList();
         List<Map<String, Object>> balances = orgs.stream().map(o -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("org_id", o.getOrgId());
@@ -572,17 +611,18 @@ public class LicenseVoucherService {
             m.put("total_consumed", o.getTotalConsumedPoints());
             return m;
         }).toList();
+        List<MeterLedgerEntry> ledgerRows = (scopedOrg
+                ? ledgerRepo.findTop100ByOrgIdOrderByCreatedAtDesc(orgId.trim())
+                : ledgerRepo.findTop200ByOrderByCreatedAtDesc())
+                .stream()
+                .filter(e -> TenantContext.matchesCurrentTenant(e.getTenantId()))
+                .toList();
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
-        resp.put("vouchers", voucherPage.getContent());
+        resp.put("vouchers", scopedVouchers.subList(from, to));
         resp.put("balances", balances);
-        resp.put("ledger", scopedOrg
-                ? ledgerRepo.findTop100ByOrgIdOrderByCreatedAtDesc(orgId.trim())
-                : ledgerRepo.findTop200ByOrderByCreatedAtDesc());
-        resp.put("pagination", new PageMeta(
-                voucherPage.getNumber(), voucherPage.getSize(),
-                voucherPage.getTotalElements(), voucherPage.getTotalPages()
-        ));
+        resp.put("ledger", ledgerRows);
+        resp.put("pagination", new PageMeta(safePage, safeSize, scopedVouchers.size(), totalPages));
         return resp;
     }
 
@@ -591,6 +631,9 @@ public class LicenseVoucherService {
         // Lock on the first query in the transaction so Hibernate L1 never caches an unlocked stale entity
         Organization org = orgRepo.findByIdForUpdate(body.orgId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效单位"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(org, "单位");
+        }
         PointVoucher v = issueVoucher(
                 org, body.points(), StringSupport.trimToEmpty(body.tierLabel()), StringSupport.trimToEmpty(body.note()),
                 actor.username(), actor.role()
@@ -629,6 +672,7 @@ public class LicenseVoucherService {
 
         PointVoucher v = new PointVoucher();
         v.setVoucherId(voucherId);
+        v.setTenantId(TenantScopeGuard.normalizeTenantId(lockedOrg.getTenantId()));
         v.setOrgId(lockedOrg.getOrgId());
         v.setSchoolName(lockedOrg.getSchoolName());
         v.setServerSerial(lockedOrg.getServerSerial());
@@ -663,6 +707,7 @@ public class LicenseVoucherService {
 
         MeterLedgerEntry entry = new MeterLedgerEntry();
         entry.setEntryId("LED-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
+        entry.setTenantId(TenantScopeGuard.normalizeTenantId(lockedOrg.getTenantId()));
         entry.setOrgId(lockedOrg.getOrgId());
         entry.setSchoolName(lockedOrg.getSchoolName());
         entry.setEntryType("recharge");
@@ -734,6 +779,7 @@ public class LicenseVoucherService {
 
         MeterLedgerEntry entry = new MeterLedgerEntry();
         entry.setEntryId("LED-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase());
+        entry.setTenantId(TenantScopeGuard.normalizeTenantId(lockedOrg.getTenantId()));
         entry.setOrgId(lockedOrg.getOrgId());
         entry.setSchoolName(lockedOrg.getSchoolName());
         entry.setEntryType("consume");
@@ -766,8 +812,12 @@ public class LicenseVoucherService {
     }
 
     public PointVoucher getVoucherRecord(String voucherId) {
-        return DataSourceRoutingContext.executeOnPrimary(() -> voucherRepo.findById(voucherId))
+        PointVoucher v = DataSourceRoutingContext.executeOnPrimary(() -> voucherRepo.findById(voucherId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "点卡记录不存在"));
+        if (scopeGuard != null) {
+            scopeGuard.assertAccess(v, "点卡记录");
+        }
+        return v;
     }
 
     private String buildSignedLicenseJson(LicenseRecord rec, List<Map<String, String>> packObjs) throws Exception {

@@ -2,15 +2,21 @@ package cn.yuanqee.arena.hq.entity;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_license_applications")
-public class LicenseApplication {
+@EntityListeners(TenantEntityListener.class)
+public class LicenseApplication implements TenantScopedEntity {
 
     @Id
     @Column(name = "application_id", length = 64)
     private String applicationId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "server_serial_hash", nullable = false, length = 64)
     private String serverSerialHash;
@@ -112,6 +118,8 @@ public class LicenseApplication {
 
     public String getApplicationId() { return applicationId; }
     public void setApplicationId(String applicationId) { this.applicationId = applicationId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getServerSerialHash() { return serverSerialHash; }
     public void setServerSerialHash(String serverSerialHash) { this.serverSerialHash = serverSerialHash; }
     public String getPendingSerialHash() { return pendingSerialHash; }

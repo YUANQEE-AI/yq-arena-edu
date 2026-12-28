@@ -20,6 +20,8 @@ import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.LicenseVoucherService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -79,6 +81,7 @@ public class SchoolRegistrationService {
         }
 
         List<Map<String, Object>> items = registrationRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(r -> TenantContext.matchesCurrentTenant(r.getTenantId()))
                 .filter(r -> status == null || status.isBlank() || "all".equalsIgnoreCase(status)
                         || status.equalsIgnoreCase(r.getStatus()))
                 .filter(r -> cityCore.isEmpty() || cityCore.equals(V21PricingCalculator.normalizeCityCore(r.getCity())))
@@ -100,6 +103,9 @@ public class SchoolRegistrationService {
     public Map<String, Object> submitRegistration(CreateRegistrationRequest req, CryptoService.TokenClaims actor) {
         ChannelPartner reportingPartner = partnerRepo.findById(req.reportingPartnerId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "报备合作伙伴不存在"));
+        if (!TenantContext.matchesCurrentTenant(reportingPartner.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权使用其他租户的合作伙伴发起报备");
+        }
         if (!partnerService.isTransactable(reportingPartner)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST,
                     "合作伙伴「" + reportingPartner.getPartnerName() + "」当前状态（" + reportingPartner.getStatus() + "）不可发起报备");
@@ -216,6 +222,9 @@ public class SchoolRegistrationService {
     public Map<String, Object> approveRegistration(String registrationId, ReviewRegistrationRequest req, CryptoService.TokenClaims actor) {
         SchoolRegistration reg = registrationRepo.findByIdForUpdate(registrationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "报备记录不存在"));
+        if (!TenantContext.matchesCurrentTenant(reg.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的报备记录");
+        }
         if (!V21PricingCalculator.REG_PENDING.equals(reg.getStatus())) {
             throw new BusinessException(ErrorCode.CONFLICT, "仅待审核状态的报备记录可执行审批，当前状态：" + reg.getStatus());
         }
@@ -253,6 +262,9 @@ public class SchoolRegistrationService {
     public Map<String, Object> rejectRegistration(String registrationId, ReleaseRegistrationRequest req, CryptoService.TokenClaims actor) {
         SchoolRegistration reg = registrationRepo.findByIdForUpdate(registrationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "报备记录不存在"));
+        if (!TenantContext.matchesCurrentTenant(reg.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的报备记录");
+        }
         if (!V21PricingCalculator.REG_PENDING.equals(reg.getStatus())) {
             throw new BusinessException(ErrorCode.CONFLICT, "仅待审核状态的报备记录可执行驳回");
         }
@@ -281,6 +293,9 @@ public class SchoolRegistrationService {
     public Map<String, Object> extendRegistration(String registrationId, ExtendRegistrationRequest req, CryptoService.TokenClaims actor) {
         SchoolRegistration reg = registrationRepo.findByIdForUpdate(registrationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "报备记录不存在"));
+        if (!TenantContext.matchesCurrentTenant(reg.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的报备记录");
+        }
         if (!V21PricingCalculator.PROTECTED_REGISTRATION_STATUSES.contains(reg.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "仅处于保护期内的报备可申请延期，当前状态：" + reg.getStatus());
         }
@@ -325,6 +340,9 @@ public class SchoolRegistrationService {
     public Map<String, Object> releaseRegistration(String registrationId, ReleaseRegistrationRequest req, CryptoService.TokenClaims actor) {
         SchoolRegistration reg = registrationRepo.findByIdForUpdate(registrationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "报备记录不存在"));
+        if (!TenantContext.matchesCurrentTenant(reg.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的报备记录");
+        }
         if (!V21PricingCalculator.ACTIVE_REGISTRATION_STATUSES.contains(reg.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该报备当前不在有效保护或待审状态，无需释放");
         }
@@ -354,6 +372,9 @@ public class SchoolRegistrationService {
     ) {
         SchoolRegistration reg = registrationRepo.findByIdForUpdate(registrationId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "报备记录不存在"));
+        if (!TenantContext.matchesCurrentTenant(reg.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的报备记录");
+        }
         if (!V21PricingCalculator.PROTECTED_REGISTRATION_STATUSES.contains(reg.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "仅审批通过且在保护期内的报备学校可申请演示试用授权");
         }

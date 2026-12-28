@@ -49,6 +49,7 @@ export interface HqSecondaryTabsProps {
   onDeleteTeacher: (t: HqSchoolTeacher) => void;
   onOpenGrantPack: (pack: HqCoursePack) => void;
   onOpenNewPack: () => void;
+  canCreatePack?: boolean;
   onRefresh: () => void;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
   onAuthErr?: (err: unknown) => boolean;
@@ -75,6 +76,7 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
   onDeleteTeacher,
   onOpenGrantPack,
   onOpenNewPack,
+  canCreatePack = true,
   onRefresh,
   onNotify,
   onAuthErr,
@@ -316,10 +318,12 @@ export const HqTabsSecondary: React.FC<HqSecondaryTabsProps> = ({
           <div>
             <h1 className="text-2xl font-black text-[#0F172A]">课程包管理</h1>
           </div>
-          <button type="button" onClick={onOpenNewPack} className="yq-btn-primary">
-            <Plus className="h-4 w-4" />
-            发布新课程包
-          </button>
+          {canCreatePack && (
+            <button type="button" onClick={onOpenNewPack} className="yq-btn-primary">
+              <Plus className="h-4 w-4" />
+              发布新课程包
+            </button>
+          )}
         </div>
 
         <div className="grid gap-4 md:grid-cols-2">

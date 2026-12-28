@@ -1,15 +1,21 @@
 package cn.yuanqee.arena.hq.billing.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_billing_orders")
-public class BillingOrder {
+@EntityListeners(TenantEntityListener.class)
+public class BillingOrder implements TenantScopedEntity {
 
     @Id
     @Column(name = "order_id", length = 64)
     private String orderId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "contract_no", length = 80)
     private String contractNo;
@@ -184,6 +190,8 @@ public class BillingOrder {
 
     public String getOrderId() { return orderId; }
     public void setOrderId(String orderId) { this.orderId = orderId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getContractNo() { return contractNo; }
     public void setContractNo(String contractNo) { this.contractNo = contractNo; }
     public String getBusinessType() { return businessType; }

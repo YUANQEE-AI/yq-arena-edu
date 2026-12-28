@@ -1,15 +1,21 @@
 package cn.yuanqee.arena.hq.billing.finance.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_finance_invoices")
-public class FinanceInvoice {
+@EntityListeners(TenantEntityListener.class)
+public class FinanceInvoice implements TenantScopedEntity {
 
     @Id
     @Column(name = "invoice_id", length = 64)
     private String invoiceId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "order_id", length = 64)
     private String orderId;
@@ -105,6 +111,8 @@ public class FinanceInvoice {
 
     public String getInvoiceId() { return invoiceId; }
     public void setInvoiceId(String invoiceId) { this.invoiceId = invoiceId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getOrderId() { return orderId; }
     public void setOrderId(String orderId) { this.orderId = orderId; }
     public String getPaymentId() { return paymentId; }

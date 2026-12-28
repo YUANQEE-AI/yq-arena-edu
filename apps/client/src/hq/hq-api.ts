@@ -1,8 +1,20 @@
 const TOKEN_KEY = 'yq_hq_admin_token';
 const REFRESH_KEY = 'yq_hq_admin_refresh_token';
 const USER_KEY = 'yq_hq_admin_user';
+const ACTIVE_TENANT_KEY = 'yq_hq_active_tenant_id';
 
 export const HQ_API_BASE = '/master/api/v1';
+
+export interface HqStoredTenantBrief {
+  tenant_id: string;
+  tenant_code: string;
+  tenant_name: string;
+  tenant_type: 'platform' | 'city_agent' | 'edu_bureau' | 'oem_brand';
+  status?: string;
+  brand_name: string;
+  brand_subtitle?: string | null;
+  brand_primary_color?: string;
+}
 
 export interface HqStoredUser {
   uid?: string;
@@ -10,8 +22,31 @@ export interface HqStoredUser {
   display_name: string;
   role?: string;
   role_label?: string;
+  tenant_id?: string;
+  platform_scope?: boolean;
+  tenant?: HqStoredTenantBrief;
   mfa_enabled?: boolean;
   must_change_password?: boolean;
+}
+
+export function getActiveTenantId(): string | null {
+  try {
+    return sessionStorage.getItem(ACTIVE_TENANT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveTenantId(tenantId: string | null) {
+  try {
+    if (tenantId && tenantId.trim()) {
+      sessionStorage.setItem(ACTIVE_TENANT_KEY, tenantId.trim());
+    } else {
+      sessionStorage.removeItem(ACTIVE_TENANT_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export class HqApiError extends Error {
@@ -77,6 +112,7 @@ export function setHqSession(
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(REFRESH_KEY);
       sessionStorage.removeItem(USER_KEY);
+      sessionStorage.removeItem(ACTIVE_TENANT_KEY);
     }
   } catch {
     // ignore storage quota errors
@@ -163,7 +199,14 @@ export async function hqRequest<T>(
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const sentToken = tokenOverride !== undefined ? tokenOverride : auth ? getHqToken() : null;
-  if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
+  if (sentToken) {
+    headers.Authorization = `Bearer ${sentToken}`;
+    const storedUser = getHqStoredUser();
+    const activeTenant = getActiveTenantId();
+    if (storedUser?.platform_scope && activeTenant) {
+      headers['X-Tenant-Id'] = activeTenant;
+    }
+  }
   const init: RequestInit & { priority?: 'high' | 'low' | 'auto' } = {
     method,
     headers,
@@ -240,7 +283,14 @@ export async function downloadHqFile(
   const requestEpoch = sessionEpoch;
   const headers: Record<string, string> = {};
   const sentToken = getHqToken();
-  if (sentToken) headers.Authorization = `Bearer ${sentToken}`;
+  if (sentToken) {
+    headers.Authorization = `Bearer ${sentToken}`;
+    const storedUser = getHqStoredUser();
+    const activeTenant = getActiveTenantId();
+    if (storedUser?.platform_scope && activeTenant) {
+      headers['X-Tenant-Id'] = activeTenant;
+    }
+  }
 
   const resp = await fetch(`${HQ_API_BASE}${path}`, { method: 'GET', headers });
   if (resp.status === 401 && !_retried && requestEpoch === sessionEpoch) {

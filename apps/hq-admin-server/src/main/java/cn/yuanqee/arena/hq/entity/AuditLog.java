@@ -1,15 +1,21 @@
 package cn.yuanqee.arena.hq.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_audit_logs")
-public class AuditLog {
+@EntityListeners(TenantEntityListener.class)
+public class AuditLog implements TenantScopedEntity {
 
     @Id
     @Column(name = "log_id", length = 64)
     private String logId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "org_id", length = 64)
     private String orgId;
@@ -46,6 +52,8 @@ public class AuditLog {
 
     public String getLogId() { return logId; }
     public void setLogId(String logId) { this.logId = logId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getOrgId() { return orgId; }
     public void setOrgId(String orgId) { this.orgId = orgId; }
     public String getSchoolName() { return schoolName; }

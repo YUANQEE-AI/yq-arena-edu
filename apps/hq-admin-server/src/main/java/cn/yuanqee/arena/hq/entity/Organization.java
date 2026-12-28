@@ -2,15 +2,21 @@ package cn.yuanqee.arena.hq.entity;
 
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_organizations")
-public class Organization {
+@EntityListeners(TenantEntityListener.class)
+public class Organization implements TenantScopedEntity {
 
     @Id
     @Column(name = "org_id", length = 64)
     private String orgId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "org_code_hash", unique = true, nullable = false, length = 64)
     private String orgCodeHash;
@@ -134,6 +140,8 @@ public class Organization {
 
     public String getOrgId() { return orgId; }
     public void setOrgId(String orgId) { this.orgId = orgId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getOrgCodeHash() { return orgCodeHash; }
     public void setOrgCodeHash(String orgCodeHash) { this.orgCodeHash = orgCodeHash; }
     public String getOrgCode() { return orgCode; }

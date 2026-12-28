@@ -4,6 +4,7 @@ import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService;
 import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService.WechatConfigSnapshot;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
 import com.wechat.pay.java.core.Config;
 import com.wechat.pay.java.core.RSAAutoCertificateConfig;
 import com.wechat.pay.java.core.RSAPublicKeyConfig;
@@ -57,8 +58,10 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
     private final CircuitBreaker circuitBreaker;
     private final Bulkhead bulkhead;
 
-    private volatile long cachedRevision = -1L;
-    private volatile SdkRuntime cachedRuntime;
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedTenantRuntime> runtimeByTenant =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record CachedTenantRuntime(long revision, SdkRuntime runtime) {}
 
     private record SdkRuntime(
             WechatConfigSnapshot snapshot,
@@ -118,69 +121,70 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
     }
 
     private SdkRuntime getOrCreateRuntime() {
+        String tid = TenantContext.currentWriteTenantId();
         long rev = configService.getConfigRevision();
-        WechatConfigSnapshot cfg = configService.getWechatConfig();
+        WechatConfigSnapshot cfg = configService.getWechatConfig(tid);
         if (!cfg.isConfigured()) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
                     "微信支付 V3 官方通道未完成配置，请在「财务与渠道 -> 收款渠道配置」中填写商户号、AppID、证书序列号、APIv3 密钥与商户私钥并启用");
         }
-        SdkRuntime rt = cachedRuntime;
-        if (rt == null || cachedRevision != rev) {
-            synchronized (this) {
-                rev = configService.getConfigRevision();
-                cfg = configService.getWechatConfig();
-                if (!cfg.isConfigured()) {
-                    throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "微信支付 V3 官方通道未完成配置");
-                }
-                if (cachedRuntime == null || cachedRevision != rev) {
-                    Config config;
-                    NotificationConfig notifConfig;
-                    String authMode;
-                    if (cfg.usesPublicKeyMode()) {
-                        RSAPublicKeyConfig.Builder b = new RSAPublicKeyConfig.Builder()
-                                .merchantId(cfg.mchId())
-                                .merchantSerialNumber(cfg.mchSerialNo())
-                                .apiV3Key(cfg.apiV3Key())
-                                .publicKeyId(cfg.publicKeyId());
-                        if (!cfg.privateKeyPem().isEmpty()) b.privateKey(cfg.privateKeyPem());
-                        else b.privateKeyFromPath(cfg.privateKeyPath());
-                        if (!cfg.publicKeyPem().isEmpty()) b.publicKey(cfg.publicKeyPem());
-                        else b.publicKeyFromPath(cfg.publicKeyPath());
-                        RSAPublicKeyConfig pkCfg = b.build();
-                        config = pkCfg;
-                        notifConfig = pkCfg;
-                        authMode = "RSAPublicKeyConfig";
-                    } else {
-                        RSAAutoCertificateConfig.Builder b = new RSAAutoCertificateConfig.Builder()
-                                .merchantId(cfg.mchId())
-                                .merchantSerialNumber(cfg.mchSerialNo())
-                                .apiV3Key(cfg.apiV3Key());
-                        if (!cfg.privateKeyPem().isEmpty()) b.privateKey(cfg.privateKeyPem());
-                        else b.privateKeyFromPath(cfg.privateKeyPath());
-                        RSAAutoCertificateConfig autoCfg = b.build();
-                        config = autoCfg;
-                        notifConfig = autoCfg;
-                        authMode = "RSAAutoCertificateConfig";
-                    }
-                    rt = new SdkRuntime(
-                            cfg,
-                            config,
-                            notifConfig,
-                            new NativePayService.Builder().config(config).build(),
-                            new RefundService.Builder().config(config).build(),
-                            new BillDownloadService.Builder().config(config).build(),
-                            new NotificationParser(notifConfig),
-                            authMode
-                    );
-                    cachedRuntime = rt;
-                    cachedRevision = rev;
-                    log.info("Hot-reloaded WeChat Pay V3 SDK runtime (mode={}, source={}, rev={})", authMode, cfg.source(), rev);
-                } else {
-                    rt = cachedRuntime;
-                }
-            }
+        CachedTenantRuntime existing = runtimeByTenant.get(tid);
+        if (existing != null && existing.revision() == rev) {
+            return existing.runtime();
         }
-        return rt;
+        synchronized (this) {
+            rev = configService.getConfigRevision();
+            cfg = configService.getWechatConfig(tid);
+            if (!cfg.isConfigured()) {
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "微信支付 V3 官方通道未完成配置");
+            }
+            existing = runtimeByTenant.get(tid);
+            if (existing != null && existing.revision() == rev) {
+                return existing.runtime();
+            }
+            Config config;
+            NotificationConfig notifConfig;
+            String authMode;
+            if (cfg.usesPublicKeyMode()) {
+                RSAPublicKeyConfig.Builder b = new RSAPublicKeyConfig.Builder()
+                        .merchantId(cfg.mchId())
+                        .merchantSerialNumber(cfg.mchSerialNo())
+                        .apiV3Key(cfg.apiV3Key())
+                        .publicKeyId(cfg.publicKeyId());
+                if (!cfg.privateKeyPem().isEmpty()) b.privateKey(cfg.privateKeyPem());
+                else b.privateKeyFromPath(cfg.privateKeyPath());
+                if (!cfg.publicKeyPem().isEmpty()) b.publicKey(cfg.publicKeyPem());
+                else b.publicKeyFromPath(cfg.publicKeyPath());
+                RSAPublicKeyConfig pkCfg = b.build();
+                config = pkCfg;
+                notifConfig = pkCfg;
+                authMode = "RSAPublicKeyConfig";
+            } else {
+                RSAAutoCertificateConfig.Builder b = new RSAAutoCertificateConfig.Builder()
+                        .merchantId(cfg.mchId())
+                        .merchantSerialNumber(cfg.mchSerialNo())
+                        .apiV3Key(cfg.apiV3Key());
+                if (!cfg.privateKeyPem().isEmpty()) b.privateKey(cfg.privateKeyPem());
+                else b.privateKeyFromPath(cfg.privateKeyPath());
+                RSAAutoCertificateConfig autoCfg = b.build();
+                config = autoCfg;
+                notifConfig = autoCfg;
+                authMode = "RSAAutoCertificateConfig";
+            }
+            SdkRuntime rt = new SdkRuntime(
+                    cfg,
+                    config,
+                    notifConfig,
+                    new NativePayService.Builder().config(config).build(),
+                    new RefundService.Builder().config(config).build(),
+                    new BillDownloadService.Builder().config(config).build(),
+                    new NotificationParser(notifConfig),
+                    authMode
+            );
+            runtimeByTenant.put(tid, new CachedTenantRuntime(rev, rt));
+            log.info("Hot-reloaded WeChat Pay V3 SDK runtime (tenant={}, mode={}, source={}, rev={})", tid, authMode, cfg.source(), rev);
+            return rt;
+        }
     }
 
     @Override

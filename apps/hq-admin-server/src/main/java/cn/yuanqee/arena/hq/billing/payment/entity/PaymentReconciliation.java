@@ -1,15 +1,21 @@
 package cn.yuanqee.arena.hq.billing.payment.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_payment_reconciliations")
-public class PaymentReconciliation {
+@EntityListeners(TenantEntityListener.class)
+public class PaymentReconciliation implements TenantScopedEntity {
 
     @Id
     @Column(name = "reconcile_id", length = 64)
     private String reconcileId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "bill_date", nullable = false, length = 20)
     private String billDate;
@@ -63,6 +69,8 @@ public class PaymentReconciliation {
 
     public String getReconcileId() { return reconcileId; }
     public void setReconcileId(String reconcileId) { this.reconcileId = reconcileId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getBillDate() { return billDate; }
     public void setBillDate(String billDate) { this.billDate = billDate; }
     public String getChannel() { return channel; }

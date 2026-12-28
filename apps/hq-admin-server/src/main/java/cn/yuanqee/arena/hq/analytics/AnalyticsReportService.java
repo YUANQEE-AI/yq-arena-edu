@@ -8,6 +8,7 @@ import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.service.LicenseVoucherService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -92,7 +93,9 @@ public class AnalyticsReportService {
         Specification<Organization> orgSpec = HqSpecifications.organizations(
                 orgTypes, statuses, networkStatus, deviceAuthMode, countryCode, cloudLocked, minPointBalance, createdFrom, createdTo
         );
-        List<Organization> candidates = orgRepo.findAll(orgSpec);
+        List<Organization> candidates = orgRepo.findAll(orgSpec).stream()
+                .filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId()))
+                .toList();
 
         String rk = HqSpecifications.hasText(regionKeyword) ? regionKeyword.trim().toLowerCase() : "";
         String kw = HqSpecifications.hasText(keyword) ? keyword.trim().toLowerCase() : "";

@@ -5,6 +5,7 @@ import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.dto.HqDtos.PageMeta;
 import cn.yuanqee.arena.hq.entity.AuditLog;
 import cn.yuanqee.arena.hq.repository.AuditLogRepository;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
@@ -119,7 +120,7 @@ public class AuditChainService {
      */
     public Map<String, Object> verifyAuditChain() {
         return DataSourceRoutingContext.executeOnPrimary(() ->
-                repeatableReadTxTemplate.execute(status -> verifyAuditChainSnapshot())
+                TenantContext.runAsSystem(() -> repeatableReadTxTemplate.execute(status -> verifyAuditChainSnapshot()))
         );
     }
 
@@ -232,7 +233,7 @@ public class AuditChainService {
         int safeSize = Math.max(1, Math.min(300, size));
         String kw = q != null ? q.trim().toLowerCase() : "";
 
-        if (kw.isEmpty()) {
+        if (kw.isEmpty() && TenantContext.isGlobalView()) {
             Page<AuditLog> pg = (orgId != null && !orgId.isBlank() && !"all".equals(orgId))
                     ? auditRepo.findByOrgIdOrderByCreatedAtDesc(orgId, PageRequest.of(safePage, safeSize))
                     : auditRepo.findAllByOrderByCreatedAtDesc(PageRequest.of(safePage, safeSize));
@@ -247,7 +248,9 @@ public class AuditChainService {
                 ? auditRepo.findTop200ByOrgIdOrderByCreatedAtDesc(orgId)
                 : auditRepo.findTop300ByOrderByCreatedAtDesc();
         List<AuditLog> filtered = rows.stream()
-                .filter(l -> (l.getSchoolName() != null && l.getSchoolName().toLowerCase().contains(kw))
+                .filter(l -> TenantContext.matchesCurrentTenant(l.getTenantId()))
+                .filter(l -> kw.isEmpty()
+                        || (l.getSchoolName() != null && l.getSchoolName().toLowerCase().contains(kw))
                         || l.getActor().toLowerCase().contains(kw)
                         || l.getAction().toLowerCase().contains(kw)
                         || l.getDetail().toLowerCase().contains(kw))
@@ -292,6 +295,7 @@ public class AuditChainService {
                 break;
             }
             for (AuditLog l : batch) {
+                if (!TenantContext.matchesCurrentTenant(l.getTenantId())) continue;
                 if (written >= safeLimit) break;
                 writer.write(StringSupport.csvCell(l.getLogId()));
                 writer.write(',');

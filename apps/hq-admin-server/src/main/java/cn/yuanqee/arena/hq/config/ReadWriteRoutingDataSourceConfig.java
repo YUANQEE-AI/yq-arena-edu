@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.config;
 
+import cn.yuanqee.arena.hq.tenant.TenantRlsDataSource;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -147,7 +148,7 @@ public class ReadWriteRoutingDataSourceConfig {
         routing.setDefaultTargetDataSource(topology.getPrimaryDataSource());
         routing.afterPropertiesSet();
 
-        return new LazyConnectionDataSourceProxy(routing);
+        return new LazyConnectionDataSourceProxy(new TenantRlsDataSource(routing));
     }
 
     /**

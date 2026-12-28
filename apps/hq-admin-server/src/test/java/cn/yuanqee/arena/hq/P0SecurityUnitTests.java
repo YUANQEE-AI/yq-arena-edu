@@ -37,6 +37,7 @@ import cn.yuanqee.arena.hq.service.LicenseVoucherService;
 import cn.yuanqee.arena.hq.service.LocalL1CacheService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
 import cn.yuanqee.arena.hq.service.SystemMonitoringService;
+import cn.yuanqee.arena.hq.tenant.repository.TenantRepository;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariDataSource;
@@ -626,7 +627,7 @@ class P0SecurityUnitTests {
 
         // 1. BearerTokenAuthenticationFilter rejects tv == null when token_version > 0
         BearerTokenAuthenticationFilter authFilter =
-                new BearerTokenAuthenticationFilter(crypto, redis, adminRepo, new ObjectMapper());
+                new BearerTokenAuthenticationFilter(crypto, redis, adminRepo, mock(TenantRepository.class), new ObjectMapper());
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/auth/me");
         req.addHeader("Authorization", "Bearer legacy-access");
         MockHttpServletResponse res = new MockHttpServletResponse();

@@ -1,16 +1,22 @@
 package cn.yuanqee.arena.hq.billing.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_channel_prepayment_ledger")
-public class ChannelPrepaymentLedgerEntry {
+@EntityListeners(TenantEntityListener.class)
+public class ChannelPrepaymentLedgerEntry implements TenantScopedEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "id")
     private Long id;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "partner_id", nullable = false, length = 64)
     private String partnerId;
@@ -49,6 +55,8 @@ public class ChannelPrepaymentLedgerEntry {
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getPartnerId() { return partnerId; }
     public void setPartnerId(String partnerId) { this.partnerId = partnerId; }
     public String getEntryType() { return entryType; }

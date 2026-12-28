@@ -17,6 +17,8 @@ public interface HqAdminUserRepository extends JpaRepository<HqAdminUser, String
     Optional<HqAdminUser> findByUsernameHash(String usernameHash);
     Optional<HqAdminUser> findFirstByUsernameHashIn(Collection<String> usernameHashes);
     long countByRoleAndActiveTrue(String role);
+    long countByTenantId(String tenantId);
+    List<HqAdminUser> findByTenantIdOrderByCreatedAtAsc(String tenantId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT u FROM HqAdminUser u WHERE u.uid = :uid")

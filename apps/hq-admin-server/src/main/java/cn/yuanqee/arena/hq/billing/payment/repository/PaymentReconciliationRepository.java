@@ -10,5 +10,7 @@ public interface PaymentReconciliationRepository extends JpaRepository<PaymentRe
 
     Optional<PaymentReconciliation> findByBillDateAndChannel(String billDate, String channel);
 
+    Optional<PaymentReconciliation> findByTenantIdAndBillDateAndChannel(String tenantId, String billDate, String channel);
+
     List<PaymentReconciliation> findAllByOrderByBillDateDescChannelAsc();
 }

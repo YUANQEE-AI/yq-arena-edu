@@ -3,6 +3,7 @@ package cn.yuanqee.arena.hq.service;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -64,6 +65,7 @@ public class RedisMiddlewareService {
     private static final String KEY_ONLINE_NODES_ZSET = "yq:hq:nodes:online:zset";
     private static final String KEY_SESSIONS_ZSET = "yq:hq:sessions:active:zset";
     private static final String KEY_OVERVIEW_CACHE = "yq:hq:cache:overview";
+    private static final String KEY_OVERVIEW_CACHE_KEYS = "yq:hq:cache:overview:keys";
     private static final String KEY_MONITOR_HISTORY = "yq:hq:monitor:history";
     private static final Duration MONITOR_HISTORY_TTL = Duration.ofMinutes(15);
 
@@ -705,7 +707,8 @@ public class RedisMiddlewareService {
             return Optional.empty();
         }
         try {
-            String enc = redisCircuitBreaker.executeSupplier(() -> redis.opsForValue().get(KEY_OVERVIEW_CACHE));
+            String key = KEY_OVERVIEW_CACHE + ":" + TenantContext.currentCacheScopeKey();
+            String enc = redisCircuitBreaker.executeSupplier(() -> redis.opsForValue().get(key));
             if (enc == null || enc.isBlank()) {
                 cacheMisses.incrementAndGet();
                 return Optional.empty();
@@ -726,11 +729,14 @@ public class RedisMiddlewareService {
     public void putCachedOverview(Map<String, Object> overview) {
         if (!redisEnabled) return;
         try {
+            String key = KEY_OVERVIEW_CACHE + ":" + TenantContext.currentCacheScopeKey();
             String json = objectMapper.writeValueAsString(overview);
             String enc = encryptionEngine.encryptString(json);
-            redisCircuitBreaker.executeRunnable(() ->
-                    redis.opsForValue().set(KEY_OVERVIEW_CACHE, enc, OVERVIEW_CACHE_TTL)
-            );
+            redisCircuitBreaker.executeRunnable(() -> {
+                redis.opsForValue().set(key, enc, OVERVIEW_CACHE_TTL);
+                redis.opsForSet().add(KEY_OVERVIEW_CACHE_KEYS, key);
+                redis.expire(KEY_OVERVIEW_CACHE_KEYS, Duration.ofMinutes(10));
+            });
         } catch (CallNotPermittedException ignored) {
         } catch (Exception e) {
             log.warn("Redis putCachedOverview warning: {}", e.getMessage());
@@ -755,8 +761,15 @@ public class RedisMiddlewareService {
         if (!redisEnabled) return 0L;
         try {
             long deletedCount = redisCircuitBreaker.executeSupplier(() -> {
-                Boolean deleted = redis.delete(KEY_OVERVIEW_CACHE);
-                return Boolean.TRUE.equals(deleted) ? 1L : 0L;
+                Set<String> keys = new HashSet<>();
+                keys.add(KEY_OVERVIEW_CACHE);
+                Set<String> tracked = redis.opsForSet().members(KEY_OVERVIEW_CACHE_KEYS);
+                if (tracked != null) {
+                    keys.addAll(tracked);
+                }
+                Long del = redis.delete(keys);
+                redis.delete(KEY_OVERVIEW_CACHE_KEYS);
+                return del != null ? del : 0L;
             });
             try {
                 String evictMsg = objectMapper.writeValueAsString(Map.of(

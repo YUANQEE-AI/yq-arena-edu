@@ -29,6 +29,8 @@ import cn.yuanqee.arena.hq.security.HqRole;
 import cn.yuanqee.arena.hq.service.AuditChainService;
 import cn.yuanqee.arena.hq.service.CryptoService;
 import cn.yuanqee.arena.hq.service.RedisMiddlewareService;
+import cn.yuanqee.arena.hq.tenant.TenantContext;
+import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -152,6 +154,7 @@ public class PaymentGatewayService {
     @Transactional(readOnly = true)
     public Map<String, Object> listTransactions(String status, String channel, String orderId, String partnerId) {
         List<Map<String, Object>> items = txRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(t -> TenantContext.matchesCurrentTenant(t.getTenantId()))
                 .filter(t -> status == null || status.isBlank() || "all".equalsIgnoreCase(status)
                         || status.equalsIgnoreCase(t.getStatus()))
                 .filter(t -> channel == null || channel.isBlank() || "all".equalsIgnoreCase(channel)
@@ -167,6 +170,9 @@ public class PaymentGatewayService {
     public Map<String, Object> getTransactionDetail(String paymentId) {
         PaymentTransaction tx = txRepo.findById(paymentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "支付交易单不存在"));
+        if (!TenantContext.matchesCurrentTenant(tx.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权查看其他租户的支付流水");
+        }
         List<Map<String, Object>> refunds = refundRepo.findByPaymentIdOrderByCreatedAtDesc(paymentId).stream()
                 .map(this::serializeRefund)
                 .toList();
@@ -189,6 +195,9 @@ public class PaymentGatewayService {
     ) {
         BillingOrder order = orderRepo.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "结算订单不存在"));
+        if (!TenantContext.matchesCurrentTenant(order.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权为其他租户订单发起收款");
+        }
         if ("paid".equalsIgnoreCase(order.getPaymentStatus())) {
             throw new BusinessException(ErrorCode.CONFLICT, "该订单已完成结算支付，无需重复发起支付");
         }
@@ -299,6 +308,9 @@ public class PaymentGatewayService {
     ) {
         ChannelPartner partner = partnerRepo.findById(partnerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作伙伴不存在"));
+        if (!TenantContext.matchesCurrentTenant(partner.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权为其他租户伙伴发起预付充值");
+        }
         if (!channelPartnerService.isTransactable(partner)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该伙伴当前状态不可发起预付款充值");
         }
@@ -366,6 +378,9 @@ public class PaymentGatewayService {
     ) {
         PaymentTransaction tx = txRepo.findByIdForUpdate(paymentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "支付交易单不存在"));
+        if (!TenantContext.matchesCurrentTenant(tx.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的支付单");
+        }
         if (!PaymentChannelGateway.CHANNEL_BANK_TRANSFER.equals(tx.getChannel())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "仅对公银行转账支付单支持人工银行回单核销；在线通道请通过官方回调或主动查单完成");
         }
@@ -539,6 +554,9 @@ public class PaymentGatewayService {
     public Map<String, Object> syncPaymentStatus(String paymentId, CryptoService.TokenClaims actor) {
         PaymentTransaction tx = txRepo.findByIdForUpdate(paymentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "支付交易单不存在"));
+        if (!TenantContext.matchesCurrentTenant(tx.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的支付单");
+        }
         String nowIso = auditChainService.nowIso();
 
         if (!"pending".equals(tx.getStatus())) {
@@ -611,46 +629,51 @@ public class PaymentGatewayService {
      */
     @Transactional
     public int pollPendingPaymentsForCompensation() {
-        String nowIso = auditChainService.nowIso();
-        int changedCount = 0;
+        return TenantContext.runAsSystem(() -> {
+            String nowIso = auditChainService.nowIso();
+            int changedCount = 0;
 
-        // 1. Online channels active query compensation (only if the channel is configured)
-        List<PaymentTransaction> onlinePending = txRepo.findByStatusAndChannelInOrderByCreatedAtAsc(
-                "pending",
-                List.of(PaymentChannelGateway.CHANNEL_WECHAT_NATIVE,
-                        PaymentChannelGateway.CHANNEL_ALIPAY_PAGE,
-                        PaymentChannelGateway.CHANNEL_ALIPAY_PRECREATE)
-        );
-        Instant minAgeCutoff = Instant.now().minus(Duration.ofSeconds(30));
-        for (PaymentTransaction tx : onlinePending) {
-            PaymentChannelGateway gw = gatewayByChannel.get(tx.getChannel());
-            if (gw == null || !gw.isConfigured()) continue;
-            try {
-                if (Instant.parse(tx.getCreatedAt()).isAfter(minAgeCutoff)) continue;
-                Map<String, Object> res = syncPaymentStatus(tx.getPaymentId(), GATEWAY_SYSTEM_ACTOR);
-                if (Boolean.TRUE.equals(res.get("changed"))) {
+            // 1. Online channels active query compensation (executed inside each transaction's owning tenant context)
+            List<PaymentTransaction> onlinePending = txRepo.findByStatusAndChannelInOrderByCreatedAtAsc(
+                    "pending",
+                    List.of(PaymentChannelGateway.CHANNEL_WECHAT_NATIVE,
+                            PaymentChannelGateway.CHANNEL_ALIPAY_PAGE,
+                            PaymentChannelGateway.CHANNEL_ALIPAY_PRECREATE)
+            );
+            Instant minAgeCutoff = Instant.now().minus(Duration.ofSeconds(30));
+            for (PaymentTransaction tx : onlinePending) {
+                try {
+                    if (Instant.parse(tx.getCreatedAt()).isAfter(minAgeCutoff)) continue;
+                    boolean changed = TenantContext.runInTenant(tx.getTenantId(), () -> {
+                        PaymentChannelGateway gw = gatewayByChannel.get(tx.getChannel());
+                        if (gw == null || !gw.isConfigured()) return false;
+                        Map<String, Object> res = syncPaymentStatus(tx.getPaymentId(), GATEWAY_SYSTEM_ACTOR);
+                        return Boolean.TRUE.equals(res.get("changed"));
+                    });
+                    if (changed) {
+                        changedCount++;
+                    }
+                } catch (Exception e) {
+                    log.warn("Payment sync compensation failed for {}: {}", tx.getPaymentId(), e.getMessage());
+                }
+            }
+
+            // 2. Close expired bank transfer transactions
+            List<PaymentTransaction> expired = txRepo.findByStatusAndExpireAtBefore("pending", nowIso);
+            for (PaymentTransaction tx : expired) {
+                if (!PaymentChannelGateway.CHANNEL_BANK_TRANSFER.equals(tx.getChannel())) continue;
+                PaymentTransaction locked = txRepo.findByIdForUpdate(tx.getPaymentId()).orElse(null);
+                if (locked != null && "pending".equals(locked.getStatus())) {
+                    locked.setStatus("closed");
+                    locked.setClosedAt(nowIso);
+                    locked.setFailureReason("对公转账支付单超时未核销自动关闭");
+                    locked.setUpdatedAt(nowIso);
+                    txRepo.save(locked);
                     changedCount++;
                 }
-            } catch (Exception e) {
-                log.warn("Payment sync compensation failed for {}: {}", tx.getPaymentId(), e.getMessage());
             }
-        }
-
-        // 2. Close expired bank transfer transactions
-        List<PaymentTransaction> expired = txRepo.findByStatusAndExpireAtBefore("pending", nowIso);
-        for (PaymentTransaction tx : expired) {
-            if (!PaymentChannelGateway.CHANNEL_BANK_TRANSFER.equals(tx.getChannel())) continue;
-            PaymentTransaction locked = txRepo.findByIdForUpdate(tx.getPaymentId()).orElse(null);
-            if (locked != null && "pending".equals(locked.getStatus())) {
-                locked.setStatus("closed");
-                locked.setClosedAt(nowIso);
-                locked.setFailureReason("对公转账支付单超时未核销自动关闭");
-                locked.setUpdatedAt(nowIso);
-                txRepo.save(locked);
-                changedCount++;
-            }
-        }
-        return changedCount;
+            return changedCount;
+        });
     }
 
     /**
@@ -665,6 +688,9 @@ public class PaymentGatewayService {
     ) {
         PaymentTransaction tx = txRepo.findByIdForUpdate(paymentId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "支付交易单不存在"));
+        if (!TenantContext.matchesCurrentTenant(tx.getTenantId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权操作其他租户的支付单");
+        }
         if (!"succeeded".equals(tx.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "仅支付成功的交易单支持原路退款，当前状态：" + tx.getStatus());
         }
@@ -775,8 +801,11 @@ public class PaymentGatewayService {
                 PaymentChannelGateway.CHANNEL_BANK_TRANSFER)
                 : List.of(requestedChannel);
 
-        List<PaymentTransaction> allTx = txRepo.findAllByOrderByCreatedAtDesc();
-        List<PaymentRefund> allRefunds = refundRepo.findAllByOrderByCreatedAtDesc();
+        String targetTenantId = TenantContext.currentWriteTenantId();
+        List<PaymentTransaction> allTx = txRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(t -> TenantScopeGuard.sameTenant(t.getTenantId(), targetTenantId)).toList();
+        List<PaymentRefund> allRefunds = refundRepo.findAllByOrderByCreatedAtDesc().stream()
+                .filter(r -> TenantScopeGuard.sameTenant(r.getTenantId(), targetTenantId)).toList();
         String nowIso = auditChainService.nowIso();
         String actorName = actor != null ? actor.username() : "system_reconciler";
 
@@ -842,11 +871,13 @@ public class PaymentGatewayService {
                 ));
             }
 
-            PaymentReconciliation rec = reconcileRepo.findByBillDateAndChannel(billDateStr, ch)
+            PaymentReconciliation rec = reconcileRepo.findByTenantIdAndBillDateAndChannel(targetTenantId, billDateStr, ch)
                     .orElseGet(() -> {
                         PaymentReconciliation created = new PaymentReconciliation();
-                        created.setReconcileId("REC-" + billDateStr.replace("-", "") + "-"
+                        String prefix = TenantContext.DEFAULT_TENANT_ID.equals(targetTenantId) ? "" : (targetTenantId + "-");
+                        created.setReconcileId("REC-" + prefix + billDateStr.replace("-", "") + "-"
                                 + ch.toUpperCase(Locale.ROOT).replace("_", ""));
+                        created.setTenantId(targetTenantId);
                         created.setBillDate(billDateStr);
                         created.setChannel(ch);
                         created.setCreatedAt(nowIso);
@@ -880,6 +911,7 @@ public class PaymentGatewayService {
     @Transactional(readOnly = true)
     public Map<String, Object> listReconciliations() {
         List<Map<String, Object>> items = reconcileRepo.findAllByOrderByBillDateDescChannelAsc().stream()
+                .filter(r -> TenantContext.matchesCurrentTenant(r.getTenantId()))
                 .map(this::serializeReconciliation)
                 .toList();
         return Map.of("ok", true, "reconciliations", items, "total", items.size());
@@ -887,7 +919,9 @@ public class PaymentGatewayService {
 
     @Transactional(readOnly = true)
     public byte[] exportReconciliationsCsv() {
-        List<PaymentReconciliation> rows = reconcileRepo.findAllByOrderByBillDateDescChannelAsc();
+        List<PaymentReconciliation> rows = reconcileRepo.findAllByOrderByBillDateDescChannelAsc().stream()
+                .filter(r -> TenantContext.matchesCurrentTenant(r.getTenantId()))
+                .toList();
         StringBuilder sb = new StringBuilder("\uFEFF");
         sb.append("对账编号,账单日期,支付通道,本地实收笔数,本地实收金额(元),本地退款笔数,本地退款金额(元),")
                 .append("通道实收笔数,通道实收金额(元),通道退款笔数,通道退款金额(元),差异项数,对账状态,生成人,更新时间\n");

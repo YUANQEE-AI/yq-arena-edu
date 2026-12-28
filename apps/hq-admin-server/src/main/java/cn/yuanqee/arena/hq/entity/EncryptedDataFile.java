@@ -1,15 +1,21 @@
 package cn.yuanqee.arena.hq.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_encrypted_files")
-public class EncryptedDataFile {
+@EntityListeners(TenantEntityListener.class)
+public class EncryptedDataFile implements TenantScopedEntity {
 
     @Id
     @Column(name = "file_id", length = 96)
     private String fileId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "file_category", nullable = false, length = 32)
     private String fileCategory; // signing_key | license_bundle | voucher_bundle | policy_snapshot
@@ -60,6 +66,8 @@ public class EncryptedDataFile {
 
     public String getFileId() { return fileId; }
     public void setFileId(String fileId) { this.fileId = fileId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getFileCategory() { return fileCategory; }
     public void setFileCategory(String fileCategory) { this.fileCategory = fileCategory; }
     public String getOrgId() { return orgId; }

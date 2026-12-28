@@ -1,15 +1,21 @@
 package cn.yuanqee.arena.hq.billing.entity;
 
 import cn.yuanqee.arena.hq.crypto.EncryptedStringConverter;
+import cn.yuanqee.arena.hq.tenant.TenantEntityListener;
+import cn.yuanqee.arena.hq.tenant.TenantScopedEntity;
 import jakarta.persistence.*;
 
 @Entity
 @Table(name = "hq_school_registrations")
-public class SchoolRegistration {
+@EntityListeners(TenantEntityListener.class)
+public class SchoolRegistration implements TenantScopedEntity {
 
     @Id
     @Column(name = "registration_id", length = 64)
     private String registrationId;
+
+    @Column(name = "tenant_id", nullable = false, length = 64)
+    private String tenantId;
 
     @Column(name = "school_code", nullable = false, length = 64)
     private String schoolCode;
@@ -110,6 +116,8 @@ public class SchoolRegistration {
 
     public String getRegistrationId() { return registrationId; }
     public void setRegistrationId(String registrationId) { this.registrationId = registrationId; }
+    @Override public String getTenantId() { return tenantId; }
+    @Override public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public String getSchoolCode() { return schoolCode; }
     public void setSchoolCode(String schoolCode) { this.schoolCode = schoolCode; }
     public String getSchoolIdentityHash() { return schoolIdentityHash; }

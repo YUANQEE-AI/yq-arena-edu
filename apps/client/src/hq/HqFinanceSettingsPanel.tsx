@@ -215,10 +215,13 @@ export const HqFinanceSettingsPanel: React.FC<HqFinanceSettingsPanelProps> = ({
           <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#0E3386]" />
           <div>
             <div className="font-black text-[#0E3386]">
-              全密文落库 · 零重启热生效 · 仅超级管理员（SUPER_ADMIN）可修改
+              按租户隔离密文落库 · 零重启热生效 · 仅当前租户超级管理员（SUPER_ADMIN）可修改
             </div>
             <div className="mt-0.5 text-[#475569]">
-              所有微信支付私钥、APIv3 密钥、支付宝 RSA2 私钥及对公账号均由后端 AES-256-GCM 透明加密写入数据库，页面永不回传明文私钥；留空密钥框执行保存会自动保留已存储密文。
+              所有微信支付私钥、APIv3 密钥、支付宝 RSA2 私钥及对公账号均按租户独立通过 AES-256-GCM 密文落库，页面永不回传明文私钥；
+              {configs?.wechat_v3.source === 'platform_fallback' || configs?.bank_transfer.source === 'platform_fallback'
+                ? ' 当前部分通道正使用「元企平台代收兜底」配置，保存自有参数后将立即切换为本租户独立收款。'
+                : ' 留空密钥框执行保存会自动保留本租户已存储密文。'}
             </div>
           </div>
         </div>
