@@ -124,6 +124,9 @@ export interface StudentSubmittedScreenProps {
   helpActive: boolean;
   toggleHelp: () => void;
   workStatus: 'editing' | 'submitted' | 'returned' | 'pending_sync';
+  pendingCount: number;
+  retryUploads: () => Promise<void>;
+  lastSavedText: string;
   recentRuns: RunRecord[];
   bestRun: RunRecord | null;
   activeQuizIdx: number;
@@ -159,6 +162,9 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
   helpActive,
   toggleHelp,
   workStatus,
+  pendingCount,
+  retryUploads,
+  lastSavedText,
   recentRuns,
   bestRun,
   activeQuizIdx,
@@ -193,6 +199,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
     const allCorrect = quizSync === 'passed' ||
       (isPreview && quizList.length > 0 && correctCount === quizList.length);
     const pending = quizSync === 'saving';
+    const awaitingUpload = pendingCount > 0 || workStatus === 'pending_sync';
     const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
     const seatPad = String(ctx.seat_no).padStart(2, '0');
 
@@ -237,12 +244,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                   <div className="flex items-center gap-2">
                     <h1 className="text-[22px] font-black tracking-tight sm:text-[25px]">
                       {sessionEnded
-                        ? tx(
-                            '本节课已结束，作品已自动保存',
-                            'Aula terminada · Trabalho guardado automaticamente',
-                            'Class ended — your work is saved',
-                            '本節課已結束，作品已自動儲存',
-                          )
+                        ? tx('本节课已结束', 'Aula terminada', 'Class ended', '本節課已結束')
                         : tx('作品已提交', 'Trabalho Submetido', 'Work Submitted')}
                     </h1>
                     <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-extrabold">
@@ -283,7 +285,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                         {tx('最好用时', 'Melhor Tempo', 'Best Time')}
                       </div>
                       <div className="mt-1 text-[22px] font-black text-[#1D5C3B] tabular-nums">
-                        {fastestDur !== null ? `${fastestDur}s` : tx('已交', 'Enviado', 'Sent')}
+                        {fastestDur !== null ? `${fastestDur}s` : '—'}
                       </div>
                     </div>
                     <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-center">
@@ -361,12 +363,18 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                     <span className="mt-1 h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#236B46]" />
                     <div className="leading-relaxed">
                       <div className="font-extrabold">
-                        {sessionEnded
-                          ? tx('作品与运行记录已保存', 'Trabalho e registos guardados', 'Work & run logs saved', '作品與執行記錄已儲存')
+                        {awaitingUpload
+                          ? tx('仍有记录待补传，请先不要退出座位', 'A sincronizar. Não saias do lugar.', 'Sync pending. Please stay signed in.', '仍有紀錄待補傳，請先不要退出座位')
+                          : sessionEnded
+                          ? lastSavedText
                           : tx('等待老师讲评或下发下一个任务', 'A aguardar revisão do professor ou próxima tarefa', 'Waiting for teacher feedback or the next task')}
                       </div>
                       <div className="mt-0.5 text-[#334155]">
-                        {sessionEnded
+                        {awaitingUpload
+                          ? <button type="button" className="font-bold text-[#0E3386] underline" onClick={() => void retryUploads()}>
+                              {tx('重试补传', 'Voltar a sincronizar', 'Retry upload', '重試補傳')}
+                            </button>
+                          : sessionEnded
                           ? tx(
                               '可留在当前页查看作品或回放，换人上机请点「退出当前座位」。',
                               'Podes rever o trabalho ou a repetição. Para mudar de aluno, clica em «Sair do Lugar».',
@@ -502,7 +510,7 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                           return (
                             <button
                               key={oIdx}
-                              disabled={pending}
+                              disabled={pending || (!isPreview && (allCorrect || (!sessionEnded && picked === currentQuiz.answer_index)))}
                               onClick={() => {
                                 if (oIdx === currentQuiz.answer_index) playSuccessChord();
                                 else playTapSound();
@@ -610,7 +618,9 @@ export const StudentSubmittedScreen: React.FC<StudentSubmittedScreenProps> = ({
                 {tx('要离开当前座位吗？', 'Queres sair deste lugar?', 'Leave this seat?')}
               </h3>
               <p className="mt-2 text-sm text-[#475569]">
-                {workStatus === 'submitted'
+                {awaitingUpload
+                  ? tx('记录还未同步完成。退出后可能无法补传，请先留在课堂重试。', 'Há registos por guardar. Tenta de novo antes de sair.', 'Some records are not synced. Please retry before leaving.')
+                  : workStatus === 'submitted'
                   ? tx(
                       '作品已保存。退出后将回到选座页面。',
                       'O teu trabalho está guardado. Vais voltar à escolha de lugar.',

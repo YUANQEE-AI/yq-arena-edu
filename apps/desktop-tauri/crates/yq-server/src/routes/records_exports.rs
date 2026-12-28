@@ -2,7 +2,7 @@ use crate::catalog::get_unit_bundle;
 use crate::crypto::verify_signed_voucher_file;
 use crate::exports::{
     build_certificates_html, build_grades_csv, build_grades_xlsx, build_meter_statement_csv,
-    build_meter_statement_html, build_portfolio_printable_html, GradeExportRow,
+    build_meter_statement_html, build_portfolio_printable_html, quiz_label, work_label, GradeExportRow,
 };
 use crate::state::{api_error, content_disposition_attachment, AppState};
 use axum::body::Bytes;
@@ -126,16 +126,29 @@ async fn save_evaluation(State(state): State<AppState>, headers: HeaderMap, Json
         Err(r) => return r,
     };
     let class_id = body.get("class_id").and_then(|v| v.as_str()).unwrap_or("");
-    let archived: Option<i64> = state.db.with_conn(|c| {
-        c.query_row("SELECT archived FROM classes WHERE class_id = ?1", params![class_id], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
-    });
-    if archived == Some(1) {
+    let student_no = body["student_no"].as_str().unwrap_or_default();
+    let unit_id = body["unit_id"].as_str().unwrap_or_default();
+    let archived = state.db.with_conn(|c| c.query_row(
+        "SELECT c.archived FROM classes c JOIN students s ON s.class_id = c.class_id WHERE c.class_id = ?1 AND s.student_no = ?2",
+        params![class_id, student_no], |r| r.get::<_, bool>(0),
+    ).optional());
+    let Ok(Some(is_archived)) = archived else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "核对班级、学生和评价单元后重试" }))).into_response();
+    };
+    if is_archived {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "已归档班级只读" }))).into_response();
     }
-    let rubric = body.get("rubric_scores").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let valid_grade = |g: &Value| matches!(g.as_str(), Some("excellent" | "good" | "keep_going"));
+    let rubric = body["rubric_scores"].as_array().cloned().unwrap_or_default();
+    if get_unit_bundle(unit_id).is_none() || !body["rubric_scores"].is_array()
+        || (rubric.is_empty() && !valid_grade(&body["overall_grade"]))
+        || body.get("overall_grade").is_some_and(|g| !valid_grade(g))
+        || body.get("comment").is_some_and(|v| !v.is_string())
+        || rubric.iter().any(|r| !r["item"].as_str().is_some_and(|s| !s.trim().is_empty())
+            || !valid_grade(&r["grade"]) || !r["weight"].as_f64().is_some_and(|w| w > 0.0 && w <= 1.0))
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请检查评价项、权重和等级" }))).into_response();
+    }
     let mut weighted = 0.0f64;
     let mut wsum = 0.0f64;
     for r in &rubric {
@@ -158,22 +171,24 @@ async fn save_evaluation(State(state): State<AppState>, headers: HeaderMap, Json
     let mut rnd = [0u8; 2];
     rand::thread_rng().fill_bytes(&mut rnd);
     let eval_id = format!("ev_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd));
-    let student_no = body.get("student_no").and_then(|v| v.as_str()).unwrap_or("");
-    let unit_id = body.get("unit_id").and_then(|v| v.as_str()).unwrap_or("");
     let comment = body.get("comment").and_then(|v| v.as_str()).unwrap_or("").trim();
-    state.db.with_conn(|c| {
-        let _ = c.execute(
+    let result = state.db.with_conn(|c| {
+        c.execute(
             r#"INSERT INTO evaluations (eval_id, student_no, class_id, unit_id, rubric_scores_json, overall_grade, comment, teacher_name, updated_at)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                ON CONFLICT(student_no, unit_id) DO UPDATE SET
                  rubric_scores_json = excluded.rubric_scores_json,
+                 class_id = excluded.class_id,
                  overall_grade = excluded.overall_grade,
                  comment = excluded.comment,
                  teacher_name = excluded.teacher_name,
                  updated_at = excluded.updated_at"#,
             params![&eval_id, student_no, class_id, unit_id, serde_json::to_string(&rubric).unwrap(), &grade, comment, &user.display_name, &now],
-        );
+        )
     });
+    if result.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "评价保存失败，请重试" }))).into_response();
+    }
     Json(json!({ "ok": true, "overall_grade": grade })).into_response()
 }
 
@@ -207,13 +222,45 @@ async fn export_grades(State(state): State<AppState>, headers: HeaderMap, Query(
                     .unwrap_or_default()
             });
             for sid in sids {
-                type BatchRunRow = (i64, String, i64, Option<f64>, Option<f64>);
-                let rr: Vec<BatchRunRow> = db.with_conn(|c| {
-                    c.prepare("SELECT seat_no, unit_id, COUNT(*), MIN(CASE WHEN outcome = 'completed' THEN duration_s END), MAX(auto_score) FROM run_records WHERE session_id = ?1 GROUP BY seat_no, unit_id")
-                        .and_then(|mut s| s.query_map(params![&sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|x| x.flatten().collect()))
-                        .unwrap_or_default()
-                });
-                for (sno, uid, cnt, best_d, best_s) in rr {
+                let records = db.with_conn(|c| -> rusqlite::Result<_> {
+                    let mut stmt = c.prepare(
+                        "WITH activity AS (
+                          SELECT seat_no, unit_id FROM run_records WHERE session_id = ?1
+                          UNION SELECT seat_no, unit_id FROM works WHERE session_id = ?1
+                          UNION SELECT seat_no, unit_id FROM help_records WHERE session_id = ?1 AND unit_id IS NOT NULL
+                        ), runs AS (
+                          SELECT seat_no, unit_id, COUNT(*) AS cnt,
+                            MIN(CASE WHEN outcome = 'completed' THEN duration_s END) AS best_d,
+                            COALESCE(MAX(CASE WHEN outcome = 'completed' THEN auto_score END), MAX(auto_score)) AS best_s
+                          FROM run_records WHERE session_id = ?1 GROUP BY seat_no, unit_id
+                        ), helps AS (
+                          SELECT seat_no, unit_id, COUNT(*) AS help_count FROM help_records WHERE session_id = ?1 GROUP BY seat_no, unit_id
+                        )
+                        SELECT a.seat_no, a.unit_id, COALESCE(r.cnt, 0) AS cnt, r.best_d, r.best_s, COALESCE(h.help_count, 0) AS help_count,
+                          w.status, w.auto_submitted, w.synced_after_end, q.badge_name, q.correct_count, q.total_count
+                        FROM activity a LEFT JOIN runs r USING (seat_no, unit_id) LEFT JOIN helps h USING (seat_no, unit_id)
+                        LEFT JOIN works w ON w.session_id = ?1 AND w.seat_no = a.seat_no AND w.unit_id = a.unit_id
+                        LEFT JOIN lesson_quiz_records q ON q.session_id = ?1 AND q.seat_no = a.seat_no AND q.unit_id = a.unit_id
+                        ORDER BY a.seat_no, a.unit_id",
+                    )?;
+                    let records = stmt.query_map(params![&sid], |r| {
+                        let work = json!({
+                            "status": r.get::<_, Option<String>>(6)?,
+                            "auto_submitted": r.get::<_, Option<bool>>(7)?,
+                            "synced_after_end": r.get::<_, Option<bool>>(8)?,
+                        });
+                        let quiz = json!({
+                            "badge_name": r.get::<_, Option<String>>(9)?,
+                            "quiz_correct": r.get::<_, Option<i64>>(10)?,
+                            "quiz_total": r.get::<_, Option<i64>>(11)?,
+                        });
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?,
+                            r.get::<_, Option<f64>>(3)?, r.get::<_, Option<f64>>(4)?, r.get::<_, i64>(5)?,
+                            work_label(&work), quiz_label(&quiz)))
+                    })?;
+                    records.collect::<rusqlite::Result<Vec<_>>>()
+                }).map_err(|err| err.to_string())?;
+                for (sno, uid, cnt, best_d, best_s, help_count, work_status, quiz_result) in records {
                     let ut = get_unit_bundle(&uid).and_then(|b| b.pointer("/task/title").and_then(|v| v.as_str())).unwrap_or(&uid).to_string();
                     rows.push(GradeExportRow {
                         student_no: format!("SEAT-{sno:02}"),
@@ -222,12 +269,14 @@ async fn export_grades(State(state): State<AppState>, headers: HeaderMap, Query(
                         unit_id: uid,
                         unit_title: ut,
                         run_count: cnt,
-                        help_count: 0,
-                        best_outcome: Some(if best_d.is_some() { "completed" } else { "incomplete" }.to_string()),
+                        help_count,
+                        best_outcome: (cnt > 0).then(|| if best_d.is_some() { "completed" } else { "incomplete" }.to_string()),
                         best_duration_s: best_d,
                         auto_score_ref: best_s,
                         teacher_grade: None,
                         teacher_comment: "研学批次临时记录".to_string(),
+                        work_status: work_status.to_owned(),
+                        quiz_result,
                     });
                 }
             }
@@ -254,6 +303,8 @@ async fn export_grades(State(state): State<AppState>, headers: HeaderMap, Query(
                         auto_score_ref: None,
                         teacher_grade: None,
                         teacher_comment: String::new(),
+                        work_status: "暂无作品".to_string(),
+                        quiz_result: "-".to_string(),
                     });
                 } else {
                     for u in units {
@@ -270,6 +321,8 @@ async fn export_grades(State(state): State<AppState>, headers: HeaderMap, Query(
                             auto_score_ref: u["auto_score_ref"].as_f64(),
                             teacher_grade: u["teacher_grade"].as_str().map(|s| s.to_string()),
                             teacher_comment: u["comment"].as_str().unwrap_or("").to_string(),
+                            work_status: work_label(&u["latest_work"]).to_owned(),
+                            quiz_result: quiz_label(&u),
                         });
                     }
                 }

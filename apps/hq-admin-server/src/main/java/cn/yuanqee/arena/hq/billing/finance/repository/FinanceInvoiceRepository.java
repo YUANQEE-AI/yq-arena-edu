@@ -18,5 +18,7 @@ public interface FinanceInvoiceRepository extends JpaRepository<FinanceInvoice, 
 
     List<FinanceInvoice> findByOrderIdOrderByCreatedAtDesc(String orderId);
 
+    List<FinanceInvoice> findByPaymentIdOrderByCreatedAtDesc(String paymentId);
+
     List<FinanceInvoice> findAllByOrderByCreatedAtDesc();
 }

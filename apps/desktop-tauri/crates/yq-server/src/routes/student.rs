@@ -1,5 +1,5 @@
 use crate::catalog::{catalog, get_scene_definition, get_scene_family_name, get_trained_replay, get_unit_bundle};
-use crate::db::SeatQuizUpsert;
+use crate::db::classroom::read_session_plan;
 use crate::state::{
     api_error, api_error_locale, extract_client_ip, meter_write_error, normalize_client_ip,
     AppState, ClassCodeFailure,
@@ -13,7 +13,6 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use rand::RngCore;
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use subtle::ConstantTimeEq;
 
@@ -551,6 +550,20 @@ async fn demo_kit_unit(State(state): State<AppState>, Path(unit_id): Path<String
     .into_response()
 }
 
+// Offline delivery can refer to an earlier unit of this lesson.
+fn accepts_unit(state: &AppState, session_id: &str, unit_id: &str) -> bool {
+    if get_unit_bundle(unit_id).is_none() {
+        return false;
+    }
+    let Ok((_, _, raw)) = state.db.with_conn(|c| read_session_plan(c, session_id)) else { return false };
+    let units = serde_json::from_str::<Vec<Value>>(&raw).unwrap_or_default();
+    if units.iter().any(|u| u["unit_id"] == unit_id) {
+        return true;
+    }
+    let license = state.db.evaluate_current_license();
+    license.license_type == "demo" && !license.expired
+}
+
 async fn student_runs(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -566,16 +579,14 @@ async fn student_runs(
     if seat_no < 1 || seat_no > seat_capacity {
         return api_error(StatusCode::BAD_REQUEST, "E105", "student", &[("n", seat_no.to_string())], None);
     }
-    let exists: bool = state.db.with_conn(|c| {
-        c.query_row("SELECT 1 FROM sessions WHERE session_id = ?1", params![session_id], |r| r.get::<_, i64>(0))
-            .optional()
-            .ok()
-            .flatten()
-            .is_some()
-    });
-    if !exists {
+    let session = state.db.with_conn(|c| c.query_row(
+        "SELECT status, active_unit_index, ended_at FROM sessions WHERE session_id = ?1",
+        params![session_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?)),
+    ).optional());
+    let Ok(Some((status, index, ended_at))) = session else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
-    }
+    };
     if let Err(resp) = state.verify_student_claim(session_id, seat_no, extract_claim_token(&headers, &body)) {
         return resp;
     }
@@ -588,22 +599,53 @@ async fn student_runs(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("run_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd)));
-    let started_at = body
-        .get("started_at")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-    let outcome = body.get("outcome").and_then(|v| v.as_str()).unwrap_or("incomplete");
-    let duration_s = body.get("duration_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let auto_score = body.get("auto_score").and_then(|v| v.as_f64()).unwrap_or(0.0);
-
-    state.db.with_conn(|c| {
-        let _ = c.execute(
-            r#"INSERT OR IGNORE INTO run_records (
+    let start = match body.get("started_at").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(s) => DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&Utc)),
+        None => Some(Utc::now()),
+    };
+    let outcome = body["outcome"].as_str().unwrap_or_default();
+    let duration_s = body["duration_s"].as_f64().unwrap_or(-1.0);
+    if start.is_none() || !accepts_unit(&state, session_id, unit_id) || duration_s < 0.0
+        || !matches!(outcome, "completed" | "incomplete" | "collision" | "timeout" | "aborted")
+        || !(body["program"].is_object() || body["program"].is_array())
+        || !body["seed"].is_i64() || !body["auto_score"].as_f64().is_some_and(|s| (0.0..=100.0).contains(&s))
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "运行记录或课堂单元无效" }))).into_response();
+    }
+    let start = start.unwrap_or_default();
+    let submitted = state.db.with_conn(|c| {
+        c.query_row(
+            "SELECT saved_at FROM works WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3 AND status = 'submitted' AND NOT auto_submitted",
+            params![session_id, seat_no, unit_id], |row| row.get::<_, String>(0),
+        ).optional()
+    });
+    let Ok(submitted) = submitted else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "读取作品失败，请重试" }))).into_response();
+    };
+    let missing_time = body["started_at"].as_str().is_none_or(str::is_empty);
+    let late = status == "ended" && (missing_time || ended_at.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|end| start.timestamp_millis() > end.timestamp_millis() + 120_000));
+    let locked = submitted.as_deref().is_some_and(|s| missing_time ||
+        DateTime::parse_from_rfc3339(s).is_ok_and(|saved| start.timestamp_millis() > saved.timestamp_millis()));
+    if late || locked {
+        let recent = state.db.get_seat_runs(session_id, seat_no, unit_id);
+        if recent.iter().any(|r| r["run_id"] == run_id) {
+            return Json(json!({ "ok": true, "run_id": run_id, "duplicate": true, "recent_runs": recent })).into_response();
+        }
+        if locked {
+            return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "作品已提交，请老师退回后再运行" }))).into_response();
+        }
+        return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "课堂已结束，不能追加课后运行" }))).into_response();
+    }
+    let started_at = start.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let auto_score = body["auto_score"].as_f64().unwrap_or_default();
+    let inserted = state.db.with_conn(|c| {
+        c.execute(
+            r#"INSERT INTO run_records (
                 run_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json,
                 seed, started_at, duration_s, outcome, error_code, auto_score, collision_pos_json,
                 photos_count, events_json, speed_multiplier, load_time_ms, avg_fps
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"#,
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20) ON CONFLICT(run_id) DO NOTHING"#,
             params![
                 &run_id,
                 session_id,
@@ -626,13 +668,26 @@ async fn student_runs(
                 body.get("load_time_ms").and_then(|v| v.as_i64()),
                 body.get("avg_fps").and_then(|v| v.as_f64()),
             ],
-        );
+        )
     });
-
-    if let Some(set) = state.trackers.lock().unwrap().running_seats_by_session.get_mut(session_id) {
-        set.remove(&seat_no);
+    let Ok(inserted) = inserted else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "保存运行记录失败，请重试" }))).into_response();
+    };
+    let recent = state.db.get_seat_runs(session_id, seat_no, unit_id);
+    if inserted == 0 {
+        if !recent.iter().any(|r| r["run_id"] == run_id) {
+            return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "运行编号与其他记录冲突" }))).into_response();
+        }
+        return Json(json!({ "ok": true, "run_id": run_id, "duplicate": true, "recent_runs": recent })).into_response();
     }
-    if outcome == "completed" {
+    let live = status == "active" && state.build_unit_context_for_session(session_id, index)
+        .is_some_and(|ctx| ctx.5["unit_id"] == unit_id);
+    if live {
+        if let Some(set) = state.trackers.lock().unwrap().running_seats_by_session.get_mut(session_id) {
+            set.remove(&seat_no);
+        }
+    }
+    if live && outcome == "completed" {
         let unit_title = get_unit_bundle(unit_id)
             .and_then(|b| b.pointer("/task/title").and_then(|v| v.as_str()))
             .unwrap_or(unit_id);
@@ -649,8 +704,9 @@ async fn student_runs(
             "ts": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
         }));
     }
-    state.broadcast_dashboard(session_id);
-    let recent = state.db.get_seat_runs(session_id, seat_no, unit_id);
+    if live {
+        state.broadcast_dashboard(session_id);
+    }
     Json(json!({ "ok": true, "run_id": run_id, "recent_runs": recent })).into_response()
 }
 
@@ -679,7 +735,12 @@ async fn student_works(
         },
         None => Utc::now(),
     };
-    let saved_at = saved_at_dt.to_rfc3339_opts(SecondsFormat::Millis, true);
+    if !accepts_unit(&state, session_id, unit_id) || !(body["program"].is_object() || body["program"].is_array())
+        || body.get("submit").is_some_and(|v| !v.is_boolean())
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "作品或课堂单元无效" }))).into_response();
+    }
+    let mut saved_at = saved_at_dt.to_rfc3339_opts(SecondsFormat::Millis, true);
     let (student_nos, _, _, _) = state.get_effective_seat_students(session_id, seat_no);
     let submit = body.get("submit").and_then(Value::as_bool).unwrap_or(false);
 
@@ -712,14 +773,22 @@ async fn student_works(
         }
         let existing: Option<(String, String, String, bool)> = tx
             .query_row(
-                "SELECT work_id, status, saved_at, auto_submitted FROM works WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
+                "SELECT work_id, status, saved_at, (auto_submitted AND NOT synced_after_end) FROM works WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
                 params![session_id, seat_no, unit_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         if let Some((work_id, status, previous_saved_at, auto_submitted)) = &existing {
+            if body.get("saved_at").is_none() && session_status == "active" && saved_at <= *previous_saved_at {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(previous_saved_at) {
+                    saved_at = (dt.with_timezone(&Utc) + chrono::Duration::milliseconds(1)).to_rfc3339_opts(SecondsFormat::Millis, true);
+                }
+            }
             if status == "submitted" && session_status == "active" {
-                return Ok((StatusCode::CONFLICT, json!({ "ok": false, "message": "作品已提交，如需修改请老师退回" }), false));
+                if submit && saved_at == *previous_saved_at {
+                    return Ok((StatusCode::OK, json!({ "ok": true, "work_id": work_id, "status": status, "saved_at": saved_at, "duplicate": true }), false));
+                }
+                return Ok((StatusCode::CONFLICT, json!({ "ok": false, "status": "submitted", "message": "作品已提交，如需修改请老师退回" }), false));
             }
             if saved_at <= *previous_saved_at || (status == "submitted" && !auto_submitted) {
                 return Ok((StatusCode::OK, json!({
@@ -738,18 +807,21 @@ async fn student_works(
             rand::thread_rng().fill_bytes(&mut rnd);
             format!("wrk_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd))
         });
-        // P2-2: Ended-session offline catch-up is one-shot (auto_submitted = false) so it cannot be overwritten repeatedly
+        // Track a one-shot catch-up independently of who initiated the submission.
+        let ended = session_status == "ended";
         tx.execute(
-            r#"INSERT INTO works (work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            r#"INSERT INTO works (work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted, synced_after_end)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                ON CONFLICT(session_id, seat_no, unit_id) DO UPDATE SET
-                  student_nos_json = excluded.student_nos_json,
+                  student_nos_json = CASE WHEN excluded.synced_after_end THEN works.student_nos_json ELSE excluded.student_nos_json END,
                   program_json = excluded.program_json,
                   params_json = excluded.params_json,
                   weights_json = excluded.weights_json,
                   saved_at = excluded.saved_at,
                   status = excluded.status,
-                  auto_submitted = excluded.auto_submitted"#,
+                  auto_submitted = excluded.auto_submitted,
+                  synced_after_end = excluded.synced_after_end,
+                  revision_note = CASE WHEN excluded.status = 'submitted' THEN NULL ELSE works.revision_note END"#,
             params![
                 &work_id,
                 session_id,
@@ -761,7 +833,8 @@ async fn student_works(
                 body.get("weights").filter(|v| !v.is_null()).map(Value::to_string),
                 &saved_at,
                 status,
-                false,
+                ended && !submit,
+                ended,
             ],
         )?;
         tx.commit()?;
@@ -820,43 +893,24 @@ async fn student_quiz(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut normalized = HashMap::new();
-    let mut normalized_json = serde_json::Map::new();
-    if let Some(ans_obj) = body.get("answers").and_then(|v| v.as_object()) {
-        for (k, v) in ans_obj {
-            if let (Ok(qi), Some(ai)) = (k.parse::<usize>(), v.as_i64()) {
-                if qi < quiz_list.len() && ai >= 0 {
-                    normalized.insert(qi, ai);
-                    normalized_json.insert(qi.to_string(), json!(ai));
-                }
-            }
+    let Some(answers) = body["answers"].as_object().filter(|a| !a.is_empty()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请选择答案" }))).into_response();
+    };
+    for (key, answer) in answers {
+        let valid = key.parse::<usize>().ok().filter(|i| i.to_string() == *key)
+            .and_then(|i| quiz_list.get(i))
+            .and_then(|q| q["options"].as_array())
+            .is_some_and(|options| answer.as_u64().is_some_and(|a| a < options.len() as u64));
+        if !valid {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "题号或选项无效" }))).into_response();
         }
     }
-    let correct_count = quiz_list
-        .iter()
-        .enumerate()
-        .filter(|(idx, q)| normalized.get(idx).copied() == q.get("answer_index").and_then(|v| v.as_i64()))
-        .count() as i64;
-    let total_count = quiz_list.len() as i64;
-    let passed = total_count > 0 && correct_count == total_count;
-    let badge_name = if passed {
-        bundle.pointer("/task/meta/lesson/badge/name").and_then(|v| v.as_str())
-    } else {
-        None
-    };
-    let (student_nos, _, _, _) = state.get_effective_seat_students(session_id, seat_no);
-    let saved = state.db.upsert_seat_quiz(SeatQuizUpsert {
-        session_id,
-        seat_no,
-        student_nos: &student_nos,
-        unit_id,
-        answers: &Value::Object(normalized_json),
-        correct_count,
-        total_count,
-        passed,
-        badge_name,
-    });
-    Json(json!({ "ok": true, "quiz_state": saved })).into_response()
+    let badge = bundle.pointer("/task/meta/lesson/badge/name").and_then(Value::as_str);
+    match state.db.upsert_seat_quiz(session_id, seat_no, unit_id, body["answers"].clone(), &quiz_list, badge) {
+        Ok(Some(saved)) => Json(json!({ "ok": true, "quiz_state": saved })).into_response(),
+        Ok(None) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "请先提交本单元作品，再进行测验" }))).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "测验保存失败，请重试" }))).into_response(),
+    }
 }
 
 async fn student_help(

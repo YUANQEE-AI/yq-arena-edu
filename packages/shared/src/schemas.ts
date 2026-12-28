@@ -369,8 +369,13 @@ export interface WorkRecord {
   saved_at: string;
   status: 'editing' | 'submitted' | 'returned' | 'pending_sync';
   auto_submitted?: boolean;
+  /** A newer, pre-end draft was accepted during the one-time offline catch-up. */
+  synced_after_end?: boolean;
+  revision_note?: string | null;
   snapshot_reason?: string;
 }
+
+export type WorkSummary = Pick<WorkRecord, 'work_id' | 'session_id' | 'seat_no' | 'unit_id' | 'saved_at' | 'status' | 'auto_submitted' | 'synced_after_end'>;
 
 export interface HelpRecord {
   help_id: string;
@@ -584,7 +589,7 @@ export type ClassroomPushEvent =
   | { event: 'reset_all'; session_id: string; ts: string }
   | { event: 'clear_all'; session_id: string; ts: string }
   | { event: 'session_ended'; session_id: string; ts: string }
-  | { event: 'work_returned'; session_id: string; seat_no: number; unit_id: string; ts?: string }
+  | { event: 'work_returned'; session_id: string; seat_no: number; unit_id: string; revision_note?: string | null; ts?: string }
   | { event: 'help_resolved'; session_id: string; seat_no: number }
   | { event: 'seating_updated'; session_id: string; seat_no: number }
   | {
@@ -593,6 +598,12 @@ export type ClassroomPushEvent =
         session_id: string;
         status: string;
         active_unit_index: number;
+        active_unit_id?: string;
+        work_status?: WorkRecord['status'] | null;
+        work_saved_at?: string | null;
+        revision_note?: string | null;
+        help_active?: boolean;
+        ended_at?: string | null;
         paused: boolean;
         focus_locked: boolean;
         seat_locked: boolean;
@@ -640,9 +651,12 @@ export interface SeatDashboardItem {
   absent_nos: string[];
   online: boolean;
   status: WorkStatus;
+  work_saved_at?: string | null;
   run_count: number;
   best_duration_s: number | null;
   best_outcome: RunOutcome | null;
+  /** Best successful score, or best attempt when the seat has not passed yet. */
+  best_auto_score?: number | null;
   last_run_id: string | null;
   help_active: boolean;
   help_since: string | null;
@@ -665,6 +679,15 @@ export interface SeatDashboardItem {
   focused: boolean;
   /** 本节课累计切出/脱离窗口次数 */
   away_count: number;
+}
+
+/** A hand-in can contain an unfinished solution. A returned solution can still have a successful run. */
+export function hasCompletedChallenge(seat: Pick<SeatDashboardItem, 'best_outcome'>): boolean {
+  return seat.best_outcome === 'completed';
+}
+
+export function isParticipatingSeat(seat: SeatDashboardItem): boolean {
+  return seat.display_names.length > 0 || seat.online || seat.run_count > 0 || seat.status !== 'not_started';
 }
 
 export function canonicalJson(value: unknown): string {

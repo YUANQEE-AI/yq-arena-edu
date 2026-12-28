@@ -111,6 +111,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
   const [applySeats, setApplySeats] = useState(45);
   const [applyTeachers, setApplyTeachers] = useState(5);
   const [applyPacks, setApplyPacks] = useState<string[]>(['base_v2', 'park_expansion', 'secondary_virtual_lab']);
+  const [applyTenantCode, setApplyTenantCode] = useState('');
   const [applyNote, setApplyNote] = useState('');
 
   const serverRosterRequiresHmac =
@@ -602,15 +603,26 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                     </div>
                   </div>
 
-                  <label className="block space-y-1 text-xs font-bold text-[#334155]">
-                    <span>申请备注</span>
-                    <input
-                      value={applyNote}
-                      onChange={(e) => setApplyNote(e.target.value)}
-                      placeholder="可选：说明机房规模、开学日期或采购批次"
-                      className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
-                    />
-                  </label>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <label className="block space-y-1 text-xs font-bold text-[#334155]">
+                      <span>所属代理商 / 教育局租户邀请码（选填）</span>
+                      <input
+                        value={applyTenantCode}
+                        onChange={(e) => setApplyTenantCode(e.target.value)}
+                        placeholder="如由区域代理/教育局统筹请填邀请码，留空直交总部"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-xs font-normal text-[#0F172A]"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-xs font-bold text-[#334155]">
+                      <span>申请备注</span>
+                      <input
+                        value={applyNote}
+                        onChange={(e) => setApplyNote(e.target.value)}
+                        placeholder="可选：说明机房规模、开学日期或采购批次"
+                        className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-normal text-[#0F172A]"
+                      />
+                    </label>
+                  </div>
 
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
@@ -636,6 +648,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                               requested_seats: applySeats,
                               requested_teachers: applyTeachers,
                               requested_packs: applyPacks,
+                              tenant_code: applyTenantCode.trim() || undefined,
                               note: applyNote.trim(),
                             },
                           });
@@ -725,6 +738,25 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                         <span>总部公告：{cloudCfg.cloud_policy.announcement}</span>
                       </div>
                     )}
+                    {cloudCfg.cloud_policy.renewal_alert &&
+                      cloudCfg.cloud_policy.renewal_alert.level &&
+                      cloudCfg.cloud_policy.renewal_alert.level !== 'ok' && (
+                        <div
+                          role="status"
+                          className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-bold ${
+                            cloudCfg.cloud_policy.renewal_alert.level === 'expired' ||
+                            cloudCfg.cloud_policy.renewal_alert.level === 'urgent'
+                              ? 'border-[#F5BDBD] bg-[#FEECEB] text-[#B91C1C]'
+                              : 'border-[#F4C4AC] bg-[#FFF8F3] text-[#9A3412]'
+                          }`}
+                        >
+                          <AlertTriangle className="h-4 w-4 shrink-0" />
+                          <span>
+                            {cloudCfg.cloud_policy.renewal_alert.message ||
+                              `服务授权将于 ${cloudCfg.cloud_policy.renewal_alert.expire_at ?? ''} 到期（剩余 ${cloudCfg.cloud_policy.renewal_alert.days_remaining ?? 0} 天），请及时安排年度续费`}
+                          </span>
+                        </div>
+                      )}
                     {rosterRequiresHmac && !cloudCfg.has_device_secret && (
                       <div
                         role="alert"

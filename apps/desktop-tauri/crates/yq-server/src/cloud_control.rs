@@ -357,6 +357,8 @@ pub struct CloudPolicyState {
     pub locked: bool,
     pub lock_reason: Option<String>,
     pub announcement: Option<String>,
+    #[serde(default)]
+    pub renewal_alert: Option<Value>,
     pub synced_at: Option<String>,
     pub last_command_ack: Option<CommandAck>,
     #[serde(default)]
@@ -427,6 +429,7 @@ impl CloudControlClient {
             locked: p.locked,
             lock_reason: p.lock_reason,
             announcement: p.announcement,
+            renewal_alert: None,
             synced_at: p.synced_at,
             last_command_ack: p.last_command_ack,
             roster_requires_hmac: false,
@@ -470,6 +473,7 @@ impl CloudControlClient {
             rt.policy.locked = p.locked;
             rt.policy.lock_reason = p.lock_reason;
             rt.policy.announcement = p.announcement;
+            rt.policy.renewal_alert = None;
             rt.policy.synced_at = p.synced_at;
             rt.policy.last_command_ack = p.last_command_ack;
             rt.policy.roster_requires_hmac = false;
@@ -1061,6 +1065,11 @@ impl CloudControlClient {
             rt.policy.announcement = policy_val
                 .and_then(|p| p.get("announcement").and_then(|v| v.as_str()))
                 .map(|s| s.to_string());
+            rt.policy.renewal_alert = policy_val
+                .and_then(|p| p.get("renewal_alert"))
+                .or_else(|| data.get("renewal_alert"))
+                .filter(|v| v.is_object())
+                .cloned();
             rt.policy.synced_at = Some(synced_at.clone());
             // P2-7: Never trust an untrusted/unsigned response's synced_at to poison last_signed_policy_at;
             // advance at most to local Utc::now() when locking without a verified Ed25519 policy signature.
@@ -1504,7 +1513,8 @@ impl CloudControlClient {
             .filter(|a| !a.is_empty())
             .unwrap_or_else(|| vec![json!("base_v2")]);
 
-        let payload = json!({
+        let tenant_code = pick_str("tenant_code", "");
+        let mut payload = json!({
             "server_serial": cfg.server_serial,
             "school_name": school_name,
             "venue_name": if venue_name == "未设置场地" { "信息科技教室 1".to_string() } else { venue_name },
@@ -1520,6 +1530,11 @@ impl CloudControlClient {
             "client_version": cfg.client_version,
             "note": pick_str("note", ""),
         });
+        if !tenant_code.is_empty() {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("tenant_code".to_string(), json!(tenant_code));
+            }
+        }
 
         let url = format!("{hq_base}/online/license-apply");
         let timeout = Duration::from_secs(8);

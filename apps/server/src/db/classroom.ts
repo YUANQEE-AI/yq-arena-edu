@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { EvaluationRecord, HelpRecord, RunRecord, SeatDashboardItem, WorkRecord } from '@yq-edu/shared';
+import type { EvaluationRecord, HelpRecord, RunRecord, SeatDashboardItem, WorkRecord, WorkSummary } from '@yq-edu/shared';
 import { getSceneFamilyName, getUnitBundle } from '@yq-edu/curriculum';
 import type { ArenaDatabase } from '../db.js';
 
@@ -63,16 +63,17 @@ import type { ArenaDatabase } from '../db.js';
     const regMap = new Map(regRows.map((r) => [r.seat_no, r]));
 
     const workRows = host.db
-      .prepare('SELECT * FROM works WHERE session_id = ? AND unit_id = ?')
+      .prepare('SELECT seat_no, status, saved_at FROM works WHERE session_id = ? AND unit_id = ?')
       .all(sessionId, activeUnitId) as Array<Record<string, unknown>>;
     const workMap = new Map(workRows.map((w) => [Number(w.seat_no), w]));
 
     const runRows = host.db
-      .prepare('SELECT run_id, seat_no, duration_s, outcome, started_at FROM run_records WHERE session_id = ? AND unit_id = ? ORDER BY started_at ASC')
+      .prepare('SELECT run_id, seat_no, duration_s, outcome, started_at, auto_score FROM run_records WHERE session_id = ? AND unit_id = ? ORDER BY started_at ASC')
       .all(sessionId, activeUnitId) as Array<{
       run_id: string;
       seat_no: number;
       duration_s: number;
+      auto_score: number;
       outcome: string;
       started_at: string;
     }>;
@@ -138,8 +139,10 @@ import type { ArenaDatabase } from '../db.js';
         absent_nos: absentNos,
         online: Boolean(onlineInfo),
         status,
+        work_saved_at: work ? String(work.saved_at) : null,
         run_count: sRuns.length,
         best_duration_s: bestDur,
+        best_auto_score: sRuns.length ? Math.max(...(completedRuns.length ? completedRuns : sRuns).map((r) => r.auto_score)) : null,
         best_outcome: completedRuns.length > 0 ? 'completed' : ((lastRun?.outcome as SeatDashboardItem['best_outcome']) ?? null),
         last_run_id: lastRun?.run_id ?? null,
         help_active: Boolean(help),
@@ -173,13 +176,31 @@ import type { ArenaDatabase } from '../db.js';
     const cfg = host.getConfig();
     const name = host.decryptStudentName(String(student.name_enc));
 
-    const allRuns = host.db
-      .prepare('SELECT * FROM run_records ORDER BY started_at DESC')
-      .all() as Array<Record<string, unknown>>;
-    const myRuns = allRuns.filter((r) => (JSON.parse(String(r.student_nos_json)) as string[]).includes(studentNo));
-
-    const allHelps = host.db.prepare('SELECT * FROM help_records').all() as Array<Record<string, unknown>>;
-    const myHelps = allHelps.filter((h) => (JSON.parse(String(h.student_nos_json)) as string[]).includes(studentNo));
+    // Use recorded authors, not today's seating. Never load other pupils' programs or events here.
+    const myRuns = host.db.prepare(
+      `SELECT run_id, session_id, seat_no, unit_id, params_json, started_at, duration_s, outcome, auto_score
+       FROM run_records WHERE EXISTS (SELECT 1 FROM json_each(student_nos_json) WHERE value = ?)
+       ORDER BY started_at DESC, rowid DESC`,
+    ).all(studentNo);
+    const myHelps = host.db.prepare(
+      `SELECT help_id, session_id, seat_no, unit_id, created_at, status
+       FROM help_records WHERE EXISTS (SELECT 1 FROM json_each(student_nos_json) WHERE value = ?)`,
+    ).all(studentNo);
+    const workRows = host.db.prepare(
+      `SELECT w.work_id, w.session_id, w.seat_no, w.unit_id, w.saved_at, w.status, w.auto_submitted, w.synced_after_end
+       FROM works w JOIN sessions s ON s.session_id = w.session_id
+       WHERE EXISTS (SELECT 1 FROM json_each(w.student_nos_json) WHERE value = ?)
+       ORDER BY s.started_at DESC, w.saved_at DESC, w.rowid DESC`,
+    ).all(studentNo);
+    const worksByUnit = new Map<string, WorkSummary>();
+    for (const w of workRows) {
+      const uid = String(w.unit_id);
+      if (!worksByUnit.has(uid)) worksByUnit.set(uid, {
+        work_id: String(w.work_id), session_id: String(w.session_id), seat_no: Number(w.seat_no), unit_id: uid,
+        saved_at: String(w.saved_at), status: w.status as WorkRecord['status'],
+        auto_submitted: Boolean(w.auto_submitted), synced_after_end: Boolean(w.synced_after_end),
+      });
+    }
 
     const evalRows = host.db
       .prepare('SELECT * FROM evaluations WHERE student_no = ?')
@@ -201,10 +222,10 @@ import type { ArenaDatabase } from '../db.js';
       ]),
     );
 
-    const allQuizRows = host.db
-      .prepare('SELECT * FROM lesson_quiz_records ORDER BY updated_at DESC')
-      .all() as Array<Record<string, unknown>>;
-    const myQuizzes = allQuizRows.filter((q) => (JSON.parse(String(q.student_nos_json)) as string[]).includes(studentNo));
+    const myQuizzes = host.db.prepare(
+      `SELECT unit_id, passed, correct_count, total_count, badge_name, updated_at FROM lesson_quiz_records
+       WHERE EXISTS (SELECT 1 FROM json_each(student_nos_json) WHERE value = ?) ORDER BY updated_at DESC`,
+    ).all(studentNo);
     const quizByUnit = new Map<
       string,
       { passed: boolean; correct_count: number; total_count: number; badge_name: string | null; updated_at: string }
@@ -229,7 +250,9 @@ import type { ArenaDatabase } from '../db.js';
     }
 
     const unitIds = new Set<string>([
+      ...worksByUnit.keys(),
       ...myRuns.map((r) => String(r.unit_id)),
+      ...helpCountByUnit.keys(),
       ...evalMap.keys(),
       ...quizByUnit.keys(),
     ]);
@@ -245,6 +268,7 @@ import type { ArenaDatabase } from '../db.js';
         unit_id: uid,
         title: bundle?.task.title ?? uid,
         scene_name: bundle ? getSceneFamilyName(bundle.task.scene.scene_id) : '未知场景',
+        latest_work: worksByUnit.get(uid) ?? null,
         run_count: uRuns.length,
         help_count: helpCountByUnit.get(uid) ?? 0,
         best_outcome: completed.length > 0 ? 'completed' : uRuns[0] ? String(uRuns[0].outcome) : null,
@@ -291,6 +315,7 @@ import type { ArenaDatabase } from '../db.js';
         ...myRuns.slice(0, 30).map((r) => ({
           kind: 'run' as const,
           id: String(r.run_id),
+          session_id: String(r.session_id),
           unit_id: String(r.unit_id),
           unit_title: getUnitBundle(String(r.unit_id))?.task.title ?? String(r.unit_id),
           t: String(r.started_at),
@@ -303,8 +328,9 @@ import type { ArenaDatabase } from '../db.js';
         ...myHelps.map((h) => ({
           kind: 'help' as const,
           id: String(h.help_id),
-          unit_id: '',
-          unit_title: '举手求助',
+          session_id: String(h.session_id),
+          unit_id: String(h.unit_id ?? ''),
+          unit_title: getUnitBundle(String(h.unit_id ?? ''))?.task.title ?? '举手求助',
           t: String(h.created_at),
           seat_no: Number(h.seat_no),
           outcome: String(h.status),
@@ -678,6 +704,8 @@ import type { ArenaDatabase } from '../db.js';
       saved_at: String(w.saved_at),
       status: String(w.status) as WorkRecord['status'],
       auto_submitted: Boolean(w.auto_submitted),
+      synced_after_end: Boolean(w.synced_after_end),
+      revision_note: w.revision_note ? String(w.revision_note) : null,
     };
   }
 

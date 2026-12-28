@@ -1,9 +1,12 @@
 import React from 'react';
+import { TeacherCollection } from './TeacherCollection';
 import {
   BLOCK_CATALOG,
   BLOCK_CATEGORIES,
   DEFAULT_STUDENT_SEATS,
   getRobotSpec,
+  hasCompletedChallenge,
+  isParticipatingSeat,
   LEVEL_LABELS,
   maxOpenParamsForLevel,
   type BlockCategory,
@@ -106,6 +109,8 @@ const SimViewport3D = React.lazy(() => import('../../sim3d/SimViewport3D').then(
 
 export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
   const { locale, tx, tOutcome, tWorkStatus, tUnit, tDyn } = useI18n();
+  const [returning, setReturning] = React.useState(false);
+  const noteLabel = tx('修改建议（选填）', 'Sugestão de melhoria (opcional)', 'Revision note (optional)', '修改建議（選填）');
   const {
     activeSession,
     allCatalogUnits,
@@ -118,6 +123,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
     handleTeacherAuthErr,
     helpQueue,
     labClaimMode,
+    loadActiveSession,
     loadSeatReplay,
     moreMenuOpen,
     moreMenuRef,
@@ -577,10 +583,10 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         setConfirmState({
                           title: tx('确定下课并收作品？', 'Terminar aula e recolher trabalhos?', 'End class and collect all work?', '確定下課並收作品？'),
                           description: tx(
-                            '所有尚未提交的在线座位作品将自动提交，并标注“下课自动提交”；离线座位将记为待补传。',
-                            'Todos os trabalhos online por submeter serão submetidos automaticamente; os postos offline ficarão pendentes de sincronização.',
-                            'All unsubmitted online seats will be auto-submitted; offline seats will be marked pending sync.',
-                            '所有尚未提交的在線座位作品將自動提交，並標註「下課自動提交」；離線座位將記為待補傳。',
+                            '系统会收取已保存的草稿和退回作品。离线座位恢复连接后可补传课内编辑的版本。',
+                            'Os rascunhos guardados e os trabalhos devolvidos serão recolhidos. As alterações feitas na aula podem ser sincronizadas ao restabelecer a ligação.',
+                            'Saved drafts and returned work will be collected. Offline seats can sync in-class edits after reconnecting.',
+                            '系統會收取已儲存的草稿和退回作品。離線座位恢復連線後可補傳課內編輯的版本。',
                           ),
                           confirmLabel: tx('确认下课收作品', 'Confirmar e Recolher', 'End & Collect', '確認下課收作品'),
                           tone: 'primary',
@@ -599,9 +605,8 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
 
                 {/* 课堂实时 KPI 进度条 + 带计数的状态快捷筛选 */}
                 {(() => {
-                  const occupied = dashSeats.filter((s) => s.display_names.length > 0);
-                  const doneCount = occupied.filter((s) => s.status === 'completed' || s.status === 'submitted').length;
-                  const completedOnly = occupied.filter((s) => s.status === 'completed').length;
+                  const occupied = dashSeats.filter(isParticipatingSeat);
+                  const doneCount = occupied.filter(hasCompletedChallenge).length;
                   const subCount = occupied.filter((s) => s.status === 'submitted').length;
                   const editingCount = occupied.filter(
                     (s) => s.status === 'editing' || s.status === 'running' || s.status === 'returned' || s.status === 'pending_sync',
@@ -614,7 +619,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                     { id: 'all' as const, label: tx('全部', 'Todos', 'All', '全部'), count: occupied.length },
                     { id: 'away' as const, label: tx('已脱离', 'Fora', 'Away', '已脫離'), count: awaySeatsCount },
                     { id: 'help' as const, label: tx('求助中', 'Ajuda', 'Help', '求助中'), count: helpQueue.length },
-                    { id: 'completed' as const, label: tWorkStatus('completed'), count: completedOnly },
+                    { id: 'completed' as const, label: tWorkStatus('completed'), count: doneCount },
                     { id: 'submitted' as const, label: tWorkStatus('submitted'), count: subCount },
                     { id: 'editing' as const, label: tWorkStatus('editing'), count: editingCount },
                     { id: 'not_started' as const, label: tWorkStatus('not_started'), count: notStartedCount },
@@ -749,7 +754,8 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         if (seatFilter === 'all') return true;
                         if (seatFilter === 'away') return s.online && !s.focused;
                         if (seatFilter === 'help') return s.help_active;
-                        if (s.display_names.length === 0) return false;
+                        if (!isParticipatingSeat(s)) return false;
+                        if (seatFilter === 'completed') return hasCompletedChallenge(s);
                         if (seatFilter === 'editing') {
                           return s.status === 'editing' || s.status === 'running' || s.status === 'returned' || s.status === 'pending_sync';
                         }
@@ -757,7 +763,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       })
                       .map((s, seatIdx) => {
                       const isSel = selectedSeatNo === s.seat_no;
-                      const isEmpty = s.display_names.length === 0;
+                      const isEmpty = !isParticipatingSeat(s);
                       const isAway = s.online && !s.focused;
                       const deferTileCls = seatIdx >= 15 ? 'yq-defer-tile ' : '';
                       if (compact45View) {
@@ -765,11 +771,11 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           ? 'bg-[#DC2626] animate-pulse'
                           : isAway
                             ? 'bg-[#DC2626]'
-                            : s.status === 'submitted' || s.status === 'completed'
+                            : hasCompletedChallenge(s)
                               ? 'bg-[#16A34A]'
                               : s.status === 'running'
                                 ? 'bg-[#EA5B18]'
-                                : s.status === 'editing' || s.online
+                                : s.status === 'editing' || s.status === 'submitted' || s.online
                                   ? 'bg-[#2563EB]'
                                   : 'bg-[#CBD5E1]';
                         return (
@@ -784,7 +790,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                   ? 'border-[#EA5B18] bg-[#FFF3EC] ring-1 ring-[#EA5B18]/40'
                                   : isAway
                                     ? 'border-[#DC2626] bg-[#FEF2F2]'
-                                    : s.status === 'completed' || s.status === 'submitted'
+                                    : hasCompletedChallenge(s)
                                       ? 'border-[#B6DFC7] bg-[#E9F5EE]/75 hover:border-[#1D5C3B]'
                                       : isEmpty
                                         ? 'border-dashed border-[#CBD5E1] bg-[#F8FAFC]/70 text-[#94A3B8]'
@@ -831,11 +837,11 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                         ? 'bg-[#DC2626]'
                         : s.help_active
                           ? 'bg-[#EA5B18]'
-                          : s.status === 'submitted' || s.status === 'completed'
+                          : hasCompletedChallenge(s)
                             ? 'bg-[#16A34A]'
                             : s.status === 'running'
                               ? 'bg-[#EA5B18]'
-                              : s.status === 'editing' || s.online
+                              : s.status === 'editing' || s.status === 'submitted' || s.online
                                 ? 'bg-[#0E3386]'
                                 : 'bg-transparent';
                       return (
@@ -1243,17 +1249,28 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                             </span>
                           )}
                         </div>
-                        {replayData.work?.status === 'submitted' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
+                        {replayData.work && replayData.work.session_id === activeSession.session_id && replayData.work.seat_no === selectedSeatNo &&
+                          replayData.work.unit_id === activeSession.active_unit_id && (
+                          <button type="button" className="inline-flex items-center gap-1 text-xs font-bold text-[#0E3386] hover:underline"
+                            onClick={() => ctx.setReviewTarget({ session_id: activeSession.session_id, seat_no: selectedSeatNo, unit_id: activeSession.active_unit_id, work_id: replayData.work?.work_id })}>
+                            <Eye className="h-3.5 w-3.5" />{tx('查看保存的程序', 'Ver programa guardado', 'Review saved program', '檢視儲存的程式')}
+                          </button>
+                        )}
+                        {replayData.work?.status === 'submitted' && replayData.work.session_id === activeSession.session_id &&
+                          replayData.seat_no === selectedSeatNo && replayData.work.unit_id === activeSession.active_unit_id && (
+                          <form key={`${replayData.work.work_id}:${replayData.work.saved_at}`} className="space-y-2"
+                            onSubmit={async (event) => {
+                              event.preventDefault();
+                              if (returning) return;
+                              const note = new FormData(event.currentTarget).get('note');
+                              setReturning(true);
                               try {
                                 await apiRequest(`/api/v1/sessions/${activeSession.session_id}/works/${selectedSeatNo}/return`, {
                                   method: 'POST',
                                   role: 'teacher',
-                                  body: {},
+                                  body: { unit_id: replayData.work?.unit_id, expected_saved_at: replayData.work?.saved_at, revision_note: note },
                                 });
-                                await loadSeatReplay(activeSession.session_id, selectedSeatNo);
+                                void loadActiveSession().catch(handleTeacherAuthErr);
                                 notify(
                                   tx(
                                     `已退回 ${String(selectedSeatNo).padStart(2, '0')} 号座作品，学生可继续修改`,
@@ -1264,15 +1281,22 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                 );
                               } catch (err) {
                                 if (!handleTeacherAuthErr(err)) {
+                                  if (err instanceof ApiError && err.status === 409) void loadActiveSession().catch(handleTeacherAuthErr);
                                   notify(err instanceof Error ? err.message : tx('退回作品失败', 'Falha ao devolver trabalho', 'Failed to return work', '退回作品失敗'), 'warn');
                                 }
+                              } finally {
+                                setReturning(false);
                               }
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#EA5B18] bg-[#FFF3EC] px-3 py-1.5 text-xs font-bold text-[#9A3412] hover:bg-[#f9e1d4] cursor-pointer"
-                          >
-                            <Undo2 className="h-3.5 w-3.5" />
-                            {tx('退回作品让同学继续修改', 'Devolver Trabalho para Revisão', 'Return Work for Revision', '退回作品讓同學繼續修改')}
-                          </button>
+                            }}>
+                            <input name="note" aria-label={noteLabel} placeholder={noteLabel} maxLength={160}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs focus:border-[#0E3386]" />
+                            <button type="submit" disabled={returning}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#EA5B18] bg-[#FFF3EC] px-3 py-1.5 text-xs font-bold text-[#9A3412] hover:bg-[#f9e1d4] cursor-pointer disabled:opacity-50"
+                            >
+                              <Undo2 className="h-3.5 w-3.5" />
+                              {tx('退回作品让同学继续修改', 'Devolver Trabalho para Revisão', 'Return Work for Revision', '退回作品讓同學繼續修改')}
+                            </button>
+                          </form>
                         )}
                         {replayData.snapshots.length > 0 && (
                           <div className="rounded-lg border border-[#E2E8F0] bg-white p-2 text-xs tabular-nums text-[#475569]">
@@ -1291,7 +1315,8 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
               </div>
             ) : (
               /* 未开课状态 */
-              <div className="flex h-full min-h-[380px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#E2E8F0] bg-[#F8FAFC] p-8 text-center">
+              <div className="space-y-5">
+              <div className="flex min-h-[224px] flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#E2E8F0] bg-[#F8FAFC] p-6 text-center">
                 <MonitorPlay className="h-12 w-12 text-[#0E3386]" />
                 <h2 className="mt-3 text-xl font-black text-[#0F172A]">
                   {tx('当前没有进行中的课堂', 'Nenhuma aula em curso', 'No Active Class Session', '目前沒有進行中的課堂')}
@@ -1310,7 +1335,7 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                     try {
                       const allP = await fetchPlansRaw();
                       setModalPlans(allP);
-                      const cid = normalClasses[0]?.class_id ?? '';
+                      const cid = normalClasses.find((c) => !c.archived)?.class_id ?? '';
                       setStartClassId(cid);
                       const matching = allP.filter((p) => p.class_id === cid);
                       setStartPlanId((matching[0] ?? allP[0])?.plan_id ?? '');
@@ -1324,6 +1349,8 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                   <Play className="h-4 w-4 fill-current" />
                   {tx('选择班级并开课', 'Selecionar Turma e Iniciar Aula', 'Select Class & Start', '選擇班級並開課')}
                 </button>
+              </div>
+              <TeacherCollection ctx={ctx} />
               </div>
             )
           )}

@@ -283,6 +283,50 @@ pub fn format_error_message(code: &str, audience: &str, vars: &[(&str, String)])
     format_error_message_localized(code, audience, vars, "zh-CN")
 }
 
+/// Resolve legacy parameter names and incomplete teacher limits into the same
+/// task specifications used during execution and historical replay.
+pub fn normalize_lesson_settings(raw: &Value) -> Option<Value> {
+    let task = &get_unit_bundle(raw["unit_id"].as_str()?)?["task"];
+    if !matches!(raw["level"].as_i64(), Some(1..=4)) { return None; }
+    let blocks = raw.get("allowed_blocks").filter(|b| !b.is_null()).unwrap_or(&task["blocks"]["whitelist"]).as_array()?;
+    let mut allowed = Vec::new();
+    for block in blocks {
+        if block.as_str()?.trim().is_empty() { return None; }
+        if !allowed.contains(block) { allowed.push(block.clone()); }
+    }
+    let mut specs: Vec<Value> = Vec::new();
+    let params = task["params"].as_array()?;
+    if let Some(input) = raw.get("open_params").filter(|v| !v.is_null()) {
+        for item in input.as_array()? {
+            let name = item.as_str().or_else(|| item["name"].as_str())?;
+            if specs.iter().any(|p| p["name"] == name) { return None; }
+            let base = params.iter().find(|p| p["name"] == name)?;
+            let read = |key: &str| item.get(key).filter(|v| !v.is_null()).unwrap_or(&base[key]).as_f64();
+            let min = read("min")?;
+            let max = read("max")?;
+            let step = read("step")?;
+            if min < base["min"].as_f64()? - 1e-6 || max > base["max"].as_f64()? + 1e-6 || min > max || step <= 0.0 {
+                return None;
+            }
+            let default = match item.get("default").filter(|v| !v.is_null()) {
+                Some(v) => v.as_f64()?,
+                None => base["default"].as_f64()?.clamp(min, max),
+            };
+            if default < min || default > max { return None; }
+            let mut spec = base.clone();
+            spec["min"] = Value::from(min);
+            spec["max"] = Value::from(max);
+            spec["step"] = Value::from(step);
+            spec["default"] = Value::from(default);
+            specs.push(spec);
+        }
+    }
+    let mut unit = raw.clone();
+    unit["open_params"] = Value::Array(specs);
+    unit["allowed_blocks"] = Value::Array(allowed);
+    Some(unit)
+}
+
 pub fn max_open_params_for_level(level: i64) -> usize {
     let key = level.to_string();
     catalog()

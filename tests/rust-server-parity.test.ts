@@ -6,12 +6,12 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { canonicalJson } from '@yq-edu/shared';
+import { classroomContract } from './classroom-contract';
 
 const ROOT = path.resolve(__dirname, '..');
 const RUST_BIN_NAME = process.platform === 'win32' ? 'yq-server.exe' : 'yq-server';
-const RUST_BIN_DEBUG = path.join(ROOT, 'apps/desktop-tauri/target/debug', RUST_BIN_NAME);
-const RUST_BIN_RELEASE = path.join(ROOT, 'apps/desktop-tauri/target/release', RUST_BIN_NAME);
-const RUST_BIN = fs.existsSync(RUST_BIN_RELEASE) ? RUST_BIN_RELEASE : RUST_BIN_DEBUG;
+// Only debug builds support the disposable demo school. Release builds force production mode.
+const RUST_BIN = path.join(ROOT, 'apps/desktop-tauri/target/debug', RUST_BIN_NAME);
 
 const hasRustBin = fs.existsSync(RUST_BIN);
 
@@ -132,6 +132,8 @@ describe.skipIf(!hasRustBin)('Pure Rust yq-server cross-runtime parity E2E', () 
     });
     expect(badRes.status).toBe(401);
   });
+
+  classroomContract(() => demoBase);
 
   it('runs full classroom lifecycle: session start, student join/run/work/quiz/help, WS push, teacher control, exports', async () => {
     const startRes = await fetch(`${demoBase}/api/v1/sessions/start`, {

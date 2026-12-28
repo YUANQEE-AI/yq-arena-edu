@@ -243,6 +243,130 @@ public class LicenseVoucherService {
         return out;
     }
 
+    /**
+     * Builds a renewal alert payload for a single license (used both in HQ renewal center and school heartbeats).
+     * Returns null when the license has no expiry date (e.g. perpetual without expiry) or is revoked.
+     */
+    public Map<String, Object> buildRenewalAlert(LicenseRecord lic) {
+        if (lic == null || "revoked".equalsIgnoreCase(lic.getStatus())) {
+            return null;
+        }
+        String effectiveEnd = (lic.getExpireAt() != null && !lic.getExpireAt().isBlank())
+                ? lic.getExpireAt()
+                : (("subscription".equalsIgnoreCase(lic.getLicenseType()) || "demo".equalsIgnoreCase(lic.getLicenseType()))
+                        ? lic.getServiceEndDate()
+                        : null);
+        if (effectiveEnd == null || effectiveEnd.isBlank() || effectiveEnd.length() < 10) {
+            return null;
+        }
+        LocalDate expDate;
+        try {
+            expDate = LocalDate.parse(effectiveEnd.substring(0, 10));
+        } catch (Exception e) {
+            return null;
+        }
+        long daysRemaining = ChronoUnit.DAYS.between(LocalDate.now(), expDate);
+        String level;
+        String message;
+        if (daysRemaining <= 0) {
+            level = "expired";
+            message = "本校服务授权已于 " + expDate + " 到期，请及时联系商务续费以免影响正常授课";
+        } else if (daysRemaining <= 7) {
+            level = "urgent";
+            message = "紧急续费提醒：本校服务授权将于 " + daysRemaining + " 天后到期（" + expDate + "），请尽快安排年度续费";
+        } else if (daysRemaining <= 15) {
+            level = "warning";
+            message = "续费提醒：本校服务授权将在 " + daysRemaining + " 天后到期（" + expDate + "），建议提前发起续费";
+        } else if (daysRemaining <= 30) {
+            level = "upcoming";
+            message = "温馨提示：本校服务授权剩余 " + daysRemaining + " 天（" + expDate + " 到期），可提前预约年度续费";
+        } else {
+            level = "ok";
+            message = null;
+        }
+        Map<String, Object> alert = new LinkedHashMap<>();
+        alert.put("level", level);
+        alert.put("days_remaining", daysRemaining);
+        alert.put("expire_at", expDate.toString());
+        alert.put("sku", lic.getSku());
+        alert.put("license_type", lic.getLicenseType());
+        if (message != null) {
+            alert.put("message", message);
+        }
+        return alert;
+    }
+
+    /**
+     * Tenant-scoped renewal center: lists all active/expired licenses expiring within `withinDays` (default 30),
+     * bucketed into expired / urgent_7d / soon_15d / upcoming_30d.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> listRenewalsDue(int withinDays) {
+        int safeDays = Math.max(1, Math.min(365, withinDays));
+        Map<String, Organization> orgMap = new HashMap<>();
+        for (Organization o : orgRepo.findAll()) {
+            if (TenantContext.matchesCurrentTenant(o.getTenantId())) {
+                orgMap.put(o.getOrgId(), o);
+            }
+        }
+        List<Map<String, Object>> items = new ArrayList<>();
+        int expiredCnt = 0;
+        int urgent7dCnt = 0;
+        int soon15dCnt = 0;
+        int upcomingCnt = 0;
+
+        for (LicenseRecord lic : licenseRepo.findByCurrentTrueOrderByIssuedAtDesc()) {
+            if (!TenantContext.matchesCurrentTenant(lic.getTenantId())) continue;
+            if ("revoked".equalsIgnoreCase(lic.getStatus())) continue;
+            Map<String, Object> alert = buildRenewalAlert(lic);
+            if (alert == null) continue;
+            long days = ((Number) alert.get("days_remaining")).longValue();
+            if (days > safeDays) continue;
+
+            if (days <= 0) expiredCnt++;
+            else if (days <= 7) urgent7dCnt++;
+            else if (days <= 15) soon15dCnt++;
+            else upcomingCnt++;
+
+            Organization org = orgMap.get(lic.getOrgId());
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("org_id", lic.getOrgId());
+            row.put("org_code", org != null ? org.getOrgCode() : null);
+            row.put("school_code", org != null ? org.getSchoolCode() : null);
+            row.put("school_name", lic.getSchoolName());
+            row.put("venue_name", lic.getVenueName());
+            row.put("region", org != null ? org.getRegion() : null);
+            row.put("contact_name", org != null ? org.getContactName() : null);
+            row.put("contact_phone", org != null ? org.getContactPhone() : null);
+            row.put("network_status", org != null ? org.getNetworkStatus() : "offline");
+            row.put("server_serial", lic.getServerSerial());
+            row.put("license_id", lic.getLicenseId());
+            row.put("license_type", lic.getLicenseType());
+            row.put("sku", lic.getSku());
+            row.put("student_seats", lic.getStudentSeats());
+            row.put("expire_at", alert.get("expire_at"));
+            row.put("days_remaining", days);
+            row.put("alert_level", alert.get("level"));
+            row.put("message", alert.get("message"));
+            items.add(row);
+        }
+        items.sort(Comparator.comparingLong(r -> ((Number) r.get("days_remaining")).longValue()));
+
+        Map<String, Object> counts = new LinkedHashMap<>();
+        counts.put("total", items.size());
+        counts.put("expired", expiredCnt);
+        counts.put("urgent_7d", urgent7dCnt);
+        counts.put("soon_15d", soon15dCnt);
+        counts.put("upcoming_30d", upcomingCnt);
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("within_days", safeDays);
+        resp.put("counts", counts);
+        resp.put("items", items);
+        return resp;
+    }
+
     @Transactional(readOnly = true)
     public Map<String, Object> listLicenses(String orgId, String licenseType, boolean includeHistory, int page, int size) {
         int safePage = Math.max(0, page);

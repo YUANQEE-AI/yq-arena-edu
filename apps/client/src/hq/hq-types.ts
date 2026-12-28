@@ -1183,6 +1183,73 @@ export interface HqTenantRecord {
   };
 }
 
+export interface HqLinkedPartnerSummary {
+  partner_id: string;
+  partner_code: string;
+  partner_name: string;
+  partner_type: 'ordinary_partner' | 'city_exclusive_agent' | string;
+  status: string;
+  province?: string | null;
+  city?: string | null;
+  discount_bps: number;
+  unit_purchase_price_yuan: number;
+  initial_prepayment_yuan: number;
+  prepayment_balance_yuan: number;
+  prepayment_deducted_total_yuan: number;
+  prepayment_expire_at?: string | null;
+  auth_start_date?: string | null;
+  auth_end_date?: string | null;
+  target_90d_schools: number;
+  target_180d_schools: number;
+  annual_target_schools: number;
+  assessment_year: string;
+  qualified_annual_schools: number;
+  recent_ledger: Array<{
+    id: number;
+    entry_type: string;
+    delta_yuan: number;
+    balance_after_yuan: number;
+    order_id?: string | null;
+    school_code?: string | null;
+    detail: string;
+    created_at: string;
+  }>;
+}
+
+export interface HqRenewalDueItem {
+  org_id: string;
+  org_code?: string | null;
+  school_code?: string | null;
+  school_name: string;
+  venue_name: string;
+  region?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  network_status: string;
+  server_serial: string;
+  license_id: string;
+  license_type: string;
+  sku: string;
+  student_seats: number;
+  expire_at: string;
+  days_remaining: number;
+  alert_level: 'expired' | 'urgent' | 'warning' | 'upcoming' | 'ok' | string;
+  message?: string | null;
+}
+
+export interface HqRenewalsDueResp {
+  ok: boolean;
+  within_days: number;
+  counts: {
+    total: number;
+    expired: number;
+    urgent_7d: number;
+    soon_15d: number;
+    upcoming_30d: number;
+  };
+  items: HqRenewalDueItem[];
+}
+
 export interface HqCurrentWorkspaceResp {
   ok: boolean;
   platform_scope: boolean;
@@ -1190,6 +1257,7 @@ export interface HqCurrentWorkspaceResp {
   active_tenant_id: string;
   home_tenant_id: string;
   active_tenant: HqTenantRecord;
+  linked_partner_summary?: HqLinkedPartnerSummary | null;
   isolation: HqTenantIsolationStatus;
   available_tenants: Array<{
     tenant_id: string;

@@ -5,7 +5,6 @@ pub mod metering;
 pub mod schema;
 pub mod seed;
 
-pub use classroom::SeatQuizUpsert;
 pub use config_license::{
     CloudConfig, CommandAck, FocusState, GuardState, OnlineSeatInfo, PersistedCloudPolicy,
 };

@@ -311,8 +311,22 @@ public final class HqDtos {
             @JsonProperty("client_version")
             String clientVersion,
             @Size(max = 500)
-            String note
-    ) {}
+            String note,
+            @JsonProperty("tenant_code")
+            @Size(max = 48)
+            String tenantCode
+    ) {
+        public LicenseApplyRequest(
+                String serverSerial, String schoolName, String venueName, String orgType,
+                String region, String countryCode, String contactName, String contactPhone,
+                String requestedLicenseType, Integer requestedSeats, Integer requestedTeachers,
+                List<String> requestedPacks, String clientVersion, String note
+        ) {
+            this(serverSerial, schoolName, venueName, orgType, region, countryCode, contactName,
+                    contactPhone, requestedLicenseType, requestedSeats, requestedTeachers,
+                    requestedPacks, clientVersion, note, null);
+        }
+    }
 
     public record ApproveLicenseApplicationRequest(
             @JsonProperty("license_type") String licenseType,

@@ -566,6 +566,21 @@ impl AppState {
             input_j,
         ) = row?;
 
+        let (unit_id, work_status, work_saved_at, help_active, ended_at, revision_note) = self.db.with_conn(|c| {
+            c.query_row(
+                "WITH current AS (
+                   SELECT s.session_id, s.ended_at,
+                     json_extract(COALESCE(s.plan_units_snapshot_json, p.units_json), '$[' || s.active_unit_index || '].unit_id') AS uid
+                   FROM sessions s LEFT JOIN lesson_plans p ON s.plan_id = p.plan_id WHERE s.session_id = ?1
+                 )
+                 SELECT uid, w.status, w.saved_at, EXISTS(
+                   SELECT 1 FROM help_records WHERE session_id = ?1 AND seat_no = ?2 AND status = 'open'
+                 ), ended_at, w.revision_note FROM current LEFT JOIN works w ON w.session_id = current.session_id AND w.seat_no = ?2 AND w.unit_id = uid",
+                params![session_id, seat_no],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?,
+                        r.get::<_, bool>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?)),
+            ).unwrap_or_default()
+        });
         let is_active = status == "active";
         let locked_seats: Vec<i64> = serde_json::from_str(&locked_j).unwrap_or_default();
         let black_seats: Vec<i64> = serde_json::from_str(&black_j).unwrap_or_default();
@@ -633,6 +648,12 @@ impl AppState {
                 "session_id": session_id,
                 "status": status,
                 "active_unit_index": active_unit_index,
+                "active_unit_id": unit_id,
+                "work_status": work_status,
+                "work_saved_at": work_saved_at,
+                "revision_note": revision_note,
+                "help_active": is_active && help_active,
+                "ended_at": ended_at,
                 "paused": is_active && paused != 0,
                 "focus_locked": focus_locked,
                 "seat_locked": seat_locked,
@@ -1074,7 +1095,7 @@ impl AppState {
             return None;
         }
         let idx = (active_unit_index.max(0) as usize).min(plan_units.len() - 1);
-        let unit_cfg = plan_units[idx].clone();
+        let unit_cfg = crate::catalog::normalize_lesson_settings(&plan_units[idx]).unwrap_or_else(|| plan_units[idx].clone());
         let unit_id = unit_cfg["unit_id"].as_str()?;
         let bundle = get_unit_bundle(unit_id)?;
         let default_scene_id = bundle.pointer("/task/scene/scene_id").and_then(|v| v.as_str()).unwrap_or("SCN-XIAOQU-01");

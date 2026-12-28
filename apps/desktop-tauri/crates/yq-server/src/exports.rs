@@ -28,6 +28,8 @@ pub struct GradeExportRow {
     pub auto_score_ref: Option<f64>,
     pub teacher_grade: Option<String>,
     pub teacher_comment: String,
+    pub work_status: String,
+    pub quiz_result: String,
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +236,28 @@ pub fn parse_roster_xlsx(
     Ok((valid, errors))
 }
 
+pub fn work_label(work: &Value) -> &'static str {
+    match work["status"].as_str() {
+        Some("submitted") if work["synced_after_end"] == true => "课后补传",
+        Some("submitted") if work["auto_submitted"] == true => "下课自动提交",
+        Some("submitted") => "已提交",
+        Some("returned") => "已退回",
+        Some("editing") => "编辑中",
+        Some("pending_sync") => "待补传",
+        _ => "暂无作品",
+    }
+}
+
+pub fn quiz_label(unit: &Value) -> String {
+    if let Some(badge) = unit["badge_name"].as_str() {
+        return badge.to_owned();
+    }
+    match unit["quiz_total"].as_i64() {
+        Some(total) if total > 0 => format!("{}/{} 题", unit["quiz_correct"].as_i64().unwrap_or_default(), total),
+        _ => "-".to_string(),
+    }
+}
+
 pub fn build_grades_xlsx(class_name: &str, rows: &[GradeExportRow]) -> Result<Vec<u8>, String> {
     let mut wb = Workbook::new();
     let ws = wb.add_worksheet();
@@ -254,6 +278,8 @@ pub fn build_grades_xlsx(class_name: &str, rows: &[GradeExportRow]) -> Result<Ve
         ("自动得分（参考）", 17.0),
         ("教师评价等级", 15.0),
         ("教师评语", 34.0),
+        ("最近作品", 16.0),
+        ("原理测验 / 徽章", 22.0),
     ];
     for (col, (title, width)) in headers.iter().enumerate() {
         let _ = ws.set_column_width(col as u16, *width);
@@ -285,6 +311,8 @@ pub fn build_grades_xlsx(class_name: &str, rows: &[GradeExportRow]) -> Result<Ve
         }
         let _ = ws.write_string(row, 9, &grade);
         let _ = ws.write_string(row, 10, &r.teacher_comment);
+        let _ = ws.write_string(row, 11, &r.work_status);
+        let _ = ws.write_string(row, 12, &r.quiz_result);
     }
     let note_row = (rows.len() + 2) as u32;
     let note_fmt = Format::new().set_italic().set_font_color(Color::RGB(0x555555)).set_font_size(10);
@@ -298,7 +326,7 @@ pub fn build_grades_xlsx(class_name: &str, rows: &[GradeExportRow]) -> Result<Ve
 }
 
 pub fn build_grades_csv(rows: &[GradeExportRow]) -> Vec<u8> {
-    let header = "学号,姓名,班级,单元编号,单元名称,运行次数,求助次数,最好结果,自动得分(参考),教师评价等级,教师评语";
+    let header = "学号,姓名,班级,单元编号,单元名称,运行次数,求助次数,最好结果,自动得分(参考),教师评价等级,教师评语,最近作品,原理测验 / 徽章";
     let mut lines = Vec::with_capacity(rows.len() + 1);
     lines.push(header.to_string());
     for r in rows {
@@ -325,6 +353,8 @@ pub fn build_grades_csv(rows: &[GradeExportRow]) -> Vec<u8> {
             score,
             grade,
             r.teacher_comment.clone(),
+            r.work_status.clone(),
+            r.quiz_result.clone(),
         ]
         .iter()
         .map(|s| escape_csv_cell(s))
@@ -539,10 +569,11 @@ pub fn build_portfolio_printable_html(portfolio: &Value) -> String {
                     let grade = u["teacher_grade"].as_str().map(t_grade).unwrap_or("待评价");
                     let comment = u["comment"].as_str().unwrap_or("");
                     format!(
-                        r#"<tr><td><strong>{}</strong><div class="sub">{} · {}</div></td><td>{}</td><td>{} 次</td><td>{}</td><td><span class="badge">{}</span></td><td>{}</td></tr>"#,
+                        r#"<tr><td><strong>{}</strong><div class="sub">{} · {}</div><div class="sub">最近作品 · {}</div></td><td>{}</td><td>{} 次</td><td>{}</td><td><span class="badge">{}</span></td><td>{}</td></tr>"#,
                         escape_html(u["title"].as_str().unwrap_or("")),
                         escape_html(u["unit_id"].as_str().unwrap_or("")),
                         escape_html(u["scene_name"].as_str().unwrap_or("")),
+                        work_label(&u["latest_work"]),
                         escape_html(&best),
                         u["run_count"].as_i64().unwrap_or(0),
                         quiz_html,

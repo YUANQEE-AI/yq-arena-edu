@@ -566,6 +566,8 @@ public class DeviceHeartbeatService {
             redisMiddleware.evictBusinessCaches();
         }
 
+        Map<String, Object> renewalAlert = licenseVoucherService.buildRenewalAlert(lic);
+
         Map<String, Object> cloudPolicy = new LinkedHashMap<>();
         cloudPolicy.put("server_serial", org.getServerSerial());
         cloudPolicy.put("locked", orgSuspended);
@@ -577,6 +579,9 @@ public class DeviceHeartbeatService {
         }
         if (org.getCloudAnnouncement() != null) {
             cloudPolicy.put("announcement", org.getCloudAnnouncement());
+        }
+        if (renewalAlert != null && !"ok".equals(renewalAlert.get("level"))) {
+            cloudPolicy.put("renewal_alert", renewalAlert);
         }
         cloudPolicy.put("synced_at", now);
         String cloudPolicySig = cryptoService.signCanonical(cloudPolicy);
@@ -605,6 +610,9 @@ public class DeviceHeartbeatService {
             resp.put("hq_public_key_sig", publicKeyDelegationSig);
         }
         resp.put("license_eval", eval);
+        if (renewalAlert != null) {
+            resp.put("renewal_alert", renewalAlert);
+        }
         if (signedTeacherRoster != null) {
             resp.put("signed_teacher_roster", signedTeacherRoster);
         } else if (!orgSuspended && requireHmacForTeacherRoster && !hmacVerified) {

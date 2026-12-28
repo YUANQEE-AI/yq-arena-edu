@@ -20,6 +20,9 @@ public interface AuditLogRepository extends JpaRepository<AuditLog, String>, Jpa
     List<AuditLog> findByChainSeqIsNotNullOrderByChainSeqAsc();
     List<AuditLog> findTop500ByChainSeqGreaterThanOrderByChainSeqAsc(long lastChainSeq);
     long countByChainSeqIsNotNull();
+    long countByTenantId(String tenantId);
+    long countByTenantIdAndChainSeqIsNotNull(String tenantId);
+    Optional<AuditLog> findTopByTenantIdAndChainSeqIsNotNullOrderByChainSeqDesc(String tenantId);
 
     @Query("SELECT a FROM AuditLog a ORDER BY a.createdAt DESC, a.logId DESC")
     List<AuditLog> findFirstCsvBatch(Pageable pageable);

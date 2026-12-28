@@ -80,6 +80,16 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     buildDiscoveryPayload,
   } = ctx;
 
+  // Late uploads may refer to a previous unit in this lesson. Demo kits can also
+  // open curriculum units directly from the student quick switch.
+  function acceptsUnit(sessionId: string, unitId: string): boolean {
+    if (!unitId || !getUnitBundle(unitId)) return false;
+    const units = JSON.parse(db.getSessionPlan(sessionId)?.units_json ?? '[]') as LessonPlanUnitConfig[];
+    if (units.some((u) => u.unit_id === unitId)) return true;
+    const license = db.evaluateCurrentLicense();
+    return license.license_type === 'demo' && !license.expired;
+  }
+
   // ============================================================================
   // IF-04 学生进入课堂（机位自动进入 / 4位班级码进入）
   // ============================================================================
@@ -434,15 +444,34 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
 
     const seatInfo = getEffectiveSeatStudents(body.session_id, seatNo);
     const runId = body.run_id || `run_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    const startedAt = body.started_at || new Date().toISOString();
-
-    db.db
+    const start = body.started_at ? new Date(body.started_at) : new Date();
+    if (!acceptsUnit(body.session_id, body.unit_id) || !Number.isFinite(start.getTime()) ||
+        !['completed', 'incomplete', 'collision', 'timeout', 'aborted'].includes(body.outcome) ||
+        !body.program || typeof body.program !== 'object' || !Number.isSafeInteger(body.seed) ||
+        !Number.isFinite(body.duration_s) || body.duration_s < 0 || !Number.isFinite(body.auto_score) ||
+        body.auto_score < 0 || body.auto_score > 100) {
+      return reply.code(400).send({ ok: false, message: '运行记录或课堂单元无效' });
+    }
+    const submitted = db.db.prepare(
+      "SELECT saved_at, auto_submitted FROM works WHERE session_id = ? AND seat_no = ? AND unit_id = ? AND status = 'submitted'",
+    ).get(body.session_id, seatNo, body.unit_id);
+    const late = ses.status === 'ended' && (!body.started_at || start.getTime() > Date.parse(String(ses.ended_at)) + 120_000);
+    const locked = submitted && !submitted.auto_submitted && (!body.started_at || start.getTime() > Date.parse(String(submitted.saved_at)));
+    // A genuine pre-submission run can still be waiting in the offline queue.
+    if (late || locked) {
+      const recent = db.getSeatRuns(body.session_id, seatNo, body.unit_id);
+      if (recent.some((r) => r.run_id === runId)) return { ok: true, run_id: runId, duplicate: true, recent_runs: recent };
+      if (locked) return reply.code(409).send({ ok: false, message: '作品已提交，请老师退回后再运行' });
+      return reply.code(409).send({ ok: false, message: '课堂已结束，不能追加课后运行' });
+    }
+    const inserted = db.db
       .prepare(
-        `INSERT OR IGNORE INTO run_records (
+        `INSERT INTO run_records (
           run_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json,
           seed, started_at, duration_s, outcome, error_code, auto_score, collision_pos_json,
           photos_count, events_json, speed_multiplier, load_time_ms, avg_fps
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id) DO NOTHING`,
       )
       .run(
         runId,
@@ -454,10 +483,10 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
         JSON.stringify(body.params ?? {}),
         body.weights ? JSON.stringify(body.weights) : null,
         Number(body.seed),
-        startedAt,
+        start.toISOString(),
         Number(body.duration_s),
         body.outcome,
-        body.error_code,
+        body.error_code ?? '',
         Number(body.auto_score),
         body.collision_pos ? JSON.stringify(body.collision_pos) : null,
         Number(body.photos_count ?? 0),
@@ -467,8 +496,16 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
         body.avg_fps ?? null,
       );
 
-    runningSeatsBySession.get(body.session_id)?.delete(Number(body.seat_no));
-    if (body.outcome === 'completed') {
+    const recent = db.getSeatRuns(body.session_id, seatNo, body.unit_id);
+    if (!inserted.changes) {
+      if (!recent.some((r) => r.run_id === runId)) {
+        return reply.code(409).send({ ok: false, message: '运行编号与其他记录冲突' });
+      }
+      return { ok: true, run_id: runId, duplicate: true, recent_runs: recent };
+    }
+    const live = ses.status === 'active' && buildUnitContextForSession(ses).task.unit_id === body.unit_id;
+    if (live) runningSeatsBySession.get(body.session_id)?.delete(seatNo);
+    if (live && body.outcome === 'completed') {
       broadcastToShowcaseAndTeachers({
         event: 'showcase_celebration',
         session_id: body.session_id,
@@ -482,9 +519,7 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
         ts: new Date().toISOString(),
       });
     }
-    broadcastDashboard(body.session_id);
-
-    const recent = db.getSeatRuns(body.session_id, Number(body.seat_no), body.unit_id);
+    if (live) broadcastDashboard(body.session_id);
     return { ok: true, run_id: runId, recent_runs: recent };
   });
 
@@ -510,7 +545,7 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     if (Number.isNaN(timestamp.getTime())) {
       return reply.code(400).send({ ok: false, message: '作品保存时间无效' });
     }
-    const savedAt = timestamp.toISOString();
+    let savedAt = timestamp.toISOString();
     const seatNo = Number(body.seat_no);
     const seatCapacity = db.getSeatCapacity();
     if (!Number.isInteger(seatNo) || seatNo < 1 || seatNo > seatCapacity) {
@@ -520,6 +555,10 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     if (!ctx.verifySeatClaimToken(body.session_id, seatNo, providedToken)) {
       return reply.code(403).send({ ok: false, code: 'E102', message: '座位登录凭据无效或缺失，请重新进入课堂' });
     }
+    if (!acceptsUnit(body.session_id, body.unit_id) || !body.program || typeof body.program !== 'object' ||
+        (body.submit !== undefined && typeof body.submit !== 'boolean')) {
+      return reply.code(400).send({ ok: false, message: '作品或课堂单元无效' });
+    }
     const outcome = db.writeTransaction(() => {
       const session = db.db.prepare('SELECT status, ended_at, class_id FROM sessions WHERE session_id = ?').get(body.session_id) as
         | { status: string; ended_at: string | null; class_id: string }
@@ -527,8 +566,15 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       if (!session) return { code: 404, data: { ok: false, message: '课堂不存在' } };
 
       const existing = db.getSeatWork(body.session_id, seatNo, body.unit_id);
+      // Legacy clients omit saved_at. Two sequential writes may share a millisecond.
+      if (!body.saved_at && existing && session.status === 'active' && savedAt <= existing.saved_at) {
+        savedAt = new Date(Date.parse(existing.saved_at) + 1).toISOString();
+      }
       if (existing?.status === 'submitted' && session.status === 'active') {
-        return { code: 409, data: { ok: false, message: '作品已提交，如需修改请老师退回' } };
+        if (body.submit && existing.saved_at === savedAt) {
+          return { code: 200, data: { ok: true, work_id: existing.work_id, status: existing.status, saved_at: savedAt, duplicate: true } };
+        }
+        return { code: 409, data: { ok: false, status: 'submitted', message: '作品已提交，如需修改请老师退回' } };
       }
       if (session.status === 'ended') {
         const endedMs = session.ended_at ? Date.parse(session.ended_at) : Number.NaN;
@@ -536,7 +582,7 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
           return { code: 409, data: { ok: false, message: '课堂已结束，不能覆写课后修改的作品' } };
         }
       }
-      if (existing && (savedAt <= existing.saved_at || (existing.status === 'submitted' && !existing.auto_submitted))) {
+      if (existing && (savedAt <= existing.saved_at || existing.synced_after_end || (existing.status === 'submitted' && !existing.auto_submitted))) {
         return {
           code: 200,
           data: { ok: true, work_id: existing.work_id, status: existing.status, saved_at: existing.saved_at, skipped_stale: true },
@@ -548,8 +594,8 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
       const workId = existing?.work_id ?? `wrk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
       db.db
         .prepare(
-          `INSERT INTO works (work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO works (work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted, synced_after_end)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(session_id, seat_no, unit_id) DO UPDATE SET
              student_nos_json = excluded.student_nos_json,
              program_json = excluded.program_json,
@@ -557,20 +603,23 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
              weights_json = excluded.weights_json,
              saved_at = excluded.saved_at,
              status = excluded.status,
-             auto_submitted = excluded.auto_submitted`,
+             auto_submitted = excluded.auto_submitted,
+             synced_after_end = excluded.synced_after_end,
+             revision_note = CASE WHEN excluded.status = 'submitted' THEN NULL ELSE works.revision_note END`,
         )
         .run(
           workId,
           body.session_id,
           seatNo,
-          JSON.stringify(seatInfo.studentNos),
+          JSON.stringify(session.status === 'ended' && existing ? existing.student_nos : seatInfo.studentNos),
           body.unit_id,
           JSON.stringify(body.program),
           JSON.stringify(body.params ?? {}),
           body.weights ? JSON.stringify(body.weights) : null,
           savedAt,
           status,
-          0,
+          Number(session.status === 'ended' && !body.submit),
+          Number(session.status === 'ended'),
         );
       return { code: 200, data: { ok: true, work_id: workId, status, saved_at: savedAt }, changed: true };
     });
@@ -612,28 +661,36 @@ export function registerStudentRoutes(app: FastifyInstance, ctx: ServerContext) 
     }
     const bundle = getUnitBundle(body.unit_id);
     if (!bundle) return reply.code(404).send({ ok: false, message: '单元不存在' });
-
+    const work = db.getSeatWork(body.session_id, seatNo, body.unit_id);
+    if (work?.status !== 'submitted') {
+      return reply.code(409).send({ ok: false, message: '请先提交本单元作品，再进行测验' });
+    }
     const quizList = bundle.task.meta.lesson?.quiz ?? [];
     const normalized: Record<number, number> = {};
-    if (body.answers && typeof body.answers === 'object') {
-      for (const [k, v] of Object.entries(body.answers)) {
-        const qIdx = Number(k);
-        const aIdx = Number(v);
-        if (Number.isInteger(qIdx) && qIdx >= 0 && qIdx < quizList.length && Number.isInteger(aIdx) && aIdx >= 0) {
-          normalized[qIdx] = aIdx;
-        }
-      }
+    if (!body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers) || !Object.keys(body.answers).length) {
+      return reply.code(400).send({ ok: false, message: '请选择答案' });
     }
+    for (const [k, v] of Object.entries(body.answers)) {
+      const qIdx = Number(k);
+      if (String(qIdx) !== k || !Number.isInteger(qIdx) || !quizList[qIdx] || !Number.isInteger(v) || v < 0 || v >= quizList[qIdx].options.length) {
+        return reply.code(400).send({ ok: false, message: '题号或选项无效' });
+      }
+      normalized[qIdx] = v;
+    }
+    const previous = db.getSeatQuiz(body.session_id, seatNo, body.unit_id);
+    // A delayed request must not revoke an earned badge or erase already correct answers.
+    if (previous?.passed) return { ok: true, quiz_state: previous };
+    quizList.forEach((q, i) => {
+      if (previous?.answers[i] === q.answer_index) normalized[i] = q.answer_index;
+    });
     const correctCount = quizList.filter((q, idx) => normalized[idx] === q.answer_index).length;
     const totalCount = quizList.length;
     const passed = totalCount > 0 && correctCount === totalCount;
     const badgeName = passed ? (bundle.task.meta.lesson?.badge.name ?? null) : null;
-    const seatInfo = getEffectiveSeatStudents(body.session_id, Number(body.seat_no));
-
     const saved = db.upsertSeatQuiz({
       sessionId: body.session_id,
       seatNo: Number(body.seat_no),
-      studentNos: seatInfo.studentNos,
+      studentNos: work.student_nos,
       unitId: body.unit_id,
       answers: normalized,
       correctCount,

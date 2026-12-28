@@ -54,6 +54,7 @@ export interface JoinResponse {
     weights?: Record<string, number>;
     status: 'editing' | 'submitted' | 'returned' | 'pending_sync';
     saved_at: string;
+    revision_note?: string | null;
   } | null;
   quiz_state?: {
     answers: Record<number, number>;

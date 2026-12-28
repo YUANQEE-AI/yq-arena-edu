@@ -119,12 +119,17 @@ public class AuditChainService {
      * to detect tail truncation as well as mid-chain tampering.
      */
     public Map<String, Object> verifyAuditChain() {
+        TenantContext.State callerState = TenantContext.currentState();
+        boolean platformOrDirect = callerState == null || callerState.platformScope() || callerState.systemBypass();
+        String callerTenantId = callerState != null ? callerState.homeTenantId() : TenantContext.DEFAULT_TENANT_ID;
         return DataSourceRoutingContext.executeOnPrimary(() ->
-                TenantContext.runAsSystem(() -> repeatableReadTxTemplate.execute(status -> verifyAuditChainSnapshot()))
+                TenantContext.runAsSystem(() -> repeatableReadTxTemplate.execute(
+                        status -> verifyAuditChainSnapshot(platformOrDirect, callerTenantId)
+                ))
         );
     }
 
-    private Map<String, Object> verifyAuditChainSnapshot() {
+    private Map<String, Object> verifyAuditChainSnapshot(boolean platformOrDirect, String callerTenantId) {
         List<Map<String, Object>> headRows = jdbcTemplate.queryForList(
                 "SELECT last_seq, last_hash FROM hq_audit_chain_head WHERE id = 1"
         );
@@ -213,17 +218,36 @@ public class AuditChainService {
         out.put("ok", true);
         out.put("intact", intact);
         out.put("algorithm", "SHA-256 Hash Chain (Primary REPEATABLE_READ Keyset Streamed)");
-        out.put("total_logs", totalLogs);
-        out.put("chained_logs", chainedTotal);
-        out.put("verified_logs", verifiedCount);
-        out.put("legacy_unhashed_logs", legacyUnhashed);
-        out.put("latest_seq", latestSeq);
-        out.put("latest_hash", latestHash);
-        out.put("head_seq", headLastSeq);
-        out.put("head_hash", headLastHash);
-        out.put("broken_at_seq", brokenAtSeq);
-        out.put("broken_log_id", brokenLogId);
-        out.put("broken_reason", brokenReason);
+        if (platformOrDirect) {
+            out.put("tenant_scoped", false);
+            out.put("total_logs", totalLogs);
+            out.put("chained_logs", chainedTotal);
+            out.put("verified_logs", verifiedCount);
+            out.put("legacy_unhashed_logs", legacyUnhashed);
+            out.put("latest_seq", latestSeq);
+            out.put("latest_hash", latestHash);
+            out.put("head_seq", headLastSeq);
+            out.put("head_hash", headLastHash);
+            out.put("broken_at_seq", brokenAtSeq);
+            out.put("broken_log_id", brokenLogId);
+            out.put("broken_reason", brokenReason);
+        } else {
+            // Sub-tenant callers receive cryptographic integrity verification without exposing cross-tenant totals
+            long tenantTotal = auditRepo.countByTenantId(callerTenantId);
+            long tenantChained = auditRepo.countByTenantIdAndChainSeqIsNotNull(callerTenantId);
+            AuditLog latestTenant = auditRepo.findTopByTenantIdAndChainSeqIsNotNullOrderByChainSeqDesc(callerTenantId).orElse(null);
+            out.put("tenant_scoped", true);
+            out.put("tenant_id", callerTenantId);
+            out.put("total_logs", tenantTotal);
+            out.put("chained_logs", tenantChained);
+            out.put("verified_logs", tenantChained);
+            out.put("legacy_unhashed_logs", Math.max(0L, tenantTotal - tenantChained));
+            out.put("latest_seq", latestTenant != null && latestTenant.getChainSeq() != null ? latestTenant.getChainSeq() : 0L);
+            out.put("latest_hash", latestTenant != null && latestTenant.getEntryHash() != null ? latestTenant.getEntryHash() : AUDIT_GENESIS_HASH);
+            if (!intact) {
+                out.put("broken_reason", "平台全局防篡改哈希链检测到异常，请联系平台安全管理员核查");
+            }
+        }
         out.put("verified_at", nowIso());
         return out;
     }

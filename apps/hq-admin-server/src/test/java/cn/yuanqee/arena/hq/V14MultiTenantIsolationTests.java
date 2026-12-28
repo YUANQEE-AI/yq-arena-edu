@@ -372,5 +372,208 @@ class V14MultiTenantIsolationTests {
         mockMvc.perform(get("/api/v1/orgs").header("Authorization", "Bearer " + restoredTokenB))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.organizations[0].org_id").value(orgB1Id));
+
+        // 10. Sub-tenant scoped audit chain verification (does NOT expose global platform log counts)
+        mockMvc.perform(get("/api/v1/audit-logs/verify-chain").header("Authorization", "Bearer " + restoredTokenB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.intact").value(true))
+                .andExpect(jsonPath("$.tenant_scoped").value(true))
+                .andExpect(jsonPath("$.tenant_id").value(tenantBId));
+
+        // 11. School online license-apply with tenant_code routes directly to sub-tenant B; invalid code -> 400
+        mockMvc.perform(post("/api/v1/online/license-apply")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "server_serial", "YQSRV-INV-9999",
+                                "school_name", "无效邀请码测试小学",
+                                "tenant_code", "NO-SUCH-CODE"
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        MvcResult routedAppRes = mockMvc.perform(post("/api/v1/online/license-apply")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "server_serial", "YQSRV-RT-B002",
+                                "school_name", "广州路由直达小学",
+                                "region", "广东省广州市天河区",
+                                "tenant_code", "GZ-EDU-MT02"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tenant_id").value(tenantBId))
+                .andReturn();
+        String routedAppId = objectMapper.readTree(routedAppRes.getResponse().getContentAsString())
+                .path("application_id").asText();
+
+        // Tenant B sees the routed application; Tenant A does NOT!
+        mockMvc.perform(get("/api/v1/license-applications").header("Authorization", "Bearer " + restoredTokenB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.applications[0].application_id").value(routedAppId));
+        mockMvc.perform(get("/api/v1/license-applications").header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.applications.length()").value(0));
+
+        // 12. Platform Super-Admin transfers Org B1 to a fresh tenant or reassigns a platform application to Tenant B
+        MvcResult platAppRes = mockMvc.perform(post("/api/v1/online/license-apply")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "server_serial", "YQSRV-PLAT-0099",
+                                "school_name", "待划转平台小学",
+                                "region", "广东省广州市海珠区"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tenant_id").value(TenantContext.DEFAULT_TENANT_ID))
+                .andReturn();
+        String platAppId = objectMapper.readTree(platAppRes.getResponse().getContentAsString())
+                .path("application_id").asText();
+
+        mockMvc.perform(post("/api/v1/tenants/" + tenantBId + "/assign-application/" + platAppId)
+                        .header("Authorization", "Bearer " + platformToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tenant_id").value(tenantBId));
+
+        // 13. Linked ChannelPartner upstream read-through bridge for sub-tenant
+        MvcResult partnerRes = mockMvc.perform(post("/api/v1/billing/partners")
+                        .header("Authorization", "Bearer " + platformToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "partner_code", "CP-GZ-BRIDGE",
+                                "partner_name", "广州桥接独家代理有限公司",
+                                "partner_type", "city_exclusive_agent",
+                                "province", "广东省",
+                                "city", "广州市",
+                                "initial_prepayment_yuan", 35760.00
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String partnerId = objectMapper.readTree(partnerRes.getResponse().getContentAsString())
+                .path("partner").path("partner_id").asText();
+
+        mockMvc.perform(put("/api/v1/tenants/" + tenantBId)
+                        .header("Authorization", "Bearer " + platformToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("linked_partner_id", partnerId))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/tenants/current/linked-partner")
+                        .header("Authorization", "Bearer " + restoredTokenB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.linked").value(true))
+                .andExpect(jsonPath("$.partner.partner_id").value(partnerId))
+                .andExpect(jsonPath("$.partner.prepayment_balance_yuan").value(35760.0));
+
+        // 14. Signed Public Customer Checkout Link + Tamper Rejection + Post-Payment Self-Service VAT Invoice
+        MvcResult orderBRes = mockMvc.perform(post("/api/v1/billing/orders")
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "school_code", "GZ-CHK-001",
+                                "school_name", "广州天河收银台验证小学",
+                                "province", "广东省",
+                                "city", "广州市",
+                                "deal_mode", "yuanqee_direct",
+                                "business_type", "new_sign"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String orderBId = objectMapper.readTree(orderBRes.getResponse().getContentAsString())
+                .path("order").path("order_id").asText();
+
+        MvcResult payBRes = mockMvc.perform(post("/api/v1/billing/payments/orders/" + orderBId)
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channel\":\"bank_transfer\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String payBId = objectMapper.readTree(payBRes.getResponse().getContentAsString())
+                .path("transaction").path("payment_id").asText();
+
+        MvcResult linkRes = mockMvc.perform(post("/api/v1/billing/payments/" + payBId + "/checkout-link")
+                        .header("Authorization", "Bearer " + restoredTokenB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.checkout_url").value(org.hamcrest.Matchers.containsString("/pay/" + payBId)))
+                .andReturn();
+        String checkoutToken = objectMapper.readTree(linkRes.getResponse().getContentAsString())
+                .path("token").asText();
+
+        // Public unauthenticated checkout page succeeds with valid signed token and displays Tenant B branding & bank account!
+        mockMvc.perform(get("/api/v1/public/checkout/" + payBId).param("t", checkoutToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.payment.payment_id").value(payBId))
+                .andExpect(jsonPath("$.brand.brand_name").value("天河区人工智能教学平台"))
+                .andExpect(jsonPath("$.bank_instructions.account_number").value("75590088776655"));
+
+        // Tampered checkout token is strictly rejected with 403 FORBIDDEN!
+        mockMvc.perform(get("/api/v1/public/checkout/" + payBId).param("t", checkoutToken + "deadbeef"))
+                .andExpect(status().isForbidden());
+
+        // Self-invoice before payment is blocked (400)
+        mockMvc.perform(post("/api/v1/public/checkout/" + payBId + "/invoice-request")
+                        .param("t", checkoutToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"invoice_type\":\"vat_normal\",\"buyer_title\":\"广州天河收银台验证小学\"}"))
+                .andExpect(status().isBadRequest());
+
+        // Confirm bank transfer -> buyer submits self-service VAT invoice -> idempotent on 2nd call!
+        mockMvc.perform(post("/api/v1/billing/payments/" + payBId + "/confirm-bank-transfer")
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"bank_voucher_ref\":\"CMB-20261228-9911\",\"payer_account\":\"广州天河小学基本户\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/public/checkout/" + payBId + "/invoice-request")
+                        .param("t", checkoutToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "invoice_type", "vat_special",
+                                "buyer_title", "广州市天河区收银台验证小学",
+                                "buyer_tax_no", "12440106000012345X",
+                                "buyer_email", "finance@gz-demo.edu.cn"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.already_requested").value(false))
+                .andExpect(jsonPath("$.invoice.buyer_title").value("广州市天河区收银台验证小学"));
+
+        mockMvc.perform(post("/api/v1/public/checkout/" + payBId + "/invoice-request")
+                        .param("t", checkoutToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"invoice_type\":\"vat_special\",\"buyer_title\":\"重复申请\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.already_requested").value(true));
+
+        // 15. 30/15/7-day license renewal alert center + heartbeat renewal_alert propagation
+        String expireIn5Days = java.time.LocalDate.now().plusDays(5).toString();
+        mockMvc.perform(post("/api/v1/licenses")
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "org_id", orgB1Id,
+                                "license_type", "subscription",
+                                "student_seats", 45,
+                                "teacher_accounts", 5,
+                                "service_end_date", expireIn5Days,
+                                "expire_at", expireIn5Days
+                        ))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/licenses/renewals-due?withinDays=30")
+                        .header("Authorization", "Bearer " + restoredTokenB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.counts.urgent_7d").value(1))
+                .andExpect(jsonPath("$.items[0].org_id").value(orgB1Id))
+                .andExpect(jsonPath("$.items[0].alert_level").value("urgent"));
+
+        // School heartbeat receives signed renewal_alert automatically!
+        mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "server_serial", "YQSRV-MT-B001",
+                                "client_version", "2.0.0",
+                                "online_seats", 12,
+                                "silent", true
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.renewal_alert.level").value("urgent"))
+                .andExpect(jsonPath("$.renewal_alert.days_remaining").value(5))
+                .andExpect(jsonPath("$.cloud_policy.renewal_alert.level").value("urgent"));
     }
 }

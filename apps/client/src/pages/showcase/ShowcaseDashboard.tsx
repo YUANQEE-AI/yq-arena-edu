@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   APP_VERSION,
+  hasCompletedChallenge,
   programToPythonLines,
   type Program,
   type SeatDashboardItem,
@@ -42,6 +43,7 @@ import { ShowcaseSeatMatrix } from './ShowcaseSeatMatrix';
 import {
   AUTO_ROTATE_MS,
   classifySeatHeat,
+  rankChallengeSeats,
   clearShowcaseHandoffStorage,
   consumeShowcaseHandoffTicketFromUrl,
   exchangeShowcaseHandoffTicket,
@@ -176,16 +178,21 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  const liveRequest = useRef(0);
+  const pinRequest = useRef(0);
   const fetchLive = useCallback(async (background = false) => {
     if (!token) return;
+    const seq = ++liveRequest.current;
     try {
       const res = await apiRequest<ShowcaseLiveResponse>('/api/v1/showcase/live', {
         tokenOverride: token,
         priority: background ? 'low' : undefined,
       });
+      if (seq !== liveRequest.current) return;
       setData(res);
       setLoadError('');
     } catch (err) {
+      if (seq !== liveRequest.current) return;
       const status = (err as { status?: number })?.status;
       const code = (err as { code?: string })?.code;
       if (status === 401 || status === 403) {
@@ -209,29 +216,41 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void fetchLive(true);
     }, 10000);
-    return () => window.clearInterval(timer);
+    return () => {
+      liveRequest.current++;
+      window.clearInterval(timer);
+    };
   }, [token, fetchLive]);
 
   const pinnedSeatNoRef = useRef<number | null>(pinnedSeatNo);
   pinnedSeatNoRef.current = pinnedSeatNo;
 
-  const refreshPinnedSeat = useCallback(
-    async (sessionId: string, seatNo: number) => {
-      if (!token) return;
-      try {
-        const res = await apiRequest<SeatReplayResponse>(
-          `/api/v1/sessions/${sessionId}/replay?seat_no=${seatNo}`,
-          { tokenOverride: token },
-        );
-        if (pinnedSeatNoRef.current === seatNo) {
-          setPinnedReplay(res);
-        }
-      } catch {
-        // ignore transient refresh errors
-      }
-    },
-    [token],
-  );
+  // Polling must also clear an old selection when a lifecycle push was missed.
+  useEffect(() => {
+    pinRequest.current++;
+    pinnedSeatNoRef.current = null;
+    setPinnedSeatNo(null);
+    setPinnedReplay(null);
+    setPinnedLoading(false);
+    setGlowSeats({});
+    setActiveCelebration(null);
+    setAutoRotateIdx(0);
+  }, [data?.session?.session_id, data?.session?.unit_id]);
+
+  const refreshPinnedSeat = useCallback(async (sessionId: string, seatNo: number) => {
+    if (!token) return;
+    const seq = ++pinRequest.current;
+    try {
+      const res = await apiRequest<SeatReplayResponse>(
+        `/api/v1/sessions/${sessionId}/replay?seat_no=${seatNo}`, { tokenOverride: token },
+      );
+      if (seq === pinRequest.current && pinnedSeatNoRef.current === seatNo) setPinnedReplay(res);
+    } catch {
+      // Preserve the last valid frame on a transient refresh error.
+    } finally {
+      if (seq === pinRequest.current) setPinnedLoading(false);
+    }
+  }, [token]);
 
   useEffect(() => {
     if (!token) return;
@@ -242,7 +261,13 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       onStatusChange: setWsConnected,
       onMessage: (msg) => {
         const ev = String(msg.event ?? '');
+        if (ev !== 'session_started' && msg.session_id && msg.session_id !== data?.session?.session_id) return;
+        if (ev === 'showcase_celebration' && msg.unit_id !== data?.session?.unit_id) return;
         if (ev === 'session_started' || ev === 'session_ended' || ev === 'unit_changed') {
+          pinRequest.current++;
+          setActiveCelebration(null);
+          setGlowSeats({});
+          setPinnedLoading(false);
           pinnedSeatNoRef.current = null;
           setPinnedSeatNo(null);
           setPinnedReplay(null);
@@ -279,7 +304,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
       },
     });
     return () => conn.close();
-  }, [token, data?.session?.session_id, fetchLive, refreshPinnedSeat]);
+  }, [token, data?.session?.session_id, data?.session?.unit_id, fetchLive, refreshPinnedSeat]);
 
   // Smooth auto-rotate progress bar via direct DOM ref (avoids 5Hz full-tree React re-renders)
   useEffect(() => {
@@ -316,30 +341,14 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     setPinnedReplay((cur) => (cur?.seat_no === seatNo ? cur : null));
     setPinnedLoading(true);
     setReplayT(0);
-    try {
-      const res = await apiRequest<SeatReplayResponse>(
-        `/api/v1/sessions/${sid}/replay?seat_no=${seatNo}`,
-        { tokenOverride: token },
-      );
-      if (pinnedSeatNoRef.current === seatNo) {
-        setPinnedReplay(res);
-      }
-    } catch {
-      if (pinnedSeatNoRef.current === seatNo) {
-        setPinnedReplay(null);
-      }
-    } finally {
-      if (pinnedSeatNoRef.current === seatNo) {
-        setPinnedLoading(false);
-      }
-    }
-  }, [token, data?.session?.session_id, setReplayT]);
+    await refreshPinnedSeat(sid, seatNo);
+  }, [token, data?.session?.session_id, setReplayT, refreshPinnedSeat]);
 
   // Resolve active 3D showcase subject
   const activeSubject = useMemo(() => {
     if (!data?.session || !data.task || !data.scene) return null;
     if (pinnedSeatNo !== null) {
-      const matchedReplay = pinnedReplay && pinnedReplay.seat_no === pinnedSeatNo ? pinnedReplay : null;
+      const matchedReplay = pinnedReplay?.seat_no === pinnedSeatNo && pinnedReplay.task.unit_id === data.session.unit_id ? pinnedReplay : null;
       if (matchedReplay?.selected_run) {
         return {
           key: `pin_${matchedReplay.selected_run.run_id}`,
@@ -368,8 +377,8 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
           outcome: matchedReplay.work.status,
           program: matchedReplay.work.program,
           params: matchedReplay.work.params,
-          weights: undefined as Record<string, number> | undefined,
-          seed: 42,
+          weights: matchedReplay.work.weights,
+          seed: matchedReplay.task.seed,
           task: matchedReplay.task,
           scene: matchedReplay.scene,
           isPinned: true,
@@ -405,7 +414,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
         outcome: 'completed',
         program: r.program,
         params: r.params,
-        weights: (r as { weights?: Record<string, number> }).weights,
+        weights: r.weights,
         seed: r.seed,
         task: data.task,
         scene: data.scene,
@@ -524,14 +533,14 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
   // Status distribution, Top 3 fastest leaderboard & Help list
   const seats = data?.seats ?? [];
   const seatStats = useMemo(() => {
-    const counts = { completed: 0, running: 0, coding: 0, help: 0, idle: 0, empty: 0 };
+    const counts = { completed: 0, submitted: 0, running: 0, coding: 0, help: 0, idle: 0, empty: 0 };
     for (const s of seats) {
       counts[classifySeatHeat(s)] += 1;
     }
     const activeTotal = Math.max(1, seats.length - counts.empty);
     const helpSeats = seats.filter((s) => s.help_active);
     const leaderboard = seats
-      .filter((s) => (s.best_outcome === 'completed' || s.status === 'completed' || s.status === 'submitted') && typeof s.best_duration_s === 'number' && s.best_duration_s > 0)
+      .filter((s) => hasCompletedChallenge(s) && typeof s.best_duration_s === 'number' && s.best_duration_s > 0)
       .sort((a, b) => (a.best_duration_s ?? 9999) - (b.best_duration_s ?? 9999))
       .slice(0, 3);
     return { counts, activeTotal, helpSeats, leaderboard };
@@ -543,28 +552,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
     return activeOnly.length > 0 ? activeOnly : seats;
   }, [seats, seatFilter]);
 
-  const arenaRankings = useMemo(() => {
-    const scoreBySeat = new Map<number, number>();
-    for (const fr of data?.featured_runs ?? []) {
-      const prev = scoreBySeat.get(fr.seat_no) ?? 0;
-      if (fr.auto_score > prev) scoreBySeat.set(fr.seat_no, fr.auto_score);
-    }
-    return [...seats]
-      .filter((s) => classifySeatHeat(s) !== 'empty')
-      .map((s) => {
-        const passed = s.best_outcome === 'completed' || s.status === 'completed' || s.status === 'submitted';
-        const score = scoreBySeat.get(s.seat_no) ?? (passed ? 90 : 60);
-        return { seat: s, passed, score };
-      })
-      .sort((a, b) => {
-        if (b.passed !== a.passed) return (b.passed ? 1 : 0) - (a.passed ? 1 : 0);
-        if (b.score !== a.score) return b.score - a.score;
-        const aDur = typeof a.seat.best_duration_s === 'number' && a.seat.best_duration_s > 0 ? a.seat.best_duration_s : 9999;
-        const bDur = typeof b.seat.best_duration_s === 'number' && b.seat.best_duration_s > 0 ? b.seat.best_duration_s : 9999;
-        if (aDur !== bDur) return aDur - bDur;
-        return (a.seat.run_count ?? 99) - (b.seat.run_count ?? 99);
-      });
-  }, [seats, data?.featured_runs]);
+  const arenaRankings = useMemo(() => rankChallengeSeats(seats), [seats]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -903,7 +891,7 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                     { entry: arenaRankings[2], rank: 3, h: 'h-32', ring: 'border-orange-400/60 bg-orange-400/10', badge: 'bg-orange-400 text-slate-950', label: '季军' },
                   ].map(({ entry, rank, h, ring, badge, label }) => (
                     <div key={rank} className="flex flex-col items-center">
-                      {entry ? (
+                      {entry?.passed ? (
                         <div className={`flex w-full flex-col items-center justify-between rounded-2xl border-2 p-4 text-center ${h} ${ring}`}>
                           <span className={`inline-flex items-center gap-1 rounded-full px-3 py-0.5 text-xs font-black ${badge}`}>
                             <Medal className="h-3.5 w-3.5" />
@@ -947,20 +935,20 @@ export const ShowcaseDashboard: React.FC<{ onGoHome: () => void }> = ({ onGoHome
                     <tbody className="divide-y divide-white/[0.06]">
                       {arenaRankings.map(({ seat: s, passed, score }, idx) => (
                           <tr key={s.seat_no} className="hover:bg-white/[0.03]">
-                            <td className="px-4 py-2.5 font-mono font-black text-white">#{idx + 1}</td>
+                            <td className="px-4 py-2.5 font-mono font-black text-white">{passed ? `#${idx + 1}` : '—'}</td>
                             <td className="px-4 py-2.5">
                               <span className="font-bold text-white">{String(s.seat_no).padStart(2, '0')} 号座</span>
                               <span className="ml-2 text-xs text-slate-400">{(s.display_names ?? []).join(' / ') || '实训小组'}</span>
                             </td>
                             <td className="px-4 py-2.5">
                               <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${passed ? 'bg-emerald-500/20 text-emerald-300' : 'bg-sky-500/20 text-sky-300'}`}>
-                                {passed ? '已安全达标' : '挑战进行中'}
+                                {passed ? '已安全达标' : s.status === 'submitted' ? '已交未达标' : '挑战进行中'}
                               </span>
                             </td>
                             <td className="px-4 py-2.5">
                               <div className="flex items-center gap-2">
                                 <div className="h-2 w-24 overflow-hidden rounded-full bg-white/10">
-                                  <div className="h-full rounded-full bg-gradient-to-r from-[#EA5B18] to-amber-400" style={{ width: `${Math.min(100, Math.max(10, score))}%` }} />
+                                  <div className="h-full rounded-full bg-gradient-to-r from-[#EA5B18] to-amber-400" style={{ width: `${Math.min(100, Math.max(0, score))}%` }} />
                                 </div>
                                 <span className="font-mono text-xs font-bold text-white tabular-nums">{score}</span>
                               </div>

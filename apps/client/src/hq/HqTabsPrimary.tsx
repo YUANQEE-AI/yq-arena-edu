@@ -21,7 +21,15 @@ import {
 } from 'lucide-react';
 import { StatusPill } from '../components/AppChrome';
 import { downloadHqFile } from './hq-api';
-import type { HqLicense, HqLicenseApplication, HqOrganization, HqOverviewResp, HqTab } from './hq-types';
+import type {
+  HqCurrentWorkspaceResp,
+  HqLicense,
+  HqLicenseApplication,
+  HqOrganization,
+  HqOverviewResp,
+  HqRenewalsDueResp,
+  HqTab,
+} from './hq-types';
 
 export const ORG_TYPE_LABELS: Record<string, string> = {
   primary_school: '小学',
@@ -59,6 +67,11 @@ export interface HqPrimaryTabsProps {
   orgs: HqOrganization[];
   licenses: HqLicense[];
   licenseApplications: HqLicenseApplication[];
+  renewalsDue?: HqRenewalsDueResp | null;
+  isPlatformScope?: boolean;
+  availableTenants?: HqCurrentWorkspaceResp['available_tenants'];
+  onAssignOrgToTenant?: (org: HqOrganization, targetTenantId: string) => void;
+  onAssignAppToTenant?: (app: HqLicenseApplication, targetTenantId: string) => void;
   orgSearch: string;
   setOrgSearch: (v: string) => void;
   orgStatusFilter: string;
@@ -93,6 +106,11 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
   orgs,
   licenses,
   licenseApplications,
+  renewalsDue,
+  isPlatformScope = false,
+  availableTenants = [],
+  onAssignOrgToTenant,
+  onAssignAppToTenant,
   orgSearch,
   setOrgSearch,
   orgStatusFilter,
@@ -196,6 +214,66 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
             </div>
           </div>
         </div>
+
+        {/* 到期续费预警中心（30 / 15 / 7 天） */}
+        {renewalsDue && renewalsDue.counts.total > 0 && (
+          <div className="rounded-2xl border border-[#F4C4AC] bg-[#FFF8F3] p-4 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-[#EA5B18]" />
+                <span className="text-sm font-black text-[#9A3412]">
+                  授权到期续费预警中心（{renewalsDue.within_days} 天内共 {renewalsDue.counts.total} 校）
+                </span>
+                {renewalsDue.counts.expired > 0 && (
+                  <StatusPill tone="red">已到期 {renewalsDue.counts.expired}</StatusPill>
+                )}
+                {renewalsDue.counts.urgent_7d > 0 && (
+                  <StatusPill tone="orange">7天紧急 {renewalsDue.counts.urgent_7d}</StatusPill>
+                )}
+                {renewalsDue.counts.soon_15d > 0 && (
+                  <StatusPill tone="orange">15天临期 {renewalsDue.counts.soon_15d}</StatusPill>
+                )}
+                {renewalsDue.counts.upcoming_30d > 0 && (
+                  <StatusPill tone="blue">30天预警 {renewalsDue.counts.upcoming_30d}</StatusPill>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => onSwitchTab('billing')}
+                className="rounded-lg bg-[#EA5B18] px-3 py-1 text-xs font-bold text-white hover:bg-[#d14c0f] cursor-pointer"
+              >
+                前往财务发起续费订单 →
+              </button>
+            </div>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {renewalsDue.items.slice(0, 6).map((item) => (
+                <div
+                  key={item.license_id}
+                  className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-2.5 text-xs ring-1 ring-[#F4D9A6]"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-bold text-[#0F172A]">{item.school_name}</div>
+                    <div className="mt-0.5 font-mono text-[11px] text-[#64748B]">
+                      到期 {item.expire_at} · {item.days_remaining <= 0 ? '已过期' : `剩 ${item.days_remaining} 天`}
+                    </div>
+                    {item.contact_phone && (
+                      <div className="text-[10px] text-[#475569]">
+                        {item.contact_name || '联系人'} {item.contact_phone}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenIssueLicense(item.org_id)}
+                    className="shrink-0 rounded-lg bg-[#EAEFFA] px-2.5 py-1 text-[11px] font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
+                  >
+                    续期签发
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* 四模式授权分布 + 风险预警 */}
         <div className="grid gap-5 lg:grid-cols-12">
@@ -524,6 +602,27 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
                       <ShieldCheck className="h-3.5 w-3.5 text-[#0E3386]" />
                       轮换设备密钥
                     </button>
+                    {isPlatformScope && availableTenants.length > 1 && onAssignOrgToTenant && (
+                      <select
+                        aria-label={`划转 ${org.school_name} 到指定子租户`}
+                        defaultValue=""
+                        onChange={(e) => {
+                          const targetTid = e.target.value;
+                          e.target.value = '';
+                          if (targetTid) onAssignOrgToTenant(org, targetTid);
+                        }}
+                        className="h-[30px] rounded-lg border border-[#C5D6F5] bg-[#EAEFFA]/60 px-2 text-xs font-bold text-[#0E3386] outline-none cursor-pointer"
+                      >
+                        <option value="">划转至子租户…</option>
+                        {availableTenants
+                          .filter((t) => t.status === 'active')
+                          .map((t) => (
+                            <option key={t.tenant_id} value={t.tenant_id}>
+                              → {t.tenant_name} ({t.tenant_code})
+                            </option>
+                          ))}
+                      </select>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -683,6 +782,27 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
                               >
                                 驳回
                               </button>
+                              {isPlatformScope && availableTenants.length > 1 && onAssignAppToTenant && (
+                                <select
+                                  aria-label={`改派申请 ${app.application_id} 至子租户`}
+                                  defaultValue=""
+                                  onChange={(e) => {
+                                    const targetTid = e.target.value;
+                                    e.target.value = '';
+                                    if (targetTid) onAssignAppToTenant(app, targetTid);
+                                  }}
+                                  className="h-[30px] rounded-lg border border-[#C5D6F5] bg-[#EAEFFA] px-2 text-xs font-bold text-[#0E3386] outline-none cursor-pointer"
+                                >
+                                  <option value="">转派租户…</option>
+                                  {availableTenants
+                                    .filter((t) => t.status === 'active')
+                                    .map((t) => (
+                                      <option key={t.tenant_id} value={t.tenant_id}>
+                                        → {t.tenant_name}
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
                             </div>
                           ) : (
                             <span className="text-xs text-[#94A3B8]">

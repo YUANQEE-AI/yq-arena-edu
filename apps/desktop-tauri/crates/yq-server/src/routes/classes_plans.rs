@@ -1,6 +1,6 @@
 use crate::catalog::{
     can_switch_unit_to_scene, catalog, format_error_message, get_scene_definition, get_unit_bundle,
-    max_open_params_for_level,
+    max_open_params_for_level, normalize_lesson_settings,
 };
 use crate::exports::{build_roster_template_xlsx, parse_roster_xlsx};
 use crate::state::{api_error, content_disposition_attachment, AppState};
@@ -665,12 +665,14 @@ async fn list_plans(State(state): State<AppState>, headers: HeaderMap, Query(q):
         };
         let mapper = |r: &rusqlite::Row| {
             let uj: String = r.get(3)?;
+            let units: Vec<Value> = serde_json::from_str::<Vec<Value>>(&uj).unwrap_or_default().into_iter()
+                .map(|u| normalize_lesson_settings(&u).unwrap_or(u)).collect();
             Ok(json!({
                 "plan_id": r.get::<_, String>(0)?,
                 "class_id": r.get::<_, String>(1)?,
                 "title": r.get::<_, String>(2)?,
                 "units_json": uj,
-                "units": serde_json::from_str::<Value>(&uj).unwrap_or(json!([])),
+                "units": units,
                 "created_by": r.get::<_, String>(4)?,
                 "prep_duration_s": r.get::<_, i64>(5)?,
                 "created_at": r.get::<_, String>(6)?,
@@ -703,6 +705,19 @@ async fn save_plan(State(state): State<AppState>, headers: HeaderMap, Json(body)
     if units.len() > 2 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "一节课最多编排 2 个单元" }))).into_response();
     }
+    let target = state.db.with_conn(|c| c.query_row(
+        "SELECT archived FROM classes WHERE class_id = ?1", params![class_id], |r| r.get::<_, bool>(0),
+    ).optional());
+    match target {
+        Ok(Some(false)) => {}
+        Ok(Some(true)) => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "已归档班级只读" }))).into_response(),
+        Ok(None) => return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "班级不存在" }))).into_response(),
+        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "读取班级失败" }))).into_response(),
+    }
+    if units.len() == 2 && units[0]["unit_id"] == units[1]["unit_id"] {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "同一课堂的两个单元不能重复" }))).into_response();
+    }
+    let mut normalized = Vec::new();
     let eval_lic = state.db.evaluate_current_license();
     let demo_active = eval_lic.license_type == "demo" && !eval_lic.expired;
     let auth_packs = state.db.get_authorized_pack_ids();
@@ -715,24 +730,15 @@ async fn save_plan(State(state): State<AppState>, headers: HeaderMap, Json(body)
         if !demo_active && !auth_packs.contains(pid) {
             return api_error(StatusCode::FORBIDDEN, "E402", "staff", &[], None);
         }
+        let Some(settings) = normalize_lesson_settings(u) else {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "请检查单元的难度、积木、开放参数和默认值" }))).into_response();
+        };
+        normalized.push(settings);
         let level = u.get("level").and_then(|v| v.as_i64()).unwrap_or(1);
         let max_p = max_open_params_for_level(level);
         let open_params = u.get("open_params").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         if open_params.len() > max_p {
             return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": format!("第 {level} 档最多同时开放 {max_p} 个参数（当前选了 {} 个）", open_params.len()) }))).into_response();
-        }
-        let orig_params = bundle.pointer("/task/params").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        for p in &open_params {
-            let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(orig) = orig_params.iter().find(|x| x.get("name").and_then(|v| v.as_str()) == Some(pname)) {
-                let pmin = p.get("min").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let pmax = p.get("max").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let omin = orig.get("min").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let omax = orig.get("max").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if pmin < omin - 1e-6 || pmax > omax + 1e-6 || pmin > pmax {
-                    return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": format!("参数 {pname} 范围 [{pmin}, {pmax}] 超出单元允许范围 [{omin}, {omax}]") }))).into_response();
-                }
-            }
         }
         if let Some(ov_sid) = u.get("override_scene_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
             let Some(target_scene) = catalog().scenes_by_id.get(ov_sid) else {
@@ -784,21 +790,20 @@ async fn save_plan(State(state): State<AppState>, headers: HeaderMap, Json(body)
             format!("plan_{}_{}", Utc::now().timestamp_millis(), hex::encode(rnd))
         });
     let prep = body.get("prep_duration_s").and_then(|v| v.as_f64()).unwrap_or(120.0).round() as i64;
-    let uj = serde_json::to_string(units).unwrap_or_else(|_| "[]".to_string());
-    state.db.with_conn(|c| {
-        let ex: bool = c.query_row("SELECT 1 FROM lesson_plans WHERE plan_id = ?1", params![&plan_id], |r| r.get::<_, i64>(0)).optional().ok().flatten().is_some();
-        if ex {
-            let _ = c.execute(
-                "UPDATE lesson_plans SET class_id = ?1, title = ?2, units_json = ?3, prep_duration_s = ?4, updated_at = ?5 WHERE plan_id = ?6",
-                params![class_id, title, &uj, prep, &now, &plan_id],
-            );
-        } else {
-            let _ = c.execute(
-                "INSERT INTO lesson_plans (plan_id, class_id, title, units_json, created_by, prep_duration_s, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![&plan_id, class_id, title, &uj, &user.display_name, prep, &now],
-            );
-        }
-    });
+    let uj = Value::Array(normalized).to_string();
+    let result = state.db.with_conn(|c| c.execute(
+        "INSERT INTO lesson_plans (plan_id, class_id, title, units_json, created_by, prep_duration_s, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+         ON CONFLICT(plan_id) DO UPDATE SET title = excluded.title, units_json = excluded.units_json,
+           prep_duration_s = excluded.prep_duration_s, updated_at = excluded.updated_at
+         WHERE lesson_plans.class_id = excluded.class_id",
+        params![&plan_id, class_id, title, &uj, &user.display_name, prep, &now],
+    ));
+    match result {
+        Ok(0) => return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "请用复制计划功能保存到其他班级" }))).into_response(),
+        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "计划保存失败，请重试" }))).into_response(),
+        _ => {}
+    }
     Json(json!({ "ok": true, "plan_id": plan_id })).into_response()
 }
 

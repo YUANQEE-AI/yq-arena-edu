@@ -580,6 +580,65 @@ export const HqTenantsTab: React.FC<HqTenantsTabProps> = ({
                   </div>
                 </div>
               </div>
+
+              {workspace?.linked_partner_summary && (
+                <div className="mt-4 rounded-2xl border border-[#C5D6F5] bg-[#EAEFFA]/45 p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-black text-[#0E3386]">
+                      关联上游渠道账户：{workspace.linked_partner_summary.partner_name}
+                    </div>
+                    <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-[#0E3386] ring-1 ring-[#C5D6F5]">
+                      {workspace.linked_partner_summary.partner_code}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
+                    <div className="rounded-xl bg-white p-2.5 ring-1 ring-[#E2E8F0]">
+                      <div className="text-[11px] text-[#64748B]">总部预付款余额</div>
+                      <div className="mt-0.5 font-mono text-base font-black text-[#0E3386]">
+                        {formatYuan(workspace.linked_partner_summary.prepayment_balance_yuan)}
+                      </div>
+                      <div className="text-[10px] text-[#64748B]">
+                        累计已抵 {formatYuan(workspace.linked_partner_summary.prepayment_deducted_total_yuan)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white p-2.5 ring-1 ring-[#E2E8F0]">
+                      <div className="text-[11px] text-[#64748B]">单校采购结算价</div>
+                      <div className="mt-0.5 font-mono text-base font-black text-[#0F172A]">
+                        {formatYuan(workspace.linked_partner_summary.unit_purchase_price_yuan)}
+                      </div>
+                      <div className="text-[10px] text-[#64748B]">
+                        折率 {(workspace.linked_partner_summary.discount_bps / 1000).toFixed(1)} 折
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white p-2.5 ring-1 ring-[#E2E8F0]">
+                      <div className="text-[11px] text-[#64748B]">
+                        {workspace.linked_partner_summary.assessment_year} 年度落地校考核
+                      </div>
+                      <div className="mt-0.5 font-mono text-base font-black text-[#1D5C3B]">
+                        {workspace.linked_partner_summary.qualified_annual_schools} / {workspace.linked_partner_summary.annual_target_schools} 校
+                      </div>
+                      <div className="text-[10px] text-[#64748B]">
+                        90天 {workspace.linked_partner_summary.target_90d_schools} 校 · 180天 {workspace.linked_partner_summary.target_180d_schools} 校
+                      </div>
+                    </div>
+                  </div>
+                  {workspace.linked_partner_summary.recent_ledger.length > 0 && (
+                    <div className="mt-3 space-y-1.5">
+                      <div className="text-[11px] font-bold text-[#475569]">近期预付款流水</div>
+                      <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl bg-white p-2 ring-1 ring-[#E2E8F0]">
+                        {workspace.linked_partner_summary.recent_ledger.slice(0, 6).map((le) => (
+                          <div key={le.id} className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="truncate text-[#334155]" title={le.detail}>{le.detail}</span>
+                            <span className={`shrink-0 font-mono font-bold ${le.delta_yuan >= 0 ? 'text-[#1D5C3B]' : 'text-[#EA5B18]'}`}>
+                              {le.delta_yuan >= 0 ? `+${formatYuan(le.delta_yuan)}` : formatYuan(le.delta_yuan)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </section>
 

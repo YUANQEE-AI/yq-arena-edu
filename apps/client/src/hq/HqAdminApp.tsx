@@ -72,6 +72,7 @@ import type {
   HqLicenseApplication,
   HqOrganization,
   HqOverviewResp,
+  HqRenewalsDueResp,
   HqSchoolTeacher,
   HqTab,
   HqVaultStatusResp,
@@ -181,6 +182,7 @@ export const HqAdminApp: React.FC = () => {
   const [orgs, setOrgs] = useState<HqOrganization[]>([]);
   const [licenses, setLicenses] = useState<HqLicense[]>([]);
   const [licenseApplications, setLicenseApplications] = useState<HqLicenseApplication[]>([]);
+  const [renewalsDue, setRenewalsDue] = useState<HqRenewalsDueResp | null>(null);
   const [vouchers, setVouchers] = useState<HqVoucher[]>([]);
   const [ledger, setLedger] = useState<HqLedgerEntry[]>([]);
   const [teachers, setTeachers] = useState<HqSchoolTeacher[]>([]);
@@ -268,6 +270,7 @@ export const HqAdminApp: React.FC = () => {
     setOrgs([]);
     setLicenses([]);
     setLicenseApplications([]);
+    setRenewalsDue(null);
     setVouchers([]);
     setLedger([]);
     setTeachers([]);
@@ -340,12 +343,13 @@ export const HqAdminApp: React.FC = () => {
     const bgOpt = opts?.silent ? { priority: 'low' as const } : {};
     const secondaryOpt = { priority: 'low' as const };
     try {
-      const [wsRes, ov, oRes, lRes, appRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
+      const [wsRes, ov, oRes, lRes, appRes, renRes, vRes, tRes, pRes, aRes, cRes, vaultRes, kRes] = await Promise.all([
         hqRequest<HqCurrentWorkspaceResp>('/tenants/current', bgOpt),
         hqRequest<HqOverviewResp>('/dashboard/overview', bgOpt),
         hqRequest<{ organizations: HqOrganization[] }>('/orgs', bgOpt),
         hqRequest<{ licenses: HqLicense[] }>('/licenses?includeHistory=true', bgOpt),
         hqRequest<{ applications: HqLicenseApplication[] }>('/license-applications', bgOpt),
+        hqRequest<HqRenewalsDueResp>('/licenses/renewals-due?withinDays=30', secondaryOpt).catch(() => null),
         hqRequest<{ vouchers: HqVoucher[]; ledger: HqLedgerEntry[] }>('/vouchers', secondaryOpt),
         hqRequest<{ teachers: HqSchoolTeacher[] }>('/teachers', secondaryOpt),
         hqRequest<{ packs: HqCoursePack[] }>('/packs', secondaryOpt),
@@ -365,6 +369,7 @@ export const HqAdminApp: React.FC = () => {
         setOrgs(oRes.organizations);
         setLicenses(lRes.licenses);
         setLicenseApplications(appRes.applications ?? []);
+        setRenewalsDue(renRes);
         setVouchers(vRes.vouchers);
         setLedger(vRes.ledger);
         setTeachers(tRes.teachers);
@@ -927,6 +932,59 @@ export const HqAdminApp: React.FC = () => {
               orgs={orgs}
               licenses={licenses}
               licenseApplications={licenseApplications}
+              renewalsDue={renewalsDue}
+              isPlatformScope={isPlatformScope}
+              availableTenants={workspace?.available_tenants ?? []}
+              onAssignOrgToTenant={(org, targetTenantId) => {
+                const target = workspace?.available_tenants.find((t) => t.tenant_id === targetTenantId);
+                setConfirmState({
+                  title: `将「${org.school_name}」划转至「${target?.tenant_name ?? targetTenantId}」？`,
+                  description: '划转后，该校关联的授权、教师账号、点卡余额与云控记录将原子迁移至目标租户并计入其配额。',
+                  confirmLabel: '确认划转归属',
+                  tone: 'primary',
+                  onConfirm: async () => {
+                    try {
+                      const res = await hqRequest<{ message?: string }>(
+                        `/tenants/${targetTenantId}/assign-org/${org.org_id}`,
+                        { method: 'POST' },
+                      );
+                      setConfirmState(null);
+                      await refreshAll();
+                      notify(res.message || `已将「${org.school_name}」划转至目标租户`);
+                    } catch (err) {
+                      setConfirmState(null);
+                      if (!handleAuthErr(err)) {
+                        notify(err instanceof Error ? err.message : '划转学校失败', 'warn');
+                      }
+                    }
+                  },
+                });
+              }}
+              onAssignAppToTenant={(app, targetTenantId) => {
+                const target = workspace?.available_tenants.find((t) => t.tenant_id === targetTenantId);
+                setConfirmState({
+                  title: `将申请单 ${app.application_id} 改派给「${target?.tenant_name ?? targetTenantId}」审批？`,
+                  description: `学校：${app.school_name}（序列号 ${app.server_serial}）。改派后将由目标租户管理员负责审核签发。`,
+                  confirmLabel: '确认转派',
+                  tone: 'primary',
+                  onConfirm: async () => {
+                    try {
+                      const res = await hqRequest<{ message?: string }>(
+                        `/tenants/${targetTenantId}/assign-application/${app.application_id}`,
+                        { method: 'POST' },
+                      );
+                      setConfirmState(null);
+                      await refreshAll();
+                      notify(res.message || `已将申请单 ${app.application_id} 转派给目标租户`);
+                    } catch (err) {
+                      setConfirmState(null);
+                      if (!handleAuthErr(err)) {
+                        notify(err instanceof Error ? err.message : '转派申请失败', 'warn');
+                      }
+                    }
+                  },
+                });
+              }}
               orgSearch={orgSearch}
               setOrgSearch={setOrgSearch}
               orgStatusFilter={orgStatusFilter}
@@ -1308,6 +1366,7 @@ export const HqAdminApp: React.FC = () => {
               onRefreshParent={() => refreshAll({ silent: true })}
               onNotify={notify}
               onAuthErr={handleAuthErr}
+              onShowDeviceSecret={(info) => setDeviceSecretModal(info)}
             />
             )}
 

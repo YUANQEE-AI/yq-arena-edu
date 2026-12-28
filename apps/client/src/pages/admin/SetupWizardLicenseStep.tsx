@@ -87,6 +87,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
   const [seats, setSeats] = useState(45);
   const [teachers, setTeachers] = useState(5);
   const [packs, setPacks] = useState<string[]>(['base_v2', 'park_expansion', 'secondary_virtual_lab']);
+  const [tenantCode, setTenantCode] = useState('');
   const [note, setNote] = useState('');
 
   const [applyInfo, setApplyInfo] = useState<ApplyStatusResp | null>(null);
@@ -268,6 +269,7 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
             requested_seats: seats,
             requested_teachers: teachers,
             requested_packs: packs,
+            tenant_code: tenantCode.trim() || undefined,
             note: note.trim(),
           },
         },
@@ -652,12 +654,20 @@ export const SetupWizardLicenseStep: React.FC<SetupWizardLicenseStepProps> = ({
               })}
             </div>
 
-            <input
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="可选备注：例如 2027 春季学期信息科技 1 号机房首装申请"
-              className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] outline-none focus:border-[#0E3386] focus:bg-white"
-            />
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                value={tenantCode}
+                onChange={(e) => setTenantCode(e.target.value)}
+                placeholder="所属代理商 / 教育局租户邀请码（选填，留空直交总部）"
+                className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 font-mono text-xs text-[#0F172A] outline-none focus:border-[#0E3386] focus:bg-white"
+              />
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="可选备注：例如 2027 春季学期信息科技 1 号机房首装申请"
+                className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] outline-none focus:border-[#0E3386] focus:bg-white"
+              />
+            </div>
 
             <div className="flex flex-wrap gap-2 pt-0.5">
               <button

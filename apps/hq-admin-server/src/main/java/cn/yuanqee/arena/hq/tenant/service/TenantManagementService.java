@@ -1,18 +1,23 @@
 package cn.yuanqee.arena.hq.tenant.service;
 
 import cn.yuanqee.arena.hq.billing.V21PricingCalculator;
+import cn.yuanqee.arena.hq.billing.entity.BillingOrder;
 import cn.yuanqee.arena.hq.billing.entity.ChannelPartner;
+import cn.yuanqee.arena.hq.billing.entity.ChannelPrepaymentLedgerEntry;
 import cn.yuanqee.arena.hq.billing.payment.entity.PaymentTransaction;
 import cn.yuanqee.arena.hq.billing.payment.repository.PaymentTransactionRepository;
 import cn.yuanqee.arena.hq.billing.repository.BillingOrderRepository;
 import cn.yuanqee.arena.hq.billing.repository.ChannelPartnerRepository;
+import cn.yuanqee.arena.hq.billing.repository.ChannelPrepaymentLedgerRepository;
 import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.entity.HqAdminUser;
+import cn.yuanqee.arena.hq.entity.LicenseApplication;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import cn.yuanqee.arena.hq.repository.HqAdminUserRepository;
+import cn.yuanqee.arena.hq.repository.LicenseApplicationRepository;
 import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.security.HqRole;
@@ -27,9 +32,11 @@ import cn.yuanqee.arena.hq.tenant.entity.Tenant;
 import cn.yuanqee.arena.hq.tenant.repository.TenantRepository;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.util.*;
 
 /**
@@ -46,9 +53,12 @@ public class TenantManagementService {
     private final HqAdminUserRepository adminRepo;
     private final OrganizationRepository orgRepo;
     private final LicenseRecordRepository licenseRepo;
+    private final LicenseApplicationRepository appRepo;
     private final ChannelPartnerRepository partnerRepo;
+    private final ChannelPrepaymentLedgerRepository prepayLedgerRepo;
     private final BillingOrderRepository orderRepo;
     private final PaymentTransactionRepository txRepo;
+    private final JdbcTemplate jdbcTemplate;
     private final CryptoService cryptoService;
     private final AuditChainService auditChainService;
     private final RedisMiddlewareService redisMiddleware;
@@ -61,9 +71,12 @@ public class TenantManagementService {
             HqAdminUserRepository adminRepo,
             OrganizationRepository orgRepo,
             LicenseRecordRepository licenseRepo,
+            LicenseApplicationRepository appRepo,
             ChannelPartnerRepository partnerRepo,
+            ChannelPrepaymentLedgerRepository prepayLedgerRepo,
             BillingOrderRepository orderRepo,
             PaymentTransactionRepository txRepo,
+            JdbcTemplate jdbcTemplate,
             CryptoService cryptoService,
             AuditChainService auditChainService,
             RedisMiddlewareService redisMiddleware,
@@ -75,9 +88,12 @@ public class TenantManagementService {
         this.adminRepo = adminRepo;
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
+        this.appRepo = appRepo;
         this.partnerRepo = partnerRepo;
+        this.prepayLedgerRepo = prepayLedgerRepo;
         this.orderRepo = orderRepo;
         this.txRepo = txRepo;
+        this.jdbcTemplate = jdbcTemplate;
         this.cryptoService = cryptoService;
         this.auditChainService = auditChainService;
         this.redisMiddleware = redisMiddleware;
@@ -134,6 +150,7 @@ public class TenantManagementService {
         resp.put("active_tenant_id", globalView ? "all" : activeTenant.getTenantId());
         resp.put("home_tenant_id", homeTenant.getTenantId());
         resp.put("active_tenant", serializeTenantWithUsage(activeTenant));
+        resp.put("linked_partner_summary", buildLinkedPartnerSummary(activeTenant));
         resp.put("isolation", rlsBootstrap.describeStatus());
 
         if (platformScope) {
@@ -545,6 +562,205 @@ public class TenantManagementService {
         resp.put("active_tenant_id", TenantContext.isGlobalView() ? "all" : TenantContext.currentTenantId());
         resp.put("platform_scope", TenantContext.isPlatformScope());
         return resp;
+    }
+
+    /**
+     * Read-through bridge for a sub-tenant linked to an upstream V2.1 ChannelPartner (which lives in tenant_platform).
+     * Strictly scoped to the active tenant's own linked_partner_id — zero cross-partner visibility.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> getCurrentLinkedPartnerOverview() {
+        String activeId = TenantContext.isGlobalView()
+                ? TenantContext.currentHomeTenantId()
+                : TenantContext.currentTenantId();
+        Tenant tenant = TenantContext.runAsSystem(() ->
+                tenantRepo.findById(activeId).orElseGet(this::fallbackPlatformTenantView));
+        Map<String, Object> summary = buildLinkedPartnerSummary(tenant);
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("ok", true);
+        resp.put("tenant_id", tenant.getTenantId());
+        resp.put("linked", summary != null);
+        resp.put("partner", summary);
+        return resp;
+    }
+
+    private Map<String, Object> buildLinkedPartnerSummary(Tenant tenant) {
+        if (tenant == null || tenant.getLinkedPartnerId() == null || tenant.getLinkedPartnerId().isBlank()) {
+            return null;
+        }
+        String partnerId = tenant.getLinkedPartnerId().trim();
+        return TenantContext.runAsSystem(() -> {
+            Optional<ChannelPartner> opt = partnerRepo.findById(partnerId);
+            if (opt.isEmpty()) return null;
+            ChannelPartner p = opt.get();
+            String currentYear = String.valueOf(LocalDate.now().getYear());
+            long qualifiedAnnualSchools = orderRepo.findAll().stream()
+                    .filter(o -> V21PricingCalculator.ORDER_ACTIVATED.equalsIgnoreCase(o.getStatus()))
+                    .filter(BillingOrder::isCountsTowardQuota)
+                    .filter(o -> currentYear.equals(o.getAssessmentYear()))
+                    .filter(o -> partnerId.equals(o.getCityAgentId()) || partnerId.equals(o.getSigningPartnerId()))
+                    .map(BillingOrder::getSchoolCode)
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .count();
+
+            List<Map<String, Object>> ledger = prepayLedgerRepo.findTop200ByPartnerIdOrderByIdDesc(partnerId).stream()
+                    .limit(15)
+                    .map(e -> {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("id", e.getId());
+                        row.put("entry_type", e.getEntryType());
+                        row.put("delta_yuan", V21PricingCalculator.fenToYuan(e.getDeltaFen()));
+                        row.put("balance_after_yuan", V21PricingCalculator.fenToYuan(e.getBalanceAfterFen()));
+                        row.put("order_id", e.getOrderId());
+                        row.put("school_code", e.getSchoolCode());
+                        row.put("detail", e.getDetail());
+                        row.put("created_at", e.getCreatedAt());
+                        return row;
+                    })
+                    .toList();
+
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("partner_id", p.getPartnerId());
+            m.put("partner_code", p.getPartnerCode());
+            m.put("partner_name", p.getPartnerName());
+            m.put("partner_type", p.getPartnerType());
+            m.put("status", p.getStatus());
+            m.put("province", p.getProvince());
+            m.put("city", p.getCity());
+            m.put("discount_bps", p.getDiscountBps());
+            m.put("unit_purchase_price_yuan", V21PricingCalculator.fenToYuan(p.getUnitPurchasePriceFen()));
+            m.put("initial_prepayment_yuan", V21PricingCalculator.fenToYuan(p.getInitialPrepaymentFen()));
+            m.put("prepayment_balance_yuan", V21PricingCalculator.fenToYuan(p.getPrepaymentBalanceFen()));
+            m.put("prepayment_deducted_total_yuan", V21PricingCalculator.fenToYuan(p.getPrepaymentDeductedTotalFen()));
+            m.put("prepayment_expire_at", p.getPrepaymentExpireAt());
+            m.put("auth_start_date", p.getAuthStartDate());
+            m.put("auth_end_date", p.getAuthEndDate());
+            m.put("target_90d_schools", p.getTarget90dSchools());
+            m.put("target_180d_schools", p.getTarget180dSchools());
+            m.put("annual_target_schools", p.getAnnualTargetSchools());
+            m.put("assessment_year", currentYear);
+            m.put("qualified_annual_schools", qualifiedAnnualSchools);
+            m.put("recent_ledger", ledger);
+            return m;
+        });
+    }
+
+    /**
+     * Platform Super-Admin atomic reassignment of an existing school organization and all its child operational records
+     * (licenses, teachers, vouchers, meter ledger, control commands, encrypted files, license applications) to a target tenant.
+     */
+    @Transactional
+    public Map<String, Object> assignOrganizationToTenant(
+            String targetTenantId,
+            String orgId,
+            CryptoService.TokenClaims actor
+    ) {
+        scopeGuard.assertPlatformAdmin();
+        return TenantContext.runAsSystem(() -> {
+            Tenant target = scopeGuard.requireTenant(targetTenantId);
+            if (!"active".equalsIgnoreCase(target.getStatus())) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "目标租户未处于启用状态，无法划入学校");
+            }
+            Organization org = orgRepo.findByIdForUpdate(orgId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "学校/合作单位不存在：" + orgId));
+            String fromTenantId = TenantScopeGuard.normalizeTenantId(org.getTenantId());
+            if (TenantScopeGuard.sameTenant(fromTenantId, targetTenantId)) {
+                return Map.of("ok", true, "unchanged", true, "org_id", orgId, "tenant_id", targetTenantId,
+                        "message", "该单位已归属目标租户，无需重复划转");
+            }
+
+            // Verify target tenant quotas (org count + active license seats)
+            scopeGuard.assertQuotaForNewOrg(targetTenantId);
+            int orgActiveSeats = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(orgId)
+                    .filter(l -> "active".equalsIgnoreCase(l.getStatus()))
+                    .map(LicenseRecord::getStudentSeats)
+                    .orElse(0);
+            if (orgActiveSeats > 0) {
+                scopeGuard.assertQuotaForSeats(targetTenantId, orgActiveSeats);
+            }
+
+            int updatedLicenses = jdbcTemplate.update("UPDATE hq_licenses SET tenant_id = ? WHERE org_id = ?", targetTenantId, orgId);
+            int updatedTeachers = jdbcTemplate.update("UPDATE hq_school_teachers SET tenant_id = ? WHERE org_id = ?", targetTenantId, orgId);
+            int updatedVouchers = jdbcTemplate.update("UPDATE hq_vouchers SET tenant_id = ? WHERE org_id = ?", targetTenantId, orgId);
+            int updatedLedger = jdbcTemplate.update("UPDATE hq_meter_ledger SET tenant_id = ? WHERE org_id = ?", targetTenantId, orgId);
+            int updatedCommands = jdbcTemplate.update("UPDATE hq_control_commands SET tenant_id = ? WHERE org_id = ?", targetTenantId, orgId);
+            int updatedFiles = jdbcTemplate.update("UPDATE hq_encrypted_files SET tenant_id = ? WHERE org_id = ?", targetTenantId, orgId);
+            int updatedApps = jdbcTemplate.update("UPDATE hq_license_applications SET tenant_id = ? WHERE org_id = ?", targetTenantId, orgId);
+            jdbcTemplate.update("UPDATE hq_organizations SET tenant_id = ?, updated_at = ? WHERE org_id = ?",
+                    targetTenantId, auditChainService.nowIso(), orgId);
+
+            TenantContext.runInTenant(targetTenantId, () ->
+                    auditChainService.logAudit(orgId, org.getSchoolName(), actor.username(), actor.role(),
+                            "assign_org_tenant",
+                            "平台超管将学校「" + org.getSchoolName() + "」从租户 " + fromTenantId
+                                    + " 划转至租户「" + target.getTenantName() + "」（" + targetTenantId + "）"));
+            redisMiddleware.evictBusinessCaches();
+
+            Map<String, Object> migrated = new LinkedHashMap<>();
+            migrated.put("licenses", updatedLicenses);
+            migrated.put("teachers", updatedTeachers);
+            migrated.put("vouchers", updatedVouchers);
+            migrated.put("meter_ledger", updatedLedger);
+            migrated.put("control_commands", updatedCommands);
+            migrated.put("encrypted_files", updatedFiles);
+            migrated.put("license_applications", updatedApps);
+
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("ok", true);
+            resp.put("unchanged", false);
+            resp.put("org_id", orgId);
+            resp.put("school_name", org.getSchoolName());
+            resp.put("from_tenant_id", fromTenantId);
+            resp.put("tenant_id", targetTenantId);
+            resp.put("tenant_name", target.getTenantName());
+            resp.put("migrated_children", migrated);
+            resp.put("message", "已将「" + org.getSchoolName() + "」及关联授权、教师与凭证完整划转至「" + target.getTenantName() + "」");
+            return resp;
+        });
+    }
+
+    /**
+     * Platform Super-Admin reassignment of a pending serial license application to a target tenant for approval.
+     */
+    @Transactional
+    public Map<String, Object> assignApplicationToTenant(
+            String targetTenantId,
+            String applicationId,
+            CryptoService.TokenClaims actor
+    ) {
+        scopeGuard.assertPlatformAdmin();
+        return TenantContext.runAsSystem(() -> {
+            Tenant target = scopeGuard.requireTenant(targetTenantId);
+            if (!"active".equalsIgnoreCase(target.getStatus())) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "目标租户未处于启用状态，无法分配审批单");
+            }
+            LicenseApplication app = appRepo.findByIdForUpdate(applicationId)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "许可申请单不存在：" + applicationId));
+            if (!"pending".equalsIgnoreCase(app.getStatus())) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "仅待审批状态（pending）的许可申请支持改派租户");
+            }
+            String fromTenantId = TenantScopeGuard.normalizeTenantId(app.getTenantId());
+            app.setTenantId(targetTenantId);
+            app.setUpdatedAt(auditChainService.nowIso());
+            appRepo.saveAndFlush(app);
+
+            TenantContext.runInTenant(targetTenantId, () ->
+                    auditChainService.logAudit(app.getOrgId(), app.getSchoolName(), actor.username(), actor.role(),
+                            "assign_application_tenant",
+                            "平台超管将序列号申请 " + applicationId + "（" + app.getSchoolName() + "）从 "
+                                    + fromTenantId + " 分配至租户「" + target.getTenantName() + "」审批"));
+            redisMiddleware.evictBusinessCaches();
+
+            return Map.of(
+                    "ok", true,
+                    "application_id", applicationId,
+                    "from_tenant_id", fromTenantId,
+                    "tenant_id", targetTenantId,
+                    "tenant_name", target.getTenantName(),
+                    "message", "已将申请单 " + applicationId + " 分配至「" + target.getTenantName() + "」审批"
+            );
+        });
     }
 
     private void assertCanManageTenant(String tenantId) {

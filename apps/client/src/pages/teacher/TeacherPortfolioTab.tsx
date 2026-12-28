@@ -1,4 +1,5 @@
 import React from 'react';
+import { useWorkLabel } from './TeacherCollection';
 import {
   BLOCK_CATALOG,
   BLOCK_CATEGORIES,
@@ -102,7 +103,9 @@ import { useI18n } from '../../i18n';
 
 
 export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
-  const { tx, tGrade, tOutcome, tUnit, tScene, tRobot, tDyn } = useI18n();
+  const { locale, tx, tGrade, tOutcome, tUnit, tScene, tRobot, tDyn } = useI18n();
+  const workLabel = useWorkLabel();
+  const [saving, setSaving] = React.useState(false);
   const localizeRubricItem = (item: string): string => {
     if (item === '能说清机器人要去哪里') {
       return tx('能说清机器人要去哪里', 'Explica o destino do robô', 'Can explain where the robot is going', '能說清機器人要去哪裡');
@@ -224,13 +227,14 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                     </div>
 
                     {/* 单元明细表 */}
-                    <div className="overflow-hidden rounded-2xl border border-[#E2E8F0]">
+                    <div className="overflow-x-auto rounded-2xl border border-[#E2E8F0]">
                       <table className="w-full text-left text-sm">
                         <thead className="bg-[#EFF3F8] text-[#334155]">
                           <tr>
                             <th scope="col" className="px-4 py-2.5">{tx('单元', 'Unidade', 'Unit', '單元')}</th>
-                            <th scope="col" className="px-4 py-2.5">{tx('最好结果', 'Melhor Resultado', 'Best Result', '最佳結果')}</th>
-                            <th scope="col" className="px-4 py-2.5">{tx('运行次数', 'Execuções', 'Runs', '執行次數')}</th>
+                            <th scope="col" className="px-3 py-2.5">{tx('最近作品', 'Último trabalho', 'Latest work', '最近作品')}</th>
+                            <th scope="col" className="px-4 py-2.5">{tx('历次最佳', 'Melhor Resultado', 'Best Result', '歷次最佳')}</th>
+                            <th scope="col" className="px-4 py-2.5">{tx('累计运行', 'Execuções', 'Total runs', '累計執行')}</th>
                             <th scope="col" className="px-4 py-2.5">{tx('原理测验 / 徽章', 'Quiz / Insígnia', 'Quiz / Badge', '原理測驗 / 徽章')}</th>
                             <th scope="col" className="px-4 py-2.5">{tx('自动得分（仅作参考）', 'Pontuação Auto (Ref.)', 'Auto Score (Ref.)', '自動得分（僅作參考）')}</th>
                             <th scope="col" className="px-4 py-2.5">{tx('教师评价', 'Avaliação Docente', 'Teacher Grade', '教師評價')}</th>
@@ -251,7 +255,17 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               }}
                               className={`cursor-pointer ${evalUnitId === u.unit_id ? 'bg-[#EAEFFA]/50' : 'hover:bg-[#F8FAFC]'}`}
                             >
-                              <td className="px-4 py-2.5 font-bold">{tUnit(u.unit_id, u.title)}</td>
+                              <td className="px-4 py-2.5 font-bold"><button type="button" className="text-left">{tUnit(u.unit_id, u.title)}</button></td>
+                              <td className="whitespace-nowrap px-3 py-2.5">
+                                {u.latest_work ? (
+                                  <button type="button" className="inline-flex items-center gap-1 text-xs font-bold text-[#0E3386] hover:underline"
+                                    onClick={() => {
+                                      if (u.latest_work) ctx.setReviewTarget({ ...u.latest_work, student_no: portfolio.student_no });
+                                    }}>
+                                    <Eye className="h-3.5 w-3.5" />{workLabel(u.latest_work)}
+                                  </button>
+                                ) : '—'}
+                              </td>
                               <td className="px-4 py-2.5">
                                 {u.best_outcome === 'completed' && u.best_duration_s !== null
                                   ? tx(`完成 ${u.best_duration_s} 秒`, `Concluído em ${u.best_duration_s} s`, `Completed in ${u.best_duration_s}s`, `完成 ${u.best_duration_s} 秒`)
@@ -281,7 +295,7 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                           ))}
                           {portfolio.units.length === 0 && (
                             <tr>
-                              <td colSpan={6} className="px-4 py-8 text-center text-[#616E7C]">
+                              <td colSpan={7} className="px-4 py-8 text-center text-[#616E7C]">
                                 {tx(
                                   '该生本学期暂无运行记录，仍可直接选择「巡检三个点位」录入评价。',
                                   'Sem registos de execução neste semestre. Ainda pode registar uma avaliação em "Patrulhar Três Pontos".',
@@ -417,8 +431,9 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       <div className="yq-btn-group mt-4 flex flex-wrap items-center justify-end gap-3 border-t border-[#E2E8F0] pt-4">
                         <button
                           type="button"
-                          disabled={portfolio.archived}
+                          disabled={portfolio.archived || saving}
                           onClick={async () => {
+                            setSaving(true);
                             try {
                               await apiRequest('/api/v1/evaluations', {
                                 method: 'POST',
@@ -437,6 +452,8 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               if (!handleTeacherAuthErr(err)) {
                                 notify(err instanceof Error ? err.message : tx('保存评价失败', 'Falha ao guardar avaliação', 'Failed to save evaluation', '儲存評價失敗'), 'warn');
                               }
+                            } finally {
+                              setSaving(false);
                             }
                           }}
                           className="yq-btn-primary rounded-xl bg-[#252C34] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#EA5B18] disabled:opacity-40 cursor-pointer"
@@ -478,7 +495,7 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                               downloadStudentReportPng({
                                 schoolName: portfolio.school_name || tx('YQ Arena 具身智能教育实训平台', 'YQ Arena Plataforma de Robótica Incorporada', 'YQ Arena Embodied Robotics Platform', 'YQ Arena 具身智能教育實訓平台'),
                                 className: curClass?.name ?? portfolio.class_name ?? '',
-                                seatNo: matchedRun?.seat_no ?? fallbackRun?.seat_no ?? 1,
+                                seatNo: unitRow?.latest_work?.seat_no ?? matchedRun?.seat_no ?? fallbackRun?.seat_no ?? 1,
                                 studentNames: [portfolio.name],
                                 unitId: targetUnitId,
                                 unitTitle: tUnit(targetUnitId, unitRow?.title ?? catUnit?.title ?? matchedRun?.unit_title ?? targetUnitId),
@@ -592,12 +609,19 @@ export const TeacherPortfolioTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                                   : tx('✋ 发起举手求助', '✋ Pediu ajuda', '✋ Raised hand for help', '✋ 發起舉手求助')} ·{' '}
                                 {tx(`${String(it.seat_no).padStart(2, '0')} 号座`, `Lugar ${String(it.seat_no).padStart(2, '0')}`, `Seat ${String(it.seat_no).padStart(2, '0')}`, `${String(it.seat_no).padStart(2, '0')} 號座`)}
                               </span>
-                              <span className="text-[#475569]">
+                              <span className="inline-flex flex-wrap items-center gap-2 text-[#475569]">
+                                {it.kind === 'run' && it.session_id && (
+                                  <button type="button" className="font-bold text-[#0E3386] hover:underline"
+                                    onClick={() => ctx.setReviewTarget({ session_id: it.session_id!, unit_id: it.unit_id,
+                                      seat_no: it.seat_no, student_no: portfolio.student_no, run_id: it.id })}>
+                                    {tx('回放', 'Rever', 'Replay', '回放')}
+                                  </button>
+                                )}
                                 {it.kind === 'run'
                                   ? `${tOutcome(it.outcome)} · ${it.duration_s}s`
                                   : it.outcome === 'resolved'
                                     ? tx('已处理', 'Resolvido', 'Resolved', '已處理')
-                                    : tx('待处理', 'Pendente', 'Pending', '待處理')} · {it.t.replace('T', ' ').slice(5, 16)}
+                                    : tx('待处理', 'Pendente', 'Pending', '待處理')} · {new Date(it.t).toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
                               </span>
                             </div>
                           ))}

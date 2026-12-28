@@ -75,7 +75,8 @@ public class SecurityConfig {
                                     "/api/v1/auth/refresh",
                                     "/api/v1/auth/logout",
                                     "/api/v1/online/**",
-                                    "/api/v1/payments/webhooks/**"
+                                    "/api/v1/payments/webhooks/**",
+                                    "/api/v1/public/checkout/**"
                             ).permitAll();
                     // OpenAPI / Swagger UI documentation (restricted by default in production, including .yaml)
                     if (openapiPublic) {
@@ -91,11 +92,11 @@ public class SecurityConfig {
                             .requestMatchers("/actuator/**").hasAnyRole("SUPER_ADMIN", "OPS_OPERATOR")
                             // Explicit static SPA asset allowlist
                             .requestMatchers(HttpMethod.GET,
-                                    "/", "/index.html", "/assets/**",
+                                    "/", "/index.html", "/assets/**", "/pay", "/pay/**",
                                     "/*.png", "/*.ico", "/*.svg", "/*.webp", "/favicon.ico"
                             ).permitAll()
                             .requestMatchers(HttpMethod.HEAD,
-                                    "/", "/index.html", "/assets/**",
+                                    "/", "/index.html", "/assets/**", "/pay", "/pay/**",
                                     "/*.png", "/*.ico", "/*.svg", "/*.webp", "/favicon.ico"
                             ).permitAll()
                             // All other HQ REST APIs and unmatched paths require valid authentication (default-deny)

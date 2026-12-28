@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import { tGrade, tOutcome } from '@yq-edu/shared';
+import { tGrade, tOutcome, type WorkSummary } from '@yq-edu/shared';
 
 export interface RosterRowInput {
   rowNumber: number;
@@ -95,6 +95,15 @@ export interface GradeExportRow {
   auto_score_ref: number | null;
   teacher_grade: string | null;
   teacher_comment: string;
+  latest_work?: Pick<WorkSummary, 'status' | 'auto_submitted' | 'synced_after_end'> | null;
+  quiz_result?: string;
+}
+
+function workLabel(work: GradeExportRow['latest_work']): string {
+  if (!work) return '暂无作品';
+  if (work.synced_after_end) return '课后补传';
+  if (work.auto_submitted) return '下课自动提交';
+  return { submitted: '已提交', editing: '编辑中', returned: '已退回', pending_sync: '待补传' }[work.status];
 }
 
 /**
@@ -116,6 +125,8 @@ export async function buildGradesXlsx(className: string, rows: GradeExportRow[])
     { header: '自动得分（参考）', key: 'auto_score_ref', width: 17 },
     { header: '教师评价等级', key: 'teacher_grade', width: 15 },
     { header: '教师评语', key: 'teacher_comment', width: 34 },
+    { header: '最近作品', key: 'work_status', width: 16 },
+    { header: '原理测验 / 徽章', key: 'quiz_result', width: 22 },
   ];
   ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
   ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0E3386' } };
@@ -138,6 +149,8 @@ export async function buildGradesXlsx(className: string, rows: GradeExportRow[])
       auto_score_ref: r.auto_score_ref !== null ? r.auto_score_ref : '-',
       teacher_grade: r.teacher_grade ? tGrade(r.teacher_grade) : '待评价',
       teacher_comment: r.teacher_comment,
+      work_status: workLabel(r.latest_work),
+      quiz_result: r.quiz_result ?? '-',
     });
   }
 
@@ -236,6 +249,8 @@ export function buildGradesCsv(rows: GradeExportRow[]): Buffer {
     '自动得分(参考)',
     '教师评价等级',
     '教师评语',
+    '最近作品',
+    '原理测验 / 徽章',
   ].join(',');
   const body = rows.map((r) =>
     [
@@ -254,6 +269,8 @@ export function buildGradesCsv(rows: GradeExportRow[]): Buffer {
       r.auto_score_ref ?? '-',
       r.teacher_grade ? tGrade(r.teacher_grade) : '待评价',
       r.teacher_comment,
+      workLabel(r.latest_work),
+      r.quiz_result ?? '-',
     ]
       .map(esc)
       .join(','),
@@ -353,6 +370,7 @@ export function buildPortfolioPrintableHtml(portfolio: {
     best_duration_s: number | null;
     auto_score_ref: number | null;
     quiz_passed?: boolean;
+    latest_work?: WorkSummary | null;
     quiz_correct?: number;
     quiz_total?: number;
     badge_name?: string | null;
@@ -367,7 +385,7 @@ export function buildPortfolioPrintableHtml(portfolio: {
     .map(
       (u) => `
     <tr>
-      <td><strong>${escapeHtml(u.title)}</strong><div class="sub">${escapeHtml(u.unit_id)} · ${escapeHtml(u.scene_name)}</div></td>
+      <td><strong>${escapeHtml(u.title)}</strong><div class="sub">${escapeHtml(u.unit_id)} · ${escapeHtml(u.scene_name)}</div><div class="sub">最近作品 · ${workLabel(u.latest_work)}</div></td>
       <td>${escapeHtml(u.best_outcome === 'completed' && u.best_duration_s !== null ? `完成 ${u.best_duration_s} 秒` : u.best_outcome ? tOutcome(u.best_outcome) : '未完成')}</td>
       <td>${Number(u.run_count) || 0} 次</td>
       <td>${u.quiz_passed && u.badge_name ? `<span class="badge-ok">✓ ${escapeHtml(u.badge_name)}</span>` : u.quiz_total ? `${Number(u.quiz_correct) || 0}/${Number(u.quiz_total)} 题` : '—'}</td>

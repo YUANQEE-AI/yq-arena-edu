@@ -1,21 +1,14 @@
 // Run against a fresh demo database and production bundles, never a classroom server.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { startTestSchool } from './school-fixture.mjs';
 import { chromium } from 'playwright-core';
-import { createArenaServer } from '../../apps/server/dist/app.js';
 import { LightweightKinematicBackend } from '../../packages/sim-engine/dist/index.js';
 
-const staticClientDir = fileURLToPath(new URL('../../apps/client/dist/', import.meta.url));
-const dataDir = await mkdtemp(path.join(os.tmpdir(), 'yq-classroom-'));
-process.env.YQ_PUBLIC_DEMO_AUTOFILL = '1';
-let server;
+const school = await startTestSchool();
 let browser;
 try {
-  server = await createArenaServer({ dataDir, staticClientDir });
-  const base = await server.app.listen({ host: '127.0.0.1', port: 0 });
+  const { base, api } = school;
   browser = await chromium.launch({ channel: process.env.YQ_BROWSER || 'chrome', headless: true });
   const page = await browser.newPage({ viewport: { width: 1536, height: 920 }, locale: 'zh-CN' });
   const errors = [];
@@ -29,14 +22,6 @@ try {
     if (dir) await page.screenshot({ path: path.join(dir, file), animations: 'disabled' });
   };
   const response = (name) => page.waitForResponse((r) => r.url() === base + '/api/v1/student/' + name);
-  const api = async (route, payload, token) => {
-    const res = await server.app.inject({
-      method: payload ? 'POST' : 'GET', url: '/api/v1/' + route, payload,
-      headers: token ? { authorization: 'Bearer ' + token } : {},
-    });
-    assert.equal(res.statusCode, 200, route);
-    return res.json();
-  };
   const { token } = await api('auth/login', { username: 'teacher', password: 'teacher123', role: 'teacher' });
   const teacher = (route, payload) => api(route, payload, token);
 
@@ -167,7 +152,5 @@ try {
   console.log('教师退回、学生端实时解锁、再次提交和下课归档均通过');
 } finally {
   await browser?.close();
-  await server?.app.close();
-  server?.db.db.close();
-  await rm(dataDir, { recursive: true, force: true, maxRetries: 3 });
+  await school.close();
 }

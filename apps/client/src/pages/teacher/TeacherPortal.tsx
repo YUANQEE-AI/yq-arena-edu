@@ -116,6 +116,8 @@ import type { SecondarySimTrack, VirtualRobotSpec } from '@yq-edu/curriculum';
 import {
   CAT_ORDER,
   type ActiveSessionInfo,
+  type LastCollection,
+  type ReviewTarget,
   type CatalogUnit,
   type ClassItem,
   type PlanRow,
@@ -136,6 +138,7 @@ const TeacherPrepTab = React.lazy(() =>
 const TeacherClassroomTab = React.lazy(() =>
   import('./TeacherClassroomTab').then((m) => ({ default: m.TeacherClassroomTab })),
 );
+const TeacherWorkReview = React.lazy(() => import('./TeacherWorkReview'));
 const TeacherPortfolioTab = React.lazy(() =>
   import('./TeacherPortfolioTab').then((m) => ({ default: m.TeacherPortfolioTab })),
 );
@@ -350,6 +353,8 @@ function useTeacherPortalState(onGoHome: () => void) {
 
   // 实时课堂看板与投屏（W10）
   const [activeSession, setActiveSession] = useState<ActiveSessionInfo | null>(null);
+  const [lastCollection, setLastCollection] = useState<LastCollection | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<ReviewTarget | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const activeSessionRequestRef = useRef(0);
   const [dashSeats, setDashSeats] = useState<SeatDashboardItem[]>([]);
@@ -383,6 +388,10 @@ function useTeacherPortalState(onGoHome: () => void) {
   const [evalUnitId, setEvalUnitId] = useState<string>('BASE-XQ-03');
   const [rubricScores, setRubricScores] = useState<Array<{ item: string; weight: number; grade: RubricGrade }>>([]);
   const [evalComment, setEvalComment] = useState('');
+  const rosterSeq = useRef(0);
+  const portfolioSeq = useRef(0);
+  const currentSelection = useRef({ selectedClassId, pfStudentNo, evalUnitId });
+  currentSelection.current = { selectedClassId, pfStudentNo, evalUnitId };
 
   // 研学批次（P1）
   const [batchName, setBatchName] = useState('');
@@ -482,12 +491,14 @@ function useTeacherPortalState(onGoHome: () => void) {
 
   const loadRoster = useCallback(async (cid: string) => {
     if (!cid) return;
+    const seq = ++rosterSeq.current;
     const r = await apiRequest<{
       class: ClassItem;
       students: StudentRow[];
       seat_map: Record<number, string[]>;
       seat_capacity: number;
     }>(`/api/v1/classes/${cid}/roster`, { role: 'teacher' });
+    if (seq !== rosterSeq.current || cid !== currentSelection.current.selectedClassId) return;
     setStudents(r.students);
     setSeatMap(r.seat_map);
     setSeatCap(r.seat_capacity);
@@ -495,10 +506,10 @@ function useTeacherPortalState(onGoHome: () => void) {
     if (r.students.length === 0) {
       setPfStudentNo('');
       setPortfolio(null);
-    } else if (!r.students.some((s) => s.student_no === pfStudentNo)) {
+    } else if (!r.students.some((s) => s.student_no === currentSelection.current.pfStudentNo)) {
       setPfStudentNo(r.students[0].student_no);
     }
-  }, [pfStudentNo]);
+  }, []);
 
   const loadAllCatalog = useCallback(async () => {
     const r = await apiRequest<{
@@ -533,7 +544,7 @@ function useTeacherPortalState(onGoHome: () => void) {
 
   const loadPlans = useCallback(async (cid?: string) => {
     const list = await fetchPlansRaw(cid);
-    setPlans(list);
+    if (!cid || cid === currentSelection.current.selectedClassId) setPlans(list);
     return list;
   }, [fetchPlansRaw]);
 
@@ -541,12 +552,14 @@ function useTeacherPortalState(onGoHome: () => void) {
     const request = ++activeSessionRequestRef.current;
     const r = await apiRequest<{
       session: ActiveSessionInfo | null;
+      last_collection?: LastCollection | null;
       seats?: SeatDashboardItem[];
       help_queue?: HelpRecord[];
     }>('/api/v1/sessions/active', { role: 'teacher' });
     if (request !== activeSessionRequestRef.current) return;
     activeSessionIdRef.current = r.session?.session_id ?? null;
     setActiveSession(r.session);
+    setLastCollection(r.session ? null : r.last_collection ?? null);
     setDashSeats(r.session ? (r.seats ?? []) : []);
     setHelpQueue(r.session ? (r.help_queue ?? []) : []);
   }, []);
@@ -558,7 +571,7 @@ function useTeacherPortalState(onGoHome: () => void) {
     const r = await apiRequest<ReplayPayload & { ok: true }>(`/api/v1/sessions/${sessionId}/replay?${qs.toString()}`, {
       role: 'teacher',
     });
-    if (seq !== replaySeqRef.current) return;
+    if (seq !== replaySeqRef.current || activeSessionIdRef.current !== sessionId) return;
     setReplayData(r);
     setReplayRunId(r.selected_run?.run_id ?? '');
     setReplayT(0);
@@ -566,13 +579,17 @@ function useTeacherPortalState(onGoHome: () => void) {
   }, []);
 
   const loadPortfolio = useCallback(async (sno: string) => {
+    if (sno !== currentSelection.current.pfStudentNo) return;
+    const seq = ++portfolioSeq.current;
     if (!sno) {
       setPortfolio(null);
       return;
     }
-    const r = await apiRequest<{ portfolio: PortfolioData }>(`/api/v1/portfolios/${sno}`, { role: 'teacher' });
+    const r = await apiRequest<{ portfolio: PortfolioData }>(`/api/v1/portfolios/${encodeURIComponent(sno)}`, { role: 'teacher' });
+    const current = currentSelection.current;
+    if (seq !== portfolioSeq.current || current.pfStudentNo !== sno || current.selectedClassId !== r.portfolio.class_id) return;
     setPortfolio(r.portfolio);
-    const u = r.portfolio.units.find((x) => x.unit_id === evalUnitId) ?? r.portfolio.units[0];
+    const u = r.portfolio.units.find((x) => x.unit_id === current.evalUnitId) ?? r.portfolio.units[0];
     if (u) {
       setEvalUnitId(u.unit_id);
       setRubricScores(
@@ -591,7 +608,7 @@ function useTeacherPortalState(onGoHome: () => void) {
       ]);
       setEvalComment('');
     }
-  }, [evalUnitId]);
+  }, []);
 
   const allCatalogUnitsRef = useRef(allCatalogUnits);
   allCatalogUnitsRef.current = allCatalogUnits;
@@ -640,6 +657,10 @@ function useTeacherPortalState(onGoHome: () => void) {
         } else if (msg.event === 'session_ended' && msg.session_id === activeSessionIdRef.current) {
           refreshClassroom();
         } else if (msg.event === 'dashboard_refresh') {
+          if (msg.status === 'ended' && !activeSessionIdRef.current) {
+            refreshClassroom();
+            return;
+          }
           if (msg.session_id !== activeSessionIdRef.current) return;
           if (msg.status === 'ended') {
             refreshClassroom();
@@ -685,6 +706,12 @@ function useTeacherPortalState(onGoHome: () => void) {
   useEffect(() => {
     if (!authed || !selectedClassId) return;
     let cancelled = false;
+    setStudents([]);
+    setSeatMap({});
+    setPlans([]);
+    setEditingPlanId(undefined);
+    setPlanUnits([]);
+    setPortfolio(null);
     void loadRoster(selectedClassId).catch((e) => { handleTeacherAuthErr(e); });
     void loadPlans(selectedClassId)
       .then((list) => {
@@ -721,20 +748,39 @@ function useTeacherPortalState(onGoHome: () => void) {
 
   const selectedSeatSnapshot = dashSeats.find((d) => d.seat_no === selectedSeatNo);
   const selectedSeatLiveKey = selectedSeatSnapshot
-    ? `${selectedSeatSnapshot.run_count}:${selectedSeatSnapshot.last_run_id ?? ''}:${selectedSeatSnapshot.status}`
+    ? `${selectedSeatSnapshot.run_count}:${selectedSeatSnapshot.last_run_id ?? ''}:${selectedSeatSnapshot.status}:${selectedSeatSnapshot.status === 'submitted' ? selectedSeatSnapshot.work_saved_at ?? '' : ''}`
     : '';
 
   useEffect(() => {
+    setReplayData(null);
+    setFullscreenReplay(false);
+    return () => { ++replaySeqRef.current; };
+  }, [authed, activeSession?.session_id, activeSession?.active_unit_id, selectedSeatNo, tab]);
+
+  useEffect(() => {
     if (authed && activeSession && tab === 'classroom') {
-      void loadSeatReplay(activeSession.session_id, selectedSeatNo);
+      void loadSeatReplay(activeSession.session_id, selectedSeatNo).catch((e) => {
+        if (!handleTeacherAuthErr(e)) notify(tx('暂时无法载入回放', 'Reprodução indisponível', 'Replay unavailable'), 'warn');
+      });
     }
   }, [authed, activeSession?.session_id, activeSession?.active_unit_id, selectedSeatNo, selectedSeatLiveKey, tab]);
 
   useEffect(() => {
     if (authed && tab === 'portfolio' && pfStudentNo) {
-      void loadPortfolio(pfStudentNo);
+      void loadPortfolio(pfStudentNo).catch((e) => {
+        if (!handleTeacherAuthErr(e)) notify(tx('学习档案载入失败', 'Falha ao carregar o portefólio', 'Could not load the portfolio'), 'warn');
+      });
     }
-  }, [authed, tab, pfStudentNo]);
+    return () => { ++portfolioSeq.current; };
+  }, [authed, tab, selectedClassId, pfStudentNo]);
+
+  useEffect(() => {
+    if (!authed) {
+      setPortfolio(null);
+      setLastCollection(null);
+      setReviewTarget(null);
+    }
+  }, [authed]);
 
   // 备课计时器（表 11-1：备课时长，目标 ≤ 10 分钟）
   useEffect(() => {
@@ -909,6 +955,14 @@ function useTeacherPortalState(onGoHome: () => void) {
       );
       return;
     }
+    const found = planUnits.findIndex((unit) => unit.unit_id === u.unit_id);
+    if (found >= 0) {
+      setActivePlanUnitIdx(found);
+      setTab('prep');
+      setShowAddUnitPicker(false);
+      notify(tx('该单元已在计划中，已为你选中', 'A unidade já está no plano e foi selecionada.', 'This unit is already in the plan and is now selected.', '該單元已在計劃中，已為你選取'), 'info');
+      return;
+    }
     if (planUnits.length >= 2) {
       notify(
         tx('一节课最多编排 2 个单元', 'Cada aula pode incluir no máximo 2 unidades', 'A lesson plan supports at most 2 units', '一節課最多編排 2 個單元'),
@@ -985,10 +1039,10 @@ function useTeacherPortalState(onGoHome: () => void) {
       if (action === 'end') {
         notify(
           tx(
-            '已下课，所有未提交作品已自动提交并已自动解除学生防脱离锁屏',
-            'Aula terminada. Trabalhos pendentes submetidos e bloqueio de foco desativado.',
-            'Class ended. Pending works auto-submitted and focus lock released.',
-            '已下課，所有未提交作品已自動提交並已自動解除學生防脫離鎖屏',
+            '已下课，学生端已解锁。可在课堂总控核对收取记录。',
+            'Aula terminada. Consulte os trabalhos recolhidos no painel da aula.',
+            'Class ended and devices unlocked. Review collected work on the classroom dashboard.',
+            '已下課，學生端已解鎖。可在課堂總控核對收取記錄。',
           ),
         );
       } else if (action === 'pause') {
@@ -1231,6 +1285,9 @@ function useTeacherPortalState(onGoHome: () => void) {
   const portalCtx = {
     activePlanUnitIdx,
     activeSession,
+    lastCollection,
+    reviewTarget,
+    setReviewTarget,
     addStudName,
     addStudNo,
     addUnitToPrep,
@@ -1296,7 +1353,7 @@ function useTeacherPortalState(onGoHome: () => void) {
     planTitle,
     planUnits,
     plans,
-    portfolio,
+    portfolio: portfolio?.student_no === pfStudentNo && portfolio.class_id === selectedClassId ? portfolio : null,
     prepCatalogPool,
     prepElapsedS,
     projectionSim,
@@ -1611,9 +1668,22 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
         <main className="flex-1 min-w-0 overflow-y-auto px-5 py-5 lg:px-8 lg:py-7 [&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[1680px]">
           {(() => {
             const cp = licStatus?.cloud_policy as
-              | { locked?: boolean; lock_reason?: string | null; announcement?: string | null }
+              | {
+                  locked?: boolean;
+                  lock_reason?: string | null;
+                  announcement?: string | null;
+                  renewal_alert?: {
+                    level?: string;
+                    days_remaining?: number;
+                    expire_at?: string;
+                    message?: string | null;
+                  } | null;
+                }
               | undefined;
             if (!cp) return null;
+            const alert = cp.renewal_alert;
+            const localExpired = Boolean((licStatus?.license_eval as { expired?: boolean } | undefined)?.expired);
+            const showRenewalBanner = alert && alert.level && alert.level !== 'ok' && !localExpired;
             return (
               <>
                 {cp.locked && (
@@ -1638,6 +1708,28 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
                     <span>
                       {tx('总部通知：', 'Aviso da sede: ', 'HQ Notice: ', '總部通知：')}
                       {tDyn(cp.announcement)}
+                    </span>
+                  </div>
+                )}
+                {showRenewalBanner && (
+                  <div
+                    role="status"
+                    className={`mb-3 flex items-center gap-2 rounded-2xl border px-4 py-2.5 text-xs font-bold ${
+                      alert.level === 'urgent' || alert.level === 'expired'
+                        ? 'border-[#F5BDBD] bg-[#FEECEB] text-[#B91C1C]'
+                        : 'border-[#F4C4AC] bg-[#FFF8F3] text-[#9A3412]'
+                    }`}
+                  >
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>
+                      {alert.message
+                        ? tDyn(alert.message)
+                        : tx(
+                            `服务授权将于 ${alert.expire_at ?? ''} 到期（剩余 ${alert.days_remaining ?? 0} 天），请及时安排续费`,
+                            `A licença expira em ${alert.expire_at ?? ''} (${alert.days_remaining ?? 0} dias restantes).`,
+                            `Service license expires on ${alert.expire_at ?? ''} (${alert.days_remaining ?? 0} days remaining).`,
+                            `服務授權將於 ${alert.expire_at ?? ''} 到期（剩餘 ${alert.days_remaining ?? 0} 天），請及時安排續費`,
+                          )}
                     </span>
                   </div>
                 )}
@@ -1704,6 +1796,7 @@ export const TeacherPortal: React.FC<{ onGoHome: () => void }> = ({ onGoHome }) 
       </div>
 
       <Suspense fallback={null}>
+        {portalCtx.reviewTarget && <TeacherWorkReview target={portalCtx.reviewTarget} onClose={() => portalCtx.setReviewTarget(null)} />}
         <TeacherModals ctx={portalCtx} />
         <TeacherLectureModal ctx={portalCtx} />
       </Suspense>

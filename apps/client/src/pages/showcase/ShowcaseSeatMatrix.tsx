@@ -85,6 +85,10 @@ export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = React.memo(
                       style={{ width: `${(seatStats.counts.completed / seatStats.activeTotal) * 100}%` }}
                     />
                   )}
+                  {seatStats.counts.submitted > 0 && (
+                    <div className="h-full bg-violet-400 transition-all duration-500"
+                      style={{ width: `${(seatStats.counts.submitted / seatStats.activeTotal) * 100}%` }} />
+                  )}
                   {seatStats.counts.running > 0 && (
                     <div
                       className="h-full bg-[#EA5B18] transition-all duration-500"
@@ -109,6 +113,7 @@ export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = React.memo(
                     {(
                       [
                         ['completed', seatStats.counts.completed],
+                        ['submitted', seatStats.counts.submitted],
                         ['running', seatStats.counts.running],
                         ['coding', seatStats.counts.coding],
                         ['help', seatStats.counts.help],
@@ -205,7 +210,7 @@ export const ShowcaseSeatMatrix: React.FC<ShowcaseSeatMatrixProps> = React.memo(
                         {String(seat.seat_no).padStart(2, '0')}
                       </span>
                       {seat.status === 'submitted' ? (
-                        <span className="shrink-0 rounded bg-emerald-400/25 px-1 py-0.5 text-[9px] font-bold leading-none text-emerald-200">
+                        <span className="shrink-0 rounded bg-white/15 px-1 py-0.5 text-[9px] font-bold leading-none text-white">
                           交
                         </span>
                       ) : (

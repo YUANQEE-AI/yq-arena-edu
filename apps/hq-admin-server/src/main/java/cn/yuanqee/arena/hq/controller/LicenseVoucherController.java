@@ -35,6 +35,15 @@ public class LicenseVoucherController {
         this.licenseVoucherService = licenseVoucherService;
     }
 
+    @GetMapping("/licenses/renewals-due")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
+    @Operation(summary = "查询当前租户内即将到期或已过期（30/15/7天预警分档）的学校授权续费清单")
+    public Map<String, Object> listRenewalsDue(
+            @RequestParam(required = false, defaultValue = "30") int withinDays
+    ) {
+        return licenseVoucherService.listRenewalsDue(withinDays);
+    }
+
     @GetMapping("/licenses")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
     @Operation(summary = "查询多单位系统授权列表（支持分页与筛选）")

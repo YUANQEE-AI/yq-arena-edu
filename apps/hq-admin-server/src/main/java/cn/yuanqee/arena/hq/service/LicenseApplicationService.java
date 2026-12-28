@@ -17,6 +17,8 @@ import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.tenant.TenantContext;
 import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
+import cn.yuanqee.arena.hq.tenant.entity.Tenant;
+import cn.yuanqee.arena.hq.tenant.repository.TenantRepository;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -51,6 +53,7 @@ public class LicenseApplicationService {
     private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
     private final TenantScopeGuard scopeGuard;
+    private final TenantRepository tenantRepo;
 
     public LicenseApplicationService(
             LicenseApplicationRepository appRepo,
@@ -66,7 +69,7 @@ public class LicenseApplicationService {
             ObjectMapper objectMapper
     ) {
         this(appRepo, orgRepo, licenseRepo, cryptoService, encryptionEngine, licenseVoucherService,
-                deviceHeartbeatService, organizationService, auditChainService, redisMiddleware, objectMapper, null);
+                deviceHeartbeatService, organizationService, auditChainService, redisMiddleware, objectMapper, null, null);
     }
 
     @Autowired
@@ -82,7 +85,8 @@ public class LicenseApplicationService {
             AuditChainService auditChainService,
             RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper,
-            TenantScopeGuard scopeGuard
+            TenantScopeGuard scopeGuard,
+            TenantRepository tenantRepo
     ) {
         this.appRepo = appRepo;
         this.orgRepo = orgRepo;
@@ -96,6 +100,7 @@ public class LicenseApplicationService {
         this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
         this.scopeGuard = scopeGuard;
+        this.tenantRepo = tenantRepo;
     }
 
     @Transactional
@@ -122,14 +127,36 @@ public class LicenseApplicationService {
                 ? "primary_school"
                 : StringSupport.trimToEmpty(body.orgType());
 
-        Optional<LicenseApplication> existingPending = appRepo
-                .findFirstByServerSerialHashInAndStatusOrderByCreatedAtDesc(serialCandidates, "pending");
+        // Optional multi-tenant routing via tenant_code / channel invite code
+        String targetTenantId = TenantContext.DEFAULT_TENANT_ID;
+        String resolvedTenantCode = null;
+        String resolvedTenantName = null;
+        String rawTenantCode = StringSupport.trimToEmpty(body.tenantCode());
+        if (!rawTenantCode.isEmpty() && tenantRepo != null) {
+            Tenant matched = TenantContext.runAsSystem(() ->
+                    tenantRepo.findByTenantCodeIgnoreCase(rawTenantCode).orElse(null));
+            if (matched == null) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST,
+                        "未找到对应的租户/渠道邀请码「" + rawTenantCode + "」，请核对后重试或留空直交总部");
+            }
+            if (!"active".equalsIgnoreCase(matched.getStatus())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN,
+                        "该租户/渠道（" + matched.getTenantName() + "）当前已暂停服务，请联系商务核实");
+            }
+            targetTenantId = matched.getTenantId();
+            resolvedTenantCode = matched.getTenantCode();
+            resolvedTenantName = matched.getTenantName();
+        }
+
+        Optional<LicenseApplication> existingPending = TenantContext.runAsSystem(() ->
+                appRepo.findFirstByServerSerialHashInAndStatusOrderByCreatedAtDesc(serialCandidates, "pending"));
         if (existingPending.isPresent()) {
             LicenseApplication existing = existingPending.get();
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("ok", true);
             resp.put("already_pending", true);
             resp.put("application_id", existing.getApplicationId());
+            resp.put("tenant_id", TenantScopeGuard.normalizeTenantId(existing.getTenantId()));
             resp.put("server_serial", existing.getServerSerial());
             resp.put("status", existing.getStatus());
             resp.put("application", serializePublicStatusApplication(existing));
@@ -140,6 +167,7 @@ public class LicenseApplicationService {
         LicenseApplication app = new LicenseApplication();
         app.setApplicationId("APP-" + LocalDate.now().getYear() + "-"
                 + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase());
+        app.setTenantId(targetTenantId);
         app.setServerSerial(serial);
         app.setServerSerialHash(serialHash);
         app.setPendingSerialHash(serialHash);
@@ -161,26 +189,39 @@ public class LicenseApplicationService {
         app.setNote(StringSupport.trimToEmpty(body.note()));
         app.setUpdatedAt(now);
 
-        LicenseApplication saved = appRepo.saveAndFlush(app);
-        auditChainService.logAudit(
-                saved.getOrgId(),
-                saved.getSchoolName(),
-                "school_node",
-                "system",
-                "license_application_submit",
-                "校端主机提交序列号许可申请 " + saved.getApplicationId()
-                        + "（序列号 " + serial + "，" + reqType + " / " + saved.getRequestedSeats() + " 席）"
-        );
+        final String finalTenantId = targetTenantId;
+        final String finalTenantName = resolvedTenantName;
+        LicenseApplication saved = TenantContext.runInTenant(finalTenantId, () -> {
+            LicenseApplication s = appRepo.saveAndFlush(app);
+            auditChainService.logAudit(
+                    s.getOrgId(),
+                    s.getSchoolName(),
+                    "school_node",
+                    "system",
+                    "license_application_submit",
+                    "校端主机提交序列号许可申请 " + s.getApplicationId()
+                            + "（序列号 " + serial + "，" + reqType + " / " + s.getRequestedSeats() + " 席"
+                            + (finalTenantName != null ? ("，归属租户=" + finalTenantName) : "") + "）"
+            );
+            return s;
+        });
         redisMiddleware.evictBusinessCaches();
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("ok", true);
         resp.put("already_pending", false);
         resp.put("application_id", saved.getApplicationId());
+        resp.put("tenant_id", finalTenantId);
+        if (resolvedTenantCode != null) {
+            resp.put("tenant_code", resolvedTenantCode);
+            resp.put("tenant_name", resolvedTenantName);
+        }
         resp.put("server_serial", saved.getServerSerial());
         resp.put("status", saved.getStatus());
         resp.put("application", serializePublicStatusApplication(saved));
-        resp.put("message", "已提交序列号许可申请（单号 " + saved.getApplicationId() + "），等待总管理后台审批签发");
+        resp.put("message", resolvedTenantName != null
+                ? ("已提交序列号许可申请（单号 " + saved.getApplicationId() + "），已路由至「" + resolvedTenantName + "」等待审批")
+                : ("已提交序列号许可申请（单号 " + saved.getApplicationId() + "），等待总管理后台审批签发"));
         return resp;
     }
 
@@ -439,6 +480,7 @@ public class LicenseApplicationService {
     public Map<String, Object> serializeApplication(LicenseApplication app) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("application_id", app.getApplicationId());
+        m.put("tenant_id", TenantScopeGuard.normalizeTenantId(app.getTenantId()));
         m.put("server_serial", app.getServerSerial());
         m.put("school_name", app.getSchoolName());
         m.put("venue_name", app.getVenueName());
@@ -472,6 +514,7 @@ public class LicenseApplicationService {
     private Map<String, Object> serializePublicStatusApplication(LicenseApplication app) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("application_id", app.getApplicationId());
+        m.put("tenant_id", TenantScopeGuard.normalizeTenantId(app.getTenantId()));
         m.put("server_serial", app.getServerSerial());
         m.put("school_name", app.getSchoolName());
         m.put("requested_license_type", app.getRequestedLicenseType());

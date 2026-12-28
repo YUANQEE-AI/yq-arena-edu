@@ -106,6 +106,7 @@ import {
   setSimulatedOffline,
 } from '../../api/client';
 import {
+  type CachedWorkDraft,
   cacheTaskCardOffline,
   enqueuePendingRun,
   getLocalDraft,
@@ -173,9 +174,13 @@ const ipEncourageImg = STUDENT_MASCOTS.encourage;
 const ipWaitImg = STUDENT_MASCOTS.wait;
 
 const DESKTOP_LAST_CLAIM_KEY = 'yq_desktop_last_claim';
+const sessionClaimKey = (session: string, seat: number) => `yq_sync_claim_${session}_${seat}`;
+const workSignature = (program: Program, params: Record<string, number>, weights?: Record<string, number>) =>
+  JSON.stringify([program, params, weights]);
 
 type SavedStatusState =
   | { kind: 'auto' }
+  | { kind: 'not_saved' }
   | { kind: 'pending_draft' }
   | { kind: 'submitted' }
   | { kind: 'synced' }
@@ -187,7 +192,6 @@ type SavedStatusState =
   | { kind: 'seat_reclaimed' }
   | { kind: 'service_locked' }
   | { kind: 'cached_local' }
-  | { kind: 'flushed'; count: number }
   | { kind: 'flushed_submitted' }
   | { kind: 'server_submitted' }
   | { kind: 'teacher_reset' }
@@ -300,8 +304,13 @@ export const StudentFlow: React.FC<{
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [workStatus, setWorkStatus] = useState<'editing' | 'submitted' | 'returned' | 'pending_sync'>('editing');
+  const [revisionNote, setRevisionNote] = useState('');
   const latestWorkWriteRef = useRef<{ key: string; savedAt: string; submit: boolean } | null>(null);
   const workClockRef = useRef(0);
+  const dirtyAtRef = useRef<string | null>(null);
+  const lastSnapshotRef = useRef('');
+  const flushingRef = useRef<Promise<void> | null>(null);
+  const joinRequestRef = useRef(0);
   const bumpWorkClock = useCallback((ts?: string | null) => {
     const parsed = Date.parse(ts ?? '');
     if (Number.isFinite(parsed) && parsed > workClockRef.current) {
@@ -311,6 +320,8 @@ export const StudentFlow: React.FC<{
   const [savedStatus, setSavedStatus] = useState<SavedStatusState>({ kind: 'auto' });
   const lastSavedText = useMemo(() => {
     switch (savedStatus.kind) {
+      case 'not_saved':
+        return tx('尚未保存，请检查连接后重试', 'Não guardado. Tenta de novo.', 'Not saved. Check your connection and retry.');
       case 'pending_draft':
         return tx('有本机暂存待补传', 'Rascunho local pendente', 'Local draft pending sync', '有本機暫存待補傳');
       case 'submitted':
@@ -333,8 +344,6 @@ export const StudentFlow: React.FC<{
         return tx('学校服务已暂停或受限', 'Serviço escolar temporariamente bloqueado', 'School service paused or restricted', '學校服務已暫停或受限');
       case 'cached_local':
         return tx('已暂存本机，连上后自动补传', 'Guardado local · sincroniza ao ligar', 'Saved locally; will sync online');
-      case 'flushed':
-        return tx(`已补传 ${savedStatus.count} 条记录`, `${savedStatus.count} registo(s) sincronizado(s)`, `Synced ${savedStatus.count} item(s)`);
       case 'flushed_submitted':
         return tx('已补传并提交到老师电脑', 'Sincronizado e submetido', 'Synced & submitted');
       case 'server_submitted':
@@ -347,7 +356,7 @@ export const StudentFlow: React.FC<{
         return tx('老师已退回，可继续修改', 'Devolvido · podes continuar a editar', 'Returned · ready to edit');
       case 'auto':
       default:
-        return tx('已自动保存', 'Guardado automaticamente', 'Auto-saved', '已自動儲存');
+        return tx('自动保存已开启', 'Gravação automática ativa', 'Autosave on', '自動儲存已開啟');
     }
   }, [savedStatus, tx]);
   const [helpActive, setHelpActive] = useState(false);
@@ -551,6 +560,10 @@ export const StudentFlow: React.FC<{
     } catch {
       // ignore storage errors
     }
+    ++joinRequestRef.current;
+    latestWorkWriteRef.current = null;
+    dirtyAtRef.current = null;
+    setPendingCount(0);
     releaseActiveSeat(false);
     setCtx(null);
     setScreen('start');
@@ -580,10 +593,13 @@ export const StudentFlow: React.FC<{
     }
   }, [screen]);
 
-  // 拉取授权机位上限（45 席标准整班 / 扩容 60-120）与静默热更新通知
   useEffect(() => {
-    if (isPreview) return;
-    const unsubVer = onServerVersionUpdate((ver) => setHotUpdateVersion(ver));
+    if (!isPreview) return onServerVersionUpdate(setHotUpdateVersion);
+  }, [isPreview]);
+
+  const discoveryRequest = useRef(0);
+  const refreshClassInfo = useCallback(() => {
+    const request = ++discoveryRequest.current;
     void apiRequest<{
       seat_capacity?: number;
       runtime_mode?: 'production' | 'demo';
@@ -595,6 +611,7 @@ export const StudentFlow: React.FC<{
       };
     }>('/api/v1/discovery')
       .then((d) => {
+        if (request !== discoveryRequest.current) return;
         const isD = d.runtime_mode === 'demo';
         setRuntimeMode(isD ? 'demo' : 'production');
         setDemoMode(isD);
@@ -614,18 +631,15 @@ export const StudentFlow: React.FC<{
               ? d.demo_quick_login.student_seat_no
               : 7;
           setDemoQuickLogin({ enabled: true, student_class_code: code, student_seat_no: seatNo });
-          if (code) {
-            lastClassCodeRef.current = code;
-            setClassCodeInput((prev) => (prev ? prev : code));
-          }
+          lastClassCodeRef.current = code ?? '';
+          setClassCodeInput(code ?? '');
           setPickedSeat((prev) => (prev >= 1 ? prev : seatNo));
         } else {
           setDemoQuickLogin(null);
         }
       })
       .catch(() => {});
-    return () => unsubVer();
-  }, [isPreview]);
+  }, []);
 
   // DEMO-KIT 便携演示盒专属：加载全量 48 单元快切列表（仅 license_type === 'demo' 时生效）
   useEffect(() => {
@@ -671,6 +685,10 @@ export const StudentFlow: React.FC<{
       );
       setProgram(r.initial_program);
       setParams(nextParams);
+      setRevisionNote('');
+      latestWorkWriteRef.current = null;
+      dirtyAtRef.current = null;
+      lastSnapshotRef.current = '';
       setRecentRuns([]);
       setSimResult(null);
       setIsPlaying(false);
@@ -708,8 +726,10 @@ export const StudentFlow: React.FC<{
 
   // 纯浏览器无 MAC 三层渐进认座（固定内网 IP -> 浏览器持久化 device_token -> 兼容可选 MAC -> 4位班级码+45格选座兜底）
   const lastIdentifyMacRef = useRef<string | undefined>(undefined);
+  const identifyRequest = useRef(0);
   const refreshIdentify = useCallback(async (mac: string, manualOverride = false) => {
     if (isPreview) return;
+    const request = ++identifyRequest.current;
     setStartError(null);
     try {
       const desktop = getDesktopBridge();
@@ -727,6 +747,7 @@ export const StudentFlow: React.FC<{
           client_version: APP_VERSION,
         },
       });
+      if (request !== identifyRequest.current) return;
       setIdentify(resp);
       if (typeof resp.seat_capacity === 'number' && resp.seat_capacity >= 1) {
         setSeatCapacity(Math.min(MAX_STUDENT_SEATS, Math.max(1, resp.seat_capacity)));
@@ -741,6 +762,7 @@ export const StudentFlow: React.FC<{
         setBootSyncVersion((v) => v + 1);
       }
     } catch {
+      if (request !== identifyRequest.current) return;
       setIdentify(null);
       setStartError(tErrLive('E101'));
     }
@@ -791,8 +813,18 @@ export const StudentFlow: React.FC<{
   // 在 W01 等待开课界面监听 session_started / seating_updated 自动刷新
   useEffect(() => {
     if (isPreview || screen !== 'start') return;
+    refreshClassInfo();
+    let opened = false;
     const conn = openClassroomWebSocket({
       role: 'student',
+      onStatusChange: (connected) => {
+        setWsConnected(connected);
+        if (connected && opened) {
+          refreshClassInfo();
+          void refreshIdentify(simSeatMac, simMacManual);
+        }
+        if (connected) opened = true;
+      },
       onMessage: (msg) => {
         const ev = String(msg.event ?? '');
         if (ev === 'session_started' || ev === 'seating_updated' || ev === 'session_ended') {
@@ -804,44 +836,26 @@ export const StudentFlow: React.FC<{
             }
           }
           void refreshIdentify(simSeatMac, simMacManual);
-          if ((ev === 'session_started' || ev === 'session_ended') && !isDesktopClient()) {
-            void apiRequest<{
-              runtime_mode?: 'production' | 'demo';
-              demo_quick_login?: {
-                enabled?: boolean;
-                student_class_code?: string | null;
-                student_seat_no?: number;
-              };
-            }>('/api/v1/discovery')
-              .then((d) => {
-                if (d.runtime_mode === 'demo' && d.demo_quick_login?.enabled) {
-                  const code =
-                    typeof d.demo_quick_login.student_class_code === 'string' && d.demo_quick_login.student_class_code.trim()
-                      ? d.demo_quick_login.student_class_code.trim()
-                      : null;
-                  const seatNo =
-                    typeof d.demo_quick_login.student_seat_no === 'number' && d.demo_quick_login.student_seat_no >= 1
-                      ? d.demo_quick_login.student_seat_no
-                      : 7;
-                  setDemoQuickLogin({ enabled: true, student_class_code: code, student_seat_no: seatNo });
-                  if (code) {
-                    lastClassCodeRef.current = code;
-                    setClassCodeInput(code);
-                  }
-                }
-              })
-              .catch(() => {});
-          }
+          if (ev !== 'seating_updated') refreshClassInfo();
         }
       },
     });
-    return () => conn.close();
-  }, [isPreview, screen, simSeatMac, simMacManual, refreshIdentify]);
+    return () => {
+      ++discoveryRequest.current;
+      conn.close();
+    };
+  }, [isPreview, screen, simSeatMac, simMacManual, refreshIdentify, refreshClassInfo]);
 
   const applyJoinPayload = useCallback(async (data: JoinResponse, jumpToTaskCard = true) => {
+    const request = joinRequestRef.current;
+    const localDraft = await getLocalDraft(data.session_id, data.seat_no, data.task.unit_id).catch(() => undefined);
+    if (request !== joinRequestRef.current) return;
     const wasUnsettled = !bootSyncSettledRef.current;
     bootSyncSettledRef.current = true;
+    dirtyAtRef.current = null;
+    lastSnapshotRef.current = data.work ? workSignature(data.work.program, data.work.params, data.work.weights) : '';
     setCtx(data);
+    setRevisionNote(data.work?.revision_note ?? '');
     lockFlagsRef.current = {
       classPaused: Boolean(data.paused),
       seatLocked: Boolean(data.seat_locked),
@@ -881,15 +895,13 @@ export const StudentFlow: React.FC<{
     setQuizSync(data.quiz_state?.passed ? 'passed' : 'ready');
 
     // 缓存任务卡以支持断网后打开（ST-03，零姓名）
-    await cacheTaskCardOffline(data.task.unit_id, data.task.meta).catch(() => {});
-
-    // 检查本地是否有未补传的离线草稿（ST-12）
-    const localDraft = await getLocalDraft(data.session_id, data.seat_no, data.task.unit_id).catch(() => undefined);
+    void cacheTaskCardOffline(data.task.unit_id, data.task.meta).catch(() => {});
     const defaultParams: Record<string, number> = {};
     for (const p of data.task.params) defaultParams[p.name] = p.default;
 
     let restoredWeights: Record<string, number> | undefined;
     latestWorkWriteRef.current = null;
+    workClockRef.current = 0;
     bumpWorkClock(data.work?.saved_at);
     bumpWorkClock(localDraft?.saved_at);
     if (data.seat_no > 0) {
@@ -899,7 +911,8 @@ export const StudentFlow: React.FC<{
         // ignore storage errors
       }
     }
-    if (localDraft && !localDraft.synced && (!data.work || localDraft.saved_at > data.work.saved_at)) {
+    if (localDraft && !localDraft.synced && data.work?.status !== 'submitted' && (!data.work || localDraft.saved_at > data.work.saved_at)) {
+      lastSnapshotRef.current = workSignature(localDraft.program, localDraft.params, localDraft.weights);
       latestWorkWriteRef.current = { key: localDraft.key, savedAt: localDraft.saved_at, submit: Boolean(localDraft.submit) };
       setProgram(localDraft.program);
       setParams({ ...defaultParams, ...localDraft.params });
@@ -938,6 +951,7 @@ export const StudentFlow: React.FC<{
   }, []);
 
   const joinSeat = async (opts: { seatNo: number; classCode?: string; forceReclaim?: boolean; claimTokenOverride?: string }) => {
+    const request = ++joinRequestRef.current;
     setStartError(null);
     setCodeError(null);
     setCodeConflictSeat(null);
@@ -990,7 +1004,9 @@ export const StudentFlow: React.FC<{
           force_reclaim: effectiveForceReclaim,
         },
       });
+      if (request !== joinRequestRef.current) return;
       sessionStorage.setItem(`yq_claim_${opts.seatNo}`, resp.claim_token);
+      sessionStorage.setItem(sessionClaimKey(resp.session_id, resp.seat_no), resp.claim_token);
       if (desktop) {
         try {
           localStorage.setItem(
@@ -1007,6 +1023,7 @@ export const StudentFlow: React.FC<{
       }
       await applyJoinPayload(resp, true);
     } catch (err) {
+      if (request !== joinRequestRef.current) return;
       setSwipeResetKey((k) => k + 1);
       if (err instanceof ApiError) {
         if (err.status === 404 && !bootSyncSettledRef.current) {
@@ -1035,19 +1052,37 @@ export const StudentFlow: React.FC<{
     }
   };
 
+  const ctxRef = useRef(ctx);
+  ctxRef.current = ctx;
+  const workStatusRef = useRef(workStatus);
+  workStatusRef.current = workStatus;
+
+  const refreshPendingCount = useCallback(async () => {
+    const [drafts, runs] = await Promise.all([getUnsyncedDrafts().catch(() => []), getPendingRuns().catch(() => [])]);
+    const current = ctxRef.current;
+    const here = (row: { session_id: string; seat_no: number }) =>
+      current?.session_id === row.session_id && current.seat_no === row.seat_no;
+    setPendingCount(drafts.filter(here).length + runs.filter(here).length);
+  }, []);
+  useEffect(() => {
+    if (!isPreview && ctx) void refreshPendingCount();
+  }, [ctx, isPreview, refreshPendingCount]);
+
   // 保存作品（ST-12：先存本机 IndexedDB 零姓名，再上传服务器；断网提示 E301 并标记待补传）
   const persistWork = useCallback(
-    async (nextProg: Program, nextParams: Record<string, number>, submit = false) => {
-      if (isPreview || !ctx) return;
+    async (nextProg: Program, nextParams: Record<string, number>, submit = false, finalEditAt?: string) => {
+      if (isPreview || !ctx || (sessionEndedRef.current && !finalEditAt)) return;
       const key = `${ctx.session_id}:${ctx.seat_no}:${ctx.task.unit_id}`;
       const previous = latestWorkWriteRef.current;
       workClockRef.current = Math.max(Date.now(), workClockRef.current + 1);
-      const savedAt = new Date(workClockRef.current).toISOString();
+      const savedAt = finalEditAt ?? new Date(workClockRef.current).toISOString();
+      lastSnapshotRef.current = workSignature(nextProg, nextParams, ctx.level === 4 ? weights : undefined);
+      dirtyAtRef.current = null;
       const submitting = submit || (previous?.key === key && previous.submit);
       const attempt = { key, savedAt, submit: submitting };
       latestWorkWriteRef.current = attempt;
       // 始终先写入零姓名本地缓存
-      await saveLocalDraft({
+      const cached = await saveLocalDraft({
         session_id: ctx.session_id,
         seat_no: ctx.seat_no,
         unit_id: ctx.task.unit_id,
@@ -1057,12 +1092,14 @@ export const StudentFlow: React.FC<{
         submit: submitting,
         saved_at: savedAt,
         synced: false,
-      }).catch(() => {});
+      }).then(() => true, () => false);
+      if (latestWorkWriteRef.current !== attempt && !finalEditAt && !submitting) return;
 
       try {
         const res = await apiRequest<{ ok: true; status: 'editing' | 'returned' | 'submitted'; saved_at?: string; skipped_stale?: boolean }>('/api/v1/student/works', {
           method: 'POST',
           priority: submitting ? undefined : 'low',
+          timeoutMs: 10000,
           body: {
             session_id: ctx.session_id,
             seat_no: ctx.seat_no,
@@ -1077,6 +1114,7 @@ export const StudentFlow: React.FC<{
         });
         bumpWorkClock(res.saved_at);
         await markDraftSynced(key, savedAt).catch(() => {});
+        if (pendingCount) void refreshPendingCount();
         if (latestWorkWriteRef.current !== attempt) return;
         attempt.submit = false;
         setWorkStatus(res.status);
@@ -1100,7 +1138,7 @@ export const StudentFlow: React.FC<{
             ? { kind: 'submitted_server' }
             : { kind: 'saved_at', time: new Date().toTimeString().slice(0, 5) },
         );
-        if (submitting && res.status === 'submitted') {
+        if (submitting && res.status === 'submitted' && !sessionEndedRef.current) {
           setShowResultModal(false);
           setScreen('submitted');
           const subMsg = txLive('作品已提交', 'Trabalho submetido', 'Work submitted');
@@ -1109,6 +1147,12 @@ export const StudentFlow: React.FC<{
         }
       } catch (err) {
         if (latestWorkWriteRef.current !== attempt) return;
+        if (!cached) {
+          lastSnapshotRef.current = '';
+          setSavedStatus({ kind: 'not_saved' });
+          showToast(txLive('未能保存到本机或老师电脑，请保留页面并重试', 'Não foi possível guardar. Mantém a página aberta e tenta de novo.', 'Could not save. Keep this page open and retry.'), 'warn');
+          return;
+        }
         // 区分业务终态（409 已提交 / 404 课堂已结束 / 403 E102 座位凭据失效）与临时停服锁定（E410/E405/E406/E408 保留本地草稿待恢复）
         if (err instanceof ApiError && err.status === 403) {
           if (err.code === 'E102') {
@@ -1134,46 +1178,37 @@ export const StudentFlow: React.FC<{
             // Preserve local IndexedDB draft on temporary restriction (E410/E405/E406/E408)
             setWorkStatus('pending_sync');
             setSavedStatus({ kind: 'service_locked' });
-            const unsynced = await getUnsyncedDrafts().catch(() => []);
-            const runs = await getPendingRuns().catch(() => []);
-            setPendingCount(unsynced.length + runs.length);
+            await refreshPendingCount();
             showToast(localizeApiErrorLive(err), 'warn');
           }
           return;
         }
-        if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
+        if (err instanceof ApiError && (err.status === 409 || err.status === 404 || err.status === 400)) {
           await markDraftSynced(key, savedAt).catch(() => {});
           if (latestWorkWriteRef.current !== attempt) return;
           attempt.submit = false;
-          if (err.status === 409) {
+          if (err.status === 409 && (!sessionEndedRef.current || err.data?.status === 'submitted')) {
             setWorkStatus('submitted');
             setSavedStatus({ kind: 'submitted_locked' });
           } else {
-            setSavedStatus({ kind: 'ended' });
+            setWorkStatus('editing');
+            setSavedStatus({ kind: err.status === 400 ? 'not_saved' : 'ended' });
           }
           showToast(localizeApiErrorLive(err), 'info');
           return;
         }
         setWorkStatus('pending_sync');
         setSavedStatus({ kind: 'cached_local' });
-        const unsynced = await getUnsyncedDrafts().catch(() => []);
-        const runs = await getPendingRuns().catch(() => []);
-        setPendingCount(unsynced.length + runs.length);
+        await refreshPendingCount();
         showToast(tErrLive('E301'), 'warn');
       }
     },
-    [ctx, isPreview, weights, showToast],
+    [ctx, isPreview, weights, showToast, pendingCount, refreshPendingCount],
   );
-
-  // 恢复连接后自动补传离线暂存作品与运行记录（ST-12，跳过不可重试的 404/409 避免队头阻塞）
-  const ctxRef = useRef(ctx);
-  ctxRef.current = ctx;
-  const workStatusRef = useRef(workStatus);
-  workStatusRef.current = workStatus;
 
   // 保留本地答题反馈，收到校端确认后才点亮档案徽章。每次提交完整答案，失败后可直接重试。
   const saveQuiz = async (answers: Record<number, number>) => {
-    if (!ctx || quizSync === 'saving') return;
+    if (!ctx || quizSync === 'saving' || (!isPreview && quizSync === 'passed')) return;
     setQuizAnswers(answers);
     if (isPreview || sessionEnded) return;
     const isCurrent = () => {
@@ -1197,6 +1232,7 @@ export const StudentFlow: React.FC<{
         setQuizSync('failed');
         return;
       }
+      setQuizAnswers(saved.answers);
       setQuizSync(saved.passed ? 'passed' : 'ready');
       if (saved.passed && saved.badge_name && quizSync !== 'passed') {
         const name = tDyn(saved.badge_name);
@@ -1211,202 +1247,156 @@ export const StudentFlow: React.FC<{
     }
   };
 
-  const flushOfflineQueue = useCallback(async () => {
+  // A successful hand-in must lock the editor immediately, even if a separate run upload then fails.
+  const flushPending = useCallback(async () => {
     if (isPreview || getSimulatedOffline()) return;
-    const drafts = await getUnsyncedDrafts().catch(() => []);
-    const runs = await getPendingRuns().catch(() => []);
-    let flushed = 0;
-    let rejected403Notice: string | null = null;
-    let activeSubmission: { draft: (typeof drafts)[number]; accepted: boolean } | undefined;
-    const isActiveDraft = (draft: (typeof drafts)[number]) => {
-      const active = ctxRef.current;
-      return active && draft.session_id === active.session_id && draft.seat_no === active.seat_no && draft.unit_id === active.task.unit_id;
+    const [drafts, runs] = await Promise.all([getUnsyncedDrafts(), getPendingRuns()]);
+    type QueuedItem = Pick<CachedWorkDraft, 'session_id' | 'seat_no' | 'unit_id'>;
+    const claimFor = (item: QueuedItem) => {
+      const current = ctxRef.current;
+      return current?.session_id === item.session_id && current.seat_no === item.seat_no
+        ? current.claim_token : sessionStorage.getItem(sessionClaimKey(item.session_id, item.seat_no));
+    };
+    const isCurrent = (item: QueuedItem, token: string) => {
+      const current = ctxRef.current;
+      return current?.session_id === item.session_id && current.seat_no === item.seat_no &&
+        current.task.unit_id === item.unit_id && current.claim_token === token;
+    };
+    const terminal = (err: unknown): err is ApiError => err instanceof ApiError &&
+      ([400, 404, 409].includes(err.status) || (err.status === 403 && err.code === 'E102'));
+    const handleRejected = (err: ApiError) => {
+      if (err.code === 'E102') {
+        try { localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY); } catch { /* Storage may be disabled. */ }
+        setSavedStatus({ kind: 'seat_reclaimed' });
+      } else {
+        setSavedStatus({ kind: err.status === 400 ? 'not_saved' : 'ended' });
+      }
+      showToast(localizeApiErrorLive(err), 'warn');
     };
 
+    let flushed = 0;
     for (const d of drafts) {
+      const token = claimFor(d);
+      if (!token) continue;
+      let result: { status: string; saved_at?: string; skipped_stale?: boolean };
       try {
-        const claimToken =
-          (ctxRef.current?.session_id === d.session_id && ctxRef.current?.seat_no === d.seat_no
-            ? ctxRef.current.claim_token
-            : undefined) ??
-          sessionStorage.getItem(`yq_claim_${d.seat_no}`) ??
-          undefined;
-        const res = await apiRequest<{ status: string; saved_at?: string; skipped_stale?: boolean }>('/api/v1/student/works', {
-          method: 'POST',
-          priority: d.submit ? undefined : 'low',
+        result = await apiRequest('/api/v1/student/works', {
+          method: 'POST', timeoutMs: 10000, priority: d.submit ? undefined : 'low',
           body: {
-            session_id: d.session_id,
-            seat_no: d.seat_no,
-            unit_id: d.unit_id,
-            program: d.program,
-            params: d.params,
-            weights: d.weights,
-            submit: d.submit,
-            saved_at: d.saved_at,
-            claim_token: claimToken,
+            session_id: d.session_id, seat_no: d.seat_no, unit_id: d.unit_id, claim_token: token,
+            program: d.program, params: d.params, weights: d.weights, submit: d.submit, saved_at: d.saved_at,
           },
         });
-        bumpWorkClock(res.saved_at);
-        const current = await markDraftSynced(d.key, d.saved_at);
-        if (!current) continue;
-        if (!res.skipped_stale) flushed++;
-        if (latestWorkWriteRef.current?.key === d.key && latestWorkWriteRef.current.savedAt === d.saved_at) {
-          latestWorkWriteRef.current.submit = false;
-        }
-        if (res.status === 'submitted' && isActiveDraft(d)) {
-          activeSubmission = { draft: d, accepted: !res.skipped_stale };
-        } else if (res.skipped_stale && d.submit && isActiveDraft(d)) {
-          showToast(
-            txLive(
-              '离线提交未覆盖服务器上的较新作品，请核对后重试',
-              'A submissão offline não substituiu a versão mais recente no servidor.',
-              'Offline submission did not overwrite a newer version on the server.',
-              '離線提交未覆蓋伺服器上的較新作品，請核對後重試',
-            ),
-            'warn',
-          );
-          setWorkStatus((status) => status === 'pending_sync' ? 'editing' : status);
-          setSavedStatus({ kind: 'stale' });
-        }
       } catch (err) {
-        if (err instanceof ApiError && err.status === 403) {
-          if (err.code === 'E102') {
-            try {
-              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
-            } catch {
-              // ignore storage errors
-            }
-            const current = await markDraftSynced(d.key, d.saved_at).catch(() => false);
-            if (!current) continue;
-            if (latestWorkWriteRef.current?.key === d.key && latestWorkWriteRef.current.savedAt === d.saved_at) {
-              latestWorkWriteRef.current.submit = false;
-            }
-            if (!rejected403Notice) {
-              rejected403Notice = txLive(
-                '部分旧座位离线暂存因凭据失效已跳过，请重新入座确认',
-                'Alguns rascunhos offline antigos foram ignorados porque a sessão do lugar expirou.',
-                'Skipped stale offline drafts whose seat session expired; please rejoin if needed.',
-                '部分舊座位離線暫存因憑證失效已略過，請重新入座確認',
-              );
-            }
-            continue;
-          }
-          // Non-E102 403 (e.g. E410/E405/E406/E408): stop flushing while preserving local IndexedDB drafts
-          setSavedStatus({ kind: 'service_locked' });
-          showToast(localizeApiErrorLive(err), 'warn');
-          return;
-        }
-        if (err instanceof ApiError && (err.status === 409 || err.status === 404 || err.status === 400)) {
-          const current = await markDraftSynced(d.key, d.saved_at).catch(() => false);
-          if (!current) continue;
-          if (latestWorkWriteRef.current?.key === d.key && latestWorkWriteRef.current.savedAt === d.saved_at) {
-            latestWorkWriteRef.current.submit = false;
-          }
-          if (err.status === 409 && isActiveDraft(d)) {
-            activeSubmission = { draft: d, accepted: false };
+        if (!terminal(err)) throw err;
+        if (err.status === 409 && err.data?.status === 'submitted') {
+          result = { status: 'submitted', skipped_stale: true };
+        } else {
+          if (await markDraftSynced(d.key, d.saved_at) && isCurrent(d, token)) {
+            if (latestWorkWriteRef.current?.savedAt === d.saved_at) latestWorkWriteRef.current.submit = false;
+            setWorkStatus((s) => s === 'pending_sync' ? 'editing' : s);
+            handleRejected(err);
           }
           continue;
         }
-        return;
       }
+      const current = await markDraftSynced(d.key, d.saved_at);
+      if (!current || !isCurrent(d, token)) continue;
+      const latest = latestWorkWriteRef.current;
+      if (latest?.key === d.key && latest.savedAt !== d.saved_at) continue;
+      if (latest?.key === d.key) latest.submit = false;
+      bumpWorkClock(result.saved_at);
+      if (result.status === 'submitted') {
+        setWorkStatus('submitted');
+        setSavedStatus(result.skipped_stale ? { kind: 'server_submitted' } : { kind: 'flushed_submitted' });
+        setShowResultModal(false);
+        if (d.submit || sessionEndedRef.current) setScreen('submitted');
+      } else {
+        setWorkStatus((s) => s === 'pending_sync' ? 'editing' : s);
+        if (result.skipped_stale) {
+          setSavedStatus({ kind: 'stale' });
+          if (d.submit) showToast(txLive('离线提交未覆盖服务器上的较新作品，请核对后重试',
+            'A submissão offline não substituiu a versão mais recente no servidor.',
+            'Offline submission did not overwrite a newer version on the server. Please check and retry.'), 'warn');
+        } else {
+          setSavedStatus({ kind: 'synced' });
+        }
+      }
+      if (!result.skipped_stale) flushed++;
     }
 
     for (const r of runs) {
+      const token = claimFor(r);
+      if (!token) continue;
       try {
-        const claimToken =
-          (ctxRef.current?.session_id === r.session_id && ctxRef.current?.seat_no === r.seat_no
-            ? ctxRef.current.claim_token
-            : undefined) ??
-          sessionStorage.getItem(`yq_claim_${r.seat_no}`) ??
-          undefined;
-        await apiRequest('/api/v1/student/runs', { method: 'POST', body: { ...r, claim_token: claimToken } });
-        await removePendingRun(r.run_id);
-        flushed++;
+        const result = await apiRequest<{ recent_runs: RunRecord[] }>('/api/v1/student/runs', {
+          method: 'POST', timeoutMs: 10000, body: { ...r, claim_token: token },
+        });
+        if (isCurrent(r, token)) {
+          setRecentRuns(result.recent_runs);
+          flushed++;
+        }
       } catch (err) {
+        if (!terminal(err)) throw err;
+        if (isCurrent(r, token)) handleRejected(err);
+      }
+      await removePendingRun(r.run_id);
+    }
+    if (flushed) showToast(txLive(`已自动补传 ${flushed} 条记录`,
+      `${flushed} registo(s) sincronizado(s).`, `Synced ${flushed} saved item(s).`), 'ok');
+  }, [isPreview, bumpWorkClock, showToast]);
+
+  const flushOfflineQueue = useCallback(() => {
+    if (!flushingRef.current) {
+      flushingRef.current = flushPending().catch((err) => {
         if (err instanceof ApiError && err.status === 403) {
-          if (err.code === 'E102') {
-            try {
-              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
-            } catch {
-              // ignore storage errors
-            }
-            await removePendingRun(r.run_id).catch(() => {});
-            if (!rejected403Notice) {
-              rejected403Notice = txLive(
-                '部分旧座位离线运行记录因凭据失效已跳过',
-                'Alguns registos offline antigos foram ignorados porque a sessão do lugar expirou.',
-                'Skipped stale offline run logs whose seat session expired.',
-                '部分舊座位離線執行記錄因憑證失效已略過',
-              );
-            }
-            continue;
-          }
-          // Non-E102 403 (e.g. E410/E405/E406/E408): stop flushing while preserving local IndexedDB runs
           setSavedStatus({ kind: 'service_locked' });
           showToast(localizeApiErrorLive(err), 'warn');
-          return;
         }
-        if (err instanceof ApiError && (err.status === 404 || err.status === 400 || err.status === 409)) {
-          await removePendingRun(r.run_id).catch(() => {});
-          continue;
-        }
-        return;
-      }
+        // Transient failures leave the unsynced records in IndexedDB for the next retry.
+      }).finally(async () => {
+        await refreshPendingCount();
+        flushingRef.current = null;
+      });
     }
+    return flushingRef.current;
+  }, [flushPending, refreshPendingCount]);
 
-    const remD = await getUnsyncedDrafts().catch(() => []);
-    const remR = await getPendingRuns().catch(() => []);
-    setPendingCount(remD.length + remR.length);
-    const latestWrite = latestWorkWriteRef.current;
-    if (activeSubmission && isActiveDraft(activeSubmission.draft) &&
-      (latestWrite?.key !== activeSubmission.draft.key || latestWrite.savedAt === activeSubmission.draft.saved_at)) {
-      setWorkStatus('submitted');
-      setSavedStatus(activeSubmission.accepted ? { kind: 'flushed_submitted' } : { kind: 'server_submitted' });
-      if (activeSubmission.draft.submit) setScreen('submitted');
-    } else if (flushed > 0) {
-      setWorkStatus((s) => (s === 'pending_sync' ? 'editing' : s));
-      setSavedStatus({ kind: 'flushed', count: flushed });
-    } else if (rejected403Notice && remD.length === 0 && remR.length === 0) {
-      setWorkStatus((s) => (s === 'pending_sync' ? 'editing' : s));
-    }
-    if (flushed > 0) {
-      showToast(
-        txLive(
-          `重新连上啦，已自动补传 ${flushed} 条记录`,
-          `Ligação restabelecida! ${flushed} registo(s) sincronizado(s).`,
-          `Back online! Synced ${flushed} saved item(s).`,
-          `重新連上啦，已自動補傳 ${flushed} 條記錄`,
-        ),
-        'ok',
-      );
-    } else if (rejected403Notice) {
-      showToast(rejected403Notice, 'warn');
-    }
-  }, [isPreview, showToast]);
+  // Retry even if the WebSocket stayed open during a short HTTP outage.
+  useEffect(() => {
+    if (!ctx || isPreview || simOffline || (!pendingCount && workStatus !== 'pending_sync')) return;
+    const retry = () => { void flushOfflineQueue(); };
+    const id = window.setInterval(retry, 10000);
+    window.addEventListener('online', retry);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('online', retry);
+    };
+  }, [ctx, isPreview, simOffline, pendingCount, workStatus, flushOfflineQueue]);
 
   // 每 30 秒兜底自动保存 + 编辑后 3 秒防抖自动保存（避免下课收作品或意外刷新丢失最后编辑）
   const latestProgRef = useRef(program);
   latestProgRef.current = program;
   const latestParamsRef = useRef(params);
   latestParamsRef.current = params;
-  const autosaveSeedRef = useRef<string>('');
   useEffect(() => {
-    if (isPreview || !ctx || screen === 'start' || screen === 'code_entry' || workStatus === 'submitted') return;
+    if (isPreview || !ctx || screen !== 'workspace' || workStatus === 'submitted' || sessionEnded) return;
     const id = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void persistWork(latestProgRef.current, latestParamsRef.current, false);
       }
     }, 30000);
     return () => clearInterval(id);
-  }, [isPreview, ctx, screen, workStatus, persistWork]);
+  }, [isPreview, ctx, screen, workStatus, sessionEnded, persistWork]);
 
   useEffect(() => {
     if (isPreview || !ctx || screen !== 'workspace' || workStatus === 'submitted' || sessionEnded) return;
-    const ctxKey = `${ctx.session_id}:${ctx.seat_no}:${ctx.task.unit_id}`;
-    if (autosaveSeedRef.current !== ctxKey) {
-      autosaveSeedRef.current = ctxKey;
+    const current = workSignature(program, params, ctx.level === 4 ? weights : undefined);
+    if (current === lastSnapshotRef.current) {
+      dirtyAtRef.current = null;
       return;
     }
+    dirtyAtRef.current = new Date(Math.max(Date.now(), workClockRef.current + 1)).toISOString();
     const timer = window.setTimeout(() => {
       void persistWork(latestProgRef.current, latestParamsRef.current, false);
     }, 3000);
@@ -1422,8 +1412,70 @@ export const StudentFlow: React.FC<{
   flushQueueRef.current = flushOfflineQueue;
   const sessionEndedRef = useRef(sessionEnded);
   sessionEndedRef.current = sessionEnded;
-  const refreshIdentifyRef = useRef(() => refreshIdentify(simSeatMac, simMacManual));
-  refreshIdentifyRef.current = () => refreshIdentify(simSeatMac, simMacManual);
+
+  // The last edit may still be inside the autosave debounce when the teacher ends class.
+  // Retain its edit timestamp for the server's one-time offline catch-up, even after reconnect.
+  const finishLesson = useCallback((receivedStatus?: unknown) => {
+    const current = ctxRef.current;
+    if (!current) return;
+    if (sessionEndedRef.current) {
+      void flushQueueRef.current();
+      return;
+    }
+    const wasSubmitted = workStatusRef.current === 'submitted';
+    const dirtyAt = dirtyAtRef.current;
+    const currentProgram = editorRef.current?.getProgram() ?? latestProgRef.current;
+    sessionEndedRef.current = true;
+    lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
+    bootSyncSettledRef.current = true;
+    confirmedUnlockRef.current = true;
+    try { localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY); } catch { /* Storage may be disabled. */ }
+    setIsPlaying(false);
+    setIsPausedRun(false);
+    setClassPaused(false);
+    setFocusLocked(false);
+    setSeatLocked(false);
+    setBlackScreen(false);
+    setBlackScreenMsg('');
+    setInputLocked(false);
+    setPowerNotice(null);
+    setHelpActive(false);
+    setSessionEnded(true);
+    setShowResultModal(false);
+    setShowSubmitConfirm(false);
+    setShowClearConfirm(false);
+    setScreen('submitted');
+    setBootSyncVersion((v) => v + 1);
+    if (!wasSubmitted && dirtyAt) {
+      setWorkStatus('pending_sync');
+      setSavedStatus({ kind: 'pending_draft' });
+      void persistWorkRef.current(currentProgram, latestParamsRef.current, false, dirtyAt)
+        .then(() => flushQueueRef.current());
+    } else {
+      if (wasSubmitted || (workStatusRef.current !== 'pending_sync' &&
+          (receivedStatus === 'submitted' || (receivedStatus === undefined && lastSnapshotRef.current)))) {
+        setWorkStatus('submitted');
+        setSavedStatus({ kind: wasSubmitted ? 'submitted_server' : 'ended_auto_submit' });
+      } else if (workStatusRef.current !== 'pending_sync') {
+        setSavedStatus({ kind: 'ended' });
+      }
+      void flushQueueRef.current();
+    }
+  }, []);
+
+  const applyReturn = useCallback((savedAt: unknown, note: unknown) => {
+    if (sessionEndedRef.current) return;
+    latestWorkWriteRef.current = null;
+    bumpWorkClock(typeof savedAt === 'string' ? savedAt : null);
+    setRevisionNote(typeof note === 'string' ? note : '');
+    setWorkStatus('returned');
+    setHelpActive(false);
+    setSavedStatus({ kind: 'returned' });
+    setShowResultModal(false);
+    setShowSubmitConfirm(false);
+    setScreen('workspace');
+    showToast(txLive('老师退回了作品，可继续优化后再提交', 'O professor devolveu o trabalho. Podes melhorá-lo e voltar a submeter.', 'Teacher returned your work. Improve and resubmit.'), 'info');
+  }, [bumpWorkClock, showToast]);
 
   // 开机自启 / Kiosk 单应用 / 看门狗防强杀拉起：检测到活跃课堂与已知座位时自动入课并恢复教师锁定态
   useEffect(() => {
@@ -1486,14 +1538,12 @@ export const StudentFlow: React.FC<{
       seatNo: ctx.seat_no,
       claimToken: ctx.claim_token,
       clientVersion: APP_VERSION,
-      onStatusChange: (connected) => {
-        setWsConnected(connected);
-        if (connected) void flushQueueRef.current();
-      },
+      onStatusChange: setWsConnected,
       onMessage: (msg) => {
         const curCtx = ctxRef.current;
-        if (!curCtx) return;
+        if (!curCtx || curCtx.session_id !== ctx.session_id || curCtx.claim_token !== ctx.claim_token) return;
         const ev = String(msg.event ?? '');
+        if (ev !== 'session_started' && msg.session_id && msg.session_id !== curCtx.session_id) return;
         if (ev === 'session_state_sync') {
           const payload =
             msg.payload && typeof msg.payload === 'object'
@@ -1505,38 +1555,22 @@ export const StudentFlow: React.FC<{
           const wasUnsettled = !bootSyncSettledRef.current;
           bootSyncSettledRef.current = true;
           if (payload.status === 'ended') {
-            lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
-            confirmedUnlockRef.current = true;
-            try {
-              localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
-            } catch {
-              // ignore storage errors
-            }
-            setIsPlaying(false);
-            setClassPaused(false);
-            setFocusLocked(false);
-            setSeatLocked(false);
-            setBlackScreen(false);
-            setBlackScreenMsg('');
-            setInputLocked(false);
-            setPowerNotice(null);
-            setSessionEnded(true);
-            setWorkStatus('submitted');
-            setSavedStatus({ kind: 'ended_auto_submit' });
-            setShowResultModal(false);
-            setScreen('submitted');
-            setBootSyncVersion((v) => v + 1);
-            showToast(
-              txLive(
-                '下课啦，作品已自动提交并保存',
-                'Aula terminada! Trabalho submetido e guardado automaticamente.',
-                'Class ended — your work was auto-submitted and saved.',
-                '下課啦，作品已自動提交並儲存',
-              ),
-              'ok',
-            );
+            finishLesson(payload.work_status);
             return;
           }
+          if (sessionEndedRef.current) return;
+          if (payload.active_unit_id === curCtx.task.unit_id) {
+            bumpWorkClock(typeof payload.work_saved_at === 'string' ? payload.work_saved_at : null);
+            if (payload.work_status === 'returned' && workStatusRef.current === 'submitted') {
+              applyReturn(payload.work_saved_at, payload.revision_note);
+            } else if ((payload.work_status === 'editing' && workStatusRef.current === 'submitted') ||
+                       (payload.work_status === 'submitted' && workStatusRef.current !== 'submitted' &&
+                        workStatusRef.current !== 'pending_sync')) {
+              // A teacher reset or a hand-in from another tab was missed while disconnected.
+              void joinSeatRef.current({ seatNo: curCtx.seat_no, claimTokenOverride: curCtx.claim_token, forceReclaim: false });
+            }
+          }
+          void flushQueueRef.current();
           const nextPaused = typeof payload.paused === 'boolean' ? payload.paused : lockFlagsRef.current.classPaused;
           const nextFocusLocked =
             typeof payload.focus_locked === 'boolean' ? payload.focus_locked : focusLockedRef.current;
@@ -1583,7 +1617,7 @@ export const StudentFlow: React.FC<{
                 : persistWorkRef.current(latestProgRef.current, latestParamsRef.current, false);
             void saveBeforeSwitch.finally(() => {
               if (ctxRef.current?.session_id !== curCtx.session_id || sessionEndedRef.current) return;
-              void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
+              void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: false, claimTokenOverride: curCtx.claim_token });
             });
           }
         } else if (ev === 'pause_all') {
@@ -1720,6 +1754,7 @@ export const StudentFlow: React.FC<{
         } else if (ev === 'clear_all') {
           bumpWorkClock(typeof msg.ts === 'string' ? msg.ts : null);
           latestWorkWriteRef.current = null;
+          dirtyAtRef.current = null;
           setIsPlaying(false);
           setIsPausedRun(false);
           setPlayTime(0);
@@ -1728,6 +1763,7 @@ export const StudentFlow: React.FC<{
           setProgram(curCtx.initial_program);
           setWorkStatus('editing');
           setSavedStatus({ kind: 'teacher_reset' });
+          setRevisionNote('');
           setScreen((prev) => (prev === 'submitted' || prev === 'replay' ? 'workspace' : prev));
           editorRef.current?.loadProgram(curCtx.initial_program);
           showToast(
@@ -1745,7 +1781,7 @@ export const StudentFlow: React.FC<{
               : persistWorkRef.current(latestProgRef.current, latestParamsRef.current, false);
           void saveBeforeSwitch.finally(() => {
             if (ctxRef.current?.session_id !== curCtx.session_id || sessionEndedRef.current) return;
-            void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
+            void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: false, claimTokenOverride: curCtx.claim_token });
             showToast(txLive('老师下发了新任务！', 'O professor enviou uma nova tarefa!', 'New task dispatched by teacher!'), 'ok');
           });
         } else if (ev === 'session_started') {
@@ -1758,6 +1794,7 @@ export const StudentFlow: React.FC<{
             } catch {
               // ignore storage errors
             }
+            ++joinRequestRef.current;
             setSessionEnded(false);
             setClassPaused(false);
             setFocusLocked(false);
@@ -1768,61 +1805,23 @@ export const StudentFlow: React.FC<{
             setPowerNotice(null);
             setHelpActive(false);
             latestWorkWriteRef.current = null;
+            dirtyAtRef.current = null;
+            lastClassCodeRef.current = '';
+            setDemoQuickLogin(null);
+            setIdentify(null);
+            setClassCodeInput('');
             setCtx(null);
             setScreen('start');
             setBootSyncVersion((v) => v + 1);
-            void refreshIdentifyRef.current();
             showToast(
               txLive('老师已开启新课堂，请进入新任务', 'O professor iniciou uma nova aula. Entra na nova tarefa.', 'Teacher started a new class. Join the new task.'),
               'ok',
             );
           }
         } else if (ev === 'session_ended') {
-          lockFlagsRef.current = { classPaused: false, seatLocked: false, blackScreen: false, inputLocked: false };
-          bootSyncSettledRef.current = true;
-          confirmedUnlockRef.current = true;
-          try {
-            localStorage.removeItem(DESKTOP_LAST_CLAIM_KEY);
-          } catch {
-            // ignore storage errors
-          }
-          setIsPlaying(false);
-          setClassPaused(false);
-          setFocusLocked(false);
-          setSeatLocked(false);
-          setBlackScreen(false);
-          setBlackScreenMsg('');
-          setInputLocked(false);
-          setPowerNotice(null);
-          setSessionEnded(true);
-          setWorkStatus('submitted');
-          setSavedStatus({ kind: 'ended_auto_submit' });
-          setShowResultModal(false);
-          setScreen('submitted');
-          setBootSyncVersion((v) => v + 1);
-          showToast(
-            txLive(
-              '下课啦，作品已自动提交并保存',
-              'Aula terminada! Trabalho submetido e guardado automaticamente.',
-              'Class ended — your work was auto-submitted and saved.',
-              '下課啦，作品已自動提交並儲存',
-            ),
-            'ok',
-          );
-        } else if (ev === 'work_returned' && Number(msg.seat_no) === curCtx.seat_no) {
-          bumpWorkClock(typeof msg.ts === 'string' ? msg.ts : null);
-          setWorkStatus('returned');
-          setHelpActive(false);
-          setSavedStatus({ kind: 'returned' });
-          setScreen('workspace');
-          showToast(
-            txLive(
-              '老师退回了作品，可继续优化后再提交',
-              'O professor devolveu o trabalho. Podes melhorá-lo e voltar a submeter.',
-              'Teacher returned your work. Improve and resubmit.',
-            ),
-            'info',
-          );
+          finishLesson();
+        } else if (ev === 'work_returned' && Number(msg.seat_no) === curCtx.seat_no && msg.unit_id === curCtx.task.unit_id) {
+          applyReturn(msg.ts, msg.revision_note);
         } else if (ev === 'help_resolved' && Number(msg.seat_no) === curCtx.seat_no) {
           setHelpActive(false);
           showToast(
@@ -1831,7 +1830,7 @@ export const StudentFlow: React.FC<{
           );
         } else if (ev === 'seating_updated') {
           if (ctxRef.current?.session_id === curCtx.session_id && !sessionEndedRef.current) {
-            void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: true });
+            void joinSeatRef.current({ seatNo: curCtx.seat_no, forceReclaim: false, claimTokenOverride: curCtx.claim_token });
           }
         }
       },
@@ -1841,7 +1840,7 @@ export const StudentFlow: React.FC<{
       conn.close();
       if (wsRef.current === conn) wsRef.current = null;
     };
-  }, [isPreview, ctx?.session_id, ctx?.seat_no, ctx?.claim_token, simOffline, showToast]);
+  }, [isPreview, ctx?.session_id, ctx?.seat_no, ctx?.claim_token, simOffline, showToast, finishLesson, applyReturn, bumpWorkClock]);
 
   // 课堂防脱离与 Windows 系统级管控联动（Kiosk + WH_KEYBOARD_LL + 黑屏 + 锁键鼠 + 防强杀守护）
   const antiEscapeActive = !isPreview && Boolean(ctx) && (focusLocked || seatLocked || blackScreen || inputLocked);
@@ -2043,9 +2042,10 @@ export const StudentFlow: React.FC<{
     const sid = ctx?.session_id ?? identify?.active_session?.session_id ?? identify?.active_session_id ?? undefined;
     const sno = ctx?.seat_no ?? identify?.seat_no ?? (screen === 'code_entry' ? pickedSeat : undefined);
     if (!sid || !sno) {
+      setHelpActive(prev);
       showToast(
-        txLive('已举手，请等老师过来', 'Mão levantada. Aguarda pelo professor.', 'Hand raised — wait for your teacher.'),
-        'info',
+        txLive('请先确认课堂和座位，再举手求助', 'Confirma a aula e o lugar antes de pedir ajuda.', 'Confirm your class and seat before requesting help.'),
+        'warn',
       );
       return;
     }
@@ -2157,6 +2157,8 @@ export const StudentFlow: React.FC<{
     }
     if (runningComputeRef.current) return;
     runningComputeRef.current = true;
+    const readOnly = workStatus === 'submitted' || sessionEnded;
+    const startedAt = new Date().toISOString();
 
     let result: SimExecutionResult;
     let currentProg: Program;
@@ -2164,13 +2166,13 @@ export const StudentFlow: React.FC<{
       currentProg = editorRef.current?.getProgram() ?? program;
       setProgram(currentProg);
       // 运行前自动保存作品（ST-07 / ST-12）
-      if (workStatus !== 'submitted') {
+      if (!readOnly) {
         void persistWork(currentProg, params, false);
       }
 
       // Break up click handler before synchronous 50Hz simulation to keep INP responsive
       await yieldToMain();
-      if (!ctxRef.current || ctxRef.current.task.unit_id !== ctx.task.unit_id) return;
+      if (ctxRef.current !== ctx || (!readOnly && sessionEndedRef.current)) return;
 
       const backend = new LightweightKinematicBackend();
       backend.loadScene(ctx.scene, ctx.task.scene.anchors);
@@ -2188,7 +2190,7 @@ export const StudentFlow: React.FC<{
       setIsPausedRun(false);
       setShowResultModal(false);
       setActiveOverlayLabel(null);
-      wsRef.current?.send({ type: 'running_state', running: true });
+      if (!readOnly && !isPreview) wsRef.current?.send({ type: 'running_state', running: true });
 
       // 从机器人前置相机捕获真实 3D 拍照缩略图（RT-08），每张截图前让出主线程避免 WebGL 回读卡顿
       const snaps: Array<{ label: string; t: number; url: string | null }> = [];
@@ -2206,6 +2208,7 @@ export const StudentFlow: React.FC<{
       runningComputeRef.current = false;
     }
 
+    if (readOnly || ctxRef.current !== ctx) return;
     // 构造运行记录
     const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newRec: RunRecord = {
@@ -2218,7 +2221,7 @@ export const StudentFlow: React.FC<{
       params: { ...result.effectiveParams },
       weights: ctx.level === 4 ? { ...weights } : undefined,
       seed: result.seed,
-      started_at: new Date().toISOString(),
+      started_at: startedAt,
       duration_s: result.durationS,
       outcome: result.outcome,
       error_code: result.errorCode,
@@ -2283,9 +2286,7 @@ export const StudentFlow: React.FC<{
         ...newRec,
         speed_multiplier: speedMult,
       }).catch(() => {});
-      const pending = await getPendingRuns().catch(() => []);
-      const unsynced = await getUnsyncedDrafts().catch(() => []);
-      setPendingCount(unsynced.length + pending.length);
+      await refreshPendingCount();
     }
   };
 
@@ -2861,6 +2862,9 @@ export const StudentFlow: React.FC<{
         helpActive={helpActive}
         toggleHelp={toggleHelp}
         workStatus={workStatus}
+        pendingCount={pendingCount}
+        retryUploads={flushOfflineQueue}
+        lastSavedText={lastSavedText}
         recentRuns={recentRuns}
         bestRun={bestRun}
         activeQuizIdx={activeQuizIdx}
@@ -2922,7 +2926,7 @@ export const StudentFlow: React.FC<{
   // ============================================================================
   // 页面 3：W03 学生端主界面（Blockly + 3D 视窗 + 参数滑块 + P1 Python 对照）
   // ============================================================================
-  const lockedBySubmit = workStatus === 'submitted';
+  const lockedBySubmit = sessionEnded || workStatus === 'submitted';
   const showScore = ctx.level >= ctx.task.scoring.visible_from_level;
 
   return renderWithToast(
@@ -2984,6 +2988,12 @@ export const StudentFlow: React.FC<{
                 )}
               </div>
             )}
+            {pendingCount > 0 && !isPreview && (
+              <button type="button" className="whitespace-nowrap rounded-lg bg-amber-50 px-2 py-1 text-xs font-bold text-amber-900"
+                onClick={() => void flushOfflineQueue()}>
+                {tx('重试补传', 'Sincronizar', 'Retry upload', '重試補傳')} ({pendingCount})
+              </button>
+            )}
             {lockedBySubmit && !isPreview && (
               <button
                 type="button"
@@ -3028,6 +3038,13 @@ export const StudentFlow: React.FC<{
         setScreen={setScreen}
         setShowSubmitConfirm={setShowSubmitConfirm}
       />
+
+      {revisionNote && !lockedBySubmit && (
+        <div className="flex max-h-24 shrink-0 items-start gap-3 overflow-auto border-b border-amber-200 bg-[#FFF7EB] px-5 py-2 text-sm text-[#823812]" role="status">
+          <strong className="shrink-0">{tx('老师的修改建议', 'Sugestão do professor', 'Teacher feedback', '老師的修改建議')}</strong>
+          <span className="whitespace-pre-wrap break-all">{revisionNote}</span>
+        </div>
+      )}
 
       {/* 主体可拖拽双栏区：大屏左右分栏，窄桌面窗口（<1024px）自动上下排布避免积木画布过窄 */}
       <div

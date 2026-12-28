@@ -32,6 +32,13 @@ public class TenantController {
         return tenantService.getCurrentWorkspace(AuthRequestContext.currentClaims(req));
     }
 
+    @GetMapping("/current/linked-partner")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER','OPS_OPERATOR','AUDITOR')")
+    @Operation(summary = "查询当前租户关联的上游 V2.1 渠道伙伴预付款余额、流水与年度考核进度（仅透传本租户自身绑定伙伴）")
+    public Map<String, Object> getCurrentLinkedPartner() {
+        return tenantService.getCurrentLinkedPartnerOverview();
+    }
+
     @GetMapping("/isolation-status")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','OPS_OPERATOR','AUDITOR')")
     @Operation(summary = "查询多租户双层隔离状态（PostgreSQL FORCE RLS 与应用层防越权守卫）")
@@ -113,5 +120,29 @@ public class TenantController {
             @Valid @RequestBody UpdateTenantAdminRequest body
     ) {
         return tenantService.updateTenantAdmin(tenantId, uid, body, AuthRequestContext.currentClaims(req));
+    }
+
+    @PostMapping("/{tenantId}/assign-org/{orgId}")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @AuditAction(action = "assign_org_tenant")
+    @Operation(summary = "平台超管将指定学校/单位及关联授权、教师与凭证原子划转至目标租户")
+    public Map<String, Object> assignOrganizationToTenant(
+            HttpServletRequest req,
+            @PathVariable String tenantId,
+            @PathVariable String orgId
+    ) {
+        return tenantService.assignOrganizationToTenant(tenantId, orgId, AuthRequestContext.currentClaims(req));
+    }
+
+    @PostMapping("/{tenantId}/assign-application/{applicationId}")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    @AuditAction(action = "assign_application_tenant")
+    @Operation(summary = "平台超管将待审批的序列号许可申请改派给目标租户审批")
+    public Map<String, Object> assignApplicationToTenant(
+            HttpServletRequest req,
+            @PathVariable String tenantId,
+            @PathVariable String applicationId
+    ) {
+        return tenantService.assignApplicationToTenant(tenantId, applicationId, AuthRequestContext.currentClaims(req));
     }
 }

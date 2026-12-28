@@ -5,6 +5,8 @@ import type { FastifyInstance } from 'fastify';
 import {
   APP_VERSION,
   formatErrorMessage,
+  hasCompletedChallenge,
+  isParticipatingSeat,
   MAX_STUDENT_SEATS,
   maxOpenParamsForLevel,
   TrainingJobRequestSchema,
@@ -79,6 +81,28 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     buildDiscoveryPayload,
   } = ctx;
 
+  // Both ending a class and starting a replacement must commit the same changes together.
+  const closeHelp = (sessionId: string, now: string) => db.db.prepare(
+    "UPDATE help_records SET status = 'resolved', resolved_at = ? WHERE session_id = ? AND status = 'open'",
+  ).run(now, sessionId);
+  function finishSession(sessionId: string, now: string) {
+    db.db.prepare(
+      "UPDATE works SET status = 'submitted', auto_submitted = 1, revision_note = NULL WHERE session_id = ? AND status IN ('editing', 'returned')",
+    ).run(sessionId);
+    closeHelp(sessionId, now);
+    // Freeze this class's participants, including temporary moves, for later uploads.
+    db.db.prepare(
+      `UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]',
+       black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]',
+       temp_seating_json = json_patch(
+         (SELECT json_group_object(CAST(m.seat_no AS TEXT), json(m.student_nos_json))
+            FROM seat_maps m WHERE m.class_id = sessions.class_id),
+         temp_seating_json
+       ),
+       ended_at = ? WHERE session_id = ?`,
+    ).run(now, sessionId);
+  }
+
   // ============================================================================
   // IF-19 课堂控制（开课、下课、统一下发、暂停/恢复、复位、清空、临时调座/缺勤）
   // ============================================================================
@@ -86,7 +110,44 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     const ses = db.db
       .prepare("SELECT * FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1")
       .get() as Record<string, unknown> | undefined;
-    if (!ses) return { ok: true, session: null };
+    if (!ses) {
+      const last = db.db.prepare(
+        `SELECT s.session_id, s.class_id, c.name AS class_name, c.is_batch, s.plan_title_snapshot AS plan_title, s.ended_at,
+           s.plan_units_snapshot_json, s.active_unit_index
+         FROM sessions s JOIN classes c ON c.class_id = s.class_id
+         WHERE s.status = 'ended' ORDER BY s.ended_at DESC, s.rowid DESC LIMIT 1`,
+      ).get();
+      if (!last) return { ok: true, session: null, last_collection: null };
+      const rows = db.db.prepare(
+        `SELECT w.seat_no, w.unit_id, w.student_nos_json, w.auto_submitted, w.synced_after_end, w.saved_at,
+           w.work_id, EXISTS (SELECT 1 FROM run_records r WHERE r.session_id = w.session_id AND r.unit_id = w.unit_id
+             AND r.seat_no = w.seat_no AND r.outcome = 'completed') AS completed
+         FROM works w WHERE w.session_id = ? AND w.status = 'submitted' ORDER BY w.unit_id, w.seat_no`,
+      ).all(last.session_id);
+      const { plan_units_snapshot_json, active_unit_index, ...info } = last;
+      const assigned = last.is_batch ? [] : db.db.prepare(
+        `SELECT CAST(seat.key AS INTEGER) AS seat_no
+           FROM sessions s, json_each(s.temp_seating_json) seat
+           WHERE s.session_id = ? AND EXISTS (
+             SELECT 1 FROM json_each(seat.value) member
+             WHERE member.value NOT IN (SELECT value FROM json_each(s.absent_nos_json))
+           ) ORDER BY 1`,
+      ).all(last.session_id).map((s) => Number(s.seat_no));
+      const units = (JSON.parse(String(plan_units_snapshot_json ?? '[]')) as LessonPlanUnitConfig[])
+        .filter((u, i) => i <= Number(active_unit_index) || rows.some((w) => w.unit_id === u.unit_id))
+        .map(({ unit_id }) => ({ unit_id, title: getUnitBundle(unit_id)?.task.title ?? unit_id }));
+      return {
+        ok: true, session: null,
+        last_collection: {
+          ...info, is_batch: Boolean(last.is_batch), units, assigned_seats: assigned,
+          works: rows.map(({ student_nos_json, ...w }) => ({
+            ...w, unit_title: getUnitBundle(String(w.unit_id))?.task.title ?? w.unit_id,
+            student_nos: JSON.parse(String(student_nos_json)), auto_submitted: Boolean(w.auto_submitted),
+            synced_after_end: Boolean(w.synced_after_end), completed: Boolean(w.completed),
+          })),
+        },
+      };
+    }
     const sessionId = String(ses.session_id);
     const dash = db.buildDashboard(
       sessionId,
@@ -199,16 +260,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
 
     const oldActive = db.writeTransaction(() => {
       const active = db.db.prepare("SELECT session_id FROM sessions WHERE status = 'active'").all() as Array<{ session_id: string }>;
-      for (const old of active) {
-        db.db
-          .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1 WHERE session_id = ? AND status IN ('editing', 'returned')")
-          .run(old.session_id);
-        db.db
-          .prepare(
-            "UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]', ended_at = ? WHERE session_id = ?",
-          )
-          .run(now, old.session_id);
-      }
+      for (const old of active) finishSession(old.session_id, now);
       db.db
         .prepare(
           `INSERT INTO sessions (session_id, class_id, plan_id, plan_title_snapshot, plan_units_snapshot_json, class_code, active_unit_index, paused, status, billing_mode, started_at)
@@ -549,7 +601,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
             `INSERT INTO work_snapshots (snapshot_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, reason, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, '全班清空前自动快照', ?)`,
           );
-          const resetWork = db.db.prepare("UPDATE works SET program_json = ?, saved_at = ?, status = 'editing' WHERE work_id = ?");
+          const resetWork = db.db.prepare("UPDATE works SET program_json = ?, saved_at = ?, status = 'editing', revision_note = NULL WHERE work_id = ?");
           const initialProgJson = JSON.stringify(unitCtx.bundle.initialProgram);
           for (const w of works) {
             insSnap.run(
@@ -615,7 +667,11 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
             return apiError(reply, 403, 'E402', 'staff');
           }
         }
-        db.db.prepare('UPDATE sessions SET active_unit_index = ?, paused = 0 WHERE session_id = ?').run(targetIdx, sessionId);
+        db.writeTransaction(() => {
+          if (targetIdx !== Number(ses.active_unit_index)) closeHelp(sessionId, now);
+          db.db.prepare('UPDATE sessions SET active_unit_index = ?, paused = 0 WHERE session_id = ?').run(targetIdx, sessionId);
+        });
+        runningSeatsBySession.get(sessionId)?.clear();
         broadcastToStudents(sessionId, {
           event: 'dispatch_unit',
           session_id: sessionId,
@@ -632,16 +688,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       }
       case 'end': {
         // TE-09：下课时未提交的作品自动提交，并标注“下课自动提交”
-        db.writeTransaction(() => {
-          db.db
-            .prepare("UPDATE works SET status = 'submitted', auto_submitted = 1 WHERE session_id = ? AND status IN ('editing', 'returned')")
-            .run(sessionId);
-          db.db
-            .prepare(
-              "UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]', ended_at = ? WHERE session_id = ?",
-            )
-            .run(now, sessionId);
-        });
+        db.writeTransaction(() => finishSession(sessionId, now));
         broadcastToStudents(sessionId, { event: 'black_screen', session_id: sessionId, enabled: false });
         broadcastToStudents(sessionId, { event: 'input_lock', session_id: sessionId, locked: false });
         broadcastToStudents(sessionId, { event: 'focus_lock', session_id: sessionId, locked: false });
@@ -700,22 +747,41 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
 
   app.post('/api/v1/sessions/:sessionId/works/:seatNo/return', { preHandler: requireRole(['teacher']) }, async (req, reply) => {
     const { sessionId, seatNo } = req.params as { sessionId: string; seatNo: string };
-    const { unit_id } = (req.body ?? {}) as { unit_id?: string };
-    const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId) as Record<string, unknown> | undefined;
-    if (!ses) return reply.code(404).send({ ok: false, message: '课堂不存在' });
-    const uid = unit_id || buildUnitContextForSession(ses).task.unit_id;
+    const { unit_id, expected_saved_at, revision_note } = (req.body ?? {}) as {
+      unit_id?: string; expected_saved_at?: string; revision_note?: string;
+    };
+    if (revision_note !== undefined && (typeof revision_note !== 'string' || Array.from(revision_note).length > 160)) {
+      return reply.code(400).send({ ok: false, message: '修改建议最多 160 字' });
+    }
+    const note = revision_note?.trim() || null;
+    const seat = Number(seatNo);
+    if (!Number.isInteger(seat) || seat < 1 || seat > db.getSeatCapacity()) {
+      return reply.code(400).send({ ok: false, message: '无效座位号' });
+    }
     const now = new Date().toISOString();
-    db.db
-      .prepare("UPDATE works SET status = 'returned', auto_submitted = 0 WHERE session_id = ? AND seat_no = ? AND unit_id = ?")
-      .run(sessionId, Number(seatNo), uid);
-    // 退回作品时同步关闭该座未处理的“请老师退回”举手记录，保持求助队列闭环
-    const resolved = db.db
-      .prepare("UPDATE help_records SET status = 'resolved', resolved_at = ? WHERE session_id = ? AND seat_no = ? AND status = 'open'")
-      .run(now, sessionId, Number(seatNo));
-    if (Number(resolved.changes ?? 0) > 0) {
+    const result = db.writeTransaction(() => {
+      const ses = db.db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId);
+      if (!ses) return { code: 404, message: '课堂不存在' } as const;
+      if (ses.status !== 'active') return { code: 409, message: '课堂已结束，作品已归档' } as const;
+      const uid = buildUnitContextForSession(ses).task.unit_id;
+      if (unit_id !== undefined && unit_id !== uid) return { code: 409, message: '课堂已切换单元，请刷新后重试' } as const;
+      const work = db.getSeatWork(sessionId, seat, uid);
+      if (!work) return { code: 404, message: '该座位尚未保存作品' } as const;
+      if (work.status !== 'submitted' || (expected_saved_at !== undefined && expected_saved_at !== work.saved_at)) {
+        return { code: 409, message: '作品状态已变化，请刷新并核对后再退回' } as const;
+      }
+      db.db.prepare("UPDATE works SET status = 'returned', auto_submitted = 0, saved_at = MAX(saved_at, ?), revision_note = ? WHERE work_id = ?")
+        .run(now, note, work.work_id);
+      const resolved = db.db.prepare(
+        "UPDATE help_records SET status = 'resolved', resolved_at = ? WHERE session_id = ? AND seat_no = ? AND status = 'open'",
+      ).run(now, sessionId, seat);
+      return { code: 200, uid, resolved: Number(resolved.changes) > 0 } as const;
+    });
+    if (result.code !== 200) return reply.code(result.code).send({ ok: false, message: result.message });
+    if (result.resolved) {
       broadcastToStudents(sessionId, { event: 'help_resolved', session_id: sessionId, seat_no: Number(seatNo) }, Number(seatNo));
     }
-    broadcastToStudents(sessionId, { event: 'work_returned', session_id: sessionId, seat_no: Number(seatNo), unit_id: uid, ts: now }, Number(seatNo));
+    broadcastToStudents(sessionId, { event: 'work_returned', session_id: sessionId, seat_no: seat, unit_id: result.uid, revision_note: note, ts: now }, Number(seatNo));
     broadcastDashboard(sessionId);
     return { ok: true };
   });
@@ -738,8 +804,10 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     const seatInfo = getEffectiveSeatStudents(sessionId, seatNo);
     const bundle = getUnitBundle(uid);
     if (!bundle) return reply.code(404).send({ ok: false, message: '单元不存在' });
-    const unitOverride = ctx.planUnits.find((u) => u.unit_id === uid)?.override_scene_id;
-    const sceneId = unitOverride || bundle.task.scene.scene_id;
+    // Replay the original plan snapshot, including its parameter limits, whitelist and custom anchors.
+    const idx = uid === ctx.task.unit_id ? ctx.unitIndex : ctx.planUnits.findIndex((u) => u.unit_id === uid);
+    const replay = idx < 0 ? { task: bundle.task, scene: getSceneDefinition(bundle.task.scene.scene_id) }
+      : idx === ctx.unitIndex ? ctx : buildUnitContextForSession({ ...ses, active_unit_index: idx });
     const snapshots = db.db
       .prepare('SELECT snapshot_id, reason, created_at, program_json, params_json FROM work_snapshots WHERE session_id = ? AND seat_no = ? AND unit_id = ? ORDER BY created_at DESC')
       .all(sessionId, seatNo, uid) as Array<Record<string, unknown>>;
@@ -748,8 +816,8 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
       ok: true,
       seat_no: seatNo,
       display_names: seatInfo.displayNames,
-      task: { ...bundle.task, scene: { ...bundle.task.scene, scene_id: sceneId } },
-      scene: getSceneDefinition(sceneId),
+      task: replay.task,
+      scene: replay.scene,
       runs,
       selected_run: targetRun ?? null,
       work,
@@ -811,14 +879,14 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     const seats = dash?.seats ?? [];
 
     const onlineCount = seats.filter((s) => s.online).length;
-    const assignedOrActive = seats.filter((s) => s.display_names.length > 0 || s.online || s.run_count > 0);
-    const completedSeats = seats.filter((s) => s.best_outcome === 'completed' || s.status === 'completed' || s.status === 'submitted');
+    const assignedOrActive = seats.filter(isParticipatingSeat);
+    const completedSeats = assignedOrActive.filter(hasCompletedChallenge);
     const durations = completedSeats.map((s) => s.best_duration_s).filter((d): d is number => typeof d === 'number' && d > 0);
     const avgDuration = durations.length ? Math.round((durations.reduce((a, b) => a + b, 0) / durations.length) * 10) / 10 : null;
     let fastestDuration: number | null = null;
     let fastestSeatNo: number | null = null;
     for (const s of completedSeats) {
-      if (s.best_duration_s !== null && (fastestDuration === null || s.best_duration_s < fastestDuration)) {
+      if (s.best_duration_s !== null && s.best_duration_s > 0 && (fastestDuration === null || s.best_duration_s < fastestDuration)) {
         fastestDuration = s.best_duration_s;
         fastestSeatNo = s.seat_no;
       }
@@ -829,7 +897,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
     // 最新完成任务的 10 条记录（供右侧 3D 视窗无视频流自动轮播）
     const completedRunRows = db.db
       .prepare(
-        `SELECT run_id, seat_no, duration_s, auto_score, started_at, program_json, params_json, seed
+        `SELECT run_id, seat_no, duration_s, auto_score, started_at, program_json, params_json, seed, weights_json
          FROM run_records
          WHERE session_id = ? AND unit_id = ? AND outcome = 'completed'
          ORDER BY started_at DESC LIMIT 12`,
@@ -849,6 +917,7 @@ export function registerSessionsShowcaseRoutes(app: FastifyInstance, ctx: Server
         program: JSON.parse(String(r.program_json)),
         params: JSON.parse(String(r.params_json)),
         seed: Number(r.seed),
+        weights: r.weights_json ? JSON.parse(String(r.weights_json)) : undefined,
       };
     });
 

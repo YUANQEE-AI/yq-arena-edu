@@ -29,6 +29,68 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/showcase/handoff/exchange", post(exchange_showcase_handoff))
 }
 
+fn last_collection(c: &Connection) -> rusqlite::Result<Option<Value>> {
+    let last = c.query_row(
+        "SELECT s.session_id, s.class_id, c.name, c.is_batch, s.plan_title_snapshot, s.ended_at,
+                s.plan_units_snapshot_json, s.active_unit_index
+         FROM sessions s JOIN classes c ON c.class_id = s.class_id
+         WHERE s.status = 'ended' ORDER BY s.ended_at DESC, s.rowid DESC LIMIT 1",
+        [], |r| Ok(json!({
+            "session_id": r.get::<_, String>(0)?, "class_id": r.get::<_, String>(1)?,
+            "class_name": r.get::<_, String>(2)?, "is_batch": r.get::<_, bool>(3)?,
+            "plan_title": r.get::<_, Option<String>>(4)?, "ended_at": r.get::<_, Option<String>>(5)?,
+            "raw": r.get::<_, Option<String>>(6)?, "index": r.get::<_, i64>(7)?,
+        })),
+    ).optional()?;
+    let Some(mut last) = last else { return Ok(None); };
+    let mut stmt = c.prepare(
+        "SELECT w.seat_no, w.unit_id, w.student_nos_json, w.auto_submitted, w.synced_after_end, w.saved_at,
+           w.work_id, EXISTS (SELECT 1 FROM run_records r WHERE r.session_id = w.session_id AND r.unit_id = w.unit_id
+             AND r.seat_no = w.seat_no AND r.outcome = 'completed')
+         FROM works w WHERE w.session_id = ?1 AND w.status = 'submitted' ORDER BY w.unit_id, w.seat_no",
+    )?;
+    let works = stmt.query_map(params![last["session_id"].as_str()], |r| {
+        let uid: String = r.get(1)?;
+        let raw: String = r.get(2)?;
+        let title = get_unit_bundle(&uid).and_then(|b| b.pointer("/task/title").and_then(Value::as_str)).unwrap_or(&uid);
+        Ok(json!({
+            "seat_no": r.get::<_, i64>(0)?, "unit_id": uid, "unit_title": title,
+            "student_nos": serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default(),
+            "auto_submitted": r.get::<_, bool>(3)?, "synced_after_end": r.get::<_, bool>(4)?,
+            "saved_at": r.get::<_, String>(5)?, "work_id": r.get::<_, String>(6)?, "completed": r.get::<_, bool>(7)?,
+        }))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let assigned = if last["is_batch"] == true {
+        Vec::new()
+    } else {
+        let mut stmt = c.prepare(
+            "SELECT CAST(seat.key AS INTEGER)
+           FROM sessions s, json_each(s.temp_seating_json) seat
+           WHERE s.session_id = ?1 AND EXISTS (
+             SELECT 1 FROM json_each(seat.value) member
+             WHERE member.value NOT IN (SELECT value FROM json_each(s.absent_nos_json))
+           ) ORDER BY 1",
+        )?;
+        let seats = stmt.query_map(params![last["session_id"].as_str()], |row| row.get::<_, i64>(0))?;
+        seats.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let units: Vec<Value> = serde_json::from_str(last["raw"].as_str().unwrap_or("[]")).unwrap_or_default();
+    last["units"] = Value::Array(units.iter().enumerate()
+        .filter(|(i, u)| *i <= last["index"].as_u64().unwrap_or_default() as usize || works.iter().any(|w| w["unit_id"] == u["unit_id"]))
+        .map(|(_, u)| {
+            let uid = u["unit_id"].as_str().unwrap_or_default();
+            let title = get_unit_bundle(uid).and_then(|b| b.pointer("/task/title").and_then(Value::as_str)).unwrap_or(uid);
+            json!({ "unit_id": uid, "title": title })
+        }).collect());
+    if let Some(map) = last.as_object_mut() {
+        map.remove("raw");
+        map.remove("index");
+    }
+    last["assigned_seats"] = json!(assigned);
+    last["works"] = Value::Array(works);
+    Ok(Some(last))
+}
+
 async fn get_active_session(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
@@ -65,7 +127,10 @@ async fn get_active_session(State(state): State<AppState>, headers: HeaderMap) -
         .flatten()
     });
     let Some(mut s_obj) = ses else {
-        return Json(json!({ "ok": true, "session": null })).into_response();
+        return match state.db.with_conn(last_collection) {
+            Ok(last) => Json(json!({ "ok": true, "session": null, "last_collection": last })).into_response(),
+            Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "收取记录加载失败" }))).into_response(),
+        };
     };
     let sid = s_obj["session_id"].as_str().unwrap_or("").to_string();
     let cid = s_obj["class_id"].as_str().unwrap_or("").to_string();
@@ -276,13 +341,27 @@ async fn start_session(State(state): State<AppState>, headers: HeaderMap, Json(b
     Json(json!({ "ok": true, "session_id": session_id, "class_code": class_code, "billing_mode": effective_billing })).into_response()
 }
 
-fn finish_session(conn: &Connection, session_id: &str, ended_at: &str) -> rusqlite::Result<()> {
+fn close_help(conn: &Connection, session_id: &str, now: &str) -> rusqlite::Result<usize> {
     conn.execute(
-        "UPDATE works SET status = 'submitted', auto_submitted = 1 WHERE session_id = ?1 AND status IN ('editing', 'returned')",
+        "UPDATE help_records SET status = 'resolved', resolved_at = ?1 WHERE session_id = ?2 AND status = 'open'",
+        params![now, session_id],
+    )
+}
+
+fn finish_session(conn: &Connection, session_id: &str, ended_at: &str) -> rusqlite::Result<()> {
+    close_help(conn, session_id, ended_at)?;
+    conn.execute(
+        "UPDATE works SET status = 'submitted', auto_submitted = 1, revision_note = NULL WHERE session_id = ?1 AND status IN ('editing', 'returned')",
         params![session_id],
     )?;
     conn.execute(
-        "UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]', ended_at = ?1 WHERE session_id = ?2",
+        "UPDATE sessions SET status = 'ended', paused = 0, focus_locked = 0, locked_seats_json = '[]', black_screen = 0, black_screen_seats_json = '[]', input_locked = 0, input_locked_seats_json = '[]',
+         temp_seating_json = json_patch(
+         (SELECT json_group_object(CAST(m.seat_no AS TEXT), json(m.student_nos_json))
+            FROM seat_maps m WHERE m.class_id = sessions.class_id),
+         temp_seating_json
+       ),
+         ended_at = ?1 WHERE session_id = ?2",
         params![ended_at, session_id],
     )?;
     Ok(())
@@ -556,7 +635,7 @@ async fn control_session(
                             params![&sid, &session_id, sno, &nos_j, uid, &prog_j, &params_j, &now],
                         )?;
                         tx.execute(
-                            "UPDATE works SET program_json = ?1, saved_at = ?2, status = 'editing' WHERE work_id = ?3",
+                            "UPDATE works SET program_json = ?1, saved_at = ?2, status = 'editing', revision_note = NULL WHERE work_id = ?3",
                             params![&init_prog, &now, &wid],
                         )?;
                     }
@@ -627,9 +706,22 @@ async fn control_session(
                     }
                 }
             }
-            state.db.with_conn(|c| {
-                let _ = c.execute("UPDATE sessions SET active_unit_index = ?1, paused = 0 WHERE session_id = ?2", params![target_idx, &session_id]);
+            let result = state.db.with_conn(|c| {
+                let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+                if target_idx != active_unit_index {
+                    close_help(&tx, &session_id, &now)?;
+                }
+                let changed = tx.execute(
+                    "UPDATE sessions SET active_unit_index = ?1, paused = 0 WHERE session_id = ?2 AND status = 'active' AND active_unit_index = ?3",
+                    params![target_idx, &session_id, active_unit_index],
+                )?;
+                if changed == 0 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+                tx.commit()
             });
+            if result.is_err() {
+                return (StatusCode::CONFLICT, Json(json!({ "ok": false, "message": "课堂已变化，请刷新后重试" }))).into_response();
+            }
+            state.trackers.lock().unwrap().running_seats_by_session.remove(&session_id);
             state.broadcast_to_students(&session_id, &json!({ "event": "dispatch_unit", "session_id": session_id, "unit_id": target_uid, "unit_index": target_idx }), None);
             state.broadcast_to_showcase_and_teachers(&json!({ "event": "unit_changed", "session_id": session_id, "unit_id": target_uid, "unit_index": target_idx }));
         }
@@ -722,36 +814,63 @@ async fn return_work(
     if let Err(r) = state.require_role(&headers, None, &["teacher"]) {
         return r;
     }
-    let ses: Option<i64> = state.db.with_conn(|c| {
-        c.query_row("SELECT active_unit_index FROM sessions WHERE session_id = ?1", params![&session_id], |r| r.get(0))
-            .optional()
-            .ok()
-            .flatten()
-    });
-    let Some(uidx) = ses else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
+    if let Err(r) = validate_seat_no(&state, Some(seat_no)) { return r; }
+    let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
+    let note = match body.get("revision_note") {
+        None => None,
+        Some(Value::String(s)) if s.chars().count() <= 160 => Some(s.trim()).filter(|v| !v.is_empty()),
+        _ => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": "修改建议最多 160 字" }))).into_response(),
     };
-    let uid = body
-        .as_ref()
-        .and_then(|b| b.get("unit_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
-        .or_else(|| state.build_unit_context_for_session(&session_id, uidx).and_then(|(_, _, _, _, _, t, _)| t["unit_id"].as_str().map(|s| s.to_string())))
-        .unwrap_or_default();
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let changes = state.db.with_conn(|c| {
-        let _ = c.execute(
-            "UPDATE works SET status = 'returned', auto_submitted = 0 WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
-            params![&session_id, seat_no, &uid],
-        );
-        c.execute(
+    let result = state.db.with_conn(|c| -> rusqlite::Result<_> {
+        let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate)?;
+        let session = tx.query_row(
+            "SELECT status, active_unit_index FROM sessions WHERE session_id = ?1",
+            params![&session_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?)),
+        ).optional()?;
+        let Some((status, idx)) = session else {
+            return Ok(Err((StatusCode::NOT_FOUND, "课堂不存在")));
+        };
+        if status != "active" {
+            return Ok(Err((StatusCode::CONFLICT, "课堂已结束，作品已归档")));
+        }
+        let (_, _, raw) = read_session_plan(&tx, &session_id)?;
+        let units: Value = serde_json::from_str(&raw).unwrap_or_default();
+        let uid = units[idx]["unit_id"].as_str().unwrap_or("");
+        if uid.is_empty() || body.get("unit_id").is_some_and(|v| v != uid) {
+            return Ok(Err((StatusCode::CONFLICT, "课堂已切换单元，请刷新后重试")));
+        }
+        let work = tx.query_row(
+            "SELECT status, saved_at FROM works WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
+            params![&session_id, seat_no, uid], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        ).optional()?;
+        let Some((status, saved_at)) = work else {
+            return Ok(Err((StatusCode::NOT_FOUND, "该座位尚未保存作品")));
+        };
+        if status != "submitted" || body.get("expected_saved_at").is_some_and(|v| v.as_str() != Some(&saved_at)) {
+            return Ok(Err((StatusCode::CONFLICT, "作品状态已变化，请刷新并核对后再退回")));
+        }
+        tx.execute(
+            "UPDATE works SET status = 'returned', auto_submitted = 0, saved_at = MAX(saved_at, ?4), revision_note = ?5
+             WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
+            params![&session_id, seat_no, uid, &now, note],
+        )?;
+        let changes = tx.execute(
             "UPDATE help_records SET status = 'resolved', resolved_at = ?1 WHERE session_id = ?2 AND seat_no = ?3 AND status = 'open'",
             params![&now, &session_id, seat_no],
-        )
-        .unwrap_or(0)
+        )?;
+        tx.commit()?;
+        Ok(Ok((uid.to_owned(), changes)))
     });
+    let (uid, changes) = match result {
+        Ok(Ok(data)) => data,
+        Ok(Err((status, message))) => return (status, Json(json!({ "ok": false, "message": message }))).into_response(),
+        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "message": "退回作品失败，请稍后重试" }))).into_response(),
+    };
     if changes > 0 {
         state.broadcast_to_students(&session_id, &json!({ "event": "help_resolved", "session_id": session_id, "seat_no": seat_no }), Some(seat_no));
     }
-    state.broadcast_to_students(&session_id, &json!({ "event": "work_returned", "session_id": session_id, "seat_no": seat_no, "unit_id": uid, "ts": now }), Some(seat_no));
+    state.broadcast_to_students(&session_id, &json!({ "event": "work_returned", "session_id": session_id, "seat_no": seat_no, "unit_id": uid, "revision_note": note, "ts": now }), Some(seat_no));
     state.broadcast_dashboard(&session_id);
     Json(json!({ "ok": true })).into_response()
 }
@@ -782,10 +901,11 @@ async fn get_replay(
     let Some(uidx) = ses else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "课堂不存在" }))).into_response();
     };
-    let Some((_, plan_units, _, _, _, task_ctx, _)) = state.build_unit_context_for_session(&session_id, uidx) else {
+    let Some((_, plan_units, _, _, _, task_ctx, scene_ctx)) = state.build_unit_context_for_session(&session_id, uidx) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "单元不存在" }))).into_response();
     };
-    let uid = q.unit_id.as_deref().unwrap_or_else(|| task_ctx["unit_id"].as_str().unwrap_or(""));
+    let requested = q.unit_id.unwrap_or_else(|| task_ctx["unit_id"].as_str().unwrap_or_default().to_owned());
+    let uid = requested.as_str();
     let seat_no = q.seat_no.unwrap_or(1);
     let runs = state.db.get_seat_runs(&session_id, seat_no, uid);
     let selected_run = match q.run_id.as_deref() {
@@ -797,38 +917,17 @@ async fn get_replay(
     let Some(bundle) = get_unit_bundle(uid) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "单元不存在" }))).into_response();
     };
-    let ov_scene = plan_units
-        .iter()
-        .find(|u| u["unit_id"].as_str() == Some(uid))
-        .and_then(|u| u.get("override_scene_id").and_then(|v| v.as_str()));
-    let default_sid = bundle.pointer("/task/scene/scene_id").and_then(|v| v.as_str()).unwrap_or("");
-    let scene_id = ov_scene.filter(|s| !s.is_empty()).unwrap_or(default_sid);
-    let scene_def = get_scene_definition(scene_id);
-    let mut task = bundle["task"].clone();
-    if let Some(m) = task.get_mut("scene").and_then(|v| v.as_object_mut()) {
-        m.insert("scene_id".to_string(), Value::String(scene_id.to_string()));
-        if scene_id != default_sid {
-            if let (Some(task_anchors), Some(scene_anchors)) = (
-                m.get_mut("anchors").and_then(|v| v.as_array_mut()),
-                scene_def.get("defaultAnchors").and_then(|v| v.as_object()),
-            ) {
-                for anchor in task_anchors.iter_mut() {
-                    let Some(a_obj) = anchor.as_object_mut() else { continue };
-                    let Some(aid) = a_obj.get("id").and_then(|v| v.as_str()).map(str::to_string) else { continue };
-                    let Some(custom) = scene_anchors.get(&aid).and_then(|v| v.as_object()) else { continue };
-                    if let Some(lbl) = custom.get("label").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                        a_obj.insert("label".to_string(), Value::String(lbl.to_string()));
-                    }
-                    if let Some(st) = custom.get("signText").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                        a_obj.insert("signText".to_string(), Value::String(st.to_string()));
-                    }
-                    if let Some(mv) = custom.get("meterValue").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                        a_obj.insert("meterValue".to_string(), Value::String(mv.to_string()));
-                    }
-                }
-            }
-        }
-    }
+    let (task, scene) = if task_ctx["unit_id"] == uid {
+        (task_ctx, scene_ctx)
+    } else if let Some(i) = plan_units.iter().position(|u| u["unit_id"] == uid) {
+        let Some((_, _, _, _, _, task, scene)) = state.build_unit_context_for_session(&session_id, i as i64) else {
+            return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "message": "单元不存在" }))).into_response();
+        };
+        (task, scene)
+    } else {
+        let scene_id = bundle.pointer("/task/scene/scene_id").and_then(Value::as_str).unwrap_or("");
+        (bundle["task"].clone(), get_scene_definition(scene_id))
+    };
     let snapshots: Vec<Value> = state.db.with_conn(|c| {
         c.prepare("SELECT snapshot_id, reason, created_at, program_json, params_json FROM work_snapshots WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3 ORDER BY created_at DESC")
             .and_then(|mut s| {
@@ -852,7 +951,7 @@ async fn get_replay(
         "seat_no": seat_no,
         "display_names": display_names,
         "task": task,
-        "scene": get_scene_definition(scene_id),
+        "scene": scene,
         "runs": runs,
         "selected_run": selected_run,
         "work": work,
@@ -919,14 +1018,12 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap) -> Res
             s["display_names"].as_array().is_some_and(|a| !a.is_empty())
                 || s["online"].as_bool().unwrap_or(false)
                 || s["run_count"].as_i64().unwrap_or(0) > 0
+                || s["status"] != "not_started"
         })
         .count();
     let completed_seats: Vec<&Value> = seats
         .iter()
-        .filter(|s| {
-            s["best_outcome"].as_str() == Some("completed")
-                || matches!(s["status"].as_str(), Some("completed") | Some("submitted"))
-        })
+        .filter(|s| s["best_outcome"] == "completed")
         .collect();
     let durs: Vec<f64> = completed_seats
         .iter()
@@ -941,7 +1038,7 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap) -> Res
     let mut fastest_dur: Option<f64> = None;
     let mut fastest_seat: Option<i64> = None;
     for s in &completed_seats {
-        if let Some(d) = s["best_duration_s"].as_f64() {
+        if let Some(d) = s["best_duration_s"].as_f64().filter(|d| *d > 0.0) {
             if fastest_dur.is_none_or(|f| d < f) {
                 fastest_dur = Some(d);
                 fastest_seat = s["seat_no"].as_i64();
@@ -958,7 +1055,7 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap) -> Res
         .collect();
     let uid = task["unit_id"].as_str().unwrap_or("");
     let featured_runs: Vec<Value> = state.db.with_conn(|c| {
-        c.prepare("SELECT run_id, seat_no, duration_s, auto_score, started_at, program_json, params_json, seed FROM run_records WHERE session_id = ?1 AND unit_id = ?2 AND outcome = 'completed' ORDER BY started_at DESC LIMIT 12")
+        c.prepare("SELECT run_id, seat_no, duration_s, auto_score, started_at, program_json, params_json, seed, weights_json FROM run_records WHERE session_id = ?1 AND unit_id = ?2 AND outcome = 'completed' ORDER BY started_at DESC LIMIT 12")
             .and_then(|mut s| {
                 s.query_map(params![&sid, uid], |r| {
                     let sno: i64 = r.get(1)?;
@@ -974,6 +1071,7 @@ async fn showcase_live(State(state): State<AppState>, headers: HeaderMap) -> Res
                         "program": serde_json::from_str::<Value>(&pj).unwrap_or(json!([])),
                         "params": serde_json::from_str::<Value>(&prj).unwrap_or(json!({})),
                         "seed": r.get::<_, i64>(7)?,
+                        "weights": r.get::<_, Option<String>>(8)?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                     }))
                 })
                 .map(|rows| rows.flatten().collect())

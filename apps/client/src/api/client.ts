@@ -573,8 +573,9 @@ export function openClassroomWebSocket(params: {
 
     try {
       ws = new WebSocket(`${wsUrl}?${qs.toString()}`);
-      ws.onopen = () => params.onStatusChange?.(true);
+      ws.onopen = () => { if (!closed) params.onStatusChange?.(true); };
       ws.onmessage = (ev) => {
+        if (closed) return;
         try {
           params.onMessage(JSON.parse(String(ev.data)) as Record<string, unknown>);
         } catch {
@@ -582,9 +583,10 @@ export function openClassroomWebSocket(params: {
         }
       };
       ws.onclose = (ev) => {
+        if (closed) return;
         params.onStatusChange?.(false);
         // Terminal auth/policy close code 1008 must not trigger an infinite reconnect storm
-        if (!closed && ev.code !== 1008) retryTimer = window.setTimeout(connect, 1800);
+        if (ev.code !== 1008) retryTimer = window.setTimeout(connect, 1800);
       };
       ws.onerror = () => {
         ws?.close();
@@ -604,6 +606,7 @@ export function openClassroomWebSocket(params: {
       }
     },
     close() {
+      if (closed) return;
       closed = true;
       if (retryTimer !== null) clearTimeout(retryTimer);
       params.onStatusChange?.(false);

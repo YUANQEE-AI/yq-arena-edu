@@ -112,11 +112,12 @@ bun run typecheck
 cargo build --locked --manifest-path apps/desktop-tauri/Cargo.toml -p yq-server
 bun run test
 
-# 在隔离的临时校端和本机 Chrome 中验证学生实训、教师回放、测验失败重试、退回重交和 WebGL 恢复
+# 在临时校端和本机 Chrome 中验证备课、实训、退回重交、大屏、断线补传、复盘、评价、导出和 WebGL 恢复
 # 修改代码后先更新网页产物。使用 Edge 时设置环境变量 YQ_BROWSER=msedge
 # 需要保留各阶段截图时设置环境变量 YQ_TEST_SCREENSHOTS=out/verification
 bun run build
-bun run test:classroom
+bun run test:classroom        # 网页校端
+bun run test:classroom:rust   # 运行同一组浏览器测试，改用本地 Rust 调试服务
 
 # Rust 桌面端与内置服务端静态检查及测试
 cd apps/desktop-tauri
@@ -135,6 +136,10 @@ bun run tools:issue              # 签发授权文件 (.yqlic.json)
 bun run tools:voucher            # 签发离线充值包 (.yqvoucher.json)
 bun run tools:ledger             # 查看签发追溯台账
 ```
+
+课堂流程测试会新建独立的临时数据库，使用本机回环地址和随机端口。`tests/classroom-contract.ts` 在两套服务端验证相同的交卷、测验、归档和评价规则，包含 45 个模拟席位的并发测试。浏览器用例使用独立的师生页面，模拟消息丢失和部分上传失败。两组测试都不会操作正在授课的数据库。
+
+升级已有校端时，启动程序会为 `works` 增加 `synced_after_end` 和 `revision_note`。建议先按学校备份流程留存一份副本，服务端与客户端同步升级。旧作品保持原有提交状态，旧记录无法追溯区分当时的手动提交与课后补传。
 
 ## 五、交付与参考文档
 

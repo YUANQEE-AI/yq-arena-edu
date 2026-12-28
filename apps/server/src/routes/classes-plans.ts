@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { normalizeLessonSettings } from '../lesson-settings.js';
 import {
   APP_VERSION,
   formatErrorMessage,
@@ -412,7 +413,7 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
       ok: true,
       plans: rows.map((r) => ({
         ...r,
-        units: JSON.parse(String(r.units_json)),
+        units: (JSON.parse(String(r.units_json)) as LessonPlanUnitConfig[]).map((u) => normalizeLessonSettings(u) ?? u),
       })),
     };
   });
@@ -425,37 +426,37 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
       units: LessonPlanUnitConfig[];
       prep_duration_s?: number;
     };
-    if (!body.class_id || !body.title?.trim() || !Array.isArray(body.units) || body.units.length === 0) {
+    if (!body.class_id || typeof body.title !== 'string' || !body.title.trim() || !Array.isArray(body.units) || body.units.length === 0) {
       return reply.code(400).send({ ok: false, message: '请至少选择 1 个单元' });
     }
     if (body.units.length > 2) {
       return reply.code(400).send({ ok: false, message: '一节课最多编排 2 个单元' });
     }
+    const target = db.db.prepare('SELECT archived FROM classes WHERE class_id = ?').get(body.class_id);
+    if (!target) return reply.code(404).send({ ok: false, message: '班级不存在' });
+    if (target.archived) return reply.code(400).send({ ok: false, message: '已归档班级只读' });
+    if (new Set(body.units.map((u) => u?.unit_id)).size !== body.units.length) {
+      return reply.code(400).send({ ok: false, message: '同一课堂的两个单元不能重复' });
+    }
     const evalLic = db.evaluateCurrentLicense();
     const isActiveDemo = evalLic.license_type === 'demo' && !evalLic.expired;
     const authPacks = db.getAuthorizedPackIds();
-    for (const u of body.units) {
-      const bundle = getUnitBundle(u.unit_id);
-      if (!bundle) return reply.code(404).send({ ok: false, message: `单元 ${u.unit_id} 不存在` });
+    const units: LessonPlanUnitConfig[] = [];
+    for (const input of body.units) {
+      const bundle = input?.unit_id && getUnitBundle(input.unit_id);
+      if (!bundle) return reply.code(404).send({ ok: false, message: '实训单元不存在' });
       if (!isActiveDemo && !authPacks.has(bundle.task.pack_id)) {
         return apiError(reply, 403, 'E402', 'staff');
       }
+      const u = normalizeLessonSettings(input);
+      if (!u) return reply.code(400).send({ ok: false, message: '请检查单元的难度、积木、开放参数和默认值' });
+      units.push(u);
       const maxParams = maxOpenParamsForLevel(u.level as DifficultyLevel);
       if (u.open_params.length > maxParams) {
         return reply.code(400).send({
           ok: false,
           message: `第 ${u.level} 档最多同时开放 ${maxParams} 个参数（当前选了 ${u.open_params.length} 个）`,
         });
-      }
-      // 校验参数上下限不超出单元规定
-      for (const p of u.open_params) {
-        const orig = bundle.task.params.find((x) => x.name === p.name);
-        if (orig && (p.min < orig.min - 1e-6 || p.max > orig.max + 1e-6 || p.min > p.max)) {
-          return reply.code(400).send({
-            ok: false,
-            message: `参数 ${p.name} 范围 [${p.min}, ${p.max}] 超出单元允许范围 [${orig.min}, ${orig.max}]`,
-          });
-        }
       }
       // CL-09 校园专属场景授权、模式与点位齐全校验
       if (u.override_scene_id) {
@@ -493,15 +494,16 @@ export function registerClassesPlansRoutes(app: FastifyInstance, ctx: ServerCont
 
     const now = new Date().toISOString();
     const planId = body.plan_id || `plan_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
-    const ex = db.db.prepare('SELECT plan_id FROM lesson_plans WHERE plan_id = ?').get(planId);
+    const ex = db.db.prepare('SELECT class_id FROM lesson_plans WHERE plan_id = ?').get(planId);
     if (ex) {
+      if (ex.class_id !== body.class_id) return reply.code(409).send({ ok: false, message: '请用复制计划功能保存到其他班级' });
       db.db
-        .prepare('UPDATE lesson_plans SET class_id = ?, title = ?, units_json = ?, prep_duration_s = ?, updated_at = ? WHERE plan_id = ?')
-        .run(body.class_id, body.title.trim(), JSON.stringify(body.units), Math.round(body.prep_duration_s ?? 120), now, planId);
+        .prepare('UPDATE lesson_plans SET title = ?, units_json = ?, prep_duration_s = ?, updated_at = ? WHERE plan_id = ?')
+        .run(body.title.trim(), JSON.stringify(units), Math.round(body.prep_duration_s ?? 120), now, planId);
     } else {
       db.db
         .prepare('INSERT INTO lesson_plans (plan_id, class_id, title, units_json, created_by, prep_duration_s, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(planId, body.class_id, body.title.trim(), JSON.stringify(body.units), req.authUser!.displayName, Math.round(body.prep_duration_s ?? 120), now, now);
+        .run(planId, body.class_id, body.title.trim(), JSON.stringify(units), req.authUser!.displayName, Math.round(body.prep_duration_s ?? 120), now, now);
     }
     return { ok: true, plan_id: planId };
   });

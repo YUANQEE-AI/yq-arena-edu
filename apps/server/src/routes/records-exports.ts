@@ -145,10 +145,20 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
       overall_grade?: 'excellent' | 'good' | 'keep_going';
       comment: string;
     };
-    const cls = db.db.prepare('SELECT archived FROM classes WHERE class_id = ?').get(body.class_id) as { archived: number } | undefined;
-    if (cls?.archived) return reply.code(400).send({ ok: false, message: '已归档班级只读' });
+    const cls = db.db.prepare(
+      'SELECT c.archived FROM classes c JOIN students s ON s.class_id = c.class_id WHERE c.class_id = ? AND s.student_no = ?',
+    ).get(body.class_id ?? '', body.student_no ?? '');
+    if (!cls || !getUnitBundle(body.unit_id)) return reply.code(400).send({ ok: false, message: '核对班级、学生和评价单元后重试' });
+    if (cls.archived) return reply.code(400).send({ ok: false, message: '已归档班级只读' });
 
     const scoreMap = { excellent: 3, good: 2, keep_going: 1 };
+    if (!Array.isArray(body.rubric_scores) || (!body.rubric_scores.length && !body.overall_grade) ||
+        (body.overall_grade !== undefined && !Object.hasOwn(scoreMap, body.overall_grade)) ||
+        (body.comment !== undefined && typeof body.comment !== 'string') ||
+        body.rubric_scores.some((r) => !r || typeof r.item !== 'string' || !r.item.trim() ||
+          !Object.hasOwn(scoreMap, r.grade) || !Number.isFinite(r.weight) || r.weight <= 0 || r.weight > 1)) {
+      return reply.code(400).send({ ok: false, message: '请检查评价项、权重和等级' });
+    }
     let weighted = 0;
     let wSum = 0;
     for (const r of body.rubric_scores ?? []) {
@@ -166,6 +176,7 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(student_no, unit_id) DO UPDATE SET
            rubric_scores_json = excluded.rubric_scores_json,
+           class_id = excluded.class_id,
            overall_grade = excluded.overall_grade,
            comment = excluded.comment,
            teacher_name = excluded.teacher_name,
@@ -198,7 +209,26 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
     if (cls.is_batch) {
       const sesIds = (db.db.prepare('SELECT session_id FROM sessions WHERE class_id = ?').all(q.class_id) as Array<{ session_id: string }>).map((s) => s.session_id);
       for (const sid of sesIds) {
-        const rr = db.db.prepare("SELECT seat_no, unit_id, COUNT(*) as cnt, MIN(CASE WHEN outcome = 'completed' THEN duration_s END) as best_d, MAX(auto_score) as best_s FROM run_records WHERE session_id = ? GROUP BY seat_no, unit_id").all(sid) as Array<Record<string, unknown>>;
+        const rr = db.db.prepare(
+          `WITH activity AS (
+             SELECT seat_no, unit_id FROM run_records WHERE session_id = $sid
+             UNION SELECT seat_no, unit_id FROM works WHERE session_id = $sid
+             UNION SELECT seat_no, unit_id FROM help_records WHERE session_id = $sid AND unit_id IS NOT NULL
+           ), runs AS (
+             SELECT seat_no, unit_id, COUNT(*) AS cnt,
+               MIN(CASE WHEN outcome = 'completed' THEN duration_s END) AS best_d,
+               COALESCE(MAX(CASE WHEN outcome = 'completed' THEN auto_score END), MAX(auto_score)) AS best_s
+             FROM run_records WHERE session_id = $sid GROUP BY seat_no, unit_id
+           ), helps AS (
+             SELECT seat_no, unit_id, COUNT(*) AS help_count FROM help_records WHERE session_id = $sid GROUP BY seat_no, unit_id
+           )
+           SELECT a.seat_no, a.unit_id, COALESCE(r.cnt, 0) AS cnt, r.best_d, r.best_s, COALESCE(h.help_count, 0) AS help_count,
+             w.status, w.auto_submitted, w.synced_after_end, q.badge_name, q.correct_count, q.total_count
+           FROM activity a LEFT JOIN runs r USING (seat_no, unit_id) LEFT JOIN helps h USING (seat_no, unit_id)
+           LEFT JOIN works w ON w.session_id = $sid AND w.seat_no = a.seat_no AND w.unit_id = a.unit_id
+           LEFT JOIN lesson_quiz_records q ON q.session_id = $sid AND q.seat_no = a.seat_no AND q.unit_id = a.unit_id
+           ORDER BY a.seat_no, a.unit_id`,
+        ).all({ $sid: sid });
         for (const r of rr) {
           rows.push({
             student_no: `SEAT-${String(r.seat_no).padStart(2, '0')}`,
@@ -207,8 +237,13 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
             unit_id: String(r.unit_id),
             unit_title: getUnitBundle(String(r.unit_id))?.task.title ?? String(r.unit_id),
             run_count: Number(r.cnt),
-            help_count: 0,
-            best_outcome: r.best_d !== null ? 'completed' : 'incomplete',
+            help_count: Number(r.help_count),
+            latest_work: r.status ? {
+              status: r.status as 'submitted' | 'editing' | 'returned' | 'pending_sync',
+              auto_submitted: Boolean(r.auto_submitted), synced_after_end: Boolean(r.synced_after_end),
+            } : null,
+            quiz_result: r.badge_name ? String(r.badge_name) : r.total_count ? `${r.correct_count}/${r.total_count} 题` : '-',
+            best_outcome: r.best_d !== null ? 'completed' : Number(r.cnt) ? 'incomplete' : null,
             best_duration_s: r.best_d !== null ? Number(r.best_d) : null,
             auto_score_ref: r.best_s !== null ? Number(r.best_s) : null,
             teacher_grade: null,
@@ -251,6 +286,8 @@ export function registerRecordsExportsRoutes(app: FastifyInstance, ctx: ServerCo
               auto_score_ref: u.auto_score_ref,
               teacher_grade: u.teacher_grade,
               teacher_comment: u.comment,
+              latest_work: u.latest_work,
+              quiz_result: u.badge_name ?? (u.quiz_total ? `${u.quiz_correct}/${u.quiz_total} 题` : '-'),
             });
           }
         }

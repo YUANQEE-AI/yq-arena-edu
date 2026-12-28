@@ -7,6 +7,8 @@ import type {
   RubricGrade,
   RunRecord,
   TaskDescription,
+  WorkRecord,
+  WorkSummary,
 } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
 
@@ -97,6 +99,31 @@ export interface ActiveSessionInfo {
   absent_nos: string[];
 }
 
+export interface LastCollection {
+  session_id: string;
+  class_id: string;
+  class_name: string;
+  is_batch: boolean;
+  plan_title: string | null;
+  ended_at: string;
+  assigned_seats: number[];
+  units: Array<{ unit_id: string; title: string }>;
+  works: Array<Omit<WorkSummary, 'session_id' | 'status'> & {
+    student_nos: string[];
+    unit_title: string;
+    completed: boolean;
+  }>;
+}
+
+export interface ReviewTarget {
+  session_id: string;
+  seat_no: number;
+  unit_id: string;
+  student_no?: string;
+  run_id?: string;
+  work_id?: string;
+}
+
 export interface ReplayPayload {
   seat_no: number;
   display_names: string[];
@@ -104,7 +131,7 @@ export interface ReplayPayload {
   scene: SceneDefinition;
   runs: RunRecord[];
   selected_run: RunRecord | null;
-  work: { status: string; auto_submitted?: boolean } | null;
+  work: WorkRecord | null;
   snapshots: Array<{ snapshot_id: string; reason: string; created_at: string }>;
 }
 
@@ -127,6 +154,7 @@ export interface PortfolioData {
     scene_name: string;
     run_count: number;
     help_count: number;
+    latest_work?: WorkSummary | null;
     best_outcome: string | null;
     best_duration_s: number | null;
     auto_score_ref: number | null;
@@ -141,6 +169,7 @@ export interface PortfolioData {
   }>;
   timeline: Array<{
     kind: 'run' | 'help';
+    session_id?: string;
     id: string;
     unit_id: string;
     unit_title: string;

@@ -5,12 +5,14 @@ import {
   type ClassroomPushEvent,
   type ErrorCode,
   type LessonPlanUnitConfig,
+  type WorkRecord,
 } from '@yq-edu/shared';
 import { getSceneDefinition, getUnitBundle } from '@yq-edu/curriculum';
 import { verifyAuthToken, type AuthTokenPayload } from './crypto.js';
 import { ArenaDatabase, DEMO_SCHOOL_OPTIONS } from './db.js';
 import { createCloudControlClient } from './cloud-control.js';
 import { getLanIpAddresses } from './discovery.js';
+import { normalizeLessonSettings } from './lesson-settings.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -486,7 +488,7 @@ export function createServerContext(
   ): Extract<ClassroomPushEvent, { event: 'session_state_sync' }> | null => {
     const row = db.db
       .prepare(
-        `SELECT session_id, status, active_unit_index, paused,
+        `SELECT session_id, status, ended_at, active_unit_index, paused,
                 focus_locked, locked_seats_json,
                 black_screen, black_screen_seats_json,
                 input_locked, input_locked_seats_json
@@ -496,12 +498,28 @@ export function createServerContext(
     if (!row) return null;
     const status = String(row.status ?? 'ended');
     const activeUnitIndex = Number(row.active_unit_index) || 0;
+    const units = JSON.parse(db.getSessionPlan(sessionId)?.units_json ?? '[]') as LessonPlanUnitConfig[];
+    const activeUnitId = units[activeUnitIndex]?.unit_id;
+    const work = activeUnitId ? db.db.prepare(
+      'SELECT status, saved_at, revision_note FROM works WHERE session_id = ? AND seat_no = ? AND unit_id = ?',
+    ).get(sessionId, seatNo, activeUnitId) as { status: WorkRecord['status']; saved_at: string; revision_note: string | null } | undefined : null;
+    const progress = {
+      active_unit_id: activeUnitId,
+      work_status: work?.status ?? null,
+      work_saved_at: work?.saved_at ?? null,
+      revision_note: work?.revision_note ?? null,
+      help_active: status === 'active' && Boolean(db.db.prepare(
+        "SELECT 1 FROM help_records WHERE session_id = ? AND seat_no = ? AND status = 'open'",
+      ).get(sessionId, seatNo)),
+    };
     if (status !== 'active') {
       return {
         event: 'session_state_sync',
         payload: {
           session_id: String(row.session_id),
           status,
+          ...progress,
+          ended_at: row.ended_at ? String(row.ended_at) : null,
           active_unit_index: activeUnitIndex,
           paused: false,
           focus_locked: false,
@@ -542,6 +560,7 @@ export function createServerContext(
       payload: {
         session_id: String(row.session_id),
         status,
+        ...progress,
         active_unit_index: activeUnitIndex,
         paused: Boolean(row.paused),
         focus_locked: focusLocked,
@@ -1033,7 +1052,7 @@ export function createServerContext(
     if (!plan?.units_json) throw new Error('课堂计划不存在');
     const planUnits = JSON.parse(String(plan.units_json)) as LessonPlanUnitConfig[];
     const idx = Math.min(Number(sessionRow.active_unit_index) || 0, Math.max(0, planUnits.length - 1));
-    const unitCfg = planUnits[idx];
+    const unitCfg = normalizeLessonSettings(planUnits[idx]) ?? planUnits[idx];
     const bundle = getUnitBundle(unitCfg.unit_id)!;
     const effectiveSceneId = unitCfg.override_scene_id || bundle.task.scene.scene_id;
     const scene = getSceneDefinition(effectiveSceneId);

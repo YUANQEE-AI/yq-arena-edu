@@ -426,12 +426,22 @@ export function verifyHqPublicKeySignature(
   return verifyCanonical({ hq_public_key_pem: cleanPem }, cleanSig, rootPublicKeyPem);
 }
 
+export interface CloudRenewalAlert {
+  level: string;
+  days_remaining: number;
+  expire_at: string;
+  sku?: string;
+  license_type?: string;
+  message?: string | null;
+}
+
 export interface CloudPolicyState {
   hq_connected: boolean;
   registered: boolean;
   locked: boolean;
   lock_reason: string | null;
   announcement: string | null;
+  renewal_alert?: CloudRenewalAlert | null;
   synced_at: string | null;
   roster_requires_hmac: boolean;
   last_command_ack: {
@@ -482,6 +492,7 @@ export function createCloudControlClient(
     locked: persisted.locked,
     lock_reason: persisted.lock_reason,
     announcement: persisted.announcement,
+    renewal_alert: null,
     synced_at: persisted.synced_at,
     roster_requires_hmac: false,
     last_command_ack: persisted.last_command_ack,
@@ -520,6 +531,7 @@ export function createCloudControlClient(
     state.locked = fresh.locked;
     state.lock_reason = fresh.lock_reason;
     state.announcement = fresh.announcement;
+    state.renewal_alert = null;
     state.synced_at = fresh.synced_at;
     state.roster_requires_hmac = false;
     state.last_command_ack = fresh.last_command_ack;
@@ -853,6 +865,12 @@ export function createCloudControlClient(
         }
       }
       state.announcement = policy.announcement ?? null;
+      const incomingAlert =
+        (policy as Record<string, unknown>).renewal_alert ?? data.renewal_alert ?? null;
+      state.renewal_alert =
+        incomingAlert && typeof incomingAlert === 'object'
+          ? (incomingAlert as CloudRenewalAlert)
+          : null;
       state.synced_at = now;
 
       const pendingCommands = Array.isArray(data.pending_commands)
@@ -1241,6 +1259,7 @@ export function createCloudControlClient(
       requested_packs: reqPacks,
       client_version: cfg.client_version,
       note: pickStr('note', ''),
+      ...(pickStr('tenant_code', '') ? { tenant_code: pickStr('tenant_code', '') } : {}),
     };
     try {
       const resp = await hqHttpTransport.request(`${hqBase}/online/license-apply`, {

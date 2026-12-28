@@ -59,6 +59,12 @@ interface HqBillingTabProps {
   onRefreshParent: () => Promise<void>;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
   onAuthErr?: (err: unknown) => boolean;
+  onShowDeviceSecret?: (info: {
+    school_name: string;
+    server_serial: string;
+    device_secret: string;
+    title?: string;
+  }) => void;
 }
 
 const ORDER_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
@@ -94,6 +100,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
   onRefreshParent,
   onNotify,
   onAuthErr,
+  onShowDeviceSecret,
 }) => {
   const tabBaseId = useId();
   const [subTab, setSubTab] = useState<SubTab>('finance_overview');
@@ -687,11 +694,23 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                                   disabled={busy}
                                   onClick={() =>
                                     void runAction(async () => {
-                                      const res = await hqRequest<{ license?: { license_id?: string } }>(
+                                      const res = await hqRequest<{
+                                        license?: { license_id?: string };
+                                        server_serial?: string;
+                                        device_secret?: string;
+                                      }>(
                                         `/billing/orders/${o.order_id}/activate`,
                                         { method: 'POST', body: { auto_push: true } },
                                       );
                                       onNotify(`已正式开通 1 年期 EDU-S1 授权 ${res.license?.license_id ?? ''}`);
+                                      if (res.device_secret && onShowDeviceSecret) {
+                                        onShowDeviceSecret({
+                                          school_name: o.school_name,
+                                          server_serial: res.server_serial || o.school_code,
+                                          device_secret: res.device_secret,
+                                          title: '订单开通建档成功 · 新校设备防伪密钥（仅展示一次）',
+                                        });
+                                      }
                                       await Promise.all([loadBillingData(), onRefreshParent()]);
                                     })
                                   }
@@ -1298,6 +1317,31 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                               >
                                 收银指引
                               </button>
+                              {canMutate && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void runAction(async () => {
+                                      const res = await hqRequest<{ checkout_url: string; relative_path: string }>(
+                                        `/billing/payments/${tx.payment_id}/checkout-link`,
+                                        { method: 'POST' },
+                                      );
+                                      const shareUrl = res.checkout_url || `${window.location.origin}${res.relative_path}`;
+                                      try {
+                                        await navigator.clipboard.writeText(shareUrl);
+                                        onNotify(`已复制客户收银台/自助开票链接（30天有效）：${shareUrl}`);
+                                      } catch {
+                                        onNotify(`客户收银台链接：${shareUrl}`, 'info');
+                                      }
+                                    })
+                                  }
+                                  className="rounded-lg bg-[#FFF3EC] px-2 py-1 font-bold text-[#C2410C] hover:bg-[#ffe5d6] cursor-pointer"
+                                  title="生成免登录签名短链，转发给学校/代理商在线扫码付款与自助申请发票"
+                                >
+                                  客户收银链
+                                </button>
+                              )}
                               {canMutate && tx.status === 'pending' && tx.channel === 'bank_transfer' && (
                                 <button
                                   type="button"

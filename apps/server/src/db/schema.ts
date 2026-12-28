@@ -141,6 +141,8 @@ import type { DatabaseSync } from 'node:sqlite';
         saved_at TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('editing', 'submitted', 'returned', 'pending_sync')),
         auto_submitted INTEGER NOT NULL DEFAULT 0,
+        synced_after_end INTEGER NOT NULL DEFAULT 0,
+        revision_note TEXT,
         UNIQUE(session_id, seat_no, unit_id)
       );
 
@@ -317,6 +319,8 @@ import type { DatabaseSync } from 'node:sqlite';
     };
     addColIfMissing('users', 'token_version', 'token_version INTEGER NOT NULL DEFAULT 1');
     addColIfMissing('help_records', 'unit_id', 'unit_id TEXT');
+    addColIfMissing('works', 'synced_after_end', 'synced_after_end INTEGER NOT NULL DEFAULT 0');
+    addColIfMissing('works', 'revision_note', 'revision_note TEXT');
     addColIfMissing('sessions', 'focus_locked', 'focus_locked INTEGER NOT NULL DEFAULT 0');
     addColIfMissing('sessions', 'locked_seats_json', "locked_seats_json TEXT NOT NULL DEFAULT '[]'");
     addColIfMissing('sessions', 'black_screen', 'black_screen INTEGER NOT NULL DEFAULT 0');

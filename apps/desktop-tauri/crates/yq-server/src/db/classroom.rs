@@ -2,22 +2,9 @@ use crate::catalog::{get_scene_family_name, get_unit_bundle};
 use crate::db::{ArenaDb, FocusState, GuardState, OnlineSeatInfo};
 use chrono::{DateTime, Utc};
 use rand::RngCore;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-
-#[derive(Debug, Clone)]
-pub struct SeatQuizUpsert<'a> {
-    pub session_id: &'a str,
-    pub seat_no: i64,
-    pub student_nos: &'a [String],
-    pub unit_id: &'a str,
-    pub answers: &'a Value,
-    pub correct_count: i64,
-    pub total_count: i64,
-    pub passed: bool,
-    pub badge_name: Option<&'a str>,
-}
 
 type DashboardSessionRow = (String, String, i64, i64, i64, String, i64, String, i64, String, String, String, String);
 type SeatRegTuple = (Option<String>, Option<String>, Option<String>, Option<String>);
@@ -77,7 +64,7 @@ impl ArenaDb {
     pub fn get_seat_work(&self, session_id: &str, seat_no: i64, unit_id: &str) -> Option<Value> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted FROM works WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
+            "SELECT work_id, session_id, seat_no, student_nos_json, unit_id, program_json, params_json, weights_json, saved_at, status, auto_submitted, synced_after_end, revision_note FROM works WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
             params![session_id, seat_no, unit_id],
             |r| {
                 let nos_s: String = r.get(3)?;
@@ -96,6 +83,8 @@ impl ArenaDb {
                     "saved_at": r.get::<_, String>(8)?,
                     "status": r.get::<_, String>(9)?,
                     "auto_submitted": r.get::<_, i64>(10)? != 0,
+                    "synced_after_end": r.get::<_, bool>(11)?,
+                    "revision_note": r.get::<_, Option<String>>(12)?,
                 }))
             },
         )
@@ -105,7 +94,10 @@ impl ArenaDb {
     }
 
     pub fn get_seat_quiz(&self, session_id: &str, seat_no: i64, unit_id: &str) -> Option<Value> {
-        let conn = self.conn.lock().unwrap();
+        self.with_conn(|c| Self::read_quiz(c, session_id, seat_no, unit_id)).ok().flatten()
+    }
+
+    fn read_quiz(conn: &Connection, session_id: &str, seat_no: i64, unit_id: &str) -> rusqlite::Result<Option<Value>> {
         conn.query_row(
             "SELECT answers_json, correct_count, total_count, passed, badge_name, updated_at FROM lesson_quiz_records WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
             params![session_id, seat_no, unit_id],
@@ -122,39 +114,45 @@ impl ArenaDb {
             },
         )
         .optional()
-        .ok()
-        .flatten()
     }
 
-    pub fn upsert_seat_quiz(&self, input: SeatQuizUpsert<'_>) -> Value {
-        let SeatQuizUpsert {
-            session_id,
-            seat_no,
-            student_nos,
-            unit_id,
-            answers,
-            correct_count,
-            total_count,
-            passed,
-            badge_name,
-        } = input;
+    pub fn upsert_seat_quiz(
+        &self,
+        session_id: &str,
+        seat_no: i64,
+        unit_id: &str,
+        mut answers: Value,
+        quiz: &[Value],
+        badge: Option<&str>,
+    ) -> rusqlite::Result<Option<Value>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let authors: Option<String> = tx.query_row(
+            "SELECT w.student_nos_json FROM works w JOIN sessions s ON s.session_id = w.session_id
+             WHERE w.session_id = ?1 AND w.seat_no = ?2 AND w.unit_id = ?3
+               AND w.status = 'submitted' AND s.status = 'active'",
+            params![session_id, seat_no, unit_id], |row| row.get(0),
+        ).optional()?;
+        let Some(authors) = authors else { return Ok(None) };
+        if let Some(previous) = Self::read_quiz(&tx, session_id, seat_no, unit_id)? {
+            if previous["passed"] == true {
+                return Ok(Some(previous));
+            }
+            for (i, q) in quiz.iter().enumerate() {
+                let key = i.to_string();
+                if previous["answers"][&key] == q["answer_index"] {
+                    answers[key] = q["answer_index"].clone();
+                }
+            }
+        }
+        let correct_count = quiz.iter().enumerate()
+            .filter(|(i, q)| answers[i.to_string()] == q["answer_index"]).count();
+        let passed = !quiz.is_empty() && correct_count == quiz.len();
         let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let conn = self.conn.lock().unwrap();
-        let existing: Option<String> = conn
-            .query_row(
-                "SELECT quiz_id FROM lesson_quiz_records WHERE session_id = ?1 AND seat_no = ?2 AND unit_id = ?3",
-                params![session_id, seat_no, unit_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
         let mut rnd = [0u8; 2];
         rand::thread_rng().fill_bytes(&mut rnd);
-        let quiz_id = existing.unwrap_or_else(|| {
-            format!("qz_{}_{}_{}", Utc::now().timestamp_millis(), seat_no, hex::encode(rnd))
-        });
-        let _ = conn.execute(
+        let quiz_id = format!("qz_{}_{}_{}", Utc::now().timestamp_millis(), seat_no, hex::encode(rnd));
+        tx.execute(
             r#"INSERT INTO lesson_quiz_records (
                 quiz_id, session_id, seat_no, student_nos_json, unit_id, answers_json,
                 correct_count, total_count, passed, badge_name, updated_at
@@ -168,28 +166,13 @@ impl ArenaDb {
                 badge_name = excluded.badge_name,
                 updated_at = excluded.updated_at"#,
             params![
-                &quiz_id,
-                session_id,
-                seat_no,
-                serde_json::to_string(student_nos).unwrap_or_else(|_| "[]".to_string()),
-                unit_id,
-                serde_json::to_string(answers).unwrap_or_else(|_| "{}".to_string()),
-                correct_count,
-                total_count,
-                if passed { 1 } else { 0 },
-                badge_name,
-                &now,
+                quiz_id, session_id, seat_no, authors, unit_id, answers.to_string(),
+                correct_count, quiz.len(), passed, badge.filter(|_| passed), now,
             ],
-        );
-        json!({
-            "quiz_id": quiz_id,
-            "answers": answers,
-            "correct_count": correct_count,
-            "total_count": total_count,
-            "passed": passed,
-            "badge_name": badge_name,
-            "updated_at": now,
-        })
+        )?;
+        let saved = Self::read_quiz(&tx, session_id, seat_no, unit_id)?;
+        tx.commit()?;
+        Ok(saved)
     }
 
     pub fn build_dashboard(
@@ -288,20 +271,21 @@ impl ArenaDb {
             }
         }
 
-        let mut work_status_map: HashMap<i64, String> = HashMap::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT seat_no, status FROM works WHERE session_id = ?1 AND unit_id = ?2") {
-            if let Ok(rows) = stmt.query_map(params![session_id, &active_unit_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
-                for (sno, st) in rows.flatten() {
-                    work_status_map.insert(sno, st);
+        let mut work_status_map: HashMap<i64, (String, String)> = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT seat_no, status, saved_at FROM works WHERE session_id = ?1 AND unit_id = ?2") {
+            if let Ok(rows) = stmt.query_map(params![session_id, &active_unit_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
+                for (sno, st, saved_at) in rows.flatten() {
+                    work_status_map.insert(sno, (st, saved_at));
                 }
             }
         }
 
-        let mut runs_by_seat: HashMap<i64, Vec<(String, f64, String)>> = HashMap::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT run_id, seat_no, duration_s, outcome FROM run_records WHERE session_id = ?1 AND unit_id = ?2 ORDER BY started_at ASC") {
-            if let Ok(rows) = stmt.query_map(params![session_id, &active_unit_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, String>(3)?))) {
-                for (rid, sno, dur, out) in rows.flatten() {
-                    runs_by_seat.entry(sno).or_default().push((rid, dur, out));
+        type RunSummary = (String, f64, String, f64);
+        let mut runs_by_seat: HashMap<i64, Vec<RunSummary>> = HashMap::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT run_id, seat_no, duration_s, outcome, auto_score FROM run_records WHERE session_id = ?1 AND unit_id = ?2 ORDER BY started_at ASC") {
+            if let Ok(rows) = stmt.query_map(params![session_id, &active_unit_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?, r.get::<_, String>(3)?, r.get::<_, f64>(4)?))) {
+                for (rid, sno, dur, out, score) in rows.flatten() {
+                    runs_by_seat.entry(sno).or_default().push((rid, dur, out, score));
                 }
             }
         }
@@ -337,7 +321,7 @@ impl ArenaDb {
             let s_runs = runs_by_seat.get(&s);
             let run_count = s_runs.map(|v| v.len()).unwrap_or(0);
             let online_info = online_seats.get(&s);
-            let w_status = work_status_map.get(&s).map(|x| x.as_str());
+            let w_status = work_status_map.get(&s).map(|x| x.0.as_str());
 
             let display_names: Vec<String> = if is_batch {
                 if online_info.is_some() || w_status.is_some() || run_count > 0 {
@@ -359,17 +343,20 @@ impl ArenaDb {
             };
 
             let completed_durs: Vec<f64> = s_runs
-                .map(|v| v.iter().filter(|(_, _, o)| o == "completed").map(|(_, d, _)| *d).collect())
+                .map(|v| v.iter().filter(|(_, _, o, _)| o == "completed").map(|(_, d, _, _)| *d).collect())
                 .unwrap_or_default();
             let best_dur = completed_durs
                 .iter()
                 .copied()
                 .reduce(f64::min);
+            let best_score = s_runs.and_then(|runs| runs.iter()
+                .filter(|(_, _, outcome, _)| completed_durs.is_empty() || outcome == "completed")
+                .map(|(_, _, _, score)| *score).reduce(f64::max));
             let last_run = s_runs.and_then(|v| v.last());
             let best_outcome = if !completed_durs.is_empty() {
                 Some("completed".to_string())
             } else {
-                last_run.map(|(_, _, o)| o.clone())
+                last_run.map(|(_, _, o, _)| o.clone())
             };
 
             let st = if w_status == Some("pending_sync") {
@@ -406,10 +393,12 @@ impl ArenaDb {
                 "absent_nos": absent_nos,
                 "online": online_info.is_some(),
                 "status": st,
+                "work_saved_at": work_status_map.get(&s).map(|x| &x.1),
                 "run_count": run_count,
                 "best_duration_s": best_dur,
                 "best_outcome": best_outcome,
-                "last_run_id": last_run.map(|(rid, _, _)| rid.clone()),
+                "best_auto_score": best_score,
+                "last_run_id": last_run.map(|(rid, _, _, _)| rid.clone()),
                 "help_active": help_since.is_some(),
                 "help_since": help_since,
                 "pending_sync": w_status == Some("pending_sync"),
@@ -468,38 +457,54 @@ impl ArenaDb {
             )
             .ok()?;
 
-        let mut my_runs: Vec<Value> = Vec::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT run_id, seat_no, student_nos_json, unit_id, params_json, started_at, duration_s, outcome, auto_score FROM run_records ORDER BY started_at DESC") {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?,
-                    r.get::<_, f64>(6)?, r.get::<_, String>(7)?, r.get::<_, f64>(8)?,
-                ))
-            }) {
-                for (rid, sno, nos_s, uid, p_s, st, dur, out, score) in rows.flatten() {
-                    let nos: Vec<String> = serde_json::from_str(&nos_s).unwrap_or_default();
-                    if nos.iter().any(|n| n == student_no) {
-                        my_runs.push(json!({
-                            "run_id": rid, "seat_no": sno, "unit_id": uid,
-                            "params": serde_json::from_str::<Value>(&p_s).unwrap_or(json!({})),
-                            "started_at": st, "duration_s": dur, "outcome": out, "auto_score": score,
-                        }));
-                    }
-                }
-            }
-        }
+        // Course records retain their original authors even after a later seating change.
+        let mut stmt = conn.prepare(
+            "SELECT run_id, seat_no, unit_id, params_json, started_at, duration_s, outcome, auto_score, session_id
+             FROM run_records WHERE EXISTS (SELECT 1 FROM json_each(student_nos_json) WHERE value = ?1)
+             ORDER BY started_at DESC, rowid DESC",
+        ).ok()?;
+        let my_runs = stmt.query_map(params![student_no], |r| {
+            let raw: String = r.get(3)?;
+            Ok(json!({
+                "run_id": r.get::<_, String>(0)?, "seat_no": r.get::<_, i64>(1)?, "unit_id": r.get::<_, String>(2)?,
+                "params": serde_json::from_str::<Value>(&raw).unwrap_or(json!({})),
+                "started_at": r.get::<_, String>(4)?, "duration_s": r.get::<_, f64>(5)?,
+                "outcome": r.get::<_, String>(6)?, "auto_score": r.get::<_, f64>(7)?, "session_id": r.get::<_, String>(8)?,
+            }))
+        }).ok()?.collect::<rusqlite::Result<Vec<_>>>().ok()?;
 
-        let mut my_helps: Vec<(String, i64, String, String, Option<String>)> = Vec::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT help_id, seat_no, student_nos_json, created_at, status, unit_id FROM help_records") {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?))) {
-                for (hid, sno, nos_s, ct, st, uid) in rows.flatten() {
-                    let nos: Vec<String> = serde_json::from_str(&nos_s).unwrap_or_default();
-                    if nos.iter().any(|n| n == student_no) {
-                        my_helps.push((hid, sno, ct, st, uid));
-                    }
-                }
-            }
+        let mut stmt = conn.prepare(
+            "SELECT help_id, seat_no, created_at, status, unit_id, session_id FROM help_records
+             WHERE EXISTS (SELECT 1 FROM json_each(student_nos_json) WHERE value = ?1)",
+        ).ok()?;
+        let my_helps = stmt.query_map(params![student_no], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?,
+        ))).ok()?.collect::<rusqlite::Result<Vec<_>>>().ok()?;
+
+        let mut stmt = conn.prepare(
+            "SELECT w.work_id, w.session_id, w.seat_no, w.unit_id, w.saved_at, w.status, w.auto_submitted, w.synced_after_end
+             FROM works w JOIN sessions s ON s.session_id = w.session_id
+             WHERE EXISTS (SELECT 1 FROM json_each(w.student_nos_json) WHERE value = ?1)
+             ORDER BY s.started_at DESC, w.saved_at DESC, w.rowid DESC",
+        ).ok()?;
+        let works = stmt.query_map(params![student_no], |r| {
+            let uid: String = r.get(3)?;
+            let work = json!({
+                "work_id": r.get::<_, String>(0)?, "session_id": r.get::<_, String>(1)?,
+                "seat_no": r.get::<_, i64>(2)?, "unit_id": uid, "saved_at": r.get::<_, String>(4)?,
+                "status": r.get::<_, String>(5)?, "auto_submitted": r.get::<_, bool>(6)?, "synced_after_end": r.get::<_, bool>(7)?,
+            });
+            Ok((uid, work))
+        }).ok()?;
+        let mut latest_works = HashMap::new();
+        let mut work_order = Vec::new();
+        for row in works {
+            let (uid, work) = row.ok()?;
+            latest_works.entry(uid.clone()).or_insert_with(|| {
+                work_order.push(uid);
+                work
+            });
         }
 
         let mut eval_map: HashMap<String, Value> = HashMap::new();
@@ -547,7 +552,7 @@ impl ArenaDb {
         }
 
         let mut help_by_unit: HashMap<String, i64> = HashMap::new();
-        for (_, _, _, _, uid) in &my_helps {
+        for (_, _, _, _, uid, _) in &my_helps {
             if let Some(u) = uid.as_deref() {
                 if !u.is_empty() {
                     *help_by_unit.entry(u.to_string()).or_default() += 1;
@@ -555,7 +560,7 @@ impl ArenaDb {
             }
         }
 
-        let mut unit_ids: Vec<String> = Vec::new();
+        let mut unit_ids = work_order;
         let mut push_uid = |id: &str| {
             if !unit_ids.iter().any(|x| x == id) {
                 unit_ids.push(id.to_string());
@@ -565,6 +570,9 @@ impl ArenaDb {
             if let Some(u) = r["unit_id"].as_str() {
                 push_uid(u);
             }
+        }
+        for u in help_by_unit.keys() {
+            push_uid(u);
         }
         for u in eval_map.keys() {
             push_uid(u);
@@ -641,6 +649,7 @@ impl ArenaDb {
                 "unit_id": uid,
                 "title": title,
                 "scene_name": scene_name,
+                "latest_work": latest_works.get(&uid),
                 "run_count": u_runs.len(),
                 "help_count": help_by_unit.get(&uid).copied().unwrap_or(0),
                 "best_outcome": best_outcome,
@@ -668,6 +677,7 @@ impl ArenaDb {
                 json!({
                     "kind": "run",
                     "id": r["run_id"],
+                    "session_id": r["session_id"],
                     "unit_id": uid,
                     "unit_title": ut,
                     "t": r["started_at"],
@@ -679,12 +689,15 @@ impl ArenaDb {
                 })
             })
             .collect();
-        for (hid, sno, ct, st, _) in &my_helps {
+        for (hid, sno, ct, st, uid, sid) in &my_helps {
+            let unit_id = uid.as_deref().unwrap_or_default();
+            let title = get_unit_bundle(unit_id).and_then(|b| b.pointer("/task/title").and_then(Value::as_str)).unwrap_or("举手求助");
             timeline.push(json!({
                 "kind": "help",
                 "id": hid,
-                "unit_id": "",
-                "unit_title": "举手求助",
+                "session_id": sid,
+                "unit_id": unit_id,
+                "unit_title": title,
                 "t": ct,
                 "seat_no": sno,
                 "outcome": st,

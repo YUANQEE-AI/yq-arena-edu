@@ -4,6 +4,7 @@ import cn.yuanqee.arena.hq.aop.AuditAction;
 import cn.yuanqee.arena.hq.aop.Idempotent;
 import cn.yuanqee.arena.hq.billing.payment.dto.PaymentDtos.*;
 import cn.yuanqee.arena.hq.billing.payment.service.PaymentGatewayService;
+import cn.yuanqee.arena.hq.billing.payment.service.PublicCheckoutService;
 import cn.yuanqee.arena.hq.security.AuthRequestContext;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,9 +26,14 @@ import java.util.Map;
 public class PaymentController {
 
     private final PaymentGatewayService paymentService;
+    private final PublicCheckoutService publicCheckoutService;
 
-    public PaymentController(PaymentGatewayService paymentService) {
+    public PaymentController(
+            PaymentGatewayService paymentService,
+            PublicCheckoutService publicCheckoutService
+    ) {
         this.paymentService = paymentService;
+        this.publicCheckoutService = publicCheckoutService;
     }
 
     @GetMapping("/channels")
@@ -54,6 +60,13 @@ public class PaymentController {
     @Operation(summary = "查询单笔支付交易单及原路退款记录详情")
     public Map<String, Object> getTransactionDetail(@PathVariable String paymentId) {
         return paymentService.getTransactionDetail(paymentId);
+    }
+
+    @PostMapping("/{paymentId}/checkout-link")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','LICENSE_MANAGER')")
+    @Operation(summary = "为指定支付单生成可转发给学校/渠道商的免登录外部收银台与自助开票签名链接")
+    public Map<String, Object> generateCheckoutLink(@PathVariable String paymentId) {
+        return publicCheckoutService.generateCheckoutLink(paymentId);
     }
 
     @PostMapping("/orders/{orderId}")

@@ -157,6 +157,12 @@ export interface CloudConfigSummary {
     locked: boolean;
     lock_reason: string | null;
     announcement: string | null;
+    renewal_alert?: {
+      level?: string;
+      days_remaining?: number;
+      expire_at?: string;
+      message?: string | null;
+    } | null;
     synced_at: string | null;
     roster_requires_hmac?: boolean;
     last_command_ack: { command_id: string; command_type: string; acked_at: string; message: string } | null;

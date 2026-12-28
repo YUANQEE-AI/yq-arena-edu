@@ -142,6 +142,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         saved_at TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('editing', 'submitted', 'returned', 'pending_sync')),
         auto_submitted INTEGER NOT NULL DEFAULT 0,
+        synced_after_end INTEGER NOT NULL DEFAULT 0,
+        revision_note TEXT,
         UNIQUE(session_id, seat_no, unit_id)
       );
 
@@ -334,6 +336,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     add_col("sessions", "billing_mode", "billing_mode TEXT")?;
     add_col("sessions", "plan_title_snapshot", "plan_title_snapshot TEXT")?;
     add_col("sessions", "plan_units_snapshot_json", "plan_units_snapshot_json TEXT")?;
+    add_col("works", "synced_after_end", "synced_after_end INTEGER NOT NULL DEFAULT 0")?;
+    add_col("works", "revision_note", "revision_note TEXT")?;
     conn.execute(
         "UPDATE sessions SET
             plan_title_snapshot = COALESCE(plan_title_snapshot, (SELECT title FROM lesson_plans WHERE plan_id = sessions.plan_id)),
@@ -382,4 +386,29 @@ pub fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     "#,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_works_twice_without_changing_existing_submissions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE works(work_id TEXT PRIMARY KEY, session_id TEXT, seat_no INTEGER, unit_id TEXT,
+             student_nos_json TEXT, program_json TEXT, params_json TEXT, weights_json TEXT,
+             saved_at TEXT, status TEXT, auto_submitted INTEGER, UNIQUE(session_id, seat_no, unit_id));
+             INSERT INTO works VALUES ('w', 's', 7, 'BASE-XQ-03', '[]', '{}', '{}', NULL,
+             '2026-10-01T00:00:00.000Z', 'submitted', 1);",
+        ).unwrap();
+        init_schema(&db).unwrap();
+        init_schema(&db).unwrap();
+        let retained: i64 = db.query_row(
+            "SELECT COUNT(*) FROM works WHERE work_id = 'w' AND status = 'submitted'
+             AND auto_submitted = 1 AND synced_after_end = 0 AND revision_note IS NULL",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(retained, 1);
+    }
 }

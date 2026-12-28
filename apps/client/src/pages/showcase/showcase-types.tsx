@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Program, SeatDashboardItem, TaskDescription } from '@yq-edu/shared';
+import { hasCompletedChallenge, isParticipatingSeat, type Program, type SeatDashboardItem, type TaskDescription } from '@yq-edu/shared';
 import type { SceneDefinition } from '@yq-edu/sim-engine';
 import { apiRequest, getAuthToken } from '../../api/client';
 
@@ -74,6 +74,7 @@ export interface SeatReplayResponse {
     program: Program;
     params: Record<string, number>;
     status: string;
+    weights?: Record<string, number>;
     saved_at?: string;
     updated_at?: string;
   } | null;
@@ -232,20 +233,29 @@ export function extractShowcaseToken(): string | null {
   );
 }
 
-export type HeatVisual = 'empty' | 'idle' | 'coding' | 'running' | 'completed' | 'help';
+export type HeatVisual = 'empty' | 'idle' | 'coding' | 'running' | 'completed' | 'submitted' | 'help';
 
 export function classifySeatHeat(seat: SeatDashboardItem): HeatVisual {
-  const hasStudent = seat.display_names.length > 0 || seat.online || seat.run_count > 0;
-  if (!hasStudent) return 'empty';
+  if (!isParticipatingSeat(seat)) return 'empty';
   if (seat.help_active) return 'help';
   if (seat.status === 'running') return 'running';
-  if (seat.best_outcome === 'completed' || seat.status === 'completed' || seat.status === 'submitted') {
-    return 'completed';
-  }
+  if (hasCompletedChallenge(seat)) return 'completed';
+  if (seat.status === 'submitted') return 'submitted';
   if (seat.online || seat.status === 'editing' || seat.status === 'returned' || seat.run_count > 0) {
     return 'coding';
   }
   return 'idle';
+}
+
+// The rotation is capped at 12 recent runs. Rank all seats using their recorded results.
+export function rankChallengeSeats(seats: SeatDashboardItem[]) {
+  return seats.flatMap((seat) => typeof seat.best_auto_score === 'number' && seat.run_count > 0
+    ? [{ seat, passed: hasCompletedChallenge(seat), score: seat.best_auto_score }]
+    : [])
+    .sort((a, b) =>
+      Number(b.passed) - Number(a.passed) || b.score - a.score ||
+      (a.seat.best_duration_s ?? Infinity) - (b.seat.best_duration_s ?? Infinity) ||
+      a.seat.run_count - b.seat.run_count || a.seat.seat_no - b.seat.seat_no);
 }
 
 export function formatTimeMMSS(sec: number): string {
@@ -331,6 +341,13 @@ export const HEAT_STYLE: Record<
     dot: 'bg-[#EA5B18] animate-pulse',
     label: '3D 运行中',
     metricCls: 'text-[#FF9E6D]',
+  },
+  submitted: {
+    tile: 'border-violet-400/45 bg-violet-950/30 text-violet-100 hover:border-violet-400',
+    bar: 'bg-violet-400',
+    dot: 'bg-violet-400',
+    label: '已交未达标',
+    metricCls: 'text-violet-200',
   },
   completed: {
     tile: 'border-emerald-400/45 bg-gradient-to-b from-emerald-950/55 to-[#0B1715]/95 text-emerald-50 hover:border-emerald-400/80',
