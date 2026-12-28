@@ -72,6 +72,7 @@ import type {
   HqLicenseApplication,
   HqOrganization,
   HqOverviewResp,
+  HqRenewalDueItem,
   HqRenewalsDueResp,
   HqSchoolTeacher,
   HqTab,
@@ -183,6 +184,7 @@ export const HqAdminApp: React.FC = () => {
   const [licenses, setLicenses] = useState<HqLicense[]>([]);
   const [licenseApplications, setLicenseApplications] = useState<HqLicenseApplication[]>([]);
   const [renewalsDue, setRenewalsDue] = useState<HqRenewalsDueResp | null>(null);
+  const [pendingRenewalTarget, setPendingRenewalTarget] = useState<HqRenewalDueItem | null>(null);
   const [vouchers, setVouchers] = useState<HqVoucher[]>([]);
   const [ledger, setLedger] = useState<HqLedgerEntry[]>([]);
   const [teachers, setTeachers] = useState<HqSchoolTeacher[]>([]);
@@ -985,6 +987,10 @@ export const HqAdminApp: React.FC = () => {
                   },
                 });
               }}
+              onCreateRenewalOrder={(item) => {
+                setPendingRenewalTarget(item);
+                setTab('billing');
+              }}
               orgSearch={orgSearch}
               setOrgSearch={setOrgSearch}
               orgStatusFilter={orgStatusFilter}
@@ -1363,6 +1369,9 @@ export const HqAdminApp: React.FC = () => {
               key={activeTenantId}
               active={tab === 'billing'}
               adminRole={adminUser.role}
+              orgs={orgs}
+              pendingRenewalTarget={pendingRenewalTarget}
+              onConsumePendingRenewal={() => setPendingRenewalTarget(null)}
               onRefreshParent={() => refreshAll({ silent: true })}
               onNotify={notify}
               onAuthErr={handleAuthErr}

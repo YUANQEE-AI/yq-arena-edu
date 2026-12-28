@@ -27,6 +27,7 @@ import type {
   HqLicenseApplication,
   HqOrganization,
   HqOverviewResp,
+  HqRenewalDueItem,
   HqRenewalsDueResp,
   HqTab,
 } from './hq-types';
@@ -72,6 +73,7 @@ export interface HqPrimaryTabsProps {
   availableTenants?: HqCurrentWorkspaceResp['available_tenants'];
   onAssignOrgToTenant?: (org: HqOrganization, targetTenantId: string) => void;
   onAssignAppToTenant?: (app: HqLicenseApplication, targetTenantId: string) => void;
+  onCreateRenewalOrder?: (item: HqRenewalDueItem) => void;
   orgSearch: string;
   setOrgSearch: (v: string) => void;
   orgStatusFilter: string;
@@ -111,6 +113,7 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
   availableTenants = [],
   onAssignOrgToTenant,
   onAssignAppToTenant,
+  onCreateRenewalOrder,
   orgSearch,
   setOrgSearch,
   orgStatusFilter,
@@ -262,13 +265,24 @@ export const HqTabsPrimary: React.FC<HqPrimaryTabsProps> = ({
                       </div>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenIssueLicense(item.org_id)}
-                    className="shrink-0 rounded-lg bg-[#EAEFFA] px-2.5 py-1 text-[11px] font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
-                  >
-                    续期签发
-                  </button>
+                  <div className="flex shrink-0 flex-col gap-1">
+                    {onCreateRenewalOrder && (
+                      <button
+                        type="button"
+                        onClick={() => onCreateRenewalOrder(item)}
+                        className="rounded-lg bg-[#EA5B18] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#d14c0f] cursor-pointer"
+                      >
+                        建续费单
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenIssueLicense(item.org_id)}
+                      className="rounded-lg bg-[#EAEFFA] px-2.5 py-1 text-[11px] font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
+                    >
+                      直接续期
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

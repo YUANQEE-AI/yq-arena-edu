@@ -19,6 +19,7 @@ import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.entity.Organization;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
+import cn.yuanqee.arena.hq.repository.LicenseRecordRepository;
 import cn.yuanqee.arena.hq.repository.OrganizationRepository;
 import cn.yuanqee.arena.hq.security.HqRole;
 import cn.yuanqee.arena.hq.service.AuditChainService;
@@ -31,6 +32,8 @@ import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,6 +66,8 @@ public class BillingOrderService {
     private final ObjectMapper objectMapper;
     private final FinanceChannelConfigService financeConfigService;
     private final boolean v21AnnualOnlyNewContracts;
+    private final TenantScopeGuard scopeGuard;
+    private final LicenseRecordRepository licenseRepo;
 
     public BillingOrderService(
             BillingOrderRepository orderRepo,
@@ -79,7 +84,33 @@ public class BillingOrderService {
             RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper,
             FinanceChannelConfigService financeConfigService,
-            @Value("${yq.hq.billing.v21-annual-only-new-contracts:false}") boolean v21AnnualOnlyNewContracts
+            boolean v21AnnualOnlyNewContracts
+    ) {
+        this(orderRepo, partnerRepo, ledgerRepo, registrationRepo, orgRepo, partnerService,
+                licenseVoucherService, deviceHeartbeatService, cryptoService, encryptionEngine,
+                auditChainService, redisMiddleware, objectMapper, financeConfigService,
+                v21AnnualOnlyNewContracts, null, null);
+    }
+
+    @Autowired
+    public BillingOrderService(
+            BillingOrderRepository orderRepo,
+            ChannelPartnerRepository partnerRepo,
+            ChannelPrepaymentLedgerRepository ledgerRepo,
+            SchoolRegistrationRepository registrationRepo,
+            OrganizationRepository orgRepo,
+            ChannelPartnerService partnerService,
+            LicenseVoucherService licenseVoucherService,
+            DeviceHeartbeatService deviceHeartbeatService,
+            CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
+            AuditChainService auditChainService,
+            RedisMiddlewareService redisMiddleware,
+            ObjectMapper objectMapper,
+            FinanceChannelConfigService financeConfigService,
+            @Value("${yq.hq.billing.v21-annual-only-new-contracts:false}") boolean v21AnnualOnlyNewContracts,
+            ObjectProvider<TenantScopeGuard> scopeGuardProvider,
+            ObjectProvider<LicenseRecordRepository> licenseRepoProvider
     ) {
         this.orderRepo = orderRepo;
         this.partnerRepo = partnerRepo;
@@ -96,6 +127,8 @@ public class BillingOrderService {
         this.objectMapper = objectMapper;
         this.financeConfigService = financeConfigService;
         this.v21AnnualOnlyNewContracts = v21AnnualOnlyNewContracts;
+        this.scopeGuard = scopeGuardProvider != null ? scopeGuardProvider.getIfAvailable() : null;
+        this.licenseRepo = licenseRepoProvider != null ? licenseRepoProvider.getIfAvailable() : null;
     }
 
     private record ResolvedDealContext(
@@ -470,6 +503,7 @@ public class BillingOrderService {
                 partnerRepo.saveAndFlush(prepayPartner);
 
                 ledgerEntry = new ChannelPrepaymentLedgerEntry();
+                ledgerEntry.setTenantId(TenantScopeGuard.normalizeTenantId(prepayPartner.getTenantId()));
                 ledgerEntry.setPartnerId(prepayPartner.getPartnerId());
                 ledgerEntry.setEntryType("order_deduct");
                 ledgerEntry.setDeltaFen(-deductedFen);
@@ -592,14 +626,38 @@ public class BillingOrderService {
         if (targetOrgId != null && !targetOrgId.isBlank()) {
             org = orgRepo.findByIdForUpdate(targetOrgId)
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "指定的合作单位不存在：" + targetOrgId));
+            if (!TenantContext.matchesCurrentTenant(org.getTenantId())) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权绑定其他租户的合作单位开通授权");
+            }
         }
         if (org == null && req != null && !StringSupport.trimToEmpty(req.serverSerial()).isEmpty()) {
             String serial = req.serverSerial().trim().toUpperCase(Locale.ROOT);
-            org = orgRepo.findFirstByServerSerialHashInForUpdate(cryptoService.blindIndexCandidates("server_serial", serial))
+            Optional<Organization> bySerial = orgRepo.findFirstByServerSerialHashInForUpdate(
+                    cryptoService.blindIndexCandidates("server_serial", serial)
+            );
+            if (bySerial.isPresent()) {
+                if (!TenantContext.matchesCurrentTenant(bySerial.get().getTenantId())) {
+                    throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：该设备序列号归属其他租户，不可跨租户绑定");
+                }
+                org = bySerial.get();
+            }
+        }
+        // For renewal orders where org_id / serial weren't explicitly provided, auto-match existing org by school_code within current tenant
+        if (org == null && V21PricingCalculator.BUSINESS_RENEWAL.equals(order.getBusinessType())
+                && order.getSchoolCode() != null && !order.getSchoolCode().isBlank()) {
+            String orderSc = order.getSchoolCode().trim();
+            org = orgRepo.findAllByOrderByCreatedAtDesc().stream()
+                    .filter(o -> TenantContext.matchesCurrentTenant(o.getTenantId()))
+                    .filter(o -> orderSc.equalsIgnoreCase(o.getSchoolCode()))
+                    .findFirst()
                     .orElse(null);
         }
         boolean createdNewOrg = false;
         if (org == null) {
+            String writeTenantId = TenantScopeGuard.normalizeTenantId(order.getTenantId());
+            if (scopeGuard != null) {
+                scopeGuard.assertQuotaForNewOrg(writeTenantId);
+            }
             String serial = (req != null && !StringSupport.trimToEmpty(req.serverSerial()).isEmpty())
                     ? req.serverSerial().trim().toUpperCase(Locale.ROOT)
                     : ("YQSRV-" + UUID.randomUUID().toString().replace("-", "").substring(0, 4).toUpperCase(Locale.ROOT)
@@ -607,6 +665,7 @@ public class BillingOrderService {
             String orgCode = "ORG-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase(Locale.ROOT);
             org = new Organization();
             org.setOrgId("org_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10));
+            org.setTenantId(writeTenantId);
             org.setOrgCode(orgCode);
             org.setSchoolName(order.getSchoolName());
             org.setOrgType("primary_school");
@@ -638,14 +697,39 @@ public class BillingOrderService {
             orgRepo.saveAndFlush(org);
         }
 
-        LocalDate svcStart = parseDateOrDefault(
-                req != null ? req.serviceStartDate() : null,
-                parseDateOrDefault(order.getServiceStartDate(), today)
-        );
-        LocalDate svcEnd = parseDateOrDefault(
-                req != null ? req.serviceEndDate() : null,
-                parseDateOrDefault(order.getServiceEndDate(), svcStart.plusYears(1))
-        );
+        // Seamless renewal extension: when activating a renewal order without explicit custom dates,
+        // start from max(today, existing active license expireAt/serviceEndDate) so early renewals never lose remaining days!
+        LocalDate defaultStart = today;
+        if (V21PricingCalculator.BUSINESS_RENEWAL.equals(order.getBusinessType())
+                && !createdNewOrg
+                && licenseRepo != null) {
+            Optional<LicenseRecord> currentLic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId());
+            if (currentLic.isPresent() && !"revoked".equalsIgnoreCase(currentLic.get().getStatus())) {
+                String existingEndStr = (currentLic.get().getExpireAt() != null && !currentLic.get().getExpireAt().isBlank())
+                        ? currentLic.get().getExpireAt()
+                        : currentLic.get().getServiceEndDate();
+                if (existingEndStr != null && existingEndStr.length() >= 10) {
+                    try {
+                        LocalDate existingEnd = LocalDate.parse(existingEndStr.substring(0, 10));
+                        if (existingEnd.isAfter(today)) {
+                            defaultStart = existingEnd;
+                        }
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+        String explicitStart = req != null ? req.serviceStartDate() : null;
+        String explicitEnd = req != null ? req.serviceEndDate() : null;
+        LocalDate svcStart = (explicitStart != null && !explicitStart.isBlank())
+                ? parseDateOrDefault(explicitStart, defaultStart)
+                : (V21PricingCalculator.BUSINESS_RENEWAL.equals(order.getBusinessType()) && defaultStart.isAfter(today)
+                        ? defaultStart
+                        : parseDateOrDefault(order.getServiceStartDate(), defaultStart));
+        LocalDate svcEnd = (explicitEnd != null && !explicitEnd.isBlank())
+                ? parseDateOrDefault(explicitEnd, svcStart.plusYears(1))
+                : (V21PricingCalculator.BUSINESS_RENEWAL.equals(order.getBusinessType()) && defaultStart.isAfter(today)
+                        ? svcStart.plusYears(1)
+                        : parseDateOrDefault(order.getServiceEndDate(), svcStart.plusYears(1)));
         if (!svcEnd.isAfter(svcStart)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "服务结束日期必须晚于开始日期");
         }
@@ -822,6 +906,7 @@ public class BillingOrderService {
             partnerRepo.saveAndFlush(prepayPartner);
 
             refundEntry = new ChannelPrepaymentLedgerEntry();
+            refundEntry.setTenantId(TenantScopeGuard.normalizeTenantId(prepayPartner.getTenantId()));
             refundEntry.setPartnerId(prepayPartner.getPartnerId());
             refundEntry.setEntryType("order_refund");
             refundEntry.setDeltaFen(refundFen);
@@ -1135,7 +1220,7 @@ public class BillingOrderService {
         if (signingPartnerId != null && !signingPartnerId.isBlank()) {
             signingPartner = partnerRepo.findById(signingPartnerId.trim())
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "签约合作伙伴不存在：" + signingPartnerId));
-            if (!TenantContext.matchesCurrentTenant(signingPartner.getTenantId())) {
+            if (!partnerService.canUsePartnerInCurrentTenant(signingPartner)) {
                 throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权使用其他租户的合作伙伴签单");
             }
             if (!partnerService.isTransactable(signingPartner)) {
@@ -1148,7 +1233,7 @@ public class BillingOrderService {
         if (explicitCityAgentId != null && !explicitCityAgentId.isBlank()) {
             cityAgent = partnerRepo.findById(explicitCityAgentId.trim())
                     .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "指定的城市独家代理不存在：" + explicitCityAgentId));
-            if (!TenantContext.matchesCurrentTenant(cityAgent.getTenantId())) {
+            if (!partnerService.canUsePartnerInCurrentTenant(cityAgent)) {
                 throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权关联其他租户的城市独家代理");
             }
         } else if (signingPartner != null

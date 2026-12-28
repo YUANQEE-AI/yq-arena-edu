@@ -103,7 +103,7 @@ public class SchoolRegistrationService {
     public Map<String, Object> submitRegistration(CreateRegistrationRequest req, CryptoService.TokenClaims actor) {
         ChannelPartner reportingPartner = partnerRepo.findById(req.reportingPartnerId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "报备合作伙伴不存在"));
-        if (!TenantContext.matchesCurrentTenant(reportingPartner.getTenantId())) {
+        if (!partnerService.canUsePartnerInCurrentTenant(reportingPartner)) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权使用其他租户的合作伙伴发起报备");
         }
         if (!partnerService.isTransactable(reportingPartner)) {

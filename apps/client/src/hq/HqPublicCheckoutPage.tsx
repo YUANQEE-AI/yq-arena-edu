@@ -62,6 +62,14 @@ interface PublicCheckoutResp {
     service_start_date?: string | null;
     service_end_date?: string | null;
   } | null;
+  partner?: {
+    partner_id: string;
+    partner_code: string;
+    partner_name: string;
+    partner_type: string;
+    city?: string | null;
+    prepayment_balance_yuan: number;
+  } | null;
   invoice?: {
     invoice_id: string;
     invoice_type: string;
@@ -141,8 +149,8 @@ export const HqPublicCheckoutPage: React.FC<{ paymentId: string }> = ({ paymentI
       if (json.brand?.brand_name) {
         document.title = `在线收银台 · ${json.brand.brand_name}`;
       }
-      if (!buyerTitle && json.order?.school_name) {
-        setBuyerTitle(json.order.school_name);
+      if (!buyerTitle && (json.order?.school_name || json.partner?.partner_name)) {
+        setBuyerTitle(json.order?.school_name || json.partner?.partner_name || '');
       }
     } catch {
       if (!isPoll) {
@@ -340,6 +348,28 @@ export const HqPublicCheckoutPage: React.FC<{ paymentId: string }> = ({ paymentI
                         : isPaid
                           ? '款项已核销，待正式开通授权'
                           : '付款完成后立即开通'}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {!data.order && data.partner && (
+                <div className="mt-4 grid gap-2 rounded-2xl bg-[#F8FAFC] p-3.5 text-xs sm:grid-cols-3">
+                  <div>
+                    <span className="text-[#64748B]">预付款充值渠道商</span>
+                    <div className="mt-0.5 font-bold text-[#0F172A]">{data.partner.partner_name}</div>
+                  </div>
+                  <div>
+                    <span className="text-[#64748B]">渠道编码 / 授权城市</span>
+                    <div className="mt-0.5 font-mono font-bold text-[#334155]">
+                      {data.partner.partner_code}
+                      {data.partner.city ? ` · ${data.partner.city}` : ''}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-[#64748B]">当前账户预付款余额</span>
+                    <div className="mt-0.5 font-mono font-black text-[#0E3386]">
+                      ¥{fmtYuan(data.partner.prepayment_balance_yuan)}
                     </div>
                   </div>
                 </div>

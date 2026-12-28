@@ -2,6 +2,7 @@ package cn.yuanqee.arena.hq.billing.payment.service;
 
 import cn.yuanqee.arena.hq.billing.V21PricingCalculator;
 import cn.yuanqee.arena.hq.billing.entity.BillingOrder;
+import cn.yuanqee.arena.hq.billing.entity.ChannelPartner;
 import cn.yuanqee.arena.hq.billing.finance.dto.FinanceDtos.CreateInvoiceRequest;
 import cn.yuanqee.arena.hq.billing.finance.entity.FinanceInvoice;
 import cn.yuanqee.arena.hq.billing.finance.repository.FinanceInvoiceRepository;
@@ -10,6 +11,7 @@ import cn.yuanqee.arena.hq.billing.finance.service.FinanceManagementService;
 import cn.yuanqee.arena.hq.billing.payment.entity.PaymentTransaction;
 import cn.yuanqee.arena.hq.billing.payment.repository.PaymentTransactionRepository;
 import cn.yuanqee.arena.hq.billing.repository.BillingOrderRepository;
+import cn.yuanqee.arena.hq.billing.repository.ChannelPartnerRepository;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
@@ -67,6 +69,7 @@ public class PublicCheckoutService {
 
     private final PaymentTransactionRepository txRepo;
     private final BillingOrderRepository orderRepo;
+    private final ChannelPartnerRepository partnerRepo;
     private final FinanceInvoiceRepository invoiceRepo;
     private final TenantRepository tenantRepo;
     private final FinanceChannelConfigService configService;
@@ -77,6 +80,7 @@ public class PublicCheckoutService {
     public PublicCheckoutService(
             PaymentTransactionRepository txRepo,
             BillingOrderRepository orderRepo,
+            ChannelPartnerRepository partnerRepo,
             FinanceInvoiceRepository invoiceRepo,
             TenantRepository tenantRepo,
             FinanceChannelConfigService configService,
@@ -86,6 +90,7 @@ public class PublicCheckoutService {
     ) {
         this.txRepo = txRepo;
         this.orderRepo = orderRepo;
+        this.partnerRepo = partnerRepo;
         this.invoiceRepo = invoiceRepo;
         this.tenantRepo = tenantRepo;
         this.configService = configService;
@@ -318,6 +323,20 @@ public class PublicCheckoutService {
             }
         }
 
+        Map<String, Object> partnerBrief = null;
+        if (tx.getPartnerId() != null && !tx.getPartnerId().isBlank()) {
+            ChannelPartner p = TenantContext.runAsSystem(() -> partnerRepo.findById(tx.getPartnerId()).orElse(null));
+            if (p != null) {
+                partnerBrief = new LinkedHashMap<>();
+                partnerBrief.put("partner_id", p.getPartnerId());
+                partnerBrief.put("partner_code", p.getPartnerCode());
+                partnerBrief.put("partner_name", p.getPartnerName());
+                partnerBrief.put("partner_type", p.getPartnerType());
+                partnerBrief.put("city", p.getCity());
+                partnerBrief.put("prepayment_balance_yuan", V21PricingCalculator.fenToYuan(p.getPrepaymentBalanceFen()));
+            }
+        }
+
         FinanceInvoice inv = findActiveInvoiceForTransaction(tx);
 
         Map<String, Object> resp = new LinkedHashMap<>();
@@ -326,6 +345,7 @@ public class PublicCheckoutService {
         resp.put("payment", payment);
         resp.put("bank_instructions", bankInfo);
         resp.put("order", orderBrief);
+        resp.put("partner", partnerBrief);
         resp.put("invoice", inv != null ? serializeBuyerInvoice(inv) : null);
         resp.put("server_time", Instant.now().toString());
         return resp;

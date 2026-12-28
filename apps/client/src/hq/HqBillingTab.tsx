@@ -35,10 +35,12 @@ import type {
   HqChannelPartner,
   HqFinanceInvoice,
   HqFinanceOverviewResp,
+  HqOrganization,
   HqPartnerDetailResp,
   HqPaymentChannelsResp,
   HqPaymentReconciliation,
   HqPaymentTransaction,
+  HqRenewalDueItem,
   HqSchoolRegistration,
   HqSettlementSheetResp,
 } from './hq-types';
@@ -56,6 +58,9 @@ type SubTab =
 interface HqBillingTabProps {
   active: boolean;
   adminRole?: string;
+  orgs?: HqOrganization[];
+  pendingRenewalTarget?: HqRenewalDueItem | null;
+  onConsumePendingRenewal?: () => void;
   onRefreshParent: () => Promise<void>;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'info') => void;
   onAuthErr?: (err: unknown) => boolean;
@@ -97,6 +102,9 @@ const PAY_STATUS_BADGE: Record<string, { label: string; cls: string }> = {
 export const HqBillingTab: React.FC<HqBillingTabProps> = ({
   active,
   adminRole,
+  orgs = [],
+  pendingRenewalTarget,
+  onConsumePendingRenewal,
   onRefreshParent,
   onNotify,
   onAuthErr,
@@ -138,6 +146,15 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
   const [payInitModal, setPayInitModal] = useState<PayInitModalState | null>(null);
   const [inspectTx, setInspectTx] = useState<HqPaymentTransaction | null>(null);
   const [bankConfirmModal, setBankConfirmModal] = useState<BankConfirmModalState | null>(null);
+  const [activateModal, setActivateModal] = useState<{
+    order: HqBillingOrder;
+    org_id: string;
+    server_serial: string;
+    venue_name: string;
+    service_start_date: string;
+    service_end_date: string;
+    auto_push: boolean;
+  } | null>(null);
   const [inputDialog, setInputDialog] = useState<{
     title: string;
     subtitle: string;
@@ -231,6 +248,36 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!active || !pendingRenewalTarget) return;
+    const regionParts = (pendingRenewalTarget.region || '')
+      .split(/[·\s/]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const province = regionParts[0] || '广东省';
+    const city = regionParts[1] || regionParts[0] || '珠海市';
+    const district = regionParts[2] || '';
+    setSubTab('orders');
+    setOrderForm({
+      contract_no: '',
+      business_type: 'renewal',
+      registration_id: '',
+      school_code: pendingRenewalTarget.school_code || pendingRenewalTarget.org_code || '',
+      school_name: pendingRenewalTarget.school_name,
+      province,
+      city,
+      district,
+      signing_partner_id: '',
+      school_payment_yuan: '29800.00',
+      student_seats: pendingRenewalTarget.student_seats || 45,
+      teacher_accounts: 5,
+      assessment_year: `Y${new Date().getFullYear()}`,
+      invoice_title: pendingRenewalTarget.school_name,
+      notes: `源自到期续费预警（原授权 ${pendingRenewalTarget.license_id}，到期日 ${pendingRenewalTarget.expire_at}，序列号 ${pendingRenewalTarget.server_serial}）`,
+    });
+    onConsumePendingRenewal?.();
+  }, [active, pendingRenewalTarget, onConsumePendingRenewal]);
 
   if (!active) return null;
 
@@ -692,28 +739,22 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                                 <button
                                   type="button"
                                   disabled={busy}
-                                  onClick={() =>
-                                    void runAction(async () => {
-                                      const res = await hqRequest<{
-                                        license?: { license_id?: string };
-                                        server_serial?: string;
-                                        device_secret?: string;
-                                      }>(
-                                        `/billing/orders/${o.order_id}/activate`,
-                                        { method: 'POST', body: { auto_push: true } },
-                                      );
-                                      onNotify(`已正式开通 1 年期 EDU-S1 授权 ${res.license?.license_id ?? ''}`);
-                                      if (res.device_secret && onShowDeviceSecret) {
-                                        onShowDeviceSecret({
-                                          school_name: o.school_name,
-                                          server_serial: res.server_serial || o.school_code,
-                                          device_secret: res.device_secret,
-                                          title: '订单开通建档成功 · 新校设备防伪密钥（仅展示一次）',
-                                        });
-                                      }
-                                      await Promise.all([loadBillingData(), onRefreshParent()]);
-                                    })
-                                  }
+                                  onClick={() => {
+                                    const matchedOrg = orgs.find(
+                                      (org) =>
+                                        (o.org_id && org.org_id === o.org_id) ||
+                                        org.school_name === o.school_name,
+                                    );
+                                    setActivateModal({
+                                      order: o,
+                                      org_id: matchedOrg?.org_id ?? '',
+                                      server_serial: matchedOrg?.server_serial ?? '',
+                                      venue_name: matchedOrg?.venue_name ?? '信息科技教室 1',
+                                      service_start_date: '',
+                                      service_end_date: '',
+                                      auto_push: true,
+                                    });
+                                  }}
                                   className="rounded-lg bg-[#16A34A] px-2.5 py-1 font-bold text-white hover:bg-[#15803D] cursor-pointer"
                                 >
                                   正式开通 EDU-S1
@@ -955,7 +996,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                             >
                               考核与账本
                             </button>
-                            {canMutate && (p.status === 'active' || p.status === 'downgraded') && (
+                            {canMutate && !(p as HqChannelPartner & { is_linked_upstream?: boolean }).is_linked_upstream && (p.status === 'active' || p.status === 'downgraded') && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -973,7 +1014,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                                 发起预付充值单
                               </button>
                             )}
-                            {isSuperAdmin && p.partner_type === 'city_exclusive_agent' && p.status === 'active' && (
+                            {isSuperAdmin && !(p as HqChannelPartner & { is_linked_upstream?: boolean }).is_linked_upstream && p.partner_type === 'city_exclusive_agent' && p.status === 'active' && (
                               <button
                                 type="button"
                                 disabled={busy}
@@ -1743,6 +1784,166 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
         }}
         onCopyText={handleCopyText}
       />
+
+      {/* 正式开通订单授权弹窗（支持绑定已有学校或填入真实硬件序列号、续费自动无缝顺延） */}
+      <NativeModalDialog
+        open={Boolean(activateModal)}
+        title={activateModal ? `正式开通订单 ${activateModal.order.order_id} 授权` : ''}
+        subtitle={
+          activateModal
+            ? `${activateModal.order.school_name} · ${activateModal.order.business_type === 'renewal' ? '年度续费单（留空日期自动从原授权到期日无缝顺延 1 年）' : '新签 1 年期 EDU-S1 授权'}`
+            : undefined
+        }
+        onClose={() => setActivateModal(null)}
+      >
+        {activateModal && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cur = activateModal;
+              void runAction(async () => {
+                const res = await hqRequest<{
+                  license?: { license_id?: string; service_start_date?: string; service_end_date?: string };
+                  server_serial?: string;
+                  device_secret?: string;
+                }>(`/billing/orders/${cur.order.order_id}/activate`, {
+                  method: 'POST',
+                  body: {
+                    org_id: cur.org_id || undefined,
+                    server_serial: cur.org_id ? undefined : (cur.server_serial.trim() || undefined),
+                    venue_name: cur.org_id ? undefined : (cur.venue_name.trim() || '信息科技教室 1'),
+                    service_start_date: cur.service_start_date.trim() || undefined,
+                    service_end_date: cur.service_end_date.trim() || undefined,
+                    auto_push: cur.auto_push,
+                  },
+                });
+                setActivateModal(null);
+                onNotify(
+                  `已开通 EDU-S1 授权 ${res.license?.license_id ?? ''}（服务期 ${res.license?.service_start_date ?? ''} ~ ${res.license?.service_end_date ?? ''}）`,
+                );
+                if (res.device_secret && onShowDeviceSecret) {
+                  onShowDeviceSecret({
+                    school_name: cur.order.school_name,
+                    server_serial: res.server_serial || cur.server_serial || cur.order.school_code,
+                    device_secret: res.device_secret,
+                    title: '订单开通建档成功 · 新校设备防伪密钥（仅展示一次）',
+                  });
+                }
+                await Promise.all([loadBillingData(), onRefreshParent()]);
+              });
+            }}
+            className="space-y-4 text-xs"
+          >
+            <div>
+              <label htmlFor={`${tabBaseId}-act-org`} className="block font-bold text-[#334155]">
+                绑定已有合作单位（续费或已安装桌面端学校推荐选择）
+              </label>
+              <select
+                id={`${tabBaseId}-act-org`}
+                value={activateModal.org_id}
+                onChange={(e) => {
+                  const chosen = orgs.find((x) => x.org_id === e.target.value);
+                  setActivateModal((s) =>
+                    s
+                      ? {
+                          ...s,
+                          org_id: e.target.value,
+                          server_serial: chosen?.server_serial ?? s.server_serial,
+                          venue_name: chosen?.venue_name ?? s.venue_name,
+                        }
+                      : s,
+                  );
+                }}
+                className="mt-1 h-10 w-full rounded-xl border border-[#CBD5E1] bg-white px-3 font-semibold text-[#0F172A]"
+              >
+                <option value="">新建学校档案（未在单位列表中）</option>
+                {orgs.map((org) => (
+                  <option key={org.org_id} value={org.org_id}>
+                    {org.school_name} · {org.server_serial} ({org.venue_name})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {!activateModal.org_id && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor={`${tabBaseId}-act-serial`} className="block font-bold text-[#334155]">
+                    学校主机真实硬件序列号（选填，留空自动分配）
+                  </label>
+                  <input
+                    id={`${tabBaseId}-act-serial`}
+                    value={activateModal.server_serial}
+                    onChange={(e) =>
+                      setActivateModal((s) => (s ? { ...s, server_serial: e.target.value.toUpperCase() } : s))
+                    }
+                    placeholder="如 YQSRV-6460-2450"
+                    className="mt-1 h-10 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 font-mono font-bold text-[#0F172A]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor={`${tabBaseId}-act-venue`} className="block font-bold text-[#334155]">
+                    实训教室名称
+                  </label>
+                  <input
+                    id={`${tabBaseId}-act-venue`}
+                    value={activateModal.venue_name}
+                    onChange={(e) => setActivateModal((s) => (s ? { ...s, venue_name: e.target.value } : s))}
+                    placeholder="信息科技教室 1"
+                    className="mt-1 h-10 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 text-[#0F172A]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor={`${tabBaseId}-act-start`} className="block font-bold text-[#334155]">
+                  服务开始日期（选填，续费留空自动无缝顺延）
+                </label>
+                <input
+                  id={`${tabBaseId}-act-start`}
+                  type="date"
+                  value={activateModal.service_start_date}
+                  onChange={(e) => setActivateModal((s) => (s ? { ...s, service_start_date: e.target.value } : s))}
+                  className="mt-1 h-10 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 font-mono text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label htmlFor={`${tabBaseId}-act-end`} className="block font-bold text-[#334155]">
+                  服务结束日期（选填，默认起期 +1 年）
+                </label>
+                <input
+                  id={`${tabBaseId}-act-end`}
+                  type="date"
+                  value={activateModal.service_end_date}
+                  onChange={(e) => setActivateModal((s) => (s ? { ...s, service_end_date: e.target.value } : s))}
+                  className="mt-1 h-10 w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 font-mono text-[#0F172A]"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 font-semibold text-[#334155] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={activateModal.auto_push}
+                onChange={(e) => setActivateModal((s) => (s ? { ...s, auto_push: e.target.checked } : s))}
+                className="accent-[#0E3386]"
+              />
+              签发后自动入队 PUSH_LICENSE 云端推送指令，校端心跳自动拉取激活
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setActivateModal(null)} className="yq-btn-secondary">
+                取消
+              </button>
+              <button type="submit" disabled={busy} className="yq-btn-primary">
+                {busy ? '正在签发开通…' : '确认签发 1 年期 EDU-S1 授权'}
+              </button>
+            </div>
+          </form>
+        )}
+      </NativeModalDialog>
 
       {/* 通用原生 <dialog> 确认输入弹窗（替代浏览器 window.prompt） */}
       <NativeModalDialog

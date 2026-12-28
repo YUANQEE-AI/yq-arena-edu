@@ -76,12 +76,20 @@ public class PostgresRlsBootstrap {
                     st.execute("ALTER TABLE " + table + " ENABLE ROW LEVEL SECURITY");
                     st.execute("ALTER TABLE " + table + " FORCE ROW LEVEL SECURITY");
                     st.execute("DROP POLICY IF EXISTS " + POLICY_NAME + " ON " + table);
+                    boolean linkedPartnerBridge = "hq_channel_partners".equals(table)
+                            || "hq_channel_prepayment_ledger".equals(table);
+                    String predicate = linkedPartnerBridge
+                            ? "(COALESCE(current_setting('app.current_tenant', true), '') IN ('', '__ALL__') "
+                            + " OR tenant_id = current_setting('app.current_tenant', true) "
+                            + " OR partner_id IN (SELECT t.linked_partner_id FROM hq_tenants t "
+                            + "    WHERE t.tenant_id = current_setting('app.current_tenant', true) "
+                            + "      AND t.linked_partner_id IS NOT NULL))"
+                            : "(COALESCE(current_setting('app.current_tenant', true), '') IN ('', '__ALL__') "
+                            + " OR tenant_id = current_setting('app.current_tenant', true))";
                     st.execute(
                             "CREATE POLICY " + POLICY_NAME + " ON " + table + " "
-                                    + "USING (COALESCE(current_setting('app.current_tenant', true), '') IN ('', '__ALL__') "
-                                    + "       OR tenant_id = current_setting('app.current_tenant', true)) "
-                                    + "WITH CHECK (COALESCE(current_setting('app.current_tenant', true), '') IN ('', '__ALL__') "
-                                    + "            OR tenant_id = current_setting('app.current_tenant', true))"
+                                    + "USING " + predicate + " "
+                                    + "WITH CHECK " + predicate
                     );
                     enabledCount++;
                 }

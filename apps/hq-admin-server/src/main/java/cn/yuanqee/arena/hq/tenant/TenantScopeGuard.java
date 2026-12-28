@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.tenant;
 
+import cn.yuanqee.arena.hq.billing.entity.ChannelPartner;
 import cn.yuanqee.arena.hq.entity.LicenseRecord;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
@@ -134,6 +135,43 @@ public class TenantScopeGuard {
         String id = normalizeTenantId(tenantId);
         if (TenantContext.DEFAULT_TENANT_ID.equals(id)) return false;
         return tenantRepo.findById(id).map(Tenant::isFallbackToPlatformPayment).orElse(true);
+    }
+
+    public boolean isTenantSuspendedOrArchived(String tenantId) {
+        String id = normalizeTenantId(tenantId);
+        if (TenantContext.DEFAULT_TENANT_ID.equals(id)) return false;
+        return TenantContext.runAsSystem(() -> tenantRepo.findById(id)
+                .map(t -> !"active".equalsIgnoreCase(t.getStatus()))
+                .orElse(false));
+    }
+
+    public Optional<String> currentLinkedPartnerId() {
+        TenantContext.State state = TenantContext.currentState();
+        if (state == null || state.isGlobalView()) {
+            return Optional.empty();
+        }
+        String tid = normalizeTenantId(state.activeTenantId());
+        if (TenantContext.DEFAULT_TENANT_ID.equals(tid)) {
+            return Optional.empty();
+        }
+        return TenantContext.runAsSystem(() -> tenantRepo.findById(tid)
+                .map(Tenant::getLinkedPartnerId)
+                .filter(id -> id != null && !id.isBlank())
+                .map(String::trim));
+    }
+
+    /**
+     * Checks whether the current tenant context is allowed to read/transact with the given ChannelPartner:
+     * permitted if the partner belongs to the current tenant OR is explicitly bound as this tenant's `linked_partner_id`.
+     */
+    public boolean canUsePartnerInCurrentTenant(ChannelPartner partner) {
+        if (partner == null) return false;
+        if (TenantContext.matchesCurrentTenant(partner.getTenantId())) {
+            return true;
+        }
+        return currentLinkedPartnerId()
+                .map(lp -> lp.equals(partner.getPartnerId()))
+                .orElse(false);
     }
 
     public static String normalizeTenantId(String tenantId) {

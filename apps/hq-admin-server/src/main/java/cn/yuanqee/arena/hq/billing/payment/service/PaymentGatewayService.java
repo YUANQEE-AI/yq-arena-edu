@@ -309,7 +309,7 @@ public class PaymentGatewayService {
         ChannelPartner partner = partnerRepo.findById(partnerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作伙伴不存在"));
         if (!TenantContext.matchesCurrentTenant(partner.getTenantId())) {
-            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权为其他租户伙伴发起预付充值");
+            throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：上游渠道预付款充值单须由总部平台发起并核销");
         }
         if (!channelPartnerService.isTransactable(partner)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "该伙伴当前状态不可发起预付款充值");

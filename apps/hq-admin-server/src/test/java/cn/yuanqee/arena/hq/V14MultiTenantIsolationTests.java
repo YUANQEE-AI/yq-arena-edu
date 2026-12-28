@@ -569,11 +569,141 @@ class V14MultiTenantIsolationTests {
                                 "server_serial", "YQSRV-MT-B001",
                                 "client_version", "2.0.0",
                                 "online_seats", 12,
-                                "silent", true
+                                "silent", false
                         ))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.renewal_alert.level").value("urgent"))
                 .andExpect(jsonPath("$.renewal_alert.days_remaining").value(5))
                 .andExpect(jsonPath("$.cloud_policy.renewal_alert.level").value("urgent"));
+
+        // 16. Heartbeat audit log is stamped with tenantBId (visible in Tenant B's audit logs, NOT in Tenant A!)
+        MvcResult logsBRes = mockMvc.perform(get("/api/v1/audit-logs?orgId=" + orgB1Id)
+                        .header("Authorization", "Bearer " + restoredTokenB))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(logsBRes.getResponse().getContentAsString()).contains("online_heartbeat");
+
+        mockMvc.perform(get("/api/v1/audit-logs?orgId=" + orgB1Id)
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.logs.length()").value(0));
+
+        // 17. Sub-tenant B can list, register schools, and settle orders using its own linked upstream partnerId!
+        mockMvc.perform(get("/api/v1/billing/partners")
+                        .header("Authorization", "Bearer " + restoredTokenB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.partners[0].partner_id").value(partnerId))
+                .andExpect(jsonPath("$.partners[0].is_linked_upstream").value(true));
+
+        mockMvc.perform(post("/api/v1/billing/registrations")
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "reporting_partner_id", partnerId,
+                                "school_name", "广州上游桥接报备小学",
+                                "province", "广东省",
+                                "city", "广州市"
+                        ))))
+                .andExpect(status().isOk());
+
+        // Create & settle a renewal order for orgB1 using Tenant B's linked upstream partner prepayment!
+        MvcResult renewOrderRes = mockMvc.perform(post("/api/v1/billing/orders")
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "school_code", "GZ-REN-B001",
+                                "school_name", "广州天河租户实验小学",
+                                "province", "广东省",
+                                "city", "广州市",
+                                "signing_partner_id", partnerId,
+                                "business_type", "renewal"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String renewOrderId = objectMapper.readTree(renewOrderRes.getResponse().getContentAsString())
+                .path("order").path("order_id").asText();
+
+        mockMvc.perform(post("/api/v1/billing/orders/" + renewOrderId + "/confirm-payment")
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"payment_voucher_ref\":\"PREPAY-BRIDGE-01\",\"use_prepayment\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.order.prepayment_deducted_yuan").value(11920.0))
+                .andExpect(jsonPath("$.order.prepayment_balance_after_yuan").value(23840.0));
+
+        // 18. activateOrder blocks cross-tenant org_id (403) AND seamlessly extends renewal from existing expireIn5Days!
+        mockMvc.perform(post("/api/v1/billing/orders/" + renewOrderId + "/activate")
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("org_id", orgA1Id, "auto_push", false))))
+                .andExpect(status().isForbidden());
+
+        String expectedExtendedEnd = java.time.LocalDate.parse(expireIn5Days).plusYears(1).toString();
+        mockMvc.perform(post("/api/v1/billing/orders/" + renewOrderId + "/activate")
+                        .header("Authorization", "Bearer " + restoredTokenB)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("org_id", orgB1Id, "auto_push", false))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.license.service_start_date").value(expireIn5Days))
+                .andExpect(jsonPath("$.license.service_end_date").value(expectedExtendedEnd));
+
+        // 19. Partner prepayment top-up public checkout exposes buyer-safe partner summary!
+        MvcResult topupPayRes = mockMvc.perform(post("/api/v1/billing/payments/partners/" + partnerId + "/prepayment")
+                        .header("Authorization", "Bearer " + platformToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channel\":\"bank_transfer\",\"amount_yuan\":35760.00}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String topupPayId = objectMapper.readTree(topupPayRes.getResponse().getContentAsString())
+                .path("transaction").path("payment_id").asText();
+        MvcResult topupLinkRes = mockMvc.perform(post("/api/v1/billing/payments/" + topupPayId + "/checkout-link")
+                        .header("Authorization", "Bearer " + platformToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        String topupToken = objectMapper.readTree(topupLinkRes.getResponse().getContentAsString())
+                .path("token").asText();
+
+        mockMvc.perform(get("/api/v1/public/checkout/" + topupPayId).param("t", topupToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.partner.partner_id").value(partnerId))
+                .andExpect(jsonPath("$.partner.partner_name").value("广州桥接独家代理有限公司"))
+                .andExpect(jsonPath("$.partner.prepayment_balance_yuan").value(23840.0));
+
+        // 20. Suspending Tenant B propagates org_suspended=true to Tenant B's school heartbeat, reactivating clears it!
+        mockMvc.perform(patch("/api/v1/tenants/" + tenantBId + "/status")
+                        .header("Authorization", "Bearer " + platformToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"suspended\",\"reason\":\"停服联动测试\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "server_serial", "YQSRV-MT-B001",
+                                "client_version", "2.0.0",
+                                "online_seats", 0,
+                                "silent", true
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.org_suspended").value(true))
+                .andExpect(jsonPath("$.cloud_policy.locked").value(true));
+
+        mockMvc.perform(patch("/api/v1/tenants/" + tenantBId + "/status")
+                        .header("Authorization", "Bearer " + platformToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"active\",\"reason\":\"恢复测试\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/v1/online/heartbeat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "server_serial", "YQSRV-MT-B001",
+                                "client_version", "2.0.0",
+                                "online_seats", 0,
+                                "silent", true
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.org_suspended").value(false))
+                .andExpect(jsonPath("$.cloud_policy.locked").value(false));
     }
 }

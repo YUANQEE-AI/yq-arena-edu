@@ -24,6 +24,8 @@ import cn.yuanqee.arena.hq.tenant.TenantContext;
 import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +48,7 @@ public class ChannelPartnerService {
     private final AuditChainService auditChainService;
     private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
+    private final TenantScopeGuard scopeGuard;
 
     public ChannelPartnerService(
             ChannelPartnerRepository partnerRepo,
@@ -57,6 +60,22 @@ public class ChannelPartnerService {
             RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper
     ) {
+        this(partnerRepo, ledgerRepo, registrationRepo, orderRepo, orgRepo,
+                auditChainService, redisMiddleware, objectMapper, null);
+    }
+
+    @Autowired
+    public ChannelPartnerService(
+            ChannelPartnerRepository partnerRepo,
+            ChannelPrepaymentLedgerRepository ledgerRepo,
+            SchoolRegistrationRepository registrationRepo,
+            BillingOrderRepository orderRepo,
+            OrganizationRepository orgRepo,
+            AuditChainService auditChainService,
+            RedisMiddlewareService redisMiddleware,
+            ObjectMapper objectMapper,
+            ObjectProvider<TenantScopeGuard> scopeGuardProvider
+    ) {
         this.partnerRepo = partnerRepo;
         this.ledgerRepo = ledgerRepo;
         this.registrationRepo = registrationRepo;
@@ -65,6 +84,15 @@ public class ChannelPartnerService {
         this.auditChainService = auditChainService;
         this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
+        this.scopeGuard = scopeGuardProvider != null ? scopeGuardProvider.getIfAvailable() : null;
+    }
+
+    public boolean canUsePartnerInCurrentTenant(ChannelPartner partner) {
+        if (partner == null) return false;
+        if (scopeGuard != null) {
+            return scopeGuard.canUsePartnerInCurrentTenant(partner);
+        }
+        return TenantContext.matchesCurrentTenant(partner.getTenantId());
     }
 
     public boolean isTransactable(ChannelPartner partner) {
@@ -94,7 +122,7 @@ public class ChannelPartnerService {
         }
         List<ChannelPartner> activeExclusives = partnerRepo.findByPartnerTypeAndStatusOrderByCreatedAtDesc(
                 V21PricingCalculator.PARTNER_TYPE_CITY_EXCLUSIVE, "active"
-        ).stream().filter(p -> TenantContext.matchesCurrentTenant(p.getTenantId())).toList();
+        ).stream().filter(this::canUsePartnerInCurrentTenant).toList();
         String distNorm = V21PricingCalculator.normalizeTextKey(district);
         List<ChannelPartner> cityMatches = new ArrayList<>();
         for (ChannelPartner p : activeExclusives) {
@@ -118,7 +146,7 @@ public class ChannelPartnerService {
         String cityCore = city != null && !city.isBlank() ? V21PricingCalculator.normalizeCityCore(city) : "";
 
         List<Map<String, Object>> items = partnerRepo.findAllByOrderByCreatedAtDesc().stream()
-                .filter(p -> TenantContext.matchesCurrentTenant(p.getTenantId()))
+                .filter(this::canUsePartnerInCurrentTenant)
                 .filter(p -> partnerType == null || partnerType.isBlank() || "all".equalsIgnoreCase(partnerType)
                         || partnerType.equalsIgnoreCase(p.getPartnerType()))
                 .filter(p -> status == null || status.isBlank() || "all".equalsIgnoreCase(status)
@@ -129,7 +157,13 @@ public class ChannelPartnerService {
                         || p.getPartnerCode().toLowerCase(Locale.ROOT).contains(kw)
                         || (p.getCity() != null && p.getCity().toLowerCase(Locale.ROOT).contains(kw))
                         || (p.getContactName() != null && p.getContactName().toLowerCase(Locale.ROOT).contains(kw)))
-                .map(this::serializePartner)
+                .map(p -> {
+                    Map<String, Object> row = serializePartner(p);
+                    if (!TenantContext.isGlobalView() && !TenantContext.matchesCurrentTenant(p.getTenantId())) {
+                        row.put("is_linked_upstream", true);
+                    }
+                    return row;
+                })
                 .toList();
 
         return Map.of("ok", true, "partners", items, "total", items.size());
@@ -139,7 +173,7 @@ public class ChannelPartnerService {
     public Map<String, Object> getPartnerDetail(String partnerId) {
         ChannelPartner partner = partnerRepo.findById(partnerId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "合作伙伴不存在"));
-        if (!TenantContext.matchesCurrentTenant(partner.getTenantId())) {
+        if (!canUsePartnerInCurrentTenant(partner)) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "跨租户越权拦截：无权查看其他租户的合作伙伴详情");
         }
         List<Map<String, Object>> ledger = ledgerRepo.findTop200ByPartnerIdOrderByIdDesc(partnerId).stream()
@@ -387,6 +421,7 @@ public class ChannelPartnerService {
         partnerRepo.save(partner);
 
         ChannelPrepaymentLedgerEntry entry = new ChannelPrepaymentLedgerEntry();
+        entry.setTenantId(TenantScopeGuard.normalizeTenantId(partner.getTenantId()));
         entry.setPartnerId(partner.getPartnerId());
         entry.setEntryType("topup");
         entry.setDeltaFen(deltaFen);

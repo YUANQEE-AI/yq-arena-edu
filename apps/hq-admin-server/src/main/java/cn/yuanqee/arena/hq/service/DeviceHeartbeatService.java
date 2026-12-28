@@ -20,6 +20,8 @@ import cn.yuanqee.arena.hq.tenant.TenantScopeGuard;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -66,7 +68,32 @@ public class DeviceHeartbeatService {
     private final boolean requireHmacForTeacherRoster;
     private final String publicKeyDelegationSig;
     private final boolean requireBodyShaOnStrictWrite;
+    private final TenantScopeGuard scopeGuard;
 
+    public DeviceHeartbeatService(
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            SchoolTeacherRepository teacherRepo,
+            CloudControlCommandRepository commandRepo,
+            CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
+            RedisMiddlewareService redisMiddleware,
+            AuditChainService auditChainService,
+            LicenseVoucherService licenseVoucherService,
+            ObjectMapper objectMapper,
+            PlatformTransactionManager txManager,
+            long heartbeatDbPersistIntervalSeconds,
+            boolean requireHmacForTeacherRoster,
+            String publicKeyDelegationSig,
+            boolean requireBodyShaOnStrictWrite
+    ) {
+        this(orgRepo, licenseRepo, teacherRepo, commandRepo, cryptoService, encryptionEngine,
+                redisMiddleware, auditChainService, licenseVoucherService, objectMapper, txManager,
+                heartbeatDbPersistIntervalSeconds, requireHmacForTeacherRoster, publicKeyDelegationSig,
+                requireBodyShaOnStrictWrite, null);
+    }
+
+    @Autowired
     public DeviceHeartbeatService(
             OrganizationRepository orgRepo,
             LicenseRecordRepository licenseRepo,
@@ -82,7 +109,8 @@ public class DeviceHeartbeatService {
             @Value("${yq.hq.heartbeat.db-persist-interval-seconds:120}") long heartbeatDbPersistIntervalSeconds,
             @Value("${yq.hq.security.require-hmac-for-teacher-roster:true}") boolean requireHmacForTeacherRoster,
             @Value("${yq.hq.security.public-key-delegation-sig:}") String publicKeyDelegationSig,
-            @Value("${yq.hq.security.require-body-sha-on-strict-write:false}") boolean requireBodyShaOnStrictWrite
+            @Value("${yq.hq.security.require-body-sha-on-strict-write:false}") boolean requireBodyShaOnStrictWrite,
+            ObjectProvider<TenantScopeGuard> scopeGuardProvider
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -99,6 +127,7 @@ public class DeviceHeartbeatService {
         this.requireHmacForTeacherRoster = requireHmacForTeacherRoster;
         this.publicKeyDelegationSig = publicKeyDelegationSig != null ? publicKeyDelegationSig.trim() : "";
         this.requireBodyShaOnStrictWrite = requireBodyShaOnStrictWrite;
+        this.scopeGuard = scopeGuardProvider != null ? scopeGuardProvider.getIfAvailable() : null;
     }
 
     public record DeviceAuthHeaders(
@@ -437,9 +466,10 @@ public class DeviceHeartbeatService {
         org.setUpdatedAt(now);
         orgRepo.save(org);
 
-        auditChainService.logAudit(cmd.getOrgId(), cmd.getSchoolName(), "school_node", "system", "cloud_control_ack",
-                "校端回执指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + " → " + normStatus
-                        + (hmacVerified ? "，HMAC验签通过" : "") + "）：" + cmd.getAckMessage());
+        TenantContext.runInTenant(org.getTenantId(), () ->
+                auditChainService.logAudit(cmd.getOrgId(), cmd.getSchoolName(), "school_node", "system", "cloud_control_ack",
+                        "校端回执指令 " + cmd.getCommandId() + "（" + cmd.getCommandType() + " → " + normStatus
+                                + (hmacVerified ? "，HMAC验签通过" : "") + "）：" + cmd.getAckMessage()));
         redisMiddleware.evictBusinessCaches();
         redisMiddleware.publishControlEvent(
                 "COMMAND_ACKED",
@@ -496,7 +526,8 @@ public class DeviceHeartbeatService {
         Optional<LicenseRecord> optLic = licenseRepo.findFirstByOrgIdAndCurrentTrueOrderByIssuedAtDesc(org.getOrgId());
         LicenseRecord lic = optLic.orElse(null);
         Map<String, Object> eval = licenseVoucherService.evaluateLicense(lic);
-        boolean orgSuspended = !"active".equalsIgnoreCase(org.getStatus()) || org.isCloudLocked();
+        boolean tenantSuspended = scopeGuard != null && scopeGuard.isTenantSuspendedOrArchived(org.getTenantId());
+        boolean orgSuspended = !"active".equalsIgnoreCase(org.getStatus()) || org.isCloudLocked() || tenantSuspended;
 
         boolean allowRoster = !orgSuspended && (hmacVerified || (!requireHmacForTeacherRoster && !"strict_hmac".equalsIgnoreCase(org.getDeviceAuthMode())));
         Map<String, Object> signedTeacherRoster = allowRoster ? buildSignedTeacherRoster(org, now) : null;
@@ -573,7 +604,9 @@ public class DeviceHeartbeatService {
         cloudPolicy.put("locked", orgSuspended);
         String lockReason = org.isCloudLocked()
                 ? org.getCloudLockReason()
-                : (!"active".equalsIgnoreCase(org.getStatus()) ? "单位服务已被总部暂停" : null);
+                : (tenantSuspended
+                        ? "所属运营租户服务已被平台暂停，请联系区域代理或总部客服"
+                        : (!"active".equalsIgnoreCase(org.getStatus()) ? "单位服务已被总部暂停" : null));
         if (lockReason != null) {
             cloudPolicy.put("lock_reason", lockReason);
         }
@@ -649,10 +682,11 @@ public class DeviceHeartbeatService {
         }
 
         if (!silentPoll || !pendingCmds.isEmpty()) {
-            auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), "school_node", "system", "online_heartbeat",
-                    "校端节点在线同步授权（序列号 " + serverSerial + "，在线席位 " + nextOnlineSeats
-                            + "，状态 " + eval.get("effective_status")
-                            + (pendingCmds.isEmpty() ? "" : "，下发 " + pendingCmds.size() + " 条云控指令") + "）");
+            TenantContext.runInTenant(org.getTenantId(), () ->
+                    auditChainService.logAudit(org.getOrgId(), org.getSchoolName(), "school_node", "system", "online_heartbeat",
+                            "校端节点在线同步授权（序列号 " + serverSerial + "，在线席位 " + nextOnlineSeats
+                                    + "，状态 " + eval.get("effective_status")
+                                    + (pendingCmds.isEmpty() ? "" : "，下发 " + pendingCmds.size() + " 条云控指令") + "）"));
         }
         return resp;
     }

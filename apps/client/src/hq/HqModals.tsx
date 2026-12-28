@@ -1013,7 +1013,26 @@ export const HqModals: React.FC<HqModalsProps> = ({
               </div>
             </div>
 
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const bundle = [
+                    `【YQ Arena 校端云控绑定实施信息】`,
+                    `学校/单位：${deviceSecretModal.school_name}`,
+                    `设备序列号：${deviceSecretModal.server_serial}`,
+                    `总部 API 地址：${window.location.origin}/master/api/v1`,
+                    `设备防伪密钥：${deviceSecretModal.device_secret}`,
+                    `配置路径：校端管理后台 → 授权与云端配置 → 粘贴设备防重放密钥 → 保存并测试连通`,
+                  ].join('\n');
+                  void navigator.clipboard?.writeText(bundle);
+                  notify('已复制完整实施交付包（含总部地址、序列号与密钥），可直接发给学校实施人员');
+                }}
+                className="yq-btn-secondary cursor-pointer"
+              >
+                <Copy className="h-4 w-4" />
+                复制完整实施交付包
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1023,7 +1042,7 @@ export const HqModals: React.FC<HqModalsProps> = ({
                 className="yq-btn-secondary cursor-pointer"
               >
                 <Copy className="h-4 w-4" />
-                复制密钥
+                仅复制密钥
               </button>
               <button
                 type="button"
