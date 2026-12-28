@@ -65,14 +65,15 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> {
                     auth.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                             .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                            // Public API endpoints & school device channel (device HMAC verified inside controller)
+                            // Public API endpoints, school device channel & cryptographically verified payment webhooks
                             .requestMatchers(
                                     "/api/v1/health",
                                     "/api/v1/public-key",
                                     "/api/v1/auth/login",
                                     "/api/v1/auth/refresh",
                                     "/api/v1/auth/logout",
-                                    "/api/v1/online/**"
+                                    "/api/v1/online/**",
+                                    "/api/v1/payments/webhooks/**"
                             ).permitAll();
                     // OpenAPI / Swagger UI documentation (restricted by default in production, including .yaml)
                     if (openapiPublic) {

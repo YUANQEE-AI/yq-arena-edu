@@ -99,7 +99,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (apiPath.equals("/api/v1/online/license-apply/status")) {
             return RateLimitService.Tier.API_GENERAL;
         }
-        if (apiPath.startsWith("/api/v1/online/")) {
+        if (apiPath.startsWith("/api/v1/online/")
+                || apiPath.startsWith("/api/v1/payments/webhooks/")) {
             return RateLimitService.Tier.DEVICE_ONLINE;
         }
         // Exempt lightweight health probes & public key endpoint

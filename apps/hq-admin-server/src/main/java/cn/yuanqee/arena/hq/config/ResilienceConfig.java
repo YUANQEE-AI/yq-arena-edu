@@ -54,6 +54,7 @@ public class ResilienceConfig {
         registry.circuitBreaker("alertWebhook", externalChannelCfg);
         registry.circuitBreaker("alertMail", externalChannelCfg);
         registry.circuitBreaker("s3Vault", s3VaultCfg);
+        registry.circuitBreaker("paymentGateway", externalChannelCfg);
         TaggedCircuitBreakerMetrics.ofCircuitBreakerRegistry(registry).bindTo(meterRegistry);
         return registry;
     }
@@ -75,10 +76,16 @@ public class ResilienceConfig {
                 .maxWaitDuration(Duration.ofMillis(300))
                 .build();
 
+        BulkheadConfig paymentBh = BulkheadConfig.custom()
+                .maxConcurrentCalls(16)
+                .maxWaitDuration(Duration.ofMillis(300))
+                .build();
+
         BulkheadRegistry registry = BulkheadRegistry.ofDefaults();
         registry.bulkhead("alertWebhook", webhookBh);
         registry.bulkhead("alertMail", mailBh);
         registry.bulkhead("s3Vault", s3VaultBh);
+        registry.bulkhead("paymentGateway", paymentBh);
         TaggedBulkheadMetrics.ofBulkheadRegistry(registry).bindTo(meterRegistry);
         return registry;
     }

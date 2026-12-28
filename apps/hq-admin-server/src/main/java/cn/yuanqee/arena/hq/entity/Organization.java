@@ -33,6 +33,15 @@ public class Organization {
     @Column(name = "country_code", nullable = false, length = 16)
     private String countryCode = "CN";
 
+    @Column(name = "school_code", length = 64)
+    private String schoolCode;
+
+    @Column(name = "channel_partner_id", length = 64)
+    private String channelPartnerId;
+
+    @Column(name = "city_agent_id", length = 64)
+    private String cityAgentId;
+
     @Convert(converter = EncryptedStringConverter.class)
     @Column(name = "venue_name", nullable = false, columnDefinition = "TEXT")
     private String venueName;
@@ -137,6 +146,12 @@ public class Organization {
     public void setRegion(String region) { this.region = region; }
     public String getCountryCode() { return countryCode; }
     public void setCountryCode(String countryCode) { this.countryCode = countryCode; }
+    public String getSchoolCode() { return schoolCode; }
+    public void setSchoolCode(String schoolCode) { this.schoolCode = schoolCode; }
+    public String getChannelPartnerId() { return channelPartnerId; }
+    public void setChannelPartnerId(String channelPartnerId) { this.channelPartnerId = channelPartnerId; }
+    public String getCityAgentId() { return cityAgentId; }
+    public void setCityAgentId(String cityAgentId) { this.cityAgentId = cityAgentId; }
     public String getVenueName() { return venueName; }
     public void setVenueName(String venueName) { this.venueName = venueName; }
     public String getServerSerialHash() { return serverSerialHash; }

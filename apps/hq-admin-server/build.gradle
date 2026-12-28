@@ -50,6 +50,10 @@ dependencies {
     implementation 'net.javacrumbs.shedlock:shedlock-provider-jdbc-template:6.11.0'
     implementation 'com.alibaba:easyexcel:4.0.3'
     implementation 'net.logstash.logback:logstash-logback-encoder:8.0'
+    implementation 'com.github.wechatpay-apiv3:wechatpay-java:0.2.17'
+    implementation('com.alipay.sdk:alipay-sdk-java:4.40.1120.ALL') {
+        exclude group: 'commons-logging', module: 'commons-logging'
+    }
 
     runtimeOnly 'org.postgresql:postgresql'
 

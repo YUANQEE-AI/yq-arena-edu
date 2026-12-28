@@ -152,8 +152,18 @@ public final class HqDtos {
             String countryCode,
             @Pattern(regexp = "^$|zh-CN|zh-TW|pt-PT|en-US", message = "语言代码仅支持 zh-CN / zh-TW / pt-PT / en-US")
             String locale,
-            @JsonProperty("tier_label") String tierLabel
-    ) {}
+            @JsonProperty("tier_label") String tierLabel,
+            @JsonProperty("legacy_contract") Boolean legacyContract
+    ) {
+        public IssueLicenseRequest(
+                String orgId, String licenseType, Integer studentSeats, Integer teacherAccounts,
+                List<String> packIds, String serviceStartDate, String serviceEndDate, String expireAt,
+                String watermarkText, String countryCode, String locale, String tierLabel
+        ) {
+            this(orgId, licenseType, studentSeats, teacherAccounts, packIds, serviceStartDate,
+                    serviceEndDate, expireAt, watermarkText, countryCode, locale, tierLabel, null);
+        }
+    }
 
     public record UpdateLicenseRequest(
             @JsonProperty("student_seats") @Min(10) @Max(200) Integer studentSeats,

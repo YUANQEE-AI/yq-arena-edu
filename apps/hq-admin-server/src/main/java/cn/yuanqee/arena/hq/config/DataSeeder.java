@@ -1,5 +1,10 @@
 package cn.yuanqee.arena.hq.config;
 
+import cn.yuanqee.arena.hq.billing.dto.BillingDtos;
+import cn.yuanqee.arena.hq.billing.repository.ChannelPartnerRepository;
+import cn.yuanqee.arena.hq.billing.service.BillingOrderService;
+import cn.yuanqee.arena.hq.billing.service.ChannelPartnerService;
+import cn.yuanqee.arena.hq.billing.service.SchoolRegistrationService;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.entity.*;
 import cn.yuanqee.arena.hq.repository.*;
@@ -11,14 +16,17 @@ import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.core.SimpleLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Component
@@ -38,7 +46,31 @@ public class DataSeeder implements CommandLineRunner {
     private final String bootstrapAdminUsername;
     private final String bootstrapAdminPassword;
     private final boolean requireStrongBootstrapPassword;
+    private final ChannelPartnerRepository channelPartnerRepo;
+    private final ChannelPartnerService channelPartnerService;
+    private final SchoolRegistrationService schoolRegistrationService;
+    private final BillingOrderService billingOrderService;
 
+    public DataSeeder(
+            HqAdminUserRepository adminRepo,
+            OrganizationRepository orgRepo,
+            SchoolTeacherRepository teacherRepo,
+            CoursePackRepository packRepo,
+            CryptoService cryptoService,
+            DbEncryptionEngine encryptionEngine,
+            HqPlatformService platformService,
+            LockProvider lockProvider,
+            boolean seedDemo,
+            String bootstrapAdminUsername,
+            String bootstrapAdminPassword,
+            boolean requireStrongBootstrapPassword
+    ) {
+        this(adminRepo, orgRepo, teacherRepo, packRepo, cryptoService, encryptionEngine, platformService,
+                lockProvider, seedDemo, bootstrapAdminUsername, bootstrapAdminPassword, requireStrongBootstrapPassword,
+                null, null, null, null);
+    }
+
+    @Autowired
     public DataSeeder(
             HqAdminUserRepository adminRepo,
             OrganizationRepository orgRepo,
@@ -51,7 +83,11 @@ public class DataSeeder implements CommandLineRunner {
             @Value("${yq.hq.seed-demo:false}") boolean seedDemo,
             @Value("${yq.hq.bootstrap.super-admin-username:admin}") String bootstrapAdminUsername,
             @Value("${yq.hq.bootstrap.super-admin-password:}") String bootstrapAdminPassword,
-            @Value("${yq.hq.bootstrap.require-strong-password:true}") boolean requireStrongBootstrapPassword
+            @Value("${yq.hq.bootstrap.require-strong-password:true}") boolean requireStrongBootstrapPassword,
+            ChannelPartnerRepository channelPartnerRepo,
+            ChannelPartnerService channelPartnerService,
+            SchoolRegistrationService schoolRegistrationService,
+            BillingOrderService billingOrderService
     ) {
         this.adminRepo = adminRepo;
         this.orgRepo = orgRepo;
@@ -66,6 +102,10 @@ public class DataSeeder implements CommandLineRunner {
                 ? "admin" : bootstrapAdminUsername.trim();
         this.bootstrapAdminPassword = bootstrapAdminPassword != null ? bootstrapAdminPassword.trim() : "";
         this.requireStrongBootstrapPassword = requireStrongBootstrapPassword;
+        this.channelPartnerRepo = channelPartnerRepo;
+        this.channelPartnerService = channelPartnerService;
+        this.schoolRegistrationService = schoolRegistrationService;
+        this.billingOrderService = billingOrderService;
     }
 
     @Override
@@ -85,6 +125,9 @@ public class DataSeeder implements CommandLineRunner {
                 seedCoursePacks();
                 if (seedDemo && orgRepo.count() == 0) {
                     seedSampleOrganizations();
+                }
+                if (seedDemo && channelPartnerRepo != null && channelPartnerRepo.count() == 0) {
+                    seedSampleV21BillingData();
                 }
                 backfillMissingDeviceSecrets();
             });
@@ -303,5 +346,82 @@ public class DataSeeder implements CommandLineRunner {
         t.setCreatedAt(now);
         t.setUpdatedAt(now);
         teacherRepo.save(t);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void seedSampleV21BillingData() {
+        CryptoService.TokenClaims demoActor = new CryptoService.TokenClaims(
+                "hq_super_01", "admin", "总部超级管理员", HqRole.SUPER_ADMIN.code()
+        );
+        LocalDate today = LocalDate.now();
+
+        Map<String, Object> cityAgentRes = channelPartnerService.createPartner(
+                new BillingDtos.CreatePartnerRequest(
+                        "珠海智教科技有限公司（示例城市独家代理）", "AGT-ZH001", "city_exclusive_agent",
+                        "广东省", "珠海市", "香洲区", "city_wide", null, null,
+                        "张总", "138-0756-8801", "zhuhai-agent@example.com",
+                        new BigDecimal("35760.00"), "PREPAY-ZH-2026-001",
+                        today.plusYears(1).toString(), today.toString(), today.plusYears(1).toString(),
+                        1, 3, 8, false, "continue_until_exhausted",
+                        "V2.1 示例城市独家代理：4折结算 11,920 元/校/年，首批预付 35,760 元（3 校额度）"
+                ),
+                demoActor
+        );
+        String cityAgentId = String.valueOf(((Map<String, Object>) cityAgentRes.get("partner")).get("partner_id"));
+
+        Map<String, Object> ordinaryRes = channelPartnerService.createPartner(
+                new BillingDtos.CreatePartnerRequest(
+                        "香洲科创集成伙伴（示例普通合作伙伴）", "PTN-GD001", "ordinary_partner",
+                        "广东省", "珠海市", "香洲区", null, null, null,
+                        "刘经理", "139-0756-8802", "partner-gd@example.com",
+                        BigDecimal.ZERO, null, null, null, null,
+                        null, null, null, null, null,
+                        "V2.1 示例普通合作伙伴：无代理费与年任务，7.5折采购 22,350 元/校/年"
+                ),
+                demoActor
+        );
+        String ordinaryId = String.valueOf(((Map<String, Object>) ordinaryRes.get("partner")).get("partner_id"));
+
+        // 1. Sample protected registration (active 30d protection)
+        schoolRegistrationService.submitRegistration(
+                new BillingDtos.CreateRegistrationRequest(
+                        "珠海市香洲区海湾实验小学", "广东省", "珠海市", "香洲区",
+                        ordinaryId, cityAgentId, null,
+                        "已完成校方教研组现场演示，正在走年度采购立项审批",
+                        null, true
+                ),
+                demoActor
+        );
+
+        // 2. Sample settled & activated V2.1 order linked to existing Jinzhong Primary School org
+        Map<String, Object> orderRes = billingOrderService.createOrder(
+                new BillingDtos.CreateOrderRequest(
+                        "YQ-V21-2026-0001", "new_sign", "exclusive_distribution",
+                        null, "org_zh_jinzhong", "SCH-2026-JZ0001",
+                        "金钟小学", "广东省", "珠海市", "香洲区",
+                        ordinaryId, ordinaryId, cityAgentId, ordinaryId,
+                        new BigDecimal("29800.00"), true,
+                        "香洲区金钟小学", "INV-2026-0001",
+                        45, 5, List.of("base_v2", "arm_expansion", "park_expansion"),
+                        today.minusMonths(11).toString(), today.plusDays(18).toString(),
+                        "Y" + today.getYear(), null,
+                        "V2.1 示例分销成交：学校 29,800 -> 伙伴采 22,350 -> 元企结 11,920（预付款抵扣）"
+                ),
+                demoActor
+        );
+        String orderId = String.valueOf(((Map<String, Object>) orderRes.get("order")).get("order_id"));
+        billingOrderService.confirmPayment(
+                orderId,
+                new BillingDtos.ConfirmOrderPaymentRequest("BANK-REF-20260001", null, null, true, "预付款首批抵扣第 1 校"),
+                demoActor
+        );
+        billingOrderService.reviewOrder(orderId, new BillingDtos.ReviewOrderRequest("business", "商务核对单校归属与价格无误"), demoActor);
+        billingOrderService.reviewOrder(orderId, new BillingDtos.ReviewOrderRequest("finance", "财务核对预付款抵扣流水无误"), demoActor);
+        billingOrderService.activateOrder(
+                orderId,
+                new BillingDtos.ActivateOrderRequest("org_zh_jinzhong", null, null, null, null,
+                        today.minusMonths(11).toString(), today.plusDays(18).toString(), false, "zh-CN"),
+                demoActor
+        );
     }
 }

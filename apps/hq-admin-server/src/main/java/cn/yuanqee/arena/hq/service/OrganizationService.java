@@ -370,6 +370,9 @@ public class OrganizationService {
         m.put("org_type", org.getOrgType());
         m.put("region", org.getRegion());
         m.put("country_code", org.getCountryCode());
+        m.put("school_code", org.getSchoolCode());
+        m.put("channel_partner_id", org.getChannelPartnerId());
+        m.put("city_agent_id", org.getCityAgentId());
         m.put("venue_name", org.getVenueName());
         m.put("server_serial", org.getServerSerial());
         m.put("device_auth_mode", org.getDeviceAuthMode());

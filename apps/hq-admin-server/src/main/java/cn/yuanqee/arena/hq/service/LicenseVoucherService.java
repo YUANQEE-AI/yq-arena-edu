@@ -24,6 +24,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -55,6 +56,7 @@ public class LicenseVoucherService {
     private final AuditChainService auditChainService;
     private final ObjectMapper objectMapper;
     private final CloudControlCommandRepository commandRepo;
+    private final boolean v21AnnualOnlyNewContracts;
 
     public LicenseVoucherService(
             OrganizationRepository orgRepo,
@@ -69,7 +71,24 @@ public class LicenseVoucherService {
             ObjectMapper objectMapper
     ) {
         this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
-                redisMiddleware, auditChainService, objectMapper, null);
+                redisMiddleware, auditChainService, objectMapper, null, false);
+    }
+
+    public LicenseVoucherService(
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            PointVoucherRepository voucherRepo,
+            MeterLedgerRepository ledgerRepo,
+            CoursePackRepository packRepo,
+            CryptoService cryptoService,
+            EncryptedFileVaultService fileVault,
+            RedisMiddlewareService redisMiddleware,
+            AuditChainService auditChainService,
+            ObjectMapper objectMapper,
+            CloudControlCommandRepository commandRepo
+    ) {
+        this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
+                redisMiddleware, auditChainService, objectMapper, commandRepo, false);
     }
 
     @Autowired
@@ -84,7 +103,8 @@ public class LicenseVoucherService {
             RedisMiddlewareService redisMiddleware,
             AuditChainService auditChainService,
             ObjectMapper objectMapper,
-            CloudControlCommandRepository commandRepo
+            CloudControlCommandRepository commandRepo,
+            @Value("${yq.hq.billing.v21-annual-only-new-contracts:false}") boolean v21AnnualOnlyNewContracts
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -97,6 +117,7 @@ public class LicenseVoucherService {
         this.auditChainService = auditChainService;
         this.objectMapper = objectMapper;
         this.commandRepo = commandRepo;
+        this.v21AnnualOnlyNewContracts = v21AnnualOnlyNewContracts;
     }
 
     private static String normalizeDateOrDefault(String raw, String fallback) {
@@ -221,7 +242,16 @@ public class LicenseVoucherService {
         Organization org = orgRepo.findByIdForUpdate(body.orgId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效的合作单位"));
 
-        String licenseType = StringSupport.trimToEmpty(body.licenseType()).isEmpty() ? "perpetual" : StringSupport.trimToEmpty(body.licenseType());
+        String licenseType = StringSupport.trimToEmpty(body.licenseType()).isEmpty()
+                ? (v21AnnualOnlyNewContracts ? "subscription" : "perpetual")
+                : StringSupport.trimToEmpty(body.licenseType()).toLowerCase();
+        if (v21AnnualOnlyNewContracts
+                && ("perpetual".equals(licenseType) || "metered".equals(licenseType))
+                && !Boolean.TRUE.equals(body.legacyContract())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    "当前已启用 V2.1 年度服务策略，新签项目仅支持年度订阅（subscription / EDU-S1）或演示试用（demo / DEMO-KIT）；"
+                            + "历史存量买断/计次合同继续履约请传入 legacy_contract=true");
+        }
         int studentSeats = body.studentSeats() != null ? body.studentSeats() : 45;
         int teacherAccounts = body.teacherAccounts() != null ? body.teacherAccounts() : 5;
         List<String> packIds = (body.packIds() != null && !body.packIds().isEmpty()) ? body.packIds() : List.of("base_v2");

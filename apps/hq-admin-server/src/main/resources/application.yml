@@ -129,6 +129,48 @@ yq:
       webhook-type: ${YQ_ALERT_WEBHOOK_TYPE:generic}
       mail-to: ${YQ_ALERT_MAIL_TO:}
       cooldown-minutes: ${YQ_ALERT_COOLDOWN_MINUTES:30}
+    billing:
+      policy-version: V2.1
+      standard-annual-price-fen: 2980000
+      ordinary-partner-price-fen: 2235000
+      city-agent-price-fen: 1192000
+      city-agent-initial-prepayment-fen: 3576000
+      v21-annual-only-new-contracts: ${YQ_HQ_V21_ANNUAL_ONLY:false}
+      release-expired-cron: ${YQ_HQ_RELEASE_EXPIRED_REG_CRON:0 15 1 * * *}
+    payment:
+      default-expire-minutes: ${YQ_PAY_EXPIRE_MINUTES:120}
+      sync-poll-fixed-delay-ms: ${YQ_PAY_SYNC_POLL_MS:120000}
+      daily-reconcile-cron: ${YQ_PAY_DAILY_RECONCILE_CRON:0 30 2 * * *}
+      wechat:
+        enabled: ${YQ_WECHAT_PAY_ENABLED:false}
+        mch-id: ${YQ_WECHAT_MCH_ID:}
+        app-id: ${YQ_WECHAT_APP_ID:}
+        mch-serial-no: ${YQ_WECHAT_MCH_SERIAL_NO:}
+        private-key-pem: ${YQ_WECHAT_PRIVATE_KEY_PEM:}
+        private-key-path: ${YQ_WECHAT_PRIVATE_KEY_PATH:}
+        api-v3-key: ${YQ_WECHAT_API_V3_KEY:}
+        public-key-id: ${YQ_WECHAT_PUBLIC_KEY_ID:}
+        public-key-pem: ${YQ_WECHAT_PUBLIC_KEY_PEM:}
+        public-key-path: ${YQ_WECHAT_PUBLIC_KEY_PATH:}
+        notify-url: ${YQ_WECHAT_NOTIFY_URL:}
+        refund-notify-url: ${YQ_WECHAT_REFUND_NOTIFY_URL:}
+      alipay:
+        enabled: ${YQ_ALIPAY_ENABLED:false}
+        app-id: ${YQ_ALIPAY_APP_ID:}
+        seller-id: ${YQ_ALIPAY_SELLER_ID:}
+        gateway-url: ${YQ_ALIPAY_GATEWAY_URL:https://openapi.alipay.com/gateway.do}
+        private-key: ${YQ_ALIPAY_PRIVATE_KEY:}
+        alipay-public-key: ${YQ_ALIPAY_PUBLIC_KEY:}
+        sign-type: ${YQ_ALIPAY_SIGN_TYPE:RSA2}
+        notify-url: ${YQ_ALIPAY_NOTIFY_URL:}
+        return-url: ${YQ_ALIPAY_RETURN_URL:}
+      bank-transfer:
+        enabled: ${YQ_BANK_TRANSFER_ENABLED:true}
+        account-name: ${YQ_BANK_ACCOUNT_NAME:元企科技（珠海）有限公司}
+        bank-name: ${YQ_BANK_NAME:中国建设银行珠海分行营业部}
+        account-number: ${YQ_BANK_ACCOUNT_NUMBER:请在生产环境配置对公收款账号}
+        bank-branch-code: ${YQ_BANK_BRANCH_CODE:}
+        expire-hours: ${YQ_BANK_TRANSFER_EXPIRE_HOURS:168}
     datasource:
       read-replica:
         url: ${YQ_PG_REPLICA_URL:}

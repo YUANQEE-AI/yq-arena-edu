@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.billing.V21PricingCalculator;
 import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.crypto.DbEncryptionEngine;
 import cn.yuanqee.arena.hq.entity.EncryptedDataFile;
@@ -24,13 +25,13 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Encrypted database vault telemetry, guaranteed online master-key rotation across all 11 encrypted tables
+ * Encrypted database vault telemetry, guaranteed online master-key rotation across all 18 encrypted tables
  * plus encrypted file blobs (including blind-index re-keying), Redis cache flush, and safe file downloads.
  */
 @Service
 public class VaultMaintenanceService {
 
-    public static final int ENCRYPTED_TABLE_COUNT = 11;
+    public static final int ENCRYPTED_TABLE_COUNT = 18;
     public static final String VAULT_MAINTENANCE_LOCK_NAME = "hq_vault_maintenance";
 
     private final EncryptedDataFileRepository fileRepo;
@@ -222,6 +223,37 @@ public class VaultMaintenanceService {
                             "note", "review_note", "reviewed_by"),
                     List.of(new BlindIndexSpec("server_serial_hash", "server_serial", "server_serial")),
                     true);
+            rows += reEncryptTableRaw("hq_channel_partners", "partner_id",
+                    List.of("partner_name", "scope_description", "exceptions_json",
+                            "contact_name", "contact_phone", "contact_email",
+                            "downgrade_reason", "prior_rights_snapshot_json", "notes"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_channel_prepayment_ledger", "id",
+                    List.of("detail", "actor"),
+                    List.of(),
+                    false);
+            rows += reEncryptSchoolRegistrationsRaw();
+            rows += reEncryptTableRaw("hq_billing_orders", "order_id",
+                    List.of("school_name", "payment_voucher_ref", "invoice_title",
+                            "acceptance_note", "business_reviewed_by", "finance_reviewed_by",
+                            "notes", "created_by"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_payment_transactions", "payment_id",
+                    List.of("subject", "pay_url", "code_url", "form_html",
+                            "bank_voucher_ref", "payer_account", "notify_raw_json",
+                            "failure_reason", "created_by"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_payment_refunds", "refund_id",
+                    List.of("reason", "notify_raw_json", "created_by"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_payment_reconciliations", "reconcile_id",
+                    List.of("discrepancies_json", "generated_by"),
+                    List.of(),
+                    false);
 
             int files = fileVault.reEncryptAllVaultFiles();
             redisMiddleware.evictBusinessCaches();
@@ -273,9 +305,9 @@ public class VaultMaintenanceService {
         final String finalUpdateSql = updateSql.toString();
 
         int total = 0;
-        String lastPk = null;
+        Object lastPk = null;
         while (true) {
-            final String cursor = lastPk;
+            final Object cursor = lastPk;
             List<Map<String, Object>> rows = txTemplate.execute(status -> {
                 List<Map<String, Object>> batch;
                 if (cursor == null) {
@@ -293,7 +325,7 @@ public class VaultMaintenanceService {
                 }
                 List<Object[]> batchArgs = new ArrayList<>(batch.size());
                 for (Map<String, Object> row : batch) {
-                    String pkVal = String.valueOf(row.get(pkColumn));
+                    Object pkVal = row.get(pkColumn);
                     Map<String, String> decryptedByCol = new LinkedHashMap<>();
                     List<Object> params = new ArrayList<>(setClauses.size() + 1);
                     for (String col : encryptedColumns) {
@@ -332,10 +364,75 @@ public class VaultMaintenanceService {
                 break;
             }
             total += rows.size();
-            lastPk = String.valueOf(rows.get(rows.size() - 1).get(pkColumn));
+            lastPk = rows.get(rows.size() - 1).get(pkColumn);
             if (rows.size() < batchSize) {
                 break;
             }
+        }
+        return total;
+    }
+
+    private int reEncryptSchoolRegistrationsRaw() {
+        final int batchSize = 200;
+        List<String> encryptedCols = List.of(
+                "school_name", "progress_summary", "extension_evidence",
+                "prior_rights_note", "reviewed_by", "review_note"
+        );
+        String updateSql = "UPDATE hq_school_registrations SET "
+                + "school_name = ?, progress_summary = ?, extension_evidence = ?, "
+                + "prior_rights_note = ?, reviewed_by = ?, review_note = ?, "
+                + "school_identity_hash = ?, active_protection_school_key = ? "
+                + "WHERE registration_id = ?";
+        int total = 0;
+        String lastPk = null;
+        while (true) {
+            final String cursor = lastPk;
+            List<Map<String, Object>> rows = txTemplate.execute(status -> {
+                List<Map<String, Object>> batch = (cursor == null)
+                        ? jdbcTemplate.queryForList(
+                                "SELECT registration_id, city, status, school_name, progress_summary, extension_evidence, "
+                                        + "prior_rights_note, reviewed_by, review_note "
+                                        + "FROM hq_school_registrations ORDER BY registration_id ASC LIMIT " + batchSize + " FOR UPDATE")
+                        : jdbcTemplate.queryForList(
+                                "SELECT registration_id, city, status, school_name, progress_summary, extension_evidence, "
+                                        + "prior_rights_note, reviewed_by, review_note "
+                                        + "FROM hq_school_registrations WHERE registration_id > ? ORDER BY registration_id ASC LIMIT " + batchSize + " FOR UPDATE",
+                                cursor);
+                if (batch.isEmpty()) return batch;
+                List<Object[]> batchArgs = new ArrayList<>(batch.size());
+                for (Map<String, Object> row : batch) {
+                    String pkVal = String.valueOf(row.get("registration_id"));
+                    String city = row.get("city") != null ? String.valueOf(row.get("city")) : "";
+                    String st = row.get("status") != null ? String.valueOf(row.get("status")) : "";
+                    List<Object> params = new ArrayList<>(9);
+                    String plainSchoolName = "";
+                    for (String col : encryptedCols) {
+                        Object rawVal = row.get(col);
+                        if (rawVal == null) {
+                            params.add(null);
+                        } else {
+                            String plain = encryptionEngine.decryptString(String.valueOf(rawVal));
+                            if ("school_name".equals(col)) plainSchoolName = plain;
+                            params.add(encryptionEngine.encryptString(plain));
+                        }
+                    }
+                    String identityHash = encryptionEngine.blindIndex(
+                            "school_identity",
+                            V21PricingCalculator.buildSchoolIdentityInput(city, plainSchoolName)
+                    );
+                    boolean activeProt = V21PricingCalculator.ACTIVE_REGISTRATION_STATUSES.contains(st);
+                    params.add(identityHash);
+                    params.add(activeProt ? identityHash : null);
+                    params.add(pkVal);
+                    batchArgs.add(params.toArray());
+                }
+                jdbcTemplate.batchUpdate(updateSql, batchArgs);
+                return batch;
+            });
+            if (rows == null || rows.isEmpty()) break;
+            total += rows.size();
+            lastPk = String.valueOf(rows.get(rows.size() - 1).get("registration_id"));
+            if (rows.size() < batchSize) break;
         }
         return total;
     }

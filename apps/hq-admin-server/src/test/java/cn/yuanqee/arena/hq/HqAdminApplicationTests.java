@@ -1302,7 +1302,7 @@ class HqAdminApplicationTests {
                         .header("X-Real-IP", "10.99.0.66")
                         .header("Idempotency-Key", "p0-rotate-verify"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.encrypted_tables").value(11));
+                .andExpect(jsonPath("$.encrypted_tables").value(cn.yuanqee.arena.hq.service.VaultMaintenanceService.ENCRYPTED_TABLE_COUNT));
 
         String rawVoucherNoteAfter = jdbcTemplate.queryForObject(
                 "SELECT note FROM hq_vouchers WHERE voucher_id = ?", String.class, targetVoucherId
