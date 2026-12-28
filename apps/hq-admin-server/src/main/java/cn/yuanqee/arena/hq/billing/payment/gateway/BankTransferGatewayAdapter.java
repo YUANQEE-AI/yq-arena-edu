@@ -1,9 +1,10 @@
 package cn.yuanqee.arena.hq.billing.payment.gateway;
 
 import cn.yuanqee.arena.hq.billing.V21PricingCalculator;
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService;
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService.BankTransferConfigSnapshot;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -11,37 +12,19 @@ import java.time.LocalDate;
 import java.util.*;
 
 /**
- * Official B2B Corporate Bank Transfer rail for Chinese primary schools and channel partners
- * (ideal for 29,800 RMB annual school settlements and 35,760 RMB city exclusive agent prepayments).
+ * Official B2B Corporate Bank Transfer rail backed by hot-reloadable encrypted web configuration.
  */
 @Component
 public class BankTransferGatewayAdapter implements PaymentChannelGateway {
 
-    private final boolean enabled;
-    private final String accountName;
-    private final String bankName;
-    private final String accountNumber;
-    private final String bankBranchCode;
-    private final int expireHours;
+    private final FinanceChannelConfigService configService;
 
-    public BankTransferGatewayAdapter(
-            @Value("${yq.hq.payment.bank-transfer.enabled:true}") boolean enabled,
-            @Value("${yq.hq.payment.bank-transfer.account-name:元企科技（珠海）有限公司}") String accountName,
-            @Value("${yq.hq.payment.bank-transfer.bank-name:中国建设银行珠海分行营业部}") String bankName,
-            @Value("${yq.hq.payment.bank-transfer.account-number:请在生产环境配置对公收款账号}") String accountNumber,
-            @Value("${yq.hq.payment.bank-transfer.bank-branch-code:}") String bankBranchCode,
-            @Value("${yq.hq.payment.bank-transfer.expire-hours:168}") int expireHours
-    ) {
-        this.enabled = enabled;
-        this.accountName = accountName;
-        this.bankName = bankName;
-        this.accountNumber = accountNumber;
-        this.bankBranchCode = bankBranchCode;
-        this.expireHours = Math.max(24, expireHours);
+    public BankTransferGatewayAdapter(FinanceChannelConfigService configService) {
+        this.configService = configService;
     }
 
     public int getExpireHours() {
-        return expireHours;
+        return Math.max(1, configService.getBankTransferConfig().expireHours());
     }
 
     @Override
@@ -56,38 +39,39 @@ public class BankTransferGatewayAdapter implements PaymentChannelGateway {
 
     @Override
     public boolean isEnabled() {
-        return enabled;
+        return configService.getBankTransferConfig().enabled();
     }
 
     @Override
     public boolean isConfigured() {
-        return enabled && accountName != null && !accountName.isBlank()
-                && bankName != null && !bankName.isBlank()
-                && accountNumber != null && !accountNumber.isBlank();
+        return configService.getBankTransferConfig().isConfigured();
     }
 
     @Override
     public Map<String, Object> describeStatus() {
+        BankTransferConfigSnapshot cfg = configService.getBankTransferConfig();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("channel", CHANNEL_BANK_TRANSFER);
         m.put("display_name", displayName());
         m.put("sdk", "B2B Corporate Bank Transfer Rail");
-        m.put("enabled", enabled);
-        m.put("configured", isConfigured());
-        m.put("account_name", accountName);
-        m.put("bank_name", bankName);
-        m.put("account_number_masked", maskAccount(accountNumber));
-        m.put("expire_hours", expireHours);
+        m.put("enabled", cfg.enabled());
+        m.put("configured", cfg.isConfigured());
+        m.put("account_name", cfg.accountName());
+        m.put("bank_name", cfg.bankName());
+        m.put("account_number_masked", maskAccount(cfg.accountNumber()));
+        m.put("expire_hours", cfg.expireHours());
+        m.put("config_source", cfg.source());
         return m;
     }
 
     public Map<String, Object> buildBankInstructions(String memoCode, long amountFen) {
+        BankTransferConfigSnapshot cfg = configService.getBankTransferConfig();
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("account_name", accountName);
-        m.put("bank_name", bankName);
-        m.put("account_number", accountNumber);
-        if (bankBranchCode != null && !bankBranchCode.isBlank()) {
-            m.put("bank_branch_code", bankBranchCode);
+        m.put("account_name", cfg.accountName());
+        m.put("bank_name", cfg.bankName());
+        m.put("account_number", cfg.accountNumber());
+        if (cfg.bankBranchCode() != null && !cfg.bankBranchCode().isBlank()) {
+            m.put("bank_branch_code", cfg.bankBranchCode());
         }
         m.put("amount_yuan", V21PricingCalculator.fenToYuan(amountFen));
         m.put("remittance_memo_code", memoCode);
@@ -97,25 +81,20 @@ public class BankTransferGatewayAdapter implements PaymentChannelGateway {
 
     @Override
     public CreatePaymentResult createPayment(CreatePaymentCmd cmd) {
-        if (!enabled) {
-            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "对公银行转账通道未启用");
+        BankTransferConfigSnapshot cfg = configService.getBankTransferConfig();
+        if (!cfg.enabled()) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "对公银行转账通道未启用，请在「财务与渠道 -> 收款渠道配置」中开启");
         }
         String memoCode = "YQPAY-" + cmd.outTradeNo().substring(Math.max(0, cmd.outTradeNo().length() - 8));
         Map<String, Object> instructions = buildBankInstructions(memoCode, cmd.amountFen());
         return new CreatePaymentResult(
-                null,
-                null,
-                null,
-                null,
-                memoCode,
-                instructions,
+                null, null, null, null, memoCode, instructions,
                 "Corporate bank transfer initiated with memo " + memoCode
         );
     }
 
     @Override
     public QueryPaymentResult queryPayment(String outTradeNo, String channel) {
-        // Bank transfer settlement is confirmed via finance voucher verification (no pull API)
         return new QueryPaymentResult("PENDING", null, null, null, null, "{\"mode\":\"bank_transfer_manual_confirm\"}");
     }
 
@@ -128,9 +107,7 @@ public class BankTransferGatewayAdapter implements PaymentChannelGateway {
     public RefundPaymentResult refundPayment(RefundPaymentCmd cmd, String channel) {
         String refundRef = "BANK-REFUND-" + cmd.outRefundNo();
         return new RefundPaymentResult(
-                "SUCCEEDED",
-                refundRef,
-                Instant.now().toString(),
+                "SUCCEEDED", refundRef, Instant.now().toString(),
                 "{\"channel\":\"bank_transfer\",\"refund_ref\":\"" + refundRef + "\"}"
         );
     }

@@ -1,5 +1,6 @@
 package cn.yuanqee.arena.hq.service;
 
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService;
 import cn.yuanqee.arena.hq.config.DataSourceRoutingContext;
 import cn.yuanqee.arena.hq.dto.HqDtos.IssueLicenseRequest;
 import cn.yuanqee.arena.hq.dto.HqDtos.IssueVoucherRequest;
@@ -23,6 +24,7 @@ import cn.yuanqee.arena.hq.util.StringSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.criteria.Predicate;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
@@ -57,6 +59,7 @@ public class LicenseVoucherService {
     private final ObjectMapper objectMapper;
     private final CloudControlCommandRepository commandRepo;
     private final boolean v21AnnualOnlyNewContracts;
+    private final FinanceChannelConfigService financeChannelConfigService;
 
     public LicenseVoucherService(
             OrganizationRepository orgRepo,
@@ -71,7 +74,7 @@ public class LicenseVoucherService {
             ObjectMapper objectMapper
     ) {
         this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
-                redisMiddleware, auditChainService, objectMapper, null, false);
+                redisMiddleware, auditChainService, objectMapper, null, false, null);
     }
 
     public LicenseVoucherService(
@@ -88,7 +91,25 @@ public class LicenseVoucherService {
             CloudControlCommandRepository commandRepo
     ) {
         this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
-                redisMiddleware, auditChainService, objectMapper, commandRepo, false);
+                redisMiddleware, auditChainService, objectMapper, commandRepo, false, null);
+    }
+
+    public LicenseVoucherService(
+            OrganizationRepository orgRepo,
+            LicenseRecordRepository licenseRepo,
+            PointVoucherRepository voucherRepo,
+            MeterLedgerRepository ledgerRepo,
+            CoursePackRepository packRepo,
+            CryptoService cryptoService,
+            EncryptedFileVaultService fileVault,
+            RedisMiddlewareService redisMiddleware,
+            AuditChainService auditChainService,
+            ObjectMapper objectMapper,
+            CloudControlCommandRepository commandRepo,
+            boolean v21AnnualOnlyNewContracts
+    ) {
+        this(orgRepo, licenseRepo, voucherRepo, ledgerRepo, packRepo, cryptoService, fileVault,
+                redisMiddleware, auditChainService, objectMapper, commandRepo, v21AnnualOnlyNewContracts, null);
     }
 
     @Autowired
@@ -104,7 +125,8 @@ public class LicenseVoucherService {
             AuditChainService auditChainService,
             ObjectMapper objectMapper,
             CloudControlCommandRepository commandRepo,
-            @Value("${yq.hq.billing.v21-annual-only-new-contracts:false}") boolean v21AnnualOnlyNewContracts
+            @Value("${yq.hq.billing.v21-annual-only-new-contracts:false}") boolean v21AnnualOnlyNewContracts,
+            ObjectProvider<FinanceChannelConfigService> financeConfigProvider
     ) {
         this.orgRepo = orgRepo;
         this.licenseRepo = licenseRepo;
@@ -118,6 +140,14 @@ public class LicenseVoucherService {
         this.objectMapper = objectMapper;
         this.commandRepo = commandRepo;
         this.v21AnnualOnlyNewContracts = v21AnnualOnlyNewContracts;
+        this.financeChannelConfigService = financeConfigProvider != null ? financeConfigProvider.getIfAvailable() : null;
+    }
+
+    private boolean isV21AnnualOnlyActive() {
+        if (financeChannelConfigService != null) {
+            return financeChannelConfigService.getFinancePolicy().v21AnnualOnlyNewContracts();
+        }
+        return v21AnnualOnlyNewContracts;
     }
 
     private static String normalizeDateOrDefault(String raw, String fallback) {
@@ -242,10 +272,11 @@ public class LicenseVoucherService {
         Organization org = orgRepo.findByIdForUpdate(body.orgId().trim())
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "请选择有效的合作单位"));
 
+        boolean annualOnly = isV21AnnualOnlyActive();
         String licenseType = StringSupport.trimToEmpty(body.licenseType()).isEmpty()
-                ? (v21AnnualOnlyNewContracts ? "subscription" : "perpetual")
+                ? (annualOnly ? "subscription" : "perpetual")
                 : StringSupport.trimToEmpty(body.licenseType()).toLowerCase();
-        if (v21AnnualOnlyNewContracts
+        if (annualOnly
                 && ("perpetual".equals(licenseType) || "metered".equals(licenseType))
                 && !Boolean.TRUE.equals(body.legacyContract())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST,

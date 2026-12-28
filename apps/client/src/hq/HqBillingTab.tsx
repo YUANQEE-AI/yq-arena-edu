@@ -8,6 +8,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Settings,
 } from 'lucide-react';
 import { downloadHqFile, hqRequest } from './hq-api';
 import {
@@ -22,12 +23,18 @@ import {
   type PayInitModalState,
   type RegistrationFormState,
 } from './HqBillingModals';
+import { HqFinanceOverviewPanel } from './HqFinanceOverviewPanel';
+import { HqFinanceInvoicesPanel, type CreateInvoiceFormState } from './HqFinanceInvoicesPanel';
+import { HqFinanceSettingsPanel } from './HqFinanceSettingsPanel';
 import type {
   HqBillingOrder,
   HqBillingPolicyResp,
   HqBillingQuoteResp,
   HqBillingSummaryResp,
+  HqChannelConfigsResp,
   HqChannelPartner,
+  HqFinanceInvoice,
+  HqFinanceOverviewResp,
   HqPartnerDetailResp,
   HqPaymentChannelsResp,
   HqPaymentReconciliation,
@@ -36,7 +43,15 @@ import type {
   HqSettlementSheetResp,
 } from './hq-types';
 
-type SubTab = 'orders' | 'partners' | 'registrations' | 'payments' | 'reconciliations';
+type SubTab =
+  | 'finance_overview'
+  | 'orders'
+  | 'invoices'
+  | 'partners'
+  | 'registrations'
+  | 'payments'
+  | 'reconciliations'
+  | 'channel_settings';
 
 interface HqBillingTabProps {
   active: boolean;
@@ -81,12 +96,15 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
   onAuthErr,
 }) => {
   const tabBaseId = useId();
-  const [subTab, setSubTab] = useState<SubTab>('orders');
+  const [subTab, setSubTab] = useState<SubTab>('finance_overview');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const [policy, setPolicy] = useState<HqBillingPolicyResp | null>(null);
   const [summary, setSummary] = useState<HqBillingSummaryResp | null>(null);
+  const [financeOverview, setFinanceOverview] = useState<HqFinanceOverviewResp | null>(null);
+  const [invoices, setInvoices] = useState<HqFinanceInvoice[]>([]);
+  const [channelConfigs, setChannelConfigs] = useState<HqChannelConfigsResp | null>(null);
   const [partners, setPartners] = useState<HqChannelPartner[]>([]);
   const [registrations, setRegistrations] = useState<HqSchoolRegistration[]>([]);
   const [orders, setOrders] = useState<HqBillingOrder[]>([]);
@@ -100,6 +118,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
   const [reconcileDate, setReconcileDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   // Modal states
+  const [invoiceCreateForm, setInvoiceCreateForm] = useState<CreateInvoiceFormState | null>(null);
   const [partnerForm, setPartnerForm] = useState<PartnerFormState | null>(null);
   const [partnerDetail, setPartnerDetail] = useState<HqPartnerDetailResp | null>(null);
   const [regForm, setRegForm] = useState<RegistrationFormState | null>(null);
@@ -129,9 +148,12 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
   const loadBillingData = useCallback(async () => {
     setLoading(true);
     try {
-      const [polRes, sumRes, ptnRes, regRes, ordRes, chRes, txRes, recRes] = await Promise.all([
+      const [polRes, sumRes, finOvRes, invRes, cfgRes, ptnRes, regRes, ordRes, chRes, txRes, recRes] = await Promise.all([
         hqRequest<HqBillingPolicyResp>('/billing/policy'),
         hqRequest<HqBillingSummaryResp>('/billing/summary'),
+        hqRequest<HqFinanceOverviewResp>('/billing/finance/overview'),
+        hqRequest<{ invoices: HqFinanceInvoice[] }>('/billing/finance/invoices'),
+        hqRequest<HqChannelConfigsResp>('/billing/finance/channel-configs'),
         hqRequest<{ partners: HqChannelPartner[] }>('/billing/partners'),
         hqRequest<{ registrations: HqSchoolRegistration[] }>('/billing/registrations'),
         hqRequest<{ orders: HqBillingOrder[] }>('/billing/orders'),
@@ -141,6 +163,9 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
       ]);
       setPolicy(polRes);
       setSummary(sumRes);
+      setFinanceOverview(finOvRes);
+      setInvoices(invRes.invoices ?? []);
+      setChannelConfigs(cfgRes);
       setPartners(ptnRes.partners ?? []);
       setRegistrations(regRes.registrations ?? []);
       setOrders(ordRes.orders ?? []);
@@ -149,7 +174,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
       setReconciliations(recRes.reconciliations ?? []);
     } catch (err) {
       if (!onAuthErr?.(err)) {
-        onNotify(err instanceof Error ? err.message : '加载计费与支付中台数据失败', 'warn');
+        onNotify(err instanceof Error ? err.message : '加载财务与支付中台数据失败', 'warn');
       }
     } finally {
       setLoading(false);
@@ -204,12 +229,50 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
 
   const kpis = summary?.kpis;
   const subTabs: Array<{ id: SubTab; label: string; count?: number }> = [
-    { id: 'orders', label: '结算订单与开通', count: orders.length },
-    { id: 'partners', label: '渠道伙伴与考核', count: partners.length },
-    { id: 'registrations', label: '单校报备保护', count: registrations.length },
-    { id: 'payments', label: '支付通道与流水', count: transactions.length },
-    { id: 'reconciliations', label: '日结对账单', count: reconciliations.length },
+    { id: 'finance_overview', label: '财务总览与应收' },
+    { id: 'orders', label: '结算订单', count: orders.length },
+    { id: 'invoices', label: '发票管理', count: invoices.length },
+    { id: 'partners', label: '渠道伙伴', count: partners.length },
+    { id: 'registrations', label: '单校报备', count: registrations.length },
+    { id: 'payments', label: '支付流水', count: transactions.length },
+    { id: 'reconciliations', label: '日结对账', count: reconciliations.length },
+    { id: 'channel_settings', label: '收款渠道配置' },
   ];
+
+  const openDirectVerifyDialog = (o: HqBillingOrder) => {
+    setInputDialog({
+      title: `核销订单 ${o.order_id} 收款 / 预付款抵扣`,
+      subtitle: `${o.school_name} · 元企结算 ${formatYuan(o.yuanqee_settlement_yuan)}（若渠道预付款充足将自动全额抵扣）`,
+      fieldLabel: '结算凭证号 / 预付抵扣单号 *',
+      placeholder: `PREPAY-${o.order_id}`,
+      value: `PREPAY-${o.order_id}`,
+      confirmLabel: '确认核销入账',
+      onConfirm: async (ref) => {
+        await hqRequest(`/billing/orders/${o.order_id}/confirm-payment`, {
+          method: 'POST',
+          body: { payment_voucher_ref: ref.trim(), use_prepayment: true },
+        });
+        onNotify(`订单 ${o.order_id} 已完成收款/预付款抵扣核销`);
+        await loadBillingData();
+      },
+    });
+  };
+
+  const openInvoiceForOrder = (o: HqBillingOrder) => {
+    setInvoiceCreateForm({
+      order_id: o.order_id,
+      invoice_type: channelConfigs?.finance_policy.default_invoice_type ?? 'vat_normal',
+      buyer_title: o.invoice_title || o.school_name,
+      buyer_tax_no: '',
+      buyer_bank_info: '',
+      buyer_address_phone: '',
+      buyer_email: '',
+      amount_yuan: String(o.yuanqee_settlement_yuan),
+      tax_rate_bps: channelConfigs?.finance_policy.default_tax_rate_bps ?? 600,
+      notes: `关联结算订单 ${o.order_id}（${o.school_name}）`,
+    });
+    setSubTab('invoices');
+  };
 
   const openNewOrderForm = (fromReg?: HqSchoolRegistration) => {
     setOrderForm({
@@ -237,13 +300,13 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-black text-[#0F172A]">V2.1 渠道计费与官方支付中台</h1>
+            <h1 className="text-2xl font-black text-[#0F172A]">财务中心与 V2.1 渠道结算</h1>
             <span className="rounded-full bg-[#EAEFFA] px-2.5 py-0.5 font-mono text-xs font-black text-[#0E3386]">
               {policy?.pricing.policy_version ?? 'V2.1'}
             </span>
           </div>
           <p className="mt-0.5 text-xs text-[#64748B]">
-            小学版年度教学服务 {formatYuan(policy?.pricing.standard_annual_price_yuan ?? 29800)}/校/年（45席）· 普通伙伴 7.5 折（22,350）· 城市独家 4 折（11,920 + 首批 35,760 预付）· 官方微信 V3 / 支付宝 / 对公直连
+            企业财务总览、应收账龄、B2B 增值税开票台账、收款渠道网页热配置（微信 V3 / 支付宝 / 对公转账）与小学版 V2.1 渠道分润闭环
           </p>
         </div>
 
@@ -251,6 +314,14 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
           <button type="button" onClick={() => void loadBillingData()} disabled={loading} className="yq-btn-secondary">
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             刷新
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('channel_settings')}
+            className="yq-btn-secondary"
+          >
+            <Settings className="h-4 w-4" />
+            收款渠道配置
           </button>
           <button
             type="button"
@@ -402,6 +473,36 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
           })}
         </div>
 
+        {/* ================= 子面板 0：财务总览与应收账龄 ================= */}
+        {subTab === 'finance_overview' && (
+          <div role="tabpanel" aria-labelledby={`${tabBaseId}-tab-finance_overview`} className="p-4">
+            <HqFinanceOverviewPanel
+              overview={financeOverview}
+              channelsResp={channelsResp}
+              orders={orders}
+              canMutate={canMutate}
+              onInitiateOrderPayment={(o) =>
+                setPayInitModal({
+                  mode: 'order',
+                  order: o,
+                  channel: 'bank_transfer',
+                  use_prepayment: true,
+                  amount_yuan: String(o.yuanqee_settlement_yuan),
+                  detail: '',
+                })
+              }
+              onDirectVerifyOrder={openDirectVerifyDialog}
+              onExportJournalCsv={() =>
+                void downloadHqFile('/billing/finance/journal/export', 'yq-arena-finance-journal.csv').catch((err) => {
+                  if (!onAuthErr?.(err)) onNotify(err instanceof Error ? err.message : '导出财务总账失败', 'warn');
+                })
+              }
+              onJumpChannelSettings={() => setSubTab('channel_settings')}
+              onJumpInvoices={() => setSubTab('invoices')}
+            />
+          </div>
+        )}
+
         {/* ================= 子面板 1：结算订单与开通 ================= */}
         {subTab === 'orders' && (
           <div role="tabpanel" aria-labelledby={`${tabBaseId}-tab-orders`} className="space-y-4 p-4">
@@ -535,24 +636,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                                   <button
                                     type="button"
                                     disabled={busy}
-                                    onClick={() =>
-                                      setInputDialog({
-                                        title: `核销订单 ${o.order_id} 收款 / 预付款抵扣`,
-                                        subtitle: `${o.school_name} · 元企结算 ${formatYuan(o.yuanqee_settlement_yuan)}（若渠道预付款充足将自动全额抵扣）`,
-                                        fieldLabel: '结算凭证号 / 预付抵扣单号 *',
-                                        placeholder: `PREPAY-${o.order_id}`,
-                                        value: `PREPAY-${o.order_id}`,
-                                        confirmLabel: '确认核销入账',
-                                        onConfirm: async (ref) => {
-                                          await hqRequest(`/billing/orders/${o.order_id}/confirm-payment`, {
-                                            method: 'POST',
-                                            body: { payment_voucher_ref: ref.trim(), use_prepayment: true },
-                                          });
-                                          onNotify(`订单 ${o.order_id} 已完成收款/预付款抵扣核销`);
-                                          await loadBillingData();
-                                        },
-                                      })
-                                    }
+                                    onClick={() => openDirectVerifyDialog(o)}
                                     className="rounded-lg bg-[#EAEFFA] px-2.5 py-1 font-bold text-[#0E3386] hover:bg-[#dce7fa] cursor-pointer"
                                   >
                                     预付/直接核销
@@ -655,6 +739,15 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                               >
                                 附表结算单
                               </button>
+                              {canMutate && o.status !== 'voided' && o.status !== 'refunded' && (
+                                <button
+                                  type="button"
+                                  onClick={() => openInvoiceForOrder(o)}
+                                  className="rounded-lg bg-[#FFF3EC] px-2 py-1 font-bold text-[#C2410C] hover:bg-[#ffe5d4] cursor-pointer"
+                                >
+                                  {o.invoice_no ? '已开票/重开' : '申请开票'}
+                                </button>
+                              )}
                               {isSuperAdmin && o.status !== 'refunded' && o.status !== 'voided' && (
                                 <button
                                   type="button"
@@ -692,6 +785,83 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {/* ================= 子面板 1.5：B2B 增值税发票管理 ================= */}
+        {subTab === 'invoices' && (
+          <div role="tabpanel" aria-labelledby={`${tabBaseId}-tab-invoices`} className="p-4">
+            <HqFinanceInvoicesPanel
+              invoices={invoices}
+              orders={orders}
+              policy={channelConfigs?.finance_policy ?? null}
+              canMutate={canMutate}
+              isSuperAdmin={isSuperAdmin}
+              busy={busy}
+              createForm={invoiceCreateForm}
+              setCreateForm={setInvoiceCreateForm}
+              onCreateInvoice={async (form) => {
+                await runAction(async () => {
+                  await hqRequest('/billing/finance/invoices', {
+                    method: 'POST',
+                    body: {
+                      order_id: form.order_id || null,
+                      invoice_type: form.invoice_type,
+                      buyer_title: form.buyer_title.trim(),
+                      buyer_tax_no: form.buyer_tax_no.trim() || null,
+                      buyer_bank_info: form.buyer_bank_info.trim() || null,
+                      buyer_address_phone: form.buyer_address_phone.trim() || null,
+                      buyer_email: form.buyer_email.trim() || null,
+                      amount_yuan: Number(form.amount_yuan),
+                      tax_rate_bps: form.tax_rate_bps,
+                      notes: form.notes.trim() || null,
+                    },
+                  });
+                  setInvoiceCreateForm(null);
+                  onNotify('增值税发票申请已提交');
+                  await loadBillingData();
+                });
+              }}
+              onIssueInvoice={async (invoiceId, payload) => {
+                await runAction(async () => {
+                  await hqRequest(`/billing/finance/invoices/${invoiceId}/issue`, {
+                    method: 'POST',
+                    body: {
+                      invoice_code: payload.invoice_code.trim() || null,
+                      invoice_no: payload.invoice_no.trim(),
+                      pdf_url: payload.pdf_url.trim() || null,
+                      notes: payload.notes.trim() || null,
+                    },
+                  });
+                  onNotify(`已完成发票 ${invoiceId} 开票登记并回写关联订单`);
+                  await loadBillingData();
+                });
+              }}
+              onReverseInvoice={(inv) =>
+                setInputDialog({
+                  title: `${inv.status === 'issued' ? '红冲作废发票' : '驳回开票申请'} ${inv.invoice_id}`,
+                  subtitle: `${inv.buyer_title} · 含税 ${formatYuan(inv.amount_yuan)}`,
+                  fieldLabel: inv.status === 'issued' ? '红冲原因说明 *' : '驳回原因说明 *',
+                  placeholder: '例如：购方抬头或税号变更需重开',
+                  value: '',
+                  confirmLabel: inv.status === 'issued' ? '确认红冲' : '确认驳回',
+                  danger: true,
+                  onConfirm: async (reason) => {
+                    await hqRequest(`/billing/finance/invoices/${inv.invoice_id}/reverse`, {
+                      method: 'POST',
+                      body: { reason: reason.trim() },
+                    });
+                    onNotify(`发票 ${inv.invoice_id} 状态已更新`, 'warn');
+                    await loadBillingData();
+                  },
+                })
+              }
+              onExportInvoicesCsv={() =>
+                void downloadHqFile('/billing/finance/invoices/export', 'yq-arena-vat-invoices.csv').catch((err) => {
+                  if (!onAuthErr?.(err)) onNotify(err instanceof Error ? err.message : '导出发票台账失败', 'warn');
+                })
+              }
+            />
           </div>
         )}
 
@@ -1054,6 +1224,15 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                       {ch.account_name} · {ch.bank_name} ({ch.account_number_masked})
                     </div>
                   )}
+                  <div className="mt-2.5 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('channel_settings')}
+                      className="text-[11px] font-bold text-[#0E3386] hover:underline cursor-pointer"
+                    >
+                      去网页配置 / 自检 →
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1293,6 +1472,24 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {/* ================= 子面板 6：收款渠道与财务策略网页热配置 ================= */}
+        {subTab === 'channel_settings' && (
+          <div role="tabpanel" aria-labelledby={`${tabBaseId}-tab-channel_settings`} className="p-4">
+            <HqFinanceSettingsPanel
+              configs={channelConfigs}
+              isSuperAdmin={isSuperAdmin}
+              canTest={isSuperAdmin || adminRole === 'ops_operator'}
+              onSaved={async (updated) => {
+                setChannelConfigs(updated);
+                await loadBillingData();
+              }}
+              onNotify={onNotify}
+              onAuthErr={onAuthErr}
+              onCopyText={handleCopyText}
+            />
           </div>
         )}
       </div>

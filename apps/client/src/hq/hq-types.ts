@@ -976,4 +976,166 @@ export interface HqPaymentReconciliation {
   updated_at: string;
 }
 
+export interface HqFinanceOverviewResp {
+  ok: boolean;
+  kpis: {
+    total_contract_yuan: number;
+    total_yuanqee_settled_yuan: number;
+    total_cash_in_yuan: number;
+    total_refunded_yuan: number;
+    net_cash_flow_yuan: number;
+    prepayment_pool_yuan: number;
+    prepayment_deducted_yuan: number;
+    ar_unpaid_count: number;
+    ar_unpaid_yuan: number;
+    ar_0_7d_yuan: number;
+    ar_8_30d_yuan: number;
+    ar_over_30d_yuan: number;
+    issued_invoice_count: number;
+    issued_invoice_yuan: number;
+    issued_net_revenue_yuan: number;
+    issued_output_tax_yuan: number;
+    pending_invoice_count: number;
+    pending_invoice_yuan: number;
+  };
+  channel_breakdown: Array<{
+    channel: string;
+    count: number;
+    amount_yuan: number;
+    share_pct: number;
+  }>;
+  monthly_trend: Array<{
+    month: string;
+    order_count: number;
+    contract_yuan: number;
+    yuanqee_settled_yuan: number;
+    cash_in_yuan: number;
+    refund_yuan: number;
+    invoiced_yuan: number;
+  }>;
+  accounts_receivable: Array<{
+    order_id: string;
+    contract_no?: string | null;
+    school_code: string;
+    school_name: string;
+    city: string;
+    deal_mode: string;
+    signing_partner_name: string;
+    yuanqee_settlement_yuan: number;
+    additional_payable_yuan: number;
+    days_outstanding: number;
+    aging_bucket: '0_7d' | '8_30d' | 'over_30d';
+    created_at: string;
+  }>;
+}
+
+export interface HqFinanceInvoice {
+  invoice_id: string;
+  order_id?: string | null;
+  payment_id?: string | null;
+  partner_id?: string | null;
+  school_code?: string | null;
+  invoice_type: 'vat_normal' | 'vat_special';
+  buyer_title: string;
+  buyer_tax_no?: string | null;
+  buyer_bank_info?: string | null;
+  buyer_address_phone?: string | null;
+  buyer_email?: string | null;
+  amount_fen: number;
+  amount_yuan: number;
+  tax_rate_bps: number;
+  tax_rate_pct: number;
+  net_amount_yuan: number;
+  tax_amount_yuan: number;
+  status: 'requested' | 'issued' | 'red_reversed' | 'rejected';
+  invoice_code?: string | null;
+  invoice_no?: string | null;
+  pdf_url?: string | null;
+  issued_by?: string | null;
+  issued_at?: string | null;
+  red_reason?: string | null;
+  red_at?: string | null;
+  notes?: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HqChannelConfigsResp {
+  ok: boolean;
+  hot_reload_revision: number;
+  wechat_v3: {
+    enabled: boolean;
+    configured: boolean;
+    mch_id: string;
+    app_id: string;
+    mch_serial_no: string;
+    auth_mode: 'public_key' | 'auto_cert';
+    public_key_id: string;
+    private_key_configured: boolean;
+    private_key_path: string;
+    api_v3_key_configured: boolean;
+    api_v3_key_masked: string;
+    public_key_configured: boolean;
+    public_key_path: string;
+    notify_url: string;
+    refund_notify_url: string;
+    source: string;
+    updated_by?: string | null;
+    updated_at?: string | null;
+  };
+  alipay: {
+    enabled: boolean;
+    configured: boolean;
+    app_id: string;
+    seller_id: string;
+    gateway_url: string;
+    sign_type: 'RSA2' | 'RSA';
+    private_key_configured: boolean;
+    alipay_public_key_configured: boolean;
+    notify_url: string;
+    return_url: string;
+    source: string;
+    updated_by?: string | null;
+    updated_at?: string | null;
+  };
+  bank_transfer: {
+    enabled: boolean;
+    configured: boolean;
+    account_name: string;
+    bank_name: string;
+    account_number: string;
+    bank_branch_code: string;
+    expire_hours: number;
+    source: string;
+    updated_by?: string | null;
+    updated_at?: string | null;
+  };
+  finance_policy: {
+    seller_company_name: string;
+    seller_tax_no: string;
+    seller_address_phone: string;
+    default_invoice_type: 'vat_normal' | 'vat_special';
+    default_tax_rate_bps: number;
+    default_payment_expire_minutes: number;
+    v21_annual_only_new_contracts: boolean;
+    public_webhook_base_url: string;
+    source: string;
+    updated_by?: string | null;
+    updated_at?: string | null;
+  };
+}
+
+export interface HqChannelConfigTestResp {
+  ok: boolean;
+  channel_group: string;
+  passed: boolean;
+  summary: string;
+  checks: Array<{
+    name: string;
+    ok: boolean;
+    message: string;
+  }>;
+}
+
 export type HqTab = 'overview' | 'monitor' | 'analytics' | 'billing' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';

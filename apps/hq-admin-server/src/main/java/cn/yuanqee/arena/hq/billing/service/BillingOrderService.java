@@ -1,6 +1,7 @@
 package cn.yuanqee.arena.hq.billing.service;
 
 import cn.yuanqee.arena.hq.billing.V21PricingCalculator;
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService;
 import cn.yuanqee.arena.hq.billing.V21PricingCalculator.SettlementBreakdown;
 import cn.yuanqee.arena.hq.billing.dto.BillingDtos.*;
 import cn.yuanqee.arena.hq.billing.entity.BillingOrder;
@@ -58,6 +59,7 @@ public class BillingOrderService {
     private final AuditChainService auditChainService;
     private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
+    private final FinanceChannelConfigService financeConfigService;
     private final boolean v21AnnualOnlyNewContracts;
 
     public BillingOrderService(
@@ -74,6 +76,7 @@ public class BillingOrderService {
             AuditChainService auditChainService,
             RedisMiddlewareService redisMiddleware,
             ObjectMapper objectMapper,
+            FinanceChannelConfigService financeConfigService,
             @Value("${yq.hq.billing.v21-annual-only-new-contracts:false}") boolean v21AnnualOnlyNewContracts
     ) {
         this.orderRepo = orderRepo;
@@ -89,6 +92,7 @@ public class BillingOrderService {
         this.auditChainService = auditChainService;
         this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
+        this.financeConfigService = financeConfigService;
         this.v21AnnualOnlyNewContracts = v21AnnualOnlyNewContracts;
     }
 
@@ -106,7 +110,10 @@ public class BillingOrderService {
     public Map<String, Object> getPolicy() {
         Map<String, Object> pricing = new LinkedHashMap<>();
         pricing.put("policy_version", V21PricingCalculator.POLICY_VERSION);
-        pricing.put("v21_annual_only_new_contracts", v21AnnualOnlyNewContracts);
+        boolean annualOnly = financeConfigService != null
+                ? financeConfigService.getFinancePolicy().v21AnnualOnlyNewContracts()
+                : v21AnnualOnlyNewContracts;
+        pricing.put("v21_annual_only_new_contracts", annualOnly);
         pricing.put("standard_annual_price_fen", V21PricingCalculator.STANDARD_ANNUAL_PRICE_FEN);
         pricing.put("standard_annual_price_yuan", V21PricingCalculator.fenToYuan(V21PricingCalculator.STANDARD_ANNUAL_PRICE_FEN));
         pricing.put("ordinary_partner_discount_bps", V21PricingCalculator.ORDINARY_PARTNER_DISCOUNT_BPS);

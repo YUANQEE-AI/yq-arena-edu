@@ -1,5 +1,7 @@
 package cn.yuanqee.arena.hq.billing.payment.gateway;
 
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService;
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService.WechatConfigSnapshot;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import com.wechat.pay.java.core.Config;
@@ -31,7 +33,6 @@ import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -42,10 +43,8 @@ import java.util.*;
 import java.util.function.Supplier;
 
 /**
- * Official WeChat Pay V3 Java SDK (com.github.wechatpay-apiv3:wechatpay-java) direct adapter.
- * Supports BOTH WeChat Pay Public Key mode (RSAPublicKeyConfig, recommended for new merchants)
- * and Auto-Rotating Platform Certificate mode (RSAAutoCertificateConfig), Native QR pay,
- * active query, close, original-route refund, AES-256-GCM + RSA webhook parsing, and trade bill API.
+ * Official WeChat Pay V3 Java SDK (com.github.wechatpay-apiv3:wechatpay-java) direct adapter
+ * with zero-restart hot reload driven by FinanceChannelConfigService.
  */
 @Component
 public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
@@ -54,24 +53,15 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
     private static final DateTimeFormatter RFC3339_CN =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss+08:00").withZone(ZoneId.of("Asia/Shanghai"));
 
-    private final boolean enabled;
-    private final String mchId;
-    private final String appId;
-    private final String mchSerialNo;
-    private final String privateKeyPem;
-    private final String privateKeyPath;
-    private final String apiV3Key;
-    private final String publicKeyId;
-    private final String publicKeyPem;
-    private final String publicKeyPath;
-    private final String notifyUrl;
-    private final String refundNotifyUrl;
+    private final FinanceChannelConfigService configService;
     private final CircuitBreaker circuitBreaker;
     private final Bulkhead bulkhead;
 
+    private volatile long cachedRevision = -1L;
     private volatile SdkRuntime cachedRuntime;
 
     private record SdkRuntime(
+            WechatConfigSnapshot snapshot,
             Config config,
             NotificationConfig notificationConfig,
             NativePayService nativePayService,
@@ -82,33 +72,11 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
     ) {}
 
     public WechatPayV3GatewayAdapter(
-            @Value("${yq.hq.payment.wechat.enabled:false}") boolean enabled,
-            @Value("${yq.hq.payment.wechat.mch-id:}") String mchId,
-            @Value("${yq.hq.payment.wechat.app-id:}") String appId,
-            @Value("${yq.hq.payment.wechat.mch-serial-no:}") String mchSerialNo,
-            @Value("${yq.hq.payment.wechat.private-key-pem:}") String privateKeyPem,
-            @Value("${yq.hq.payment.wechat.private-key-path:}") String privateKeyPath,
-            @Value("${yq.hq.payment.wechat.api-v3-key:}") String apiV3Key,
-            @Value("${yq.hq.payment.wechat.public-key-id:}") String publicKeyId,
-            @Value("${yq.hq.payment.wechat.public-key-pem:}") String publicKeyPem,
-            @Value("${yq.hq.payment.wechat.public-key-path:}") String publicKeyPath,
-            @Value("${yq.hq.payment.wechat.notify-url:}") String notifyUrl,
-            @Value("${yq.hq.payment.wechat.refund-notify-url:}") String refundNotifyUrl,
+            FinanceChannelConfigService configService,
             CircuitBreakerRegistry cbRegistry,
             BulkheadRegistry bhRegistry
     ) {
-        this.enabled = enabled;
-        this.mchId = trimToEmpty(mchId);
-        this.appId = trimToEmpty(appId);
-        this.mchSerialNo = trimToEmpty(mchSerialNo);
-        this.privateKeyPem = unescapePem(privateKeyPem);
-        this.privateKeyPath = trimToEmpty(privateKeyPath);
-        this.apiV3Key = trimToEmpty(apiV3Key);
-        this.publicKeyId = trimToEmpty(publicKeyId);
-        this.publicKeyPem = unescapePem(publicKeyPem);
-        this.publicKeyPath = trimToEmpty(publicKeyPath);
-        this.notifyUrl = trimToEmpty(notifyUrl);
-        this.refundNotifyUrl = trimToEmpty(refundNotifyUrl);
+        this.configService = configService;
         this.circuitBreaker = cbRegistry.circuitBreaker("paymentGateway");
         this.bulkhead = bhRegistry.bulkhead("paymentGateway");
     }
@@ -125,75 +93,77 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
 
     @Override
     public boolean isEnabled() {
-        return enabled;
+        return configService.getWechatConfig().enabled();
     }
 
     @Override
     public boolean isConfigured() {
-        boolean hasPrivateKey = !privateKeyPem.isEmpty() || !privateKeyPath.isEmpty();
-        return enabled && !mchId.isEmpty() && !appId.isEmpty()
-                && !mchSerialNo.isEmpty() && hasPrivateKey && !apiV3Key.isEmpty();
-    }
-
-    public boolean usesPublicKeyMode() {
-        return !publicKeyId.isEmpty() && (!publicKeyPem.isEmpty() || !publicKeyPath.isEmpty());
+        return configService.getWechatConfig().isConfigured();
     }
 
     @Override
     public Map<String, Object> describeStatus() {
+        WechatConfigSnapshot cfg = configService.getWechatConfig();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("channel", CHANNEL_WECHAT_NATIVE);
         m.put("display_name", displayName());
         m.put("sdk", "com.github.wechatpay-apiv3:wechatpay-java:0.2.17");
-        m.put("enabled", enabled);
-        m.put("configured", isConfigured());
-        m.put("auth_mode", usesPublicKeyMode() ? "RSAPublicKeyConfig" : "RSAAutoCertificateConfig");
-        m.put("mch_id_configured", !mchId.isEmpty());
-        m.put("notify_url_configured", !notifyUrl.isEmpty());
+        m.put("enabled", cfg.enabled());
+        m.put("configured", cfg.isConfigured());
+        m.put("auth_mode", cfg.usesPublicKeyMode() ? "RSAPublicKeyConfig" : "RSAAutoCertificateConfig");
+        m.put("mch_id_configured", !cfg.mchId().isEmpty());
+        m.put("notify_url_configured", !cfg.notifyUrl().isEmpty());
+        m.put("config_source", cfg.source());
         return m;
     }
 
     private SdkRuntime getOrCreateRuntime() {
-        if (!isConfigured()) {
+        long rev = configService.getConfigRevision();
+        WechatConfigSnapshot cfg = configService.getWechatConfig();
+        if (!cfg.isConfigured()) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
-                    "微信支付 V3 官方通道未完成配置（请设置 YQ_WECHAT_PAY_ENABLED=true、YQ_WECHAT_MCH_ID、YQ_WECHAT_APP_ID、"
-                            + "YQ_WECHAT_MCH_SERIAL_NO、YQ_WECHAT_PRIVATE_KEY_PEM/PATH、YQ_WECHAT_API_V3_KEY 及 YQ_WECHAT_NOTIFY_URL）");
+                    "微信支付 V3 官方通道未完成配置，请在「财务与渠道 -> 收款渠道配置」中填写商户号、AppID、证书序列号、APIv3 密钥与商户私钥并启用");
         }
         SdkRuntime rt = cachedRuntime;
-        if (rt == null) {
+        if (rt == null || cachedRevision != rev) {
             synchronized (this) {
-                rt = cachedRuntime;
-                if (rt == null) {
+                rev = configService.getConfigRevision();
+                cfg = configService.getWechatConfig();
+                if (!cfg.isConfigured()) {
+                    throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "微信支付 V3 官方通道未完成配置");
+                }
+                if (cachedRuntime == null || cachedRevision != rev) {
                     Config config;
                     NotificationConfig notifConfig;
                     String authMode;
-                    if (usesPublicKeyMode()) {
+                    if (cfg.usesPublicKeyMode()) {
                         RSAPublicKeyConfig.Builder b = new RSAPublicKeyConfig.Builder()
-                                .merchantId(mchId)
-                                .merchantSerialNumber(mchSerialNo)
-                                .apiV3Key(apiV3Key)
-                                .publicKeyId(publicKeyId);
-                        if (!privateKeyPem.isEmpty()) b.privateKey(privateKeyPem);
-                        else b.privateKeyFromPath(privateKeyPath);
-                        if (!publicKeyPem.isEmpty()) b.publicKey(publicKeyPem);
-                        else b.publicKeyFromPath(publicKeyPath);
+                                .merchantId(cfg.mchId())
+                                .merchantSerialNumber(cfg.mchSerialNo())
+                                .apiV3Key(cfg.apiV3Key())
+                                .publicKeyId(cfg.publicKeyId());
+                        if (!cfg.privateKeyPem().isEmpty()) b.privateKey(cfg.privateKeyPem());
+                        else b.privateKeyFromPath(cfg.privateKeyPath());
+                        if (!cfg.publicKeyPem().isEmpty()) b.publicKey(cfg.publicKeyPem());
+                        else b.publicKeyFromPath(cfg.publicKeyPath());
                         RSAPublicKeyConfig pkCfg = b.build();
                         config = pkCfg;
                         notifConfig = pkCfg;
                         authMode = "RSAPublicKeyConfig";
                     } else {
                         RSAAutoCertificateConfig.Builder b = new RSAAutoCertificateConfig.Builder()
-                                .merchantId(mchId)
-                                .merchantSerialNumber(mchSerialNo)
-                                .apiV3Key(apiV3Key);
-                        if (!privateKeyPem.isEmpty()) b.privateKey(privateKeyPem);
-                        else b.privateKeyFromPath(privateKeyPath);
+                                .merchantId(cfg.mchId())
+                                .merchantSerialNumber(cfg.mchSerialNo())
+                                .apiV3Key(cfg.apiV3Key());
+                        if (!cfg.privateKeyPem().isEmpty()) b.privateKey(cfg.privateKeyPem());
+                        else b.privateKeyFromPath(cfg.privateKeyPath());
                         RSAAutoCertificateConfig autoCfg = b.build();
                         config = autoCfg;
                         notifConfig = autoCfg;
                         authMode = "RSAAutoCertificateConfig";
                     }
                     rt = new SdkRuntime(
+                            cfg,
                             config,
                             notifConfig,
                             new NativePayService.Builder().config(config).build(),
@@ -203,7 +173,10 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
                             authMode
                     );
                     cachedRuntime = rt;
-                    log.info("Initialized official WeChat Pay V3 SDK runtime (mode={})", authMode);
+                    cachedRevision = rev;
+                    log.info("Hot-reloaded WeChat Pay V3 SDK runtime (mode={}, source={}, rev={})", authMode, cfg.source(), rev);
+                } else {
+                    rt = cachedRuntime;
                 }
             }
         }
@@ -213,8 +186,9 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
     @Override
     public CreatePaymentResult createPayment(CreatePaymentCmd cmd) {
         SdkRuntime rt = getOrCreateRuntime();
-        if (notifyUrl.isEmpty()) {
-            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "微信支付 V3 缺少 YQ_WECHAT_NOTIFY_URL 回调地址配置");
+        WechatConfigSnapshot cfg = rt.snapshot();
+        if (cfg.notifyUrl().isEmpty()) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "微信支付 V3 缺少异步回调地址（notify_url）配置");
         }
         if (cmd.amountFen() > Integer.MAX_VALUE) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "单笔微信支付金额超出上限");
@@ -224,10 +198,10 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
         amount.setTotal((int) cmd.amountFen());
         amount.setCurrency("CNY");
         req.setAmount(amount);
-        req.setAppid(appId);
-        req.setMchid(mchId);
+        req.setAppid(cfg.appId());
+        req.setMchid(cfg.mchId());
         req.setDescription(truncate(cmd.subject(), 120));
-        req.setNotifyUrl(notifyUrl);
+        req.setNotifyUrl(cfg.notifyUrl());
         req.setOutTradeNo(cmd.outTradeNo());
         if (cmd.attach() != null && !cmd.attach().isBlank()) {
             req.setAttach(truncate(cmd.attach(), 120));
@@ -247,7 +221,7 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
     public QueryPaymentResult queryPayment(String outTradeNo, String channel) {
         SdkRuntime rt = getOrCreateRuntime();
         QueryOrderByOutTradeNoRequest req = new QueryOrderByOutTradeNoRequest();
-        req.setMchid(mchId);
+        req.setMchid(rt.snapshot().mchId());
         req.setOutTradeNo(outTradeNo);
 
         Transaction tx = executeResilient(() -> rt.nativePayService().queryOrderByOutTradeNo(req));
@@ -266,7 +240,7 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
         if (!isConfigured()) return;
         SdkRuntime rt = getOrCreateRuntime();
         CloseOrderRequest req = new CloseOrderRequest();
-        req.setMchid(mchId);
+        req.setMchid(rt.snapshot().mchId());
         req.setOutTradeNo(outTradeNo);
         executeResilient(() -> {
             rt.nativePayService().closeOrder(req);
@@ -289,29 +263,19 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
         }
         req.setOutRefundNo(cmd.outRefundNo());
         req.setReason(truncate(cmd.reason(), 80));
-        if (!refundNotifyUrl.isEmpty()) {
-            req.setNotifyUrl(refundNotifyUrl);
+        if (!rt.snapshot().refundNotifyUrl().isEmpty()) {
+            req.setNotifyUrl(rt.snapshot().refundNotifyUrl());
         }
 
         Refund refund = executeResilient(() -> rt.refundService().create(req));
         if (refund == null) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "微信支付 V3 原路退款无响应");
         }
-        String status = mapWechatRefundStatus(refund.getStatus());
-        return new RefundPaymentResult(status, refund.getRefundId(), refund.getSuccessTime(), refund.toString());
+        return new RefundPaymentResult(mapWechatRefundStatus(refund.getStatus()), refund.getRefundId(), refund.getSuccessTime(), refund.toString());
     }
 
-    /**
-     * Cryptographically verifies WeChat Pay V3 payment callback signature + decrypts AES-256-GCM resource
-     * using official NotificationParser.
-     */
     public VerifiedWebhookEvent verifyAndParsePaymentNotify(
-            String serialNumber,
-            String nonce,
-            String timestamp,
-            String signature,
-            String signType,
-            String rawBody
+            String serialNumber, String nonce, String timestamp, String signature, String signType, String rawBody
     ) {
         SdkRuntime rt = getOrCreateRuntime();
         return verifyAndParsePaymentNotifyWithParser(
@@ -319,17 +283,9 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
         );
     }
 
-    /**
-     * Pure static verification helper using official NotificationParser (directly testable with real RSA + AES-GCM keys).
-     */
     public static VerifiedWebhookEvent verifyAndParsePaymentNotifyWithParser(
             NotificationParser parser,
-            String serialNumber,
-            String nonce,
-            String timestamp,
-            String signature,
-            String signType,
-            String rawBody
+            String serialNumber, String nonce, String timestamp, String signature, String signType, String rawBody
     ) {
         RequestParam param = buildRequestParam(serialNumber, nonce, timestamp, signature, signType, rawBody);
         Transaction tx;
@@ -344,7 +300,6 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
                 ? tx.getAmount().getTotal().longValue() : 0L;
         String payer = tx.getPayer() != null ? tx.getPayer().getOpenid() : null;
         String state = mapWechatTradeState(tx.getTradeState());
-        String eventStatus = "PAID".equals(state) ? "SUCCEEDED" : state;
         return new VerifiedWebhookEvent(
                 "PAYMENT",
                 tx.getOutTradeNo(),
@@ -352,23 +307,15 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
                 tx.getTransactionId(),
                 null,
                 amountFen,
-                eventStatus,
+                "PAID".equals(state) ? "SUCCEEDED" : state,
                 payer,
                 tx.getSuccessTime() != null ? tx.getSuccessTime() : Instant.now().toString(),
                 tx.toString()
         );
     }
 
-    /**
-     * Cryptographically verifies WeChat Pay V3 refund callback notification.
-     */
     public VerifiedWebhookEvent verifyAndParseRefundNotify(
-            String serialNumber,
-            String nonce,
-            String timestamp,
-            String signature,
-            String signType,
-            String rawBody
+            String serialNumber, String nonce, String timestamp, String signature, String signType, String rawBody
     ) {
         SdkRuntime rt = getOrCreateRuntime();
         return verifyAndParseRefundNotifyWithParser(
@@ -378,12 +325,7 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
 
     public static VerifiedWebhookEvent verifyAndParseRefundNotifyWithParser(
             NotificationParser parser,
-            String serialNumber,
-            String nonce,
-            String timestamp,
-            String signature,
-            String signType,
-            String rawBody
+            String serialNumber, String nonce, String timestamp, String signature, String signType, String rawBody
     ) {
         RequestParam param = buildRequestParam(serialNumber, nonce, timestamp, signature, signType, rawBody);
         RefundNotification rn;
@@ -414,9 +356,7 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
 
     @Override
     public Optional<ChannelBillSummary> fetchDailyBill(LocalDate billDate, String channel) {
-        if (!isConfigured()) {
-            return Optional.empty();
-        }
+        if (!isConfigured()) return Optional.empty();
         try {
             SdkRuntime rt = getOrCreateRuntime();
             GetTradeBillRequest req = new GetTradeBillRequest();
@@ -487,15 +427,6 @@ public class WechatPayV3GatewayAdapter implements PaymentChannelGateway {
         } catch (Exception e) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "微信支付 V3 官方接口调用异常：" + e.getMessage());
         }
-    }
-
-    private static String unescapePem(String raw) {
-        if (raw == null || raw.isBlank()) return "";
-        return raw.replace("\\n", "\n").trim();
-    }
-
-    private static String trimToEmpty(String s) {
-        return s == null ? "" : s.trim();
     }
 
     private static String truncate(String s, int maxLen) {

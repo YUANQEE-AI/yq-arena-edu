@@ -6,6 +6,7 @@ import cn.yuanqee.arena.hq.billing.dto.BillingDtos.TopUpPrepaymentRequest;
 import cn.yuanqee.arena.hq.billing.dto.BillingDtos.VoidRefundOrderRequest;
 import cn.yuanqee.arena.hq.billing.entity.BillingOrder;
 import cn.yuanqee.arena.hq.billing.entity.ChannelPartner;
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService;
 import cn.yuanqee.arena.hq.billing.payment.dto.PaymentDtos.*;
 import cn.yuanqee.arena.hq.billing.payment.entity.PaymentReconciliation;
 import cn.yuanqee.arena.hq.billing.payment.entity.PaymentRefund;
@@ -76,11 +77,11 @@ public class PaymentGatewayService {
     private final WechatPayV3GatewayAdapter wechatGateway;
     private final AlipayGatewayAdapter alipayGateway;
     private final BankTransferGatewayAdapter bankTransferGateway;
+    private final FinanceChannelConfigService financeConfigService;
     private final Map<String, PaymentChannelGateway> gatewayByChannel;
     private final AuditChainService auditChainService;
     private final RedisMiddlewareService redisMiddleware;
     private final ObjectMapper objectMapper;
-    private final int defaultExpireMinutes;
 
     public PaymentGatewayService(
             PaymentTransactionRepository txRepo,
@@ -93,10 +94,10 @@ public class PaymentGatewayService {
             WechatPayV3GatewayAdapter wechatGateway,
             AlipayGatewayAdapter alipayGateway,
             BankTransferGatewayAdapter bankTransferGateway,
+            FinanceChannelConfigService financeConfigService,
             AuditChainService auditChainService,
             RedisMiddlewareService redisMiddleware,
-            ObjectMapper objectMapper,
-            @Value("${yq.hq.payment.default-expire-minutes:120}") int defaultExpireMinutes
+            ObjectMapper objectMapper
     ) {
         this.txRepo = txRepo;
         this.refundRepo = refundRepo;
@@ -108,10 +109,10 @@ public class PaymentGatewayService {
         this.wechatGateway = wechatGateway;
         this.alipayGateway = alipayGateway;
         this.bankTransferGateway = bankTransferGateway;
+        this.financeConfigService = financeConfigService;
         this.auditChainService = auditChainService;
         this.redisMiddleware = redisMiddleware;
         this.objectMapper = objectMapper;
-        this.defaultExpireMinutes = Math.max(5, defaultExpireMinutes);
 
         Map<String, PaymentChannelGateway> map = new LinkedHashMap<>();
         registerGateway(map, wechatGateway);
@@ -143,7 +144,7 @@ public class PaymentGatewayService {
         return Map.of(
                 "ok", true,
                 "architecture", "official_direct_sdk_no_sub_clearing",
-                "default_expire_minutes", defaultExpireMinutes,
+                "default_expire_minutes", financeConfigService.getFinancePolicy().defaultPaymentExpireMinutes(),
                 "channels", channels
         );
     }
@@ -973,7 +974,7 @@ public class PaymentGatewayService {
         if (PaymentChannelGateway.CHANNEL_BANK_TRANSFER.equals(channel)) {
             return Instant.now().plus(Duration.ofHours(bankTransferGateway.getExpireHours()));
         }
-        return Instant.now().plus(Duration.ofMinutes(defaultExpireMinutes));
+        return Instant.now().plus(Duration.ofMinutes(financeConfigService.getFinancePolicy().defaultPaymentExpireMinutes()));
     }
 
     private static String generateOutTradeNo(String prefix) {

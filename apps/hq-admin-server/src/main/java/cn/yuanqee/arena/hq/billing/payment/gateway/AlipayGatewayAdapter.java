@@ -1,6 +1,8 @@
 package cn.yuanqee.arena.hq.billing.payment.gateway;
 
 import cn.yuanqee.arena.hq.billing.V21PricingCalculator;
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService;
+import cn.yuanqee.arena.hq.billing.finance.service.FinanceChannelConfigService.AlipayConfigSnapshot;
 import cn.yuanqee.arena.hq.exception.BusinessException;
 import cn.yuanqee.arena.hq.exception.ErrorCode;
 import com.alipay.api.AlipayApiException;
@@ -31,7 +33,6 @@ import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -43,10 +44,8 @@ import java.util.*;
 import java.util.function.Supplier;
 
 /**
- * Official Alipay Open Platform SDK (com.alipay.sdk:alipay-sdk-java) direct adapter.
- * Supports PC Website Checkout (alipay_page), Face-to-Face QR Code (alipay_precreate),
- * active trade query, trade close, original-route refund, RSA2 webhook verification,
- * and daily settlement bill lookup.
+ * Official Alipay Open Platform SDK (com.alipay.sdk:alipay-sdk-java) direct adapter
+ * with zero-restart hot reload driven by FinanceChannelConfigService.
  */
 @Component
 public class AlipayGatewayAdapter implements PaymentChannelGateway {
@@ -55,42 +54,21 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
     private static final DateTimeFormatter ALIPAY_TIME_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.of("Asia/Shanghai"));
 
-    private final boolean enabled;
-    private final String appId;
-    private final String sellerId;
-    private final String gatewayUrl;
-    private final String privateKey;
-    private final String alipayPublicKey;
-    private final String signType;
-    private final String notifyUrl;
-    private final String returnUrl;
+    private final FinanceChannelConfigService configService;
     private final CircuitBreaker circuitBreaker;
     private final Bulkhead bulkhead;
 
-    private volatile AlipayClient cachedClient;
+    private volatile long cachedRevision = -1L;
+    private volatile ClientRuntime cachedRuntime;
+
+    private record ClientRuntime(AlipayConfigSnapshot snapshot, AlipayClient client) {}
 
     public AlipayGatewayAdapter(
-            @Value("${yq.hq.payment.alipay.enabled:false}") boolean enabled,
-            @Value("${yq.hq.payment.alipay.app-id:}") String appId,
-            @Value("${yq.hq.payment.alipay.seller-id:}") String sellerId,
-            @Value("${yq.hq.payment.alipay.gateway-url:https://openapi.alipay.com/gateway.do}") String gatewayUrl,
-            @Value("${yq.hq.payment.alipay.private-key:}") String privateKey,
-            @Value("${yq.hq.payment.alipay.alipay-public-key:}") String alipayPublicKey,
-            @Value("${yq.hq.payment.alipay.sign-type:RSA2}") String signType,
-            @Value("${yq.hq.payment.alipay.notify-url:}") String notifyUrl,
-            @Value("${yq.hq.payment.alipay.return-url:}") String returnUrl,
+            FinanceChannelConfigService configService,
             CircuitBreakerRegistry cbRegistry,
             BulkheadRegistry bhRegistry
     ) {
-        this.enabled = enabled;
-        this.appId = trimToEmpty(appId);
-        this.sellerId = trimToEmpty(sellerId);
-        this.gatewayUrl = trimToEmpty(gatewayUrl).isEmpty() ? "https://openapi.alipay.com/gateway.do" : gatewayUrl.trim();
-        this.privateKey = normalizeKeyBody(privateKey);
-        this.alipayPublicKey = normalizeKeyBody(alipayPublicKey);
-        this.signType = trimToEmpty(signType).isEmpty() ? "RSA2" : signType.trim().toUpperCase(Locale.ROOT);
-        this.notifyUrl = trimToEmpty(notifyUrl);
-        this.returnUrl = trimToEmpty(returnUrl);
+        this.configService = configService;
         this.circuitBreaker = cbRegistry.circuitBreaker("paymentGateway");
         this.bulkhead = bhRegistry.bulkhead("paymentGateway");
     }
@@ -107,59 +85,75 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
 
     @Override
     public boolean isEnabled() {
-        return enabled;
+        return configService.getAlipayConfig().enabled();
     }
 
     @Override
     public boolean isConfigured() {
-        return enabled && !appId.isEmpty() && !privateKey.isEmpty() && !alipayPublicKey.isEmpty();
+        return configService.getAlipayConfig().isConfigured();
     }
 
     @Override
     public Map<String, Object> describeStatus() {
+        AlipayConfigSnapshot cfg = configService.getAlipayConfig();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("channels", List.of(CHANNEL_ALIPAY_PAGE, CHANNEL_ALIPAY_PRECREATE));
         m.put("display_name", displayName());
         m.put("sdk", "com.alipay.sdk:alipay-sdk-java:4.40.1120.ALL");
-        m.put("enabled", enabled);
-        m.put("configured", isConfigured());
-        m.put("gateway_url", gatewayUrl);
-        m.put("sign_type", signType);
-        m.put("app_id_configured", !appId.isEmpty());
-        m.put("notify_url_configured", !notifyUrl.isEmpty());
+        m.put("enabled", cfg.enabled());
+        m.put("configured", cfg.isConfigured());
+        m.put("gateway_url", cfg.gatewayUrl());
+        m.put("sign_type", cfg.signType());
+        m.put("app_id_configured", !cfg.appId().isEmpty());
+        m.put("notify_url_configured", !cfg.notifyUrl().isEmpty());
+        m.put("config_source", cfg.source());
         return m;
     }
 
-    protected AlipayClient getOrCreateClient() {
-        if (!isConfigured()) {
+    private ClientRuntime getOrCreateRuntime() {
+        long rev = configService.getConfigRevision();
+        AlipayConfigSnapshot cfg = configService.getAlipayConfig();
+        if (!cfg.isConfigured()) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
-                    "支付宝官方通道未完成配置（请设置 YQ_ALIPAY_ENABLED=true、YQ_ALIPAY_APP_ID、YQ_ALIPAY_PRIVATE_KEY、YQ_ALIPAY_PUBLIC_KEY、YQ_ALIPAY_NOTIFY_URL）");
+                    "支付宝官方通道未完成配置，请在「财务与渠道 -> 收款渠道配置」中填写 AppID、应用私钥、支付宝公钥并启用");
         }
-        AlipayClient client = cachedClient;
-        if (client == null) {
+        ClientRuntime rt = cachedRuntime;
+        if (rt == null || cachedRevision != rev) {
             synchronized (this) {
-                client = cachedClient;
-                if (client == null) {
-                    client = new DefaultAlipayClient(
-                            gatewayUrl, appId, privateKey, "json", "UTF-8", alipayPublicKey, signType
+                rev = configService.getConfigRevision();
+                cfg = configService.getAlipayConfig();
+                if (!cfg.isConfigured()) {
+                    throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "支付宝官方通道未完成配置");
+                }
+                if (cachedRuntime == null || cachedRevision != rev) {
+                    AlipayClient client = new DefaultAlipayClient(
+                            cfg.gatewayUrl(), cfg.appId(), cfg.privateKey(), "json", "UTF-8",
+                            cfg.alipayPublicKey(), cfg.signType()
                     );
-                    cachedClient = client;
+                    rt = new ClientRuntime(cfg, client);
+                    cachedRuntime = rt;
+                    cachedRevision = rev;
+                    log.info("Hot-reloaded Alipay SDK client (source={}, rev={})", cfg.source(), rev);
+                } else {
+                    rt = cachedRuntime;
                 }
             }
         }
-        return client;
+        return rt;
     }
 
     @Override
     public CreatePaymentResult createPayment(CreatePaymentCmd cmd) {
-        AlipayClient client = getOrCreateClient();
+        ClientRuntime rt = getOrCreateRuntime();
+        AlipayConfigSnapshot cfg = rt.snapshot();
+        AlipayClient client = rt.client();
         String amountStr = V21PricingCalculator.fenToYuan(cmd.amountFen()).toPlainString();
         String timeExpire = cmd.expireAt() != null ? ALIPAY_TIME_FMT.format(cmd.expireAt()) : null;
 
         if (CHANNEL_ALIPAY_PAGE.equals(cmd.channel())) {
             AlipayTradePagePayRequest req = new AlipayTradePagePayRequest();
-            if (!notifyUrl.isEmpty()) req.setNotifyUrl(notifyUrl);
-            String effReturn = (cmd.returnUrl() != null && !cmd.returnUrl().isBlank()) ? cmd.returnUrl().trim() : returnUrl;
+            if (!cfg.notifyUrl().isEmpty()) req.setNotifyUrl(cfg.notifyUrl());
+            String effReturn = (cmd.returnUrl() != null && !cmd.returnUrl().isBlank()) ? cmd.returnUrl().trim() : cfg.returnUrl();
             if (!effReturn.isEmpty()) req.setReturnUrl(effReturn);
 
             AlipayTradePagePayModel model = new AlipayTradePagePayModel();
@@ -184,9 +178,8 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
             return new CreatePaymentResult(null, null, null, resp.getBody(), null, null, "alipay_page_form_created");
         }
 
-        // Default: alipay_precreate (QR code)
         AlipayTradePrecreateRequest req = new AlipayTradePrecreateRequest();
-        if (!notifyUrl.isEmpty()) req.setNotifyUrl(notifyUrl);
+        if (!cfg.notifyUrl().isEmpty()) req.setNotifyUrl(cfg.notifyUrl());
 
         AlipayTradePrecreateModel model = new AlipayTradePrecreateModel();
         model.setOutTradeNo(cmd.outTradeNo());
@@ -211,7 +204,7 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
 
     @Override
     public QueryPaymentResult queryPayment(String outTradeNo, String channel) {
-        AlipayClient client = getOrCreateClient();
+        AlipayClient client = getOrCreateRuntime().client();
         AlipayTradeQueryRequest req = new AlipayTradeQueryRequest();
         AlipayTradeQueryModel model = new AlipayTradeQueryModel();
         model.setOutTradeNo(outTradeNo);
@@ -238,7 +231,6 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
         String normalized = switch (tradeStatus) {
             case "TRADE_SUCCESS", "TRADE_FINISHED" -> "PAID";
             case "TRADE_CLOSED" -> "CLOSED";
-            case "WAIT_BUYER_PAY" -> "PENDING";
             default -> "PENDING";
         };
         Long paidFen = null;
@@ -252,7 +244,7 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
     @Override
     public void closePayment(String outTradeNo, String channel) {
         if (!isConfigured()) return;
-        AlipayClient client = getOrCreateClient();
+        AlipayClient client = getOrCreateRuntime().client();
         AlipayTradeCloseRequest req = new AlipayTradeCloseRequest();
         AlipayTradeCloseModel model = new AlipayTradeCloseModel();
         model.setOutTradeNo(outTradeNo);
@@ -273,7 +265,7 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
 
     @Override
     public RefundPaymentResult refundPayment(RefundPaymentCmd cmd, String channel) {
-        AlipayClient client = getOrCreateClient();
+        AlipayClient client = getOrCreateRuntime().client();
         AlipayTradeRefundRequest req = new AlipayTradeRefundRequest();
         AlipayTradeRefundModel model = new AlipayTradeRefundModel();
         model.setOutTradeNo(cmd.outTradeNo());
@@ -303,20 +295,14 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
         return new RefundPaymentResult(status, resp.getTradeNo() + "#" + cmd.outRefundNo(), refundedAt, resp.getBody());
     }
 
-    /**
-     * Cryptographically verifies an Alipay asynchronous webhook notification using official
-     * AlipaySignature.rsaCheckV1 and strict app_id / seller_id matching.
-     */
     public VerifiedWebhookEvent verifyAndParseNotify(Map<String, String> params) {
-        if (!isConfigured()) {
+        AlipayConfigSnapshot cfg = configService.getAlipayConfig();
+        if (!cfg.isConfigured()) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "支付宝通道未配置，拒绝处理异步回调");
         }
-        return verifyAndParseNotifyWithKey(params, alipayPublicKey, signType, appId, sellerId);
+        return verifyAndParseNotifyWithKey(params, cfg.alipayPublicKey(), cfg.signType(), cfg.appId(), cfg.sellerId());
     }
 
-    /**
-     * Package/test-accessible pure verification method powered directly by official AlipaySignature.rsaCheckV1.
-     */
     public static VerifiedWebhookEvent verifyAndParseNotifyWithKey(
             Map<String, String> params,
             String expectedAlipayPublicKey,
@@ -372,26 +358,16 @@ public class AlipayGatewayAdapter implements PaymentChannelGateway {
                 : Instant.now().toString();
 
         return new VerifiedWebhookEvent(
-                "PAYMENT",
-                outTradeNo,
-                null,
-                tradeNo,
-                null,
-                amountFen,
-                normalizedStatus,
-                buyerAccount,
-                paidAt,
-                params.toString()
+                "PAYMENT", outTradeNo, null, tradeNo, null, amountFen,
+                normalizedStatus, buyerAccount, paidAt, params.toString()
         );
     }
 
     @Override
     public Optional<ChannelBillSummary> fetchDailyBill(LocalDate billDate, String channel) {
-        if (!isConfigured()) {
-            return Optional.empty();
-        }
+        if (!isConfigured()) return Optional.empty();
         try {
-            AlipayClient client = getOrCreateClient();
+            AlipayClient client = getOrCreateRuntime().client();
             AlipayDataDataserviceBillDownloadurlQueryRequest req = new AlipayDataDataserviceBillDownloadurlQueryRequest();
             AlipayDataDataserviceBillDownloadurlQueryModel model = new AlipayDataDataserviceBillDownloadurlQueryModel();
             model.setBillType("trade");

@@ -89,7 +89,7 @@ const HQ_TAB_TITLES: Record<HqTab, string> = {
   vault: '安全保险箱',
   monitor: '监控大屏',
   analytics: '数据分析',
-  billing: '计费与渠道',
+  billing: '财务与渠道',
   logs: '审计日志',
 };
 
@@ -659,7 +659,7 @@ export const HqAdminApp: React.FC = () => {
     { id: 'analytics', label: '统计报表', Icon: BarChart3 },
     { id: 'orgs', label: '单位管理', Icon: Building2, badge: orgs.length || undefined },
     { id: 'licenses', label: '授权管理', Icon: KeyRound, badge: pendingAppCount || undefined },
-    { id: 'billing', label: '计费与渠道', Icon: Wallet },
+    { id: 'billing', label: '财务与渠道', Icon: Wallet },
     { id: 'control', label: '远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
     { id: 'vouchers', label: '点卡计次', Icon: Coins },
     { id: 'teachers', label: '教师账号', Icon: Users },

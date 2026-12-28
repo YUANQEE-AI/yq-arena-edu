@@ -25,13 +25,13 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Encrypted database vault telemetry, guaranteed online master-key rotation across all 18 encrypted tables
+ * Encrypted database vault telemetry, guaranteed online master-key rotation across all 20 encrypted tables
  * plus encrypted file blobs (including blind-index re-keying), Redis cache flush, and safe file downloads.
  */
 @Service
 public class VaultMaintenanceService {
 
-    public static final int ENCRYPTED_TABLE_COUNT = 18;
+    public static final int ENCRYPTED_TABLE_COUNT = 20;
     public static final String VAULT_MAINTENANCE_LOCK_NAME = "hq_vault_maintenance";
 
     private final EncryptedDataFileRepository fileRepo;
@@ -252,6 +252,16 @@ public class VaultMaintenanceService {
                     false);
             rows += reEncryptTableRaw("hq_payment_reconciliations", "reconcile_id",
                     List.of("discrepancies_json", "generated_by"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_payment_channel_configs", "channel_group",
+                    List.of("display_name", "config_json", "updated_by"),
+                    List.of(),
+                    false);
+            rows += reEncryptTableRaw("hq_finance_invoices", "invoice_id",
+                    List.of("buyer_title", "buyer_tax_no", "buyer_bank_info",
+                            "buyer_address_phone", "buyer_email", "pdf_url",
+                            "issued_by", "red_reason", "notes", "created_by"),
                     List.of(),
                     false);
 
