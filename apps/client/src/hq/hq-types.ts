@@ -629,4 +629,351 @@ export interface HqLicenseApplication {
   updated_at: string;
 }
 
-export type HqTab = 'overview' | 'monitor' | 'analytics' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';
+// ===== V2.1 Channel Billing & Official Payment Gateway Types =====
+
+export interface HqBillingPolicyResp {
+  ok: boolean;
+  pricing: {
+    policy_version: string;
+    v21_annual_only_new_contracts: boolean;
+    standard_annual_price_yuan: number;
+    ordinary_partner_discount_bps: number;
+    ordinary_partner_unit_price_yuan: number;
+    ordinary_partner_list_margin_yuan: number;
+    city_agent_discount_bps: number;
+    city_agent_unit_price_yuan: number;
+    city_agent_initial_prepayment_schools: number;
+    city_agent_initial_prepayment_yuan: number;
+    city_agent_direct_list_margin_yuan: number;
+    city_agent_distribution_margin_yuan: number;
+  };
+  service_scope: {
+    billing_cycle: string;
+    default_sku: string;
+    service_months: number;
+    standard_student_seats: number;
+    standard_teacher_accounts: number;
+    base_curriculum_units: number;
+    expansion_curriculum_units: number;
+    online_training_per_semester: number;
+  };
+  governance: {
+    registration_default_protection_days: number;
+    registration_max_protection_days: number;
+    city_agent_target_90d_schools: number;
+    city_agent_target_180d_schools: number;
+    city_agent_default_annual_target_schools: number;
+    same_school_counted_once_per_year: boolean;
+    prepayment_and_demo_excluded_from_quota: boolean;
+  };
+}
+
+export interface HqChannelPartner {
+  partner_id: string;
+  partner_code: string;
+  partner_name: string;
+  partner_type: 'ordinary_partner' | 'city_exclusive_agent';
+  status: 'active' | 'downgraded' | 'suspended' | 'expired';
+  province?: string | null;
+  city?: string | null;
+  district?: string | null;
+  authorization_scope: 'city_wide' | 'custom_districts';
+  scope_description?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  contact_email?: string | null;
+  discount_bps: number;
+  discount_rate_label: string;
+  unit_purchase_price_yuan: number;
+  initial_prepayment_yuan: number;
+  prepayment_balance_yuan: number;
+  prepayment_deducted_total_yuan: number;
+  prepayment_expire_at?: string | null;
+  auth_start_date?: string | null;
+  auth_end_date?: string | null;
+  target_90d_schools: number;
+  target_180d_schools: number;
+  annual_target_schools: number;
+  renewal_counts_toward_quota: boolean;
+  downgraded_at?: string | null;
+  downgrade_reason?: string | null;
+  prior_rights_snapshot_json?: string | null;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HqPrepaymentLedgerEntry {
+  id: number;
+  partner_id: string;
+  entry_type: 'initial_prepayment' | 'topup' | 'order_deduct' | 'order_refund' | 'adjustment';
+  delta_yuan: number;
+  balance_before_yuan: number;
+  balance_after_yuan: number;
+  order_id?: string | null;
+  school_code?: string | null;
+  reference_no?: string | null;
+  detail: string;
+  actor: string;
+  created_at: string;
+}
+
+export interface HqPartnerAssessment {
+  assessment_year: string;
+  direct_activated_schools: number;
+  distribution_activated_schools: number;
+  counted_quota_schools: number;
+  counted_school_codes: string[];
+  non_quota_activated_orders: number;
+  renewal_counts_toward_quota: boolean;
+  milestones: {
+    target_90d_schools: number;
+    achieved_90d_schools: number;
+    status_90d: string;
+    target_180d_schools: number;
+    achieved_180d_schools: number;
+    status_180d: string;
+    annual_target_schools: number;
+    achieved_annual_schools: number;
+    status_annual: string;
+    days_elapsed: number;
+  };
+  financials: {
+    total_school_payment_yuan: number;
+    total_yuanqee_settlement_yuan: number;
+    total_prepayment_deducted_yuan: number;
+    total_additional_payable_yuan: number;
+    total_city_agent_margin_yuan: number;
+    total_partner_margin_yuan: number;
+    remaining_prepayment_yuan: number;
+  };
+}
+
+export interface HqPartnerDetailResp {
+  ok: boolean;
+  partner: HqChannelPartner;
+  prepayment_ledger: HqPrepaymentLedgerEntry[];
+  assessment: HqPartnerAssessment;
+}
+
+export interface HqSchoolRegistration {
+  registration_id: string;
+  school_code: string;
+  school_name: string;
+  province?: string | null;
+  city: string;
+  district?: string | null;
+  reporting_partner_id: string;
+  reporting_partner_name?: string | null;
+  city_agent_id?: string | null;
+  city_agent_name?: string | null;
+  upstream_supplier_type: 'yuanqee' | 'city_exclusive_agent';
+  progress_summary?: string | null;
+  extension_evidence?: string | null;
+  status: 'pending' | 'approved' | 'extended' | 'expired_released' | 'converted' | 'rejected' | 'cancelled';
+  reported_date: string;
+  protection_start_date?: string | null;
+  protection_end_date?: string | null;
+  max_protection_end_date?: string | null;
+  extension_count: number;
+  days_remaining?: number | null;
+  demo_license_id?: string | null;
+  org_id?: string | null;
+  reviewed_by?: string | null;
+  review_note?: string | null;
+  created_at: string;
+}
+
+export interface HqBillingOrder {
+  order_id: string;
+  contract_no?: string | null;
+  business_type: 'new_sign' | 'renewal';
+  deal_mode: 'non_exclusive_ordinary' | 'exclusive_direct' | 'exclusive_distribution' | 'yuanqee_direct';
+  status: 'draft' | 'confirmed' | 'paid' | 'activated' | 'refunded' | 'voided';
+  school_code: string;
+  school_name: string;
+  province?: string | null;
+  city: string;
+  district?: string | null;
+  org_id?: string | null;
+  registration_id?: string | null;
+  reporting_partner_id?: string | null;
+  reporting_partner_name?: string | null;
+  signing_partner_id?: string | null;
+  signing_partner_name?: string | null;
+  city_agent_id?: string | null;
+  city_agent_name?: string | null;
+  upstream_supplier_type: string;
+  renewal_owner_partner_id?: string | null;
+  list_price_yuan: number;
+  school_payment_yuan: number;
+  partner_purchase_price_yuan: number;
+  yuanqee_settlement_yuan: number;
+  prepayment_deducted_yuan: number;
+  additional_payable_yuan: number;
+  prepayment_balance_after_yuan: number;
+  city_agent_margin_yuan: number;
+  partner_margin_yuan: number;
+  payment_status: 'unpaid' | 'paid' | 'refunded';
+  payment_voucher_ref?: string | null;
+  paid_at?: string | null;
+  invoice_title?: string | null;
+  invoice_no?: string | null;
+  student_seats: number;
+  teacher_accounts: number;
+  pack_ids: string[];
+  license_id?: string | null;
+  activated_at?: string | null;
+  service_start_date?: string | null;
+  service_end_date?: string | null;
+  first_lesson_accepted_at?: string | null;
+  acceptance_note?: string | null;
+  assessment_city?: string | null;
+  assessment_year?: string | null;
+  counts_toward_quota: boolean;
+  business_reviewed_by?: string | null;
+  business_reviewed_at?: string | null;
+  finance_reviewed_by?: string | null;
+  finance_reviewed_at?: string | null;
+  notes?: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface HqBillingSummaryResp {
+  ok: boolean;
+  kpis: {
+    policy_version: string;
+    active_city_agents: number;
+    ordinary_partners: number;
+    total_prepayment_pool_yuan: number;
+    protected_registrations: number;
+    registrations_expiring_7d: number;
+    total_orders: number;
+    paid_orders: number;
+    activated_orders: number;
+    upcoming_renewals_30d: number;
+    total_school_payment_yuan: number;
+    total_yuanqee_settlement_yuan: number;
+    total_prepayment_deducted_yuan: number;
+    total_additional_payable_yuan: number;
+    total_city_agent_margin_yuan: number;
+    total_partner_margin_yuan: number;
+  };
+  city_agent_assessments: Array<{
+    partner_id: string;
+    partner_name: string;
+    city: string;
+    assessment: HqPartnerAssessment;
+  }>;
+  upcoming_renewals: HqBillingOrder[];
+}
+
+export interface HqBillingQuoteResp {
+  ok: boolean;
+  quote: {
+    deal_mode: string;
+    upstream_supplier_type: string;
+    signing_partner_name?: string | null;
+    city_agent_name?: string | null;
+    available_prepayment_yuan: number;
+    list_price_yuan: number;
+    school_payment_yuan: number;
+    partner_purchase_price_yuan: number;
+    yuanqee_settlement_yuan: number;
+    prepayment_deducted_yuan: number;
+    additional_payable_yuan: number;
+    prepayment_balance_after_yuan: number;
+    city_agent_margin_yuan: number;
+    partner_margin_yuan: number;
+  };
+}
+
+export interface HqSettlementSheetResp {
+  ok: boolean;
+  template: string;
+  status: string;
+  basic_info: Record<string, unknown>;
+  settlement_info: Record<string, unknown>;
+  delivery_and_assessment: Record<string, unknown>;
+}
+
+export interface HqPaymentChannelStatus {
+  channel?: string;
+  channels?: string[];
+  display_name: string;
+  sdk: string;
+  enabled: boolean;
+  configured: boolean;
+  auth_mode?: string;
+  sign_type?: string;
+  account_name?: string;
+  bank_name?: string;
+  account_number_masked?: string;
+}
+
+export interface HqPaymentChannelsResp {
+  ok: boolean;
+  architecture: string;
+  default_expire_minutes: number;
+  channels: HqPaymentChannelStatus[];
+}
+
+export interface HqPaymentBankInstructions {
+  account_name: string;
+  bank_name: string;
+  account_number: string;
+  bank_branch_code?: string;
+  amount_yuan: number;
+  remittance_memo_code: string;
+  instruction: string;
+}
+
+export interface HqPaymentTransaction {
+  payment_id: string;
+  out_trade_no: string;
+  business_purpose: 'order_settlement' | 'partner_prepayment_topup';
+  order_id?: string | null;
+  partner_id?: string | null;
+  school_code?: string | null;
+  channel: 'wechat_native' | 'alipay_page' | 'alipay_precreate' | 'bank_transfer';
+  provider_trade_no?: string | null;
+  amount_yuan: number;
+  currency: string;
+  subject: string;
+  status: 'pending' | 'succeeded' | 'failed' | 'closed' | 'refunded';
+  pay_url?: string | null;
+  code_url?: string | null;
+  form_html?: string | null;
+  bank_memo_code?: string | null;
+  bank_instructions?: HqPaymentBankInstructions | null;
+  bank_voucher_ref?: string | null;
+  payer_account?: string | null;
+  expire_at?: string | null;
+  paid_at?: string | null;
+  notify_verified: boolean;
+  failure_reason?: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface HqPaymentReconciliation {
+  reconcile_id: string;
+  bill_date: string;
+  channel: string;
+  local_paid_count: number;
+  local_paid_yuan: number;
+  local_refund_count: number;
+  local_refund_yuan: number;
+  channel_paid_count: number;
+  channel_paid_yuan: number;
+  channel_refund_count: number;
+  channel_refund_yuan: number;
+  discrepancy_count: number;
+  status: 'matched' | 'mismatch' | 'pending_channel_bill';
+  discrepancies_json?: string | null;
+  generated_by: string;
+  updated_at: string;
+}
+
+export type HqTab = 'overview' | 'monitor' | 'analytics' | 'billing' | 'orgs' | 'licenses' | 'control' | 'vouchers' | 'teachers' | 'packs' | 'vault' | 'logs';

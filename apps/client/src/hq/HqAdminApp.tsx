@@ -21,6 +21,7 @@ import {
   Smartphone,
   User,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { AppTopBar } from '../components/AppChrome';
@@ -42,6 +43,9 @@ const HqMonitorDashboardTab = React.lazy(() =>
 );
 const HqAnalyticsTab = React.lazy(() =>
   import('./HqAnalyticsTab').then((m) => ({ default: m.HqAnalyticsTab })),
+);
+const HqBillingTab = React.lazy(() =>
+  import('./HqBillingTab').then((m) => ({ default: m.HqBillingTab })),
 );
 import type {
   HqAuditLog,
@@ -85,6 +89,7 @@ const HQ_TAB_TITLES: Record<HqTab, string> = {
   vault: '安全保险箱',
   monitor: '监控大屏',
   analytics: '数据分析',
+  billing: '计费与渠道',
   logs: '审计日志',
 };
 
@@ -135,6 +140,7 @@ export const HqAdminApp: React.FC = () => {
       const qTab = new URLSearchParams(window.location.search).get('tab');
       if (qTab === 'monitor') return 'monitor';
       if (qTab === 'analytics') return 'analytics';
+      if (qTab === 'billing') return 'billing';
     }
     return 'overview';
   });
@@ -653,6 +659,7 @@ export const HqAdminApp: React.FC = () => {
     { id: 'analytics', label: '统计报表', Icon: BarChart3 },
     { id: 'orgs', label: '单位管理', Icon: Building2, badge: orgs.length || undefined },
     { id: 'licenses', label: '授权管理', Icon: KeyRound, badge: pendingAppCount || undefined },
+    { id: 'billing', label: '计费与渠道', Icon: Wallet },
     { id: 'control', label: '远程控制', Icon: Radio, badge: controlData?.stats.pending_commands || undefined },
     { id: 'vouchers', label: '点卡计次', Icon: Coins },
     { id: 'teachers', label: '教师账号', Icon: Users },
@@ -1168,6 +1175,16 @@ export const HqAdminApp: React.FC = () => {
             {tab === 'analytics' && (
             <HqAnalyticsTab
               active={tab === 'analytics'}
+              onNotify={notify}
+              onAuthErr={handleAuthErr}
+            />
+            )}
+
+            {tab === 'billing' && (
+            <HqBillingTab
+              active={tab === 'billing'}
+              adminRole={adminUser.role}
+              onRefreshParent={() => refreshAll({ silent: true })}
               onNotify={notify}
               onAuthErr={handleAuthErr}
             />

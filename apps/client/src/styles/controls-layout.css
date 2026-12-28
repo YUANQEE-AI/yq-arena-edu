@@ -528,3 +528,13 @@
   }
 }
 
+/* Native <dialog> modal scroll containment (prevents scroll chaining to underlying page) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+
