@@ -337,7 +337,7 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                             },
                           });
                           await refreshAll();
-                          flash(`已一键生成 1–${r.count} 号固定 IP 机位（${r.range}）！`);
+                          flash(`已批量生成 1–${r.count} 号固定 IP 机位（${r.range}）`);
                         } catch (err) {
                           if (!handleAuthExpired(err)) {
                             flash(err instanceof Error ? err.message : '批量生成失败', 'err');
@@ -346,7 +346,7 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                       }}
                       className="yq-btn-primary yq-btn-sm cursor-pointer"
                     >
-                      一键批量生成
+                      批量生成
                     </button>
                   </div>
                 </div>
@@ -364,7 +364,7 @@ export const AdminTeachersSeatsTab: React.FC<AdminTeachersSeatsTabProps> = ({
                   <p className="text-xs leading-relaxed text-[#475569]">
                     <strong>双层防脱离方案：</strong>
                     （1）Windows 桌面端内置底层键鼠钩子（拦截 Win / Alt+Tab / Ctrl+Shift+Esc）、多屏肃静黑屏、防强杀 2 秒自拉起守护与远程重启/关机；
-                    （2）搭配一键策略包在机房母盘配置原生任务管理器管控、Win 键禁用、开机常驻守护任务及单应用 Kiosk（完全兼容还原卡，支持一键还原）。
+                    （2）搭配系统策略包在机房母盘配置原生任务管理器管控、Win 键禁用、开机常驻守护任务及单应用 Kiosk（完全兼容还原卡，支持一键还原）。
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">

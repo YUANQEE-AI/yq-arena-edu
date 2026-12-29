@@ -689,10 +689,10 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                       setShowSemesterModal(false);
                       notify(
                         tx(
-                          `已一键导入「${tDyn(r.template.title)}」（共 ${r.imported_count} 课时）`,
+                          `已导入「${tDyn(r.template.title)}」（共 ${r.imported_count} 课时）`,
                           `Importado "${tDyn(r.template.title)}" (${r.imported_count} aulas)`,
                           `Imported "${tDyn(r.template.title)}" (${r.imported_count} lessons)`,
-                          `已一鍵匯入「${tDyn(r.template.title)}」（共 ${r.imported_count} 課時）`,
+                          `已匯入「${tDyn(r.template.title)}」（共 ${r.imported_count} 課時）`,
                         ),
                       );
                     } catch (err) {
@@ -705,7 +705,7 @@ export const TeacherModals: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => {
                 >
                   {importingSemester
                     ? tx('正在导入…', 'A importar…', 'Importing…', '正在匯入…')
-                    : tx('一键导入 10 课时到本班', 'Importar 10 Aulas para a Turma', 'Import 10 Lessons to Class', '一鍵匯入 10 課時到本班')}
+                    : tx('导入 10 课时到本班', 'Importar 10 Aulas para a Turma', 'Import 10 Lessons to Class', '匯入 10 課時到本班')}
                 </button>
               </div>
             </div>

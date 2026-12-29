@@ -204,10 +204,10 @@ export const TeacherClassroomTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }
                       }}
                       className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] bg-[#0E3386] px-3.5 text-sm font-bold text-white shadow-xs transition hover:bg-[#0B286B] cursor-pointer"
                       title={tx(
-                        '打开本课 4 页授课课件，在学生动手前进行原理导入讲解',
+                        '打开本课 4 页授课课件，在学生动手前导入讲解原理',
                         'Abrir apresentação de 4 diapositivos para introduzir os conceitos antes da prática',
                         'Open the 4-slide lesson deck to introduce key concepts before hands-on practice',
-                        '開啟本課 4 頁授課課件，在學生動手前進行原理匯入講解',
+                        '開啟本課 4 頁授課課件，在學生動手前匯入講解原理',
                       )}
                     >
                       <BookOpen className="h-4 w-4 text-blue-200" />

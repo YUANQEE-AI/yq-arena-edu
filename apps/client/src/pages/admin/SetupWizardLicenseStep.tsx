@@ -51,7 +51,7 @@ const LICENSE_MODES: Array<{
   desc: string;
 }> = [
   { id: 'perpetual', sku: 'EDU-H1', title: '永久买断版', desc: '校内机房推荐 · 一次采购长期使用' },
-  { id: 'subscription', sku: 'EDU-S1', title: '年度订阅版', desc: '按学年授权 · 轻量灵活部署' },
+  { id: 'subscription', sku: 'EDU-S1', title: '年度订阅版', desc: '按学年授权 · 灵活续订' },
   { id: 'metered', sku: 'EDU-Y1', title: '研学计次版', desc: '按课时/点卡核销 · 适合 430/研学' },
   { id: 'demo', sku: 'DEMO-KIT', title: '90 天试点版', desc: '评估演示用 · 含试点水印' },
 ];

@@ -252,7 +252,7 @@ export const StudentSimControlsBar: React.FC<StudentSimControlsBarProps> = ({
               }}
               className="yq-btn-secondary inline-flex h-9 items-center gap-1 whitespace-nowrap rounded-xl border border-[#159957]/40 bg-[#EDF9F2] px-2.5 text-xs font-extrabold text-[#156E42] hover:bg-[#dcf4e6] cursor-pointer"
               title={tx(
-                '一键下载高清成果海报（PNG）',
+                '下载高清成果海报（PNG）',
                 'Transferir póster de resultados em HD (PNG)',
                 'Download HD achievement poster (PNG)',
               )}

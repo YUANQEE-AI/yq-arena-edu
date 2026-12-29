@@ -444,7 +444,7 @@ export const AdminOpsTabs: React.FC<AdminOpsTabsProps> = ({
                     className="yq-btn-primary inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <FileArchive className="h-4 w-4" />
-                    一键导出诊断包
+                    导出诊断包
                   </button>
                 </div>
               </div>

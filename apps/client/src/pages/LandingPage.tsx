@@ -448,7 +448,7 @@ export const LandingPage: React.FC<{
                             `Lab profile saved; license activation pending (${info.server_serial})`,
                           )
                         : tx(
-                            `全新教师主机尚未初始化（本机序列号：${info.server_serial}）`,
+                            `教师主机尚未初始化（本机序列号：${info.server_serial}）`,
                             `Servidor docente ainda não inicializado (N.º de série: ${info.server_serial})`,
                             `New teacher host not yet initialized (Serial: ${info.server_serial})`,
                           )}
@@ -491,7 +491,7 @@ export const LandingPage: React.FC<{
                     accentBar: 'from-[#F57232] to-[#EA5B18]',
                     title: tx('学生实训端', 'Portal do Aluno', 'Student Portal', '學生實訓端'),
                     desc: tx(
-                      '按机位或 4 位班级码免键入座，通过积木编排与 3D 仿真完成对比实验与原理测验。',
+                      '按机位自动识别或点选 4 位班级码入座，用积木编程和 3D 仿真完成对比实验与测验。',
                       'Entrada rápida por posto ou código de 4 dígitos, com programação por blocos, simulação 3D e questionários.',
                       'Seat-bound or 4-digit class code entry with visual blocks, 3D simulation, comparison labs, and quizzes.',
                     ),
@@ -739,7 +739,7 @@ export const LandingPage: React.FC<{
           </div>
 
           <footer className="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1.5 px-2 text-xs text-[#475569]">
-            <span>{tx('图形积木零门槛编程', 'Blocos visuais acessíveis', 'Zero-barrier block coding')}</span>
+            <span>{tx('图形积木拖拽编程', 'Blocos visuais acessíveis', 'Visual block coding')}</span>
             <span className="hidden text-[#94A3B8] sm:inline" aria-hidden="true">|</span>
             <span>{tx('普通电脑流畅 3D 仿真', 'Simulação 3D fluida em PCs escolares', 'Smooth 3D sim on school PCs')}</span>
             <span className="hidden text-[#94A3B8] sm:inline" aria-hidden="true">|</span>

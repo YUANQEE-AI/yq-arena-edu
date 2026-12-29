@@ -204,7 +204,7 @@ export const HANDCRAFTED_LESSONS: Partial<Record<string, LessonContent>> = {
       },
     ],
     reflection: '如果任务只剩 5 秒钟，前面突然走来一位散步的老奶奶，机器狗该停还是该冲？',
-    badge: { name: '金牌巡逻官', tagline: '学会平衡安全与速度，完美打卡三点位！' },
+    badge: { name: '金牌巡逻官', tagline: '学会平衡安全与速度，稳稳打卡三个点位！' },
     classroom_pacing: [
       { phase: '故事导入', minutes: '5 分钟', teacher_action: '展示三点巡逻地图和大箱子，说明既要不撞又要准时。', student_action: '观察三个打卡点和门岗的位置。' },
       { phase: '看图学原理', minutes: '8 分钟', teacher_action: '讲解速度和距离搭档，介绍一次只改一个数的方法。', student_action: '读懂小卡片，选出自己的预测答案。' },

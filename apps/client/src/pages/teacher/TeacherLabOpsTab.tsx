@@ -233,7 +233,7 @@ export const TeacherLabOpsTab: React.FC<{
                   <Wifi className="h-4 w-4" />
                   {labClaimMode
                     ? tx('关闭认座模式', 'Desativar Reivindicação', 'Disable Claim Mode', '關閉認座模式')
-                    : tx('开启机房一键认座', 'Ativar Reivindicação de Lugar', 'Enable Seat Claim Mode', '開啟機房一鍵認座')}
+                    : tx('开启机房认座模式', 'Ativar Reivindicação de Lugar', 'Enable Seat Claim Mode', '開啟機房認座模式')}
                 </button>
                 <button
                   type="button"
@@ -256,7 +256,7 @@ export const TeacherLabOpsTab: React.FC<{
 
             <div className="yq-panel space-y-3 p-5 lg:col-span-7">
               <h2 className="text-base font-black text-[#0F172A]">
-                {tx('一键按固定内网 IP 段批量映射机位', 'Mapeamento em Lote por Gama de IP Local', 'Batch Map Seats by Fixed LAN IP Range', '一鍵按固定內網 IP 段批次映射機位')}
+                {tx('按固定内网 IP 段批量映射机位', 'Mapeamento em Lote por Gama de IP Local', 'Batch Map Seats by Fixed LAN IP Range', '按固定內網 IP 段批次映射機位')}
               </h2>
               <div className="grid gap-2.5 sm:grid-cols-3">
                 <div>
@@ -601,7 +601,7 @@ export const TeacherLabOpsTab: React.FC<{
                   className="yq-btn-primary cursor-pointer"
                 >
                   <FileArchive className="h-4 w-4" />
-                  {tx('一键导出脱敏诊断包 (.zip)', 'Exportar Diagnóstico (.zip)', 'Export Diagnostics (.zip)', '一鍵匯出脫敏診斷包 (.zip)')}
+                  {tx('导出脱敏诊断包 (.zip)', 'Exportar Diagnóstico (.zip)', 'Export Diagnostics (.zip)', '匯出脫敏診斷包 (.zip)')}
                 </button>
                 <button
                   type="button"

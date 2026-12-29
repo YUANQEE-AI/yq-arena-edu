@@ -360,7 +360,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
             </span>
           </div>
           <p className="mt-0.5 text-xs text-[#64748B]">
-            企业财务总览、应收账龄、B2B 增值税开票台账、收款渠道网页热配置（微信 V3 / 支付宝 / 对公转账）与小学版 V2.1 渠道分润闭环
+            企业财务总览、应收账龄、B2B 增值税开票台账、收款渠道在线配置（微信 V3 / 支付宝 / 对公转账）与小学版 V2.1 渠道分润管理
           </p>
         </div>
 
@@ -663,7 +663,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
                               </span>
                             </div>
                             <div className="mt-1 text-[11px] text-[#64748B]">
-                              {o.assessment_year || '—'} · {o.counts_toward_quota ? '✅ 计入考核' : '不计考核'}
+                              {o.assessment_year || '—'} · {o.counts_toward_quota ? '计入考核' : '不计考核'}
                               {o.first_lesson_accepted_at ? ' · 首课已验收' : ''}
                             </div>
                           </td>
@@ -1791,7 +1791,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
         title={activateModal ? `正式开通订单 ${activateModal.order.order_id} 授权` : ''}
         subtitle={
           activateModal
-            ? `${activateModal.order.school_name} · ${activateModal.order.business_type === 'renewal' ? '年度续费单（留空日期自动从原授权到期日无缝顺延 1 年）' : '新签 1 年期 EDU-S1 授权'}`
+            ? `${activateModal.order.school_name} · ${activateModal.order.business_type === 'renewal' ? '年度续费单（留空日期将从原授权到期日自动顺延 1 年）' : '新签 1 年期 EDU-S1 授权'}`
             : undefined
         }
         onClose={() => setActivateModal(null)}
@@ -1899,7 +1899,7 @@ export const HqBillingTab: React.FC<HqBillingTabProps> = ({
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label htmlFor={`${tabBaseId}-act-start`} className="block font-bold text-[#334155]">
-                  服务开始日期（选填，续费留空自动无缝顺延）
+                  服务开始日期（选填，续费留空自动顺延）
                 </label>
                 <input
                   id={`${tabBaseId}-act-start`}

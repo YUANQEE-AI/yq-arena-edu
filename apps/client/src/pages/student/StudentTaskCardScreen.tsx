@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Delete,
   ChevronLeft,
@@ -179,9 +179,18 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
   returnToStart,
 }) => {
     const { tx, tUnit, tScene, tModule, tLevel, tRobot, tDyn } = useI18n();
+    const readPauseTimerRef = useRef<number | null>(null);
     useEffect(() => {
       setShowExitConfirm(false);
     }, [ctx.session_id, ctx.task.unit_id, setShowExitConfirm]);
+    useEffect(() => {
+      return () => {
+        if (readPauseTimerRef.current !== null) {
+          window.clearTimeout(readPauseTimerRef.current);
+          readPauseTimerRef.current = null;
+        }
+      };
+    }, []);
     const lesson = ctx.task.meta.lesson;
     const activeCardStep: 'brief' | 'principles' = lesson ? cardStep : 'brief';
     const unitTitle = tUnit(ctx.task.unit_id, ctx.task.title);
@@ -212,6 +221,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
             short: tx('看', 'Ver', 'See', '看'),
             sub: tx('感知', 'Perceção', 'Sense', '感知'),
             badge: tx('1 看 · 感知', '1 Ver · Perceção', '1 See · Sense', '1 看 · 感知'),
+            spokenPrefix: tx('第一步，看与感知：', 'Passo 1, ver e sentir: ', 'Step 1, see and sense: ', '第一步，看與感知：'),
             text: tDyn(lesson.loop_breakdown.see),
             icon: Eye,
             numBg: 'bg-[#2563EB] text-white',
@@ -225,6 +235,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
             short: tx('想', 'Pensar', 'Think', '想'),
             sub: tx('决策', 'Decisão', 'Decide', '決策'),
             badge: tx('2 想 · 决策', '2 Pensar · Decisão', '2 Think · Decide', '2 想 · 決策'),
+            spokenPrefix: tx('第二步，想与决策：', 'Passo 2, pensar e decidir: ', 'Step 2, think and decide: ', '第二步，想與決策：'),
             text: tDyn(lesson.loop_breakdown.think),
             icon: Cpu,
             numBg: 'bg-[#7C3AED] text-white',
@@ -238,6 +249,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
             short: tx('动', 'Agir', 'Act', '動'),
             sub: tx('执行', 'Ação', 'Execute', '執行'),
             badge: tx('3 动 · 执行', '3 Agir · Ação', '3 Act · Execute', '3 動 · 執行'),
+            spokenPrefix: tx('第三步，动与执行：', 'Passo 3, agir e executar: ', 'Step 3, act and execute: ', '第三步，動與執行：'),
             text: tDyn(lesson.loop_breakdown.act),
             icon: Zap,
             numBg: 'bg-[#EA5B18] text-white',
@@ -251,6 +263,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
             short: tx('再看', 'Rever', 'Review', '再看'),
             sub: tx('反馈', 'Feedback', 'Feedback', '回饋'),
             badge: tx('4 再看 · 反馈', '4 Rever · Feedback', '4 Review · Feedback', '4 再看 · 回饋'),
+            spokenPrefix: tx('第四步，再看与反馈：', 'Passo 4, rever e melhorar: ', 'Step 4, review and feedback: ', '第四步，再看與回饋：'),
             text: tDyn(lesson.loop_breakdown.feedback),
             icon: RotateCcw,
             numBg: 'bg-[#16A34A] text-white',
@@ -265,43 +278,48 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
     const safeConceptIdx = lesson ? Math.min(selectedConceptIdx, Math.max(0, lesson.concepts.length - 1)) : 0;
     const activeConcept = lesson?.concepts[safeConceptIdx];
 
-    const readQueue: Array<{ key: string; text: string }> =
+    const readQueue: Array<{ key: string; text: string; selectLoop?: 'see' | 'think' | 'act' | 'feedback' }> =
       activeCardStep === 'brief'
         ? [
             ...(lesson
               ? [
                   {
                     key: 'story-hook',
-                    text: `${tDyn(lesson.story.title)}${tx('。', '. ', '. ')}${tDyn(lesson.story.scene_hook)}`,
+                    text: `${tDyn(lesson.story.title)}${tx('。', '. ', '. ', '。')}${tDyn(lesson.story.scene_hook)}`,
                   },
                 ]
               : []),
-            { key: 'goal', text: `${tx('今日目标：', 'Objetivo de hoje: ', "Today's goal: ")}${goalText}` },
-            { key: 'safety', text: `${tx('安全规则：', 'Regra de segurança: ', 'Safety rule: ')}${safetyText}` },
+            { key: 'goal', text: `${tx('今日目标：', 'Objetivo de hoje: ', "Today's goal: ", '今日目標：')}${goalText}` },
+            { key: 'safety', text: `${tx('安全规则：', 'Regra de segurança: ', 'Safety rule: ', '安全規則：')}${safetyText}` },
           ]
         : lesson
           ? [
-              {
-                key: 'loop',
-                text: `${tx('第一步看，', 'Primeiro, ver: ', 'First, see: ')}${tDyn(lesson.loop_breakdown.see)}${tx('；第二步想，', '; segundo, pensar: ', '; second, think: ')}${tDyn(lesson.loop_breakdown.think)}${tx('；第三步动，', '; terceiro, agir: ', '; third, act: ')}${tDyn(lesson.loop_breakdown.act)}${tx('；第四步反馈，', '; quarto, rever: ', '; fourth, feedback: ', '；第四步回饋，')}${tDyn(lesson.loop_breakdown.feedback)}`,
-              },
+              ...loopNodes.map((n) => ({
+                key: `loop-${n.id}`,
+                text: `${n.spokenPrefix}${n.text}`,
+                selectLoop: n.id,
+              })),
               ...(activeConcept
                 ? [
                     {
                       key: 'concept',
-                      text: `${tDyn(activeConcept.title)}${tx('。', '. ', '. ')}${tDyn(activeConcept.explain)}`,
+                      text: `${tDyn(activeConcept.title)}${tx('。', '. ', '. ', '。')}${tDyn(activeConcept.explain)}`,
                     },
                   ]
                 : []),
               {
                 key: 'predict',
-                text: `${tx('实验前预测：', 'Previsão antes da prática: ', 'Pre-lab prediction: ')}${tDyn(lesson.predict_prompt.question)}`,
+                text: `${tx('实验前预测：', 'Previsão antes da prática: ', 'Pre-lab prediction: ', '實驗前預測：')}${tDyn(lesson.predict_prompt.question)}`,
               },
             ]
           : [];
 
     const cancelRead = () => {
       readTokenRef.current += 1;
+      if (readPauseTimerRef.current !== null) {
+        window.clearTimeout(readPauseTimerRef.current);
+        readPauseTimerRef.current = null;
+      }
       stopSpeaking();
       setReadingKey(null);
     };
@@ -310,6 +328,10 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
       if (readingKey === key) {
         cancelRead();
         return;
+      }
+      if (readPauseTimerRef.current !== null) {
+        window.clearTimeout(readPauseTimerRef.current);
+        readPauseTimerRef.current = null;
       }
       const token = ++readTokenRef.current;
       stopSpeaking();
@@ -335,10 +357,20 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
           return;
         }
         const item = readQueue[idx];
+        if (item.selectLoop) setSelectedLoopNode(item.selectLoop);
         setReadingKey(item.key);
         speakOffline(item.text, {
           onEnd: () => {
-            if (readTokenRef.current === token) playAt(idx + 1);
+            if (readTokenRef.current !== token) return;
+            if (idx + 1 >= readQueue.length) {
+              setReadingKey(null);
+              return;
+            }
+            // 自然气口停顿，避免卡片间无缝顶音显得机械
+            readPauseTimerRef.current = window.setTimeout(() => {
+              readPauseTimerRef.current = null;
+              if (readTokenRef.current === token) playAt(idx + 1);
+            }, 260);
           },
         });
       };
@@ -786,7 +818,7 @@ export const StudentTaskCardScreen: React.FC<StudentTaskCardScreenProps> = ({
                     {/* 选中步骤一句话图解 + 大朗读键 */}
                     <button
                       type="button"
-                      onClick={() => readOne(`loop-${activeLoop.id}`, `${activeLoop.badge}${tx('：', ': ', ': ', '：')}${activeLoop.text}`)}
+                      onClick={() => readOne(`loop-${activeLoop.id}`, `${activeLoop.spokenPrefix}${activeLoop.text}`)}
                       className={`mt-3 flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition cursor-pointer ${activeLoop.panelCls}`}
                     >
                       <div className="min-w-0">

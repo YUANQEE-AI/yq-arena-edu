@@ -195,7 +195,7 @@ export const HqCloudControlVaultTab: React.FC<{
             <input
               value={announceText}
               onChange={(e) => setAnnounceText(e.target.value)}
-              placeholder="输入通知内容，例如：本周末 20:00-21:00 进行总部课程库例行同步，校内离线教学不受影响"
+              placeholder="输入通知内容，例如：本周末 20:00-21:00 总部课程库例行同步，校内离线教学不受影响"
               className="min-w-[260px] flex-1 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2 text-xs text-[#0F172A] outline-none focus:border-[#0E3386] focus:bg-white"
             />
             <button

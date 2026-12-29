@@ -312,7 +312,7 @@ export const HqFinanceInvoicesPanel: React.FC<HqFinanceInvoicesPanelProps> = ({
       <NativeModalDialog
         open={Boolean(createForm)}
         title="提交 B2B 增值税发票申请"
-        subtitle="支持从结算订单一键回填抬头与金额；保存时购方税号/开户行均通过 AES-256-GCM 密文落库"
+        subtitle="支持从结算订单自动回填抬头与金额；保存时购方税号/开户行使用 AES-256-GCM 加密存储"
         maxWidthClass="max-w-2xl"
         onClose={() => setCreateForm(null)}
       >

@@ -596,10 +596,10 @@ export const TeacherLibraryTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
               </h2>
               <p className="text-xs text-[#475569]">
                 {tx(
-                  '零实体机器人硬件依赖 · 纯浏览器确定性仿真 · 默认开启「积木 ↔ Python 实时对照」',
+                  '无需实体机器人 · 浏览器确定性 3D 仿真 · 默认开启「积木 ↔ Python 实时对照」',
                   'Zero dependência de robôs físicos · Simulação determinística no navegador · Vista "Blocos ↔ Python" ativa',
-                  'Zero physical robot hardware required · Deterministic browser 3D sim · Live "Blocks ↔ Python" view on by default',
-                  '零實體機器人硬件依賴 · 純瀏覽器確定性仿真 · 預設開啟「積木 ↔ Python 即時對照」',
+                  'No physical robot hardware required · Deterministic browser 3D sim · Live "Blocks ↔ Python" view on by default',
+                  '無需實體機器人 · 瀏覽器確定性 3D 仿真 · 預設開啟「積木 ↔ Python 即時對照」',
                 )}
               </p>
             </div>
@@ -1080,7 +1080,7 @@ export const TeacherLibraryTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                               </h3>
                               <div className="rounded-2xl bg-[#F8FAFC] p-4">
                                 <div className="text-xs font-extrabold text-[#0E3386]">
-                                  {tx('真实痛点与情境导入', 'Contexto Real e Motivação', 'Real-World Context & Hook', '真實痛點與情境匯入')}
+                                  {tx('真实问题与情境导入', 'Contexto Real e Motivação', 'Real-World Context & Hook', '真實問題與情境匯入')}
                                 </div>
                                 <p className="mt-1.5 text-sm leading-relaxed font-medium text-[#334155]">
                                   {locActiveSample?.hookStory ?? tDyn(activeSample.hookStory)}
@@ -1527,8 +1527,9 @@ export const TeacherLibraryTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) 
                                 {selectedCatalogUnit.competition_tags && selectedCatalogUnit.competition_tags.length > 0 && (
                                   <div className="flex flex-wrap gap-1.5">
                                     {selectedCatalogUnit.competition_tags.map((tag, i) => (
-                                      <span key={i} className="rounded-full bg-[#FFF3EC] px-2.5 py-0.5 text-[11px] font-bold text-[#9A3412] ring-1 ring-[#F4C4AC]">
-                                        🏆 {tDyn(tag)}
+                                      <span key={i} className="inline-flex items-center gap-1 rounded-full bg-[#FFF3EC] px-2.5 py-0.5 text-[11px] font-bold text-[#9A3412] ring-1 ring-[#F4C4AC]">
+                                        <Award className="h-3 w-3 shrink-0 text-[#EA5B18]" />
+                                        {tDyn(tag)}
                                       </span>
                                     ))}
                                   </div>

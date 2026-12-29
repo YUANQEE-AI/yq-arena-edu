@@ -447,7 +447,7 @@ export const AdminLicenseCloudTab: React.FC<AdminLicenseCloudTabProps> = ({
                         通过本机序列号向总管理后台申请许可
                       </h2>
                       <p className="mt-0.5 text-xs text-[#475569]">
-                        提交后总管理后台审批并一键推送授权文件，本机拉取并完成硬件绑定验签即可激活上课。
+                        提交后由总管理后台审批并推送授权文件，本机拉取并验签后即可激活上课。
                       </p>
                     </div>
                     <StatusPill

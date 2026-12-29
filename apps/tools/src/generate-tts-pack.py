@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-YQ Arena OS 教育版 · 离线自然人声语音包构建脚本（NF-06 / ST-03）
+YQ Arena 教育版 · 离线自然人声语音包构建脚本（NF-06 / ST-03）
 
 用途：
   在构建期一次性从 packages/shared 与 packages/curriculum 提取全部去重文本片段
-  （48 个课程单元任务卡、35 块积木说明、26 条 E101–E501 学生提示、常用鼓励语、
-  以及 1–120 秒时长播报），批量生成静态 MP3 离线语音包与 manifest.json，写入：
+  （48 个课程单元绘本故事、今日目标、安全规则、四格原理循环、核心原理、课前预测、
+  35 块积木说明、全部 E101–E501 学生提示、课堂播报语、以及 1–120 秒时长播报），
+  批量生成高清晰度静态 MP3 离线语音包与 manifest.json，写入：
     apps/client/public/audio/tts/
 
   运行时客户端 100% 本地局域网加载，零外网请求。
@@ -20,7 +21,7 @@ YQ Arena OS 教育版 · 离线自然人声语音包构建脚本（NF-06 / ST-03
   - `--engine say` 调用 macOS 本机离线 AVSpeechSynthesizer（零联网）。
 
 示例：
-  uvx --with edge-tts python3 apps/tools/src/generate-tts-pack.py --engine edge --voices xiaoxiao,yunxi
+  uvx --with edge-tts python3 apps/tools/src/generate-tts-pack.py --engine edge --voices xiaoxiao,xiaoyi,yunxi --force
   python3 apps/tools/src/generate-tts-pack.py --engine say --voices tingting
 """
 
@@ -46,16 +47,23 @@ OUT_DIR = ROOT / "apps" / "client" / "public" / "audio" / "tts"
 EDGE_VOICE_PRESETS = {
     "xiaoxiao": {
         "label": "晓晓（温暖女声）",
-        "description": "自然亲切 · 推荐低龄点读",
+        "description": "亲切温柔 · 推荐低龄点读",
         "voice": "zh-CN-XiaoxiaoNeural",
-        "rate": "-4%",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+    },
+    "xiaoyi": {
+        "label": "晓伊（灵动女声）",
+        "description": "明快活泼 · 适合绘本故事",
+        "voice": "zh-CN-XiaoyiNeural",
+        "rate": "+0%",
         "pitch": "+0Hz",
     },
     "yunxi": {
         "label": "云希（阳光男声）",
-        "description": "清晰沉稳 · 适合讲解引导",
+        "description": "清晰沉稳 · 适合原理讲解",
         "voice": "zh-CN-YunxiNeural",
-        "rate": "-4%",
+        "rate": "+0%",
         "pitch": "+0Hz",
     },
 }
@@ -65,14 +73,16 @@ SAY_VOICE_PRESETS = {
         "label": "婷婷（系统离线女声）",
         "description": "macOS 本地离线合成",
         "voice": "Tingting",
-        "rate": "175",
+        "rate": "180",
     },
 }
 
 UI_EXTRA_PHRASES = [
     "你好呀！我是元企小助手，现在用自然人声为你朗读任务",
+    "作品已提交",
     "作品交好啦，你真棒",
     "太棒了，刷新了最好成绩",
+    "老师正在呼唤你回到当前任务",
     "请看老师，老师暂停了课堂",
     "老师已恢复课堂，可以继续啦",
     "老师下发了新任务，先看任务卡吧",
@@ -80,17 +90,18 @@ UI_EXTRA_PHRASES = [
     "下课啦，作品已自动提交",
     "老师已处理你的求助",
     "步骤如下",
+    "实验前预测",
     "用时不到1秒",
     "用时超过2分钟",
-    "用时48.02秒",
+    "用时超过3分钟",
     "试着改一个数字，再运行看看吧",
-    "完成啦！看看用了多久，用时48.02秒",
 ]
 
 
 def normalize_tts_key(text: str) -> str:
     """与 apps/client/src/utils/tts.ts 保持完全一致的归一化规则。"""
     s = re.sub(r"\s+", " ", text.strip())
+    s = re.sub(r"。{2,}", "。", s)
     s = re.sub(r"[。！？.!?；;]+$", "", s)
     return s
 
@@ -114,17 +125,22 @@ for (const b of Object.values(BLOCK_CATALOG)) {
 }
 for (const bundle of ALL_UNITS) {
   const u = bundle.task ?? bundle;
-  const steps = u.meta.steps ?? ['拼积木', '点运行', '看结果，再改一改'];
   const goal = u.meta.summary ?? u.meta.objectives.join('，');
-  items.push(`任务：${u.title}`);
-  items.push(`目标：${goal}`);
-  steps.forEach((s, i) => items.push(`第${i + 1}步，${s}`));
+  items.push(`今日目标：${goal}`);
   items.push(`安全规则：${u.meta.safety}`);
-  // 默认测试单元 BASE-XQ-03 额外录一整段无拼接版本，保证全篇点读最佳气口
-  if (u.unit_id === 'BASE-XQ-03') {
-    items.push(
-      `任务：${u.title}。目标：${goal}。步骤：${steps.map((s, i) => `第${i + 1}步，${s}`).join('。')}。安全规则：${u.meta.safety}。`
-    );
+  const lesson = u.meta.lesson;
+  if (lesson) {
+    items.push(`${lesson.story.title}。${lesson.story.scene_hook}`);
+    items.push(`第一步，看与感知：${lesson.loop_breakdown.see}`);
+    items.push(`第二步，想与决策：${lesson.loop_breakdown.think}`);
+    items.push(`第三步，动与执行：${lesson.loop_breakdown.act}`);
+    items.push(`第四步，再看与反馈：${lesson.loop_breakdown.feedback}`);
+    for (const c of lesson.concepts ?? []) {
+      items.push(`${c.title}。${c.explain}`);
+    }
+    if (lesson.predict_prompt?.question) {
+      items.push(lesson.predict_prompt.question);
+    }
   }
 }
 console.log(JSON.stringify(items));
@@ -153,20 +169,21 @@ console.log(JSON.stringify(items));
     return list(seen.items())
 
 
-def polish_mp3(src_path: Path, dst_path: Path, bitrate: str = "32k") -> None:
-    """轻度裁剪首尾多余静音并转码为 24kHz 单声道温润 MP3。"""
+def polish_mp3(src_path: Path, dst_path: Path, bitrate: str = "48k") -> None:
+    """响度均衡、保留自然起音气口并转码为 24kHz 单声道高清晰度 MP3。"""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         shutil.copy2(src_path, dst_path)
         return
-    # 轻微去除 65Hz 以下低频嗡声，裁剪过长首尾空白同时保留自然气口
+    # 柔和去低频轰鸣 + -52dB 保字头去冗余空白 + -16 LUFS 统一响度
     af = (
-        "highpass=f=65,"
-        "silenceremove=start_periods=1:start_silence=0.025:start_threshold=-46dB,"
+        "highpass=f=60,"
+        "silenceremove=start_periods=1:start_silence=0.02:start_threshold=-52dB,"
         "areverse,"
-        "silenceremove=start_periods=1:start_silence=0.045:start_threshold=-46dB,"
+        "silenceremove=start_periods=1:start_silence=0.04:start_threshold=-52dB,"
         "areverse,"
-        "apad=pad_dur=0.03"
+        "loudnorm=I=-16:TP=-1.5:LRA=11,"
+        "apad=pad_dur=0.035"
     )
     cmd = [
         ffmpeg,
@@ -308,11 +325,11 @@ def dir_size_bytes(path: Path) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate offline Chinese voice pack for YQ Arena OS Edu.")
+    parser = argparse.ArgumentParser(description="Generate offline Chinese voice pack for YQ Arena Edu.")
     parser.add_argument("--engine", choices=["edge", "say"], default="edge")
-    parser.add_argument("--voices", default="xiaoxiao,yunxi", help="Comma-separated voice ids")
+    parser.add_argument("--voices", default="xiaoxiao,xiaoyi,yunxi", help="Comma-separated voice ids")
     parser.add_argument("--concurrency", type=int, default=8)
-    parser.add_argument("--bitrate", default="32k")
+    parser.add_argument("--bitrate", default="48k")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--skip-durations", action="store_true", help="Skip 1..120s duration clips")
     args = parser.parse_args()

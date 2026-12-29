@@ -215,8 +215,8 @@ export const COMMON_DICT = {
     'en-US': 'No local offline system voice found for this language. Install an OS voice pack in system settings.',
   },
   'audio.filterNote': {
-    'zh-CN': '已自动屏蔽机械合成音与云端语音，确保离线自然听感。',
-    'zh-TW': '已自動屏蔽機械合成音與雲端語音，確保離線自然聽感。',
+    'zh-CN': '已自动过滤机械合成音和云端语音，离线播报更自然。',
+    'zh-TW': '已自動過濾機械合成音和雲端語音，離線播報更自然。',
     'pt-PT': 'Vozes mecânicas e na nuvem são filtradas automaticamente para manter o modo offline.',
     'en-US': 'Robotic and cloud voices are filtered out automatically to keep playback offline and natural.',
   },
@@ -233,7 +233,7 @@ export const COMMON_DICT = {
     'pt-PT': 'Fala ao concluir ou submeter',
     'en-US': 'Speak on run finish & submission',
   },
-  'audio.sfxTitle': { 'zh-CN': '温润木质交互音效', 'zh-TW': '溫潤木質互動音效', 'pt-PT': 'Efeitos sonoros táteis', 'en-US': 'Warm tactile SFX' },
+  'audio.sfxTitle': { 'zh-CN': '木质交互音效', 'zh-TW': '木質互動音效', 'pt-PT': 'Efeitos sonoros táteis', 'en-US': 'Warm tactile SFX' },
   'audio.sfxSub': {
     'zh-CN': '积木轻扣、快门与木琴提示音',
     'zh-TW': '積木輕扣、快門與木琴提示音',
@@ -304,8 +304,8 @@ export const COMMON_DICT = {
     'en-US': 'YQ Arena includes 3D robotics simulation and visual block programming, which requires a desktop computer browser.',
   },
   'gate.narrowBody': {
-    'zh-CN': '为了完整呈现三维机器人仿真与图形化积木工作区，请将桌面浏览器窗口拉宽至 768px 以上，或在电脑端全屏打开。',
-    'zh-TW': '為了完整呈現三維機器人仿真與圖形化積木工作區，請將桌面瀏覽器視窗拉寬至 768px 以上，或在電腦端全螢幕開啟。',
+    'zh-CN': '为了正常显示三维机器人仿真与积木工作区，请将浏览器窗口拉宽至 768px 以上，或全屏打开。',
+    'zh-TW': '為了正常顯示三維機器人仿真與積木工作區，請將瀏覽器視窗拉寬至 768px 以上，或全螢幕開啟。',
     'pt-PT': 'Para visualizar corretamente a simulação 3D e os blocos, aumenta a largura da janela para pelo menos 768 px ou usa ecrã inteiro.',
     'en-US': 'To display the 3D simulator and block workspace properly, widen your browser window to at least 768px or maximize it.',
   },

@@ -49,8 +49,10 @@ const PARK_UNITS: UnitBundle[] = [
     modelId: 'QUAD-GO2',
     level,
     domain: '生态环保',
-    summary: `在公园环湖步道完成「${title}」巡检任务。`,
-    objectives: ['熟悉生态公园语义点位', '安全绕开池塘与障碍'],
+    summary: isDelivery
+      ? `在公园环湖步道完成「${title}」补给运送任务。`
+      : `在公园环湖步道完成「${title}」巡检任务。`,
+    objectives: ['认识生态公园各个点位', '安全绕开池塘与障碍'],
     safety: '机器狗要远离生态池塘边缘',
     anchors: [
       { id: 'start', type: 'start', label: '公园南门' },

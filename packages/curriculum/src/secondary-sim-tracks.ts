@@ -24,7 +24,7 @@ export interface VirtualRobotSpec {
 }
 
 /**
- * 面向初高中无真机实训教室沉淀的三大纯 3D 虚拟仿真实验轨道。
+ * 面向初高中无真机实训教室的三大纯 3D 虚拟仿真实验轨道。
  */
 export const SECONDARY_SIM_TRACKS: SecondarySimTrack[] = [
   {
@@ -48,7 +48,7 @@ export const SECONDARY_SIM_TRACKS: SecondarySimTrack[] = [
     grade_band: '初中 8–9 年级（竞赛与信息素养衔接）',
     hardware_requirement: '纯浏览器 3D 虚拟实验台 + Python 实时对照',
     python_default: true,
-    core_goal: '掌握循环调度、颜色/仪表/标识数字化识别与 if/else 条件分支，完成图形化积木到 Python 控制流的思维过渡。',
+    core_goal: '掌握循环调度、颜色/仪表/标识数字化识别与 if/else 条件分支，从图形化积木平稳过渡到 Python 控制流。',
     subject_links: ['信息科技：《身边的算法》与分支/循环结构', '物理：光学颜色特征与压力仪表读数', '赛事衔接：蓝桥杯青少组 / 信息素养大赛'],
     recommended_unit_ids: ['BASE-XY-03', 'BASE-XQ-04', 'BASE-XQ-05', 'BASE-XY-05', 'BASE-CC-04', 'BASE-CC-05', 'BASE-KT-05'],
     key_experiments: [
@@ -63,13 +63,13 @@ export const SECONDARY_SIM_TRACKS: SecondarySimTrack[] = [
     grade_band: '高中 高一–高二（通用技术 / 信息技术 / 课题研究）',
     hardware_requirement: '纯浏览器 3D 虚拟实验台 + 双屏轨迹对比 + 指标加权',
     python_default: true,
-    core_goal: '在动态障碍与多约束条件下运用加权评分模型权衡效率与零碰撞安全，建立确定性安全护栏与负责任 AI 工程观。',
+    core_goal: '在动态障碍与多约束条件下，用加权评分模型权衡效率与零碰撞安全，设计确定性安全护栏并养成负责任的 AI 工程意识。',
     subject_links: ['高中信息技术：《数据与计算》《人工智能初步》', '数学：多目标加权模型与统筹规划', '通用技术：系统分析、控制与工程伦理'],
     recommended_unit_ids: ['BASE-XQ-06', 'BASE-XY-06', 'BASE-CC-06', 'BASE-KT-06', 'PARK-01', 'PARK-04'],
     key_experiments: [
       '动态行人穿越场景下停等礼让与超时边界测试',
       '完成度 / 用时 / 无碰撞三权重组合对策略的影响',
-      '双屏参考轨迹与自建方案耗时/碰撞定量复盘报告导出',
+      '对比双屏参考轨迹与自建方案的耗时及碰撞数据，并导出定量复盘报告',
     ],
   },
 ];
@@ -81,7 +81,7 @@ export const VIRTUAL_ROBOT_SPECS: VirtualRobotSpec[] = [
   {
     model_id: 'QUAD-GO2',
     name: '四足巡检机器狗',
-    form_factor: '四足仿生移动平台（虚拟数字孪生）',
+    form_factor: '四足仿生移动平台（数字孪生模型）',
     dof: '12 关节等价步态运动学（4 腿 × 髋/膝联动）',
     virtual_sensors: ['前向 2D 激光雷达扇面（实时测距与锁定）', '前置视觉拍照相机（巡检取证）', '仪表与安全标识识别模块'],
     sim_capabilities: ['地面导航与动态航向控制', '静态绕行与动态行人停等礼让', '装卸工位协议约束校验'],
@@ -104,7 +104,7 @@ export const VIRTUAL_ROBOT_SPECS: VirtualRobotSpec[] = [
     form_factor: '小型双足人形/仿生平台（扩展包）',
     dof: '双腿交替步态 + 头部俯仰 + 双翼摆动',
     virtual_sensors: ['前向安全距离检测', '视觉目标识别与场景巡检'],
-    sim_capabilities: ['点头、拍翼、打招呼动作原语', '校园与家庭互动导览编排', '人机共融礼让节奏控制'],
+    sim_capabilities: ['点头、拍翼、打招呼动作原语', '校园与家庭互动导览编排', '人机协同礼让节奏控制'],
     physics_links: ['质心投影与支撑面稳定性', '动作节奏时序编排', '人机交互安全与伦理'],
     ideal_for: '校园导览、无障碍陪护与服务机器人伦理思辨',
   },

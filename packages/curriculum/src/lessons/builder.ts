@@ -157,7 +157,7 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
             : `${shortPlace}小探险：${input.title}`;
 
   const storyHook = isArm
-    ? `在${sCtx.place}里，${robotCn}正准备大展身手，完成「${input.title}」挑战！`
+    ? `在${sCtx.place}里，${robotCn}准备好了，今天要完成「${input.title}」挑战！`
     : isGreet
       ? `${robotCn}摇摇摆摆来到${sCtx.place}，要用俏皮动作完成「${input.title}」！`
       : isTransport
@@ -222,7 +222,7 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
     });
   } else {
     concepts.push({
-      title: input.level === 1 ? '按顺序听懂每一步' : '看、想、动小闭环',
+      title: input.level === 1 ? '按顺序听懂每一步' : '边看边想再行动',
       explain:
         input.level === 1
           ? '机器人严格按积木从上到下的顺序行动，每一步都要说清楚。'
@@ -230,7 +230,7 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
       analogy:
         input.level === 1
           ? '就像照着乐高说明书，一步步拼才能拼出完整造型！'
-          : '就像骑车看红绿灯，眼睛看、大脑想、手脚动不停歇！',
+          : '就像骑车看红绿灯，眼睛看、脑子想、手脚跟着动！',
       subject_link: input.level === 1 ? '信息科技 · 顺序小积木' : '信息科技 · 感知与控制',
     });
     if (isReadOrRecog) {
@@ -259,7 +259,7 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
     } else if (input.level === 4) {
       concepts.push({
         title: '又快又稳的平衡术',
-        explain: '跑太快容易撞，太小心又会超时，一次改一个数就能找好搭档。',
+        explain: '跑太快容易撞，太小心又会超时，一次只改一个数，才能调出合适的速度和安全距离。',
         analogy: '就像骑滑板车，既要赶时间，又要提前刹车不撞人！',
         subject_link: '科学 · 速度与对比实验',
       });
@@ -425,7 +425,7 @@ export function buildUnitLessonContent(input: UnitLessonInput): LessonContent {
               explanation: '只有把积木按先后顺序接在一起，小鸭才会乖乖一步步照做！',
             }
           : {
-              question: '想找出最合适的新速度，哪种调试办法最聪明？',
+              question: '想找出最合适的速度，哪种调试办法最管用？',
               options: ['同时把路线、速度、距离全改掉', '撞了也不看回放，直接重跑', '路线不变，每次只改速度再对比结果'],
               answer_index: 2,
               explanation: '一次只改一个数，才能一眼看清到底是哪个调整让机器人变更好！',

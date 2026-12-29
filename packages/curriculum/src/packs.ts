@@ -30,7 +30,7 @@ export const COURSE_PACK_CATALOG: CoursePackManifest[] = [
     pack_id: 'PACK-SCN-PARK-1.0',
     name: '公园巡检场景课程包',
     type: 'scene',
-    description: '首个扩展场景课程包，含生态公园环湖步道场景及 8 个配套巡检、气象读取与补给运送单元、教案与课件。',
+    description: '首个扩展场景课程包，含生态公园环湖步道场景、8 个巡检/气象读取/补给运送单元及配套教案与课件。',
     tiers: ['maker_classroom'],
     modes: ['guided'],
     version: '1.0.0',

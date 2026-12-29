@@ -49,7 +49,7 @@ export function makeGuide(title: string, goal: string, safety: string, steps: st
     '',
     '## 一、教学目标',
     `- ${goal}`,
-    '- 体验「看任务卡 → 拼积木 → 运行 → 对比三次结果 → 改进」的完整探究闭环。',
+    '- 体验「看任务卡 → 拼积木 → 运行 → 对比三次结果 → 改进」的完整探究过程。',
     '',
     '## 二、安全与课堂规范',
     `- ${safety}`,

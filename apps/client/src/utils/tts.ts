@@ -126,6 +126,7 @@ export function normalizeTtsKey(text: string): string {
   return text
     .trim()
     .replace(/\s+/g, ' ')
+    .replace(/。{2,}/g, '。')
     .replace(/[。！？.!?；;]+$/, '');
 }
 
@@ -386,6 +387,27 @@ export function resolvePrerecordedPlaylist(
   const exact = toUrl(norm);
   if (exact) return [{ url: exact, pauseAfterMs: 0 }];
 
+  // 1b) 常见口播前缀别名 / 引导词组合（零冗余覆盖「今日目标 / 目标」「实验前预测：...」）
+  const goalAliasMatch = norm.match(/^(?:今日)?目[标標][：:]\s*(.+)$/);
+  if (goalAliasMatch) {
+    const rest = goalAliasMatch[1].trim();
+    const alt = toUrl(`今日目标：${rest}`) ?? toUrl(`目标：${rest}`);
+    if (alt) return [{ url: alt, pauseAfterMs: 0 }];
+  }
+  const predictMatch = norm.match(/^(?:实验前预测|實驗前預測)[：:]\s*(.+)$/);
+  if (predictMatch) {
+    const rest = predictMatch[1].trim();
+    const cueUrl = toUrl('实验前预测');
+    const restUrl = toUrl(rest);
+    if (cueUrl && restUrl) {
+      return [
+        { url: cueUrl, pauseAfterMs: 180 },
+        { url: restUrl, pauseAfterMs: 0 },
+      ];
+    }
+    if (restUrl) return [{ url: restUrl, pauseAfterMs: 0 }];
+  }
+
   // 2) W04 运行结果动态时长："<结果标题>，用时<X>秒" / "<結果標題>，用時<X>秒"
   const durMatch = norm.match(/^(.+?)[，,。]\s*用[时時]\s*(\d+(?:\.\d+)?)\s*秒$/);
   if (durMatch) {
@@ -403,8 +425,8 @@ export function resolvePrerecordedPlaylist(
       if (Number.isFinite(n)) {
         const rounded = Math.round(n);
         const durKey =
-          rounded < 1 ? '用时不到1秒' : rounded <= 120 ? `用时约${rounded}秒` : '用时超过2分钟';
-        const durUrl = toUrl(durKey);
+          rounded < 1 ? '用时不到1秒' : rounded <= 180 ? `用时约${rounded}秒` : '用时超过3分钟';
+        const durUrl = toUrl(durKey) ?? (rounded > 120 ? toUrl('用时超过2分钟') : null);
         if (durUrl) {
           return [
             { url: prefixUrl, pauseAfterMs: 180 },
@@ -555,10 +577,15 @@ async function speakViaSystemVoice(
       return;
     }
 
-    const utter = new SpeechSynthesisUtterance(text);
+    // 清理中点与冗余标点，避免系统引擎生读“点”或顿挫
+    const spokenText = text
+      .replace(/\s*·\s*/g, locale === 'zh-CN' || locale === 'zh-TW' ? '，' : ', ')
+      .replace(/。{2,}/g, '。')
+      .trim();
+    const utter = new SpeechSynthesisUtterance(spokenText);
     utter.voice = chosen;
     utter.lang = chosen.lang || targetLang;
-    utter.rate = Math.min(1.25, Math.max(0.75, rate * 0.94));
+    utter.rate = Math.min(1.25, Math.max(0.8, rate));
     utter.pitch = 1.0;
 
     let ended = false;

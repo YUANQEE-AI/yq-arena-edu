@@ -328,7 +328,7 @@ export const HqTenantsTab: React.FC<HqTenantsTabProps> = ({
           </div>
           <p className="mt-0.5 text-xs text-[#64748B]">
             {isPlatform
-              ? '支持城市独家代理、区县教育局集团与 OEM 独立品牌开户，强行级 tenant_id + PostgreSQL RLS 隔离、配额治理与独立/平台兜底收款渠道配置'
+              ? '支持城市独家代理、区县教育局与 OEM 独立品牌开户，提供行级 tenant_id + PostgreSQL RLS 隔离、配额管理以及独立或平台代收渠道配置'
               : '管理当前工作空间的品牌抬头、资源配额用量与本租户专属 RBAC 管理员成员'}
           </p>
         </div>

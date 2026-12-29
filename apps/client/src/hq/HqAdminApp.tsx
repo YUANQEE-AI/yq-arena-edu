@@ -1087,7 +1087,7 @@ export const HqAdminApp: React.FC = () => {
               onRevokeLicense={(lic) =>
                 setConfirmState({
                   title: `吊销「${lic.school_name}」的授权 ${lic.license_id}？`,
-                  description: '吊销后，该校节点在线校验时将立即失效，可随时在列表中一键恢复。',
+                  description: '吊销后，该校节点在线校验时将立即失效，可随时在列表中恢复。',
                   confirmLabel: '确认吊销',
                   tone: 'danger',
                   onConfirm: async () => {

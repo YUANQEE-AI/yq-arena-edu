@@ -306,7 +306,7 @@ const BASE_CAMPUS_UNITS: UnitBundle[] = [
     level: 1,
     domain: '智慧校园',
     summary: '沿操场外圈依次经过四个点位，最后回到起点。',
-    objectives: ['完成闭环路线编排', '避开中间的升旗台'],
+    objectives: ['完成环形路线编排', '避开中间的升旗台'],
     safety: '绕开升旗台，不碰撞雪糕筒',
     anchors: [
       { id: 'start', type: 'start', label: '起点' },
@@ -772,7 +772,7 @@ const BASE_WAREHOUSE_UNITS: UnitBundle[] = [
     level: 4,
     domain: '智能物流',
     summary: '开启遇障停车，识别货架标签拍照并完成 2 次运送，调整评分权重比较效率。',
-    objectives: ['在存在误识别概率下设计复核流程', '通过权重滑块比较速度与安全策略'],
+    objectives: ['存在误识别风险时设计复核流程', '通过权重滑块比较速度与安全策略'],
     safety: '货架区严禁碰撞货箱',
     anchors: [
       { id: 'start', type: 'start', label: '起点' },

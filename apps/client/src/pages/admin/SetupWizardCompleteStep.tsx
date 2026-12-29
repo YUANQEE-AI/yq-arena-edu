@@ -80,7 +80,7 @@ export const SetupWizardCompleteStep: React.FC<SetupWizardCompleteStepProps> = (
         <div>
           <h2 className="text-xl font-black text-[#0F172A]">第 4 步 · 授权已激活，准备开课</h2>
           <p className="mt-0.5 text-xs text-[#475569]">
-            本机教师主机已完成出厂初始化与正版硬件绑定激活。建议顺手创建首位任课教师账号，即可直接登录开课。
+            这台教师主机已完成初始化与硬件绑定激活。建议现在创建首位任课教师账号，随后即可登录开课。
           </p>
         </div>
       </div>

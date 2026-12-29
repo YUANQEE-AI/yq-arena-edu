@@ -55,7 +55,7 @@ function auditDir(dirPath) {
 }
 
 console.log('══════════════════════════════════════════════════════════════');
-console.log('  YQ Arena OS 教育版 · Tauri 2 + 纯 Rust 服务端打包与审计流程');
+console.log('  YQ Arena 教育版 · Tauri 2 + 纯 Rust 服务端打包与审计流程');
 console.log('══════════════════════════════════════════════════════════════');
 
 // 1. 导出课程目录与演示预计算结果至 Rust 内嵌资源

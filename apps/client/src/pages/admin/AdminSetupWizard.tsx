@@ -86,7 +86,7 @@ const STEPS: Array<{
   },
   {
     num: 4,
-    title: '激活完成与启航',
+    title: '激活完成与开课',
     shortDesc: '查看授权证书并创建首位任课教师',
     guideTitle: '机房主机已就绪，可以开课了',
     guideBody: '确认授权席位与已解锁课程包，顺手创建首位任课教师账号后即可前往教师控制台组织 45 席课堂实训。',
@@ -327,7 +327,7 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                 教师主机初始化引导
               </h1>
               <p className="mt-1 text-xs text-[#475569]">
-                跟着 4 个清晰步骤，完成机房安全建档与序列号正版激活。
+                按以下 4 步完成机房建档与序列号授权激活。
               </p>
 
               {/* 4 步进度指示器 */}
@@ -443,7 +443,7 @@ export const AdminSetupWizard: React.FC<AdminSetupWizardProps> = ({
                           }}
                           className="yq-btn-primary yq-btn-sm cursor-pointer"
                         >
-                          一键读取本机初始密码
+                          读取本机初始密码
                         </button>
                       )}
                     </div>

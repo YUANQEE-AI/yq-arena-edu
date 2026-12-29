@@ -153,7 +153,7 @@ export const TeacherPrepTab: React.FC<{ ctx: TeacherPortalCtx }> = ({ ctx }) => 
                       className="inline-flex items-center gap-1.5 rounded-xl bg-[#0E3386] px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#0B286B] cursor-pointer"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      {tx('按课标一键导入整学期计划', 'Importar Plano Semestral', 'Import Semester Plan', '按課標一鍵匯入整學期計劃')}
+                      {tx('按课标导入整学期计划', 'Importar Plano Semestral', 'Import Semester Plan', '按課標匯入整學期計劃')}
                     </button>
                     <button
                       type="button"
